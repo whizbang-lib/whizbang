@@ -57,4 +57,16 @@ public class TrackedGuidHandlerTests {
       .Throws<InvalidCastException>()
       .WithMessage("Cannot convert  to TrackedGuid");
   }
+
+  [Test]
+  public async Task UnderTheJit_LoadingTheDriver_RegistersTheHandlerWithDapperAsync() {
+    // #3136: the module initializer registers the handler only where dynamic code is supported, so a native AOT
+    // executable does not abort before Main. Every JIT process is such a place, and Dapper's runtime mapper there must
+    // keep converting a TrackedGuid as it did before the guard.
+    _ = new TrackedGuidHandler();
+
+    await Assert.That(System.Runtime.CompilerServices.RuntimeFeature.IsDynamicCodeSupported).IsTrue();
+    await Assert.That(global::Dapper.SqlMapper.HasTypeHandler(typeof(TrackedGuid))).IsTrue()
+      .Because("a JIT consumer's own Dapper queries read and write a TrackedGuid through the handler the driver registers");
+  }
 }

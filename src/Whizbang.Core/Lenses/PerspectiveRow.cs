@@ -9,6 +9,14 @@ namespace Whizbang.Core.Lenses;
 /// Used in LINQ queries to access any column (data, metadata, scope, created_at, etc.).
 /// </summary>
 /// <typeparam name="TModel">The read model type</typeparam>
+/// <remarks>
+/// Every member is <c>{ get; set; }</c> and none is <c>required</c> (#3176). In a native AOT build, EF Core's precompiled
+/// queries materialize the row, and the generated configuration has them reach each member through its property:
+/// through a backing field the precompiler names an accessor after this generic type, with a backtick, and the code does
+/// not compile (upstream-workaround: dotnet/efcore#40022). Precompiled code assigns each member outside an object
+/// initializer, which an <c>init</c> or <c>required</c> member refuses. Object initializers still compile.
+/// </remarks>
+/// <tests>tests/Whizbang.Core.Unit.Perspectives.Tests/Perspectives/PerspectiveRowSettableMembersTests.cs</tests>
 /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/OrderPerspectiveTests.cs:OrderPerspective_Update_WithOrderCreatedEvent_SavesOrderModelAsync</tests>
 /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/OrderPerspectiveTests.cs:OrderPerspective_Update_StoresDefaultMetadataAsync</tests>
 /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/OrderPerspectiveTests.cs:OrderPerspective_Update_StoresDefaultScopeAsync</tests>
@@ -30,7 +38,7 @@ public class PerspectiveRow<TModel> where TModel : class {
   /// </summary>
   /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/OrderPerspectiveTests.cs:OrderPerspective_Update_WithOrderCreatedEvent_SavesOrderModelAsync</tests>
   /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/EFCorePostgresLensQueryTests.cs:GetByIdAsync_WhenModelExists_ReturnsModelAsync</tests>
-  public required Guid Id { get; init; }
+  public Guid Id { get; set; }
 
   /// <summary>
   /// The denormalized read model data.
@@ -49,7 +57,7 @@ public class PerspectiveRow<TModel> where TModel : class {
   /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/EFCorePostgresLensQueryTests.cs:Query_SupportsCombinedFilters_FromAllColumnsAsync</tests>
   /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/EFCorePostgresLensQueryTests.cs:Query_SupportsComplexLinqOperations_WithOrderByAndSkipTakeAsync</tests>
   /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/SchemaDefinitionTests.cs:PerspectiveTable_ShouldHaveCorrectSchemaAsync</tests>
-  public required TModel Data { get; set; }
+  public TModel Data { get; set; } = null!;
 
   /// <summary>
   /// Event metadata (event type, correlation, causation, timestamp).
@@ -63,7 +71,7 @@ public class PerspectiveRow<TModel> where TModel : class {
   /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/EFCorePostgresLensQueryTests.cs:Query_CanFilterByMetadataFields_ReturnsMatchingRowsAsync</tests>
   /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/EFCorePostgresLensQueryTests.cs:Query_CanProjectAcrossColumns_ReturnsAnonymousTypeAsync</tests>
   /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/EFCorePostgresLensQueryTests.cs:Query_SupportsCombinedFilters_FromAllColumnsAsync</tests>
-  public required PerspectiveMetadata Metadata { get; set; }
+  public PerspectiveMetadata Metadata { get; set; } = null!;
 
   /// <summary>
   /// Multi-tenancy and security scope (tenant ID, user ID, org ID).
@@ -72,14 +80,12 @@ public class PerspectiveRow<TModel> where TModel : class {
   /// </summary>
   /// <remarks>
   /// Uses <c>set</c> accessor (not <c>init</c>) for EF Core OwnsOne/ComplexProperty materialization compatibility.
-  /// The <c>required</c> keyword ensures the property is set during initialization while <c>set</c> allows
-  /// EF Core to populate the instance during query materialization.
   /// </remarks>
   /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/OrderPerspectiveTests.cs:OrderPerspective_Update_StoresDefaultScopeAsync</tests>
   /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/EFCorePostgresLensQueryTests.cs:Query_CanFilterByScopeFields_ReturnsMatchingRowsAsync</tests>
   /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/EFCorePostgresLensQueryTests.cs:Query_CanProjectAcrossColumns_ReturnsAnonymousTypeAsync</tests>
   /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/EFCorePostgresLensQueryTests.cs:Query_SupportsCombinedFilters_FromAllColumnsAsync</tests>
-  public required PerspectiveScope Scope { get; set; }
+  public PerspectiveScope Scope { get; set; } = null!;
 
   /// <summary>
   /// BUSINESS time: when the entity came into being, taken from the first applied event.
@@ -90,7 +96,7 @@ public class PerspectiveRow<TModel> where TModel : class {
   /// first written is the separate <c>sys_created_at</c> column.
   /// </remarks>
   /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/OrderPerspectiveTests.cs:OrderPerspective_Update_SetsTimestampsAsync</tests>
-  public required DateTime CreatedAt { get; init; }
+  public DateTime CreatedAt { get; set; }
 
   /// <summary>
   /// BUSINESS time: the last business activity on this record, taken from the applied event.
@@ -109,7 +115,7 @@ public class PerspectiveRow<TModel> where TModel : class {
   /// </remarks>
   /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/OrderPerspectiveTests.cs:OrderPerspective_Update_SetsTimestampsAsync</tests>
   /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/SchemaDefinitionTests.cs:PerspectiveTable_ShouldHaveCorrectSchemaAsync</tests>
-  public required DateTime UpdatedAt { get; set; }
+  public DateTime UpdatedAt { get; set; }
 
   /// <summary>
   /// Optimistic concurrency version number.
@@ -121,7 +127,68 @@ public class PerspectiveRow<TModel> where TModel : class {
   /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/OrderPerspectiveTests.cs:OrderPerspective_Update_WithOrderCreatedEvent_SavesOrderModelAsync</tests>
   /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/OrderPerspectiveTests.cs:OrderPerspective_Update_MultipleEvents_IncrementsVersionAsync</tests>
   /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/SchemaDefinitionTests.cs:PerspectiveTable_ShouldHaveCorrectSchemaAsync</tests>
-  public required int Version { get; set; }
+  public int Version { get; set; }
+
+  /// <summary>
+  /// Storage only: the record's life as the <c>deleted_id</c> key column holds it, the stream's live record holding
+  /// <see cref="global::Whizbang.Core.Perspectives.PerspectiveLives.LiveKey"/> and a deleted one the id of the event that
+  /// deleted it (#3063). Application code reads <see cref="DeletedId"/>, <see cref="DeletedAt"/> and
+  /// <see cref="IsDeleted"/>, never this.
+  /// </summary>
+  /// <remarks>
+  /// <para>
+  /// A public settable property only so Entity Framework Core can reach it through its accessor, which a native AOT
+  /// build needs (#3319): through a field of this generic row the query precompiler declares an accessor whose name has a
+  /// backtick, and the code does not compile (upstream-workaround: dotnet/efcore#40022).
+  /// </para>
+  /// <para>
+  /// It never surfaces: hidden from IntelliSense, never written or read by System.Text.Json (so by no source-generated
+  /// context either), left out of every GraphQL type <c>AddWhizbangLenses</c> builds, and no column Whizbang's query
+  /// engine translates. Not mapped by convention, so a hand-configured context gains no column; only the generated
+  /// configuration maps it, as <c>deleted_id</c>, which the explicit mapping overrides the exclusion for.
+  /// </para>
+  /// </remarks>
+  /// <docs>fundamentals/perspectives/perspectives-with-actions#soft-delete</docs>
+  /// <tests>tests/Whizbang.Core.Unit.Perspectives.Tests/Perspectives/PerspectiveRowStorageKeyTests.cs</tests>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/Perspectives/PerspectiveRowStorageKeyMappingTests.cs</tests>
+  /// <tests>tests/Whizbang.Transports.HotChocolate.Tests/Unit/PerspectiveRowStorageKeySchemaTests.cs</tests>
+  [global::System.ComponentModel.EditorBrowsable(global::System.ComponentModel.EditorBrowsableState.Never)]
+  [global::System.ComponentModel.DataAnnotations.Schema.NotMapped]
+  [global::System.Text.Json.Serialization.JsonIgnore(Condition = global::System.Text.Json.Serialization.JsonIgnoreCondition.Always)]
+  public Guid StorageOnlyLifeKey { get; set; } = global::Whizbang.Core.Perspectives.PerspectiveLives.LiveKey;
+
+  /// <summary>
+  /// The id of the event whose Apply soft-deleted this record, or null for the stream's live record. Together with
+  /// <see cref="Id"/> it is the record's key: a stream has at most one live record and any number of deleted ones.
+  /// </summary>
+  /// <remarks>
+  /// Not mapped: it reads and writes <see cref="StorageOnlyLifeKey"/>, which the generated configuration maps as the
+  /// <c>deleted_id</c> key column. Lens reads return live records unless asked for deleted ones.
+  /// </remarks>
+  /// <docs>fundamentals/perspectives/perspectives-with-actions#soft-delete</docs>
+  /// <tests>tests/Whizbang.Core.Unit.Perspectives.Tests/Perspectives/PerspectiveLivesTests.cs:PerspectiveRow_LiveRecord_HasNoDeletedId_AndIsNotDeletedAsync</tests>
+  /// <tests>tests/Whizbang.Core.Unit.Perspectives.Tests/Perspectives/PerspectiveLivesTests.cs:PerspectiveRow_DeletedRecord_ExposesItsDeletingEventAsync</tests>
+  /// <tests>tests/Whizbang.Core.Unit.Perspectives.Tests/Perspectives/PerspectiveRowStorageKeyTests.cs:DeletedId_AndTheKey_AreOneValue_TheSentinelShownAsNoDeletedIdAsync</tests>
+  [global::System.ComponentModel.DataAnnotations.Schema.NotMapped]
+  public Guid? DeletedId {
+    get => global::Whizbang.Core.Perspectives.PerspectiveLives.ToDeletedId(StorageOnlyLifeKey);
+    set => StorageOnlyLifeKey = global::Whizbang.Core.Perspectives.PerspectiveLives.ToKey(value);
+  }
+
+  /// <summary>
+  /// When the record was soft-deleted: the business time of the event whose Apply deleted it, so a rebuild reproduces
+  /// it. Null for the live record.
+  /// </summary>
+  /// <docs>fundamentals/perspectives/perspectives-with-actions#soft-delete</docs>
+  /// <tests>tests/Whizbang.Core.Unit.Perspectives.Tests/Perspectives/PerspectiveLivesTests.cs:PerspectiveRow_DeletedRecord_ExposesItsDeletingEventAsync</tests>
+  [global::System.ComponentModel.DataAnnotations.Schema.NotMapped]
+  public DateTimeOffset? DeletedAt { get; set; }
+
+  /// <summary>Whether this is a soft-deleted record rather than the stream's live record.</summary>
+  /// <docs>fundamentals/perspectives/perspectives-with-actions#soft-delete</docs>
+  /// <tests>tests/Whizbang.Core.Unit.Perspectives.Tests/Perspectives/PerspectiveLivesTests.cs:PerspectiveRow_LiveRecord_HasNoDeletedId_AndIsNotDeletedAsync</tests>
+  /// <tests>tests/Whizbang.Core.Unit.Perspectives.Tests/Perspectives/PerspectiveLivesTests.cs:PerspectiveRow_DeletedRecord_ExposesItsDeletingEventAsync</tests>
+  public bool IsDeleted => DeletedId.HasValue;
 
   // NOTE (E2-4d): the row's TTL expiry (expires_at) is deliberately NOT a CLR property here. A public property
   // would be auto-mapped by EF Core convention in EVERY hand-configured perspective context (25+ test

@@ -44,14 +44,20 @@ public static class ConfigurationManifestRegistry {
 
   /// <summary>
   /// The removed-key entry for a configured key, ignoring case as configuration does. When two assemblies declare the
-  /// same key, the one first by assembly name answers, so the answer is the same on every start.
+  /// same key, the one first by assembly name answers, so the answer is the same on every start. A declaration with
+  /// <c>*</c> segments (a section the consumer names, such as a database's) stands for any name there, and an exact
+  /// declaration outranks it.
   /// </summary>
   /// <param name="key">The configured key.</param>
   /// <returns>The entry, or <see langword="null"/> when no loaded assembly declares the key removed.</returns>
   /// <docs>operations/configuration/configuration-reference#removed-keys</docs>
+  /// <tests>tests/Whizbang.Core.Unit.Perspectives.Tests/Perspectives/CollectiveDefaultsStartupValidationTests.cs:TheReplacedPerDatabaseKeys_AreDeclaredRemoved_ForAnyDatabaseNameAsync</tests>
   public static RemovedConfigurationKeyEntry? FindRemovedKey(string key) {
     ArgumentNullException.ThrowIfNull(key);
-    return RemovedKeys.FirstOrDefault(removed => string.Equals(removed.Key, key, StringComparison.OrdinalIgnoreCase));
+    var removedKeys = RemovedKeys;
+    return removedKeys.FirstOrDefault(removed => string.Equals(removed.Key, key, StringComparison.OrdinalIgnoreCase))
+      ?? removedKeys.FirstOrDefault(removed =>
+        KnownConfigurationKeys.IsPattern(removed.Key) && KnownConfigurationKeys.Matches(removed.Key, key));
   }
 
   /// <summary>Every binding's requirements across every manifest, each stated once, in manifest order.</summary>

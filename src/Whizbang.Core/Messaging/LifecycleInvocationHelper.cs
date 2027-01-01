@@ -41,6 +41,19 @@ public readonly record struct DistributeLifecycleContext(
   /// inline stage that can still refuse the write always has.
   /// </summary>
   internal InlineStageFailureHandling InlineFailures { get; init; }
+
+  /// <summary>
+  /// Where <see cref="InlineStageFailureHandling.RefuseFailedMessages"/> records the id of each message a receptor (or
+  /// the reading of its payload) failed for, so the caller stores only the others (#2313).
+  /// </summary>
+  internal ISet<Guid>? RefusedMessageIds { get; init; }
+
+  /// <summary>
+  /// The payloads this flush has read, shared by its five Distribute stages so each message is parsed once between them
+  /// (#1526). A copy made with <c>with</c> keeps the same instance, so every stage started from one flush's context shares
+  /// it; a new context is a new flush and reads its payloads again.
+  /// </summary>
+  internal FlushPayloads Payloads { get; } = new();
 }
 
 /// <summary>
@@ -56,6 +69,13 @@ internal enum InlineStageFailureHandling {
 
   /// <summary>Every receptor of every message runs and each failure is logged; nothing is thrown.</summary>
   RunEveryReceptorAndLog = 2,
+
+  /// <summary>
+  /// Every receptor of every message runs and each failure is logged; the id of each message that failed is recorded in
+  /// <see cref="DistributeLifecycleContext.RefusedMessageIds"/> and nothing is thrown. A flush that carries many callers'
+  /// messages uses it before the store, so a refusal costs only the refused message (#2313).
+  /// </summary>
+  RefuseFailedMessages = 3,
 }
 
 /// <summary>
@@ -76,7 +96,8 @@ internal enum InlineStageFailureHandling {
 /// only its own message. The detached stage always runs every receptor of every message and logs each failure. The
 /// inline stage does what <see cref="DistributeLifecycleContext"/> asks: stop at the first failure (the default, for a
 /// stage that can still refuse the write), or run every receptor of every message, log each failure, and then either
-/// throw the first one or nothing.
+/// throw the first one or nothing. A flush that carries many callers' messages runs its pre-store stage refusing only the
+/// messages that failed (<see cref="InlineStageFailureHandling.RefuseFailedMessages"/>, #2313).
 /// </para>
 /// </remarks>
 /// <docs>fundamentals/lifecycle/lifecycle-stages#distribute-failures</docs>
@@ -93,6 +114,7 @@ public static partial class LifecycleInvocationHelper {
   private readonly record struct LifecycleInvocationDependencies(
     IServiceScopeFactory? ScopeFactory,
     ILifecycleMessageDeserializer? LifecycleMessageDeserializer,
+    FlushPayloads Payloads,
     ILogger? Logger,
     bool EnableLifecycleTracing,
     LifecycleMetrics? Metrics);
@@ -115,7 +137,7 @@ public static partial class LifecycleInvocationHelper {
     // The main thread may modify the original collections while the background task iterates
     var outboxSnapshot = context.OutboxMessages.ToArray();
     var inboxSnapshot = context.InboxMessages.ToArray();
-    var deps = new LifecycleInvocationDependencies(context.ScopeFactory, context.LifecycleMessageDeserializer, context.Logger, context.EnableLifecycleTracing, context.Metrics);
+    var deps = new LifecycleInvocationDependencies(context.ScopeFactory, context.LifecycleMessageDeserializer, context.Payloads, context.Logger, context.EnableLifecycleTracing, context.Metrics);
 
     // Invoke async stage (non-blocking, backgrounded), recorded so a stopping host can wait for it
     _startDetached(outboxSnapshot, inboxSnapshot, asyncStage, deps, context.DetachedWork, ct);
@@ -132,8 +154,8 @@ public static partial class LifecycleInvocationHelper {
     // failure and needs none, so a flush that never fails allocates nothing per message for this.
     var failures = context.InlineFailures == InlineStageFailureHandling.StopAtFirstFailure
       ? null
-      : new StageFailures(context.Logger, context.Metrics, inlineStage);
-    var stage = new StageInvocation(inlineStage, context.ScopeFactory, context.LifecycleMessageDeserializer, context.EnableLifecycleTracing, context.Metrics, failures);
+      : new StageFailures(context.Logger, context.Metrics, inlineStage) { Refused = context.RefusedMessageIds };
+    var stage = new StageInvocation(inlineStage, context.ScopeFactory, context.LifecycleMessageDeserializer, context.Payloads, context.EnableLifecycleTracing, context.Metrics, failures);
     await _processOutboxMessagesAsync(outboxSnapshot, stage, ct);
     await _processInboxMessagesAsync(inboxSnapshot, stage, ct);
 
@@ -162,7 +184,7 @@ public static partial class LifecycleInvocationHelper {
     // CRITICAL: Snapshot collections before Task.Run to avoid "Collection was modified" exceptions
     var outboxSnapshot = context.OutboxMessages.ToArray();
     var inboxSnapshot = context.InboxMessages.ToArray();
-    var deps = new LifecycleInvocationDependencies(context.ScopeFactory, context.LifecycleMessageDeserializer, context.Logger, context.EnableLifecycleTracing, context.Metrics);
+    var deps = new LifecycleInvocationDependencies(context.ScopeFactory, context.LifecycleMessageDeserializer, context.Payloads, context.Logger, context.EnableLifecycleTracing, context.Metrics);
 
     // Invoke async stage (non-blocking, backgrounded) - no inline stage for DistributeDetached
     _startDetached(outboxSnapshot, inboxSnapshot, asyncStage, deps, context.DetachedWork, ct);
@@ -202,7 +224,7 @@ public static partial class LifecycleInvocationHelper {
       var stageSw = Stopwatch.StartNew();
 
       // Nothing waits on a detached stage, so each failure is logged against its own message and the rest still run.
-      var stage = new StageInvocation(asyncStage, deps.ScopeFactory, deps.LifecycleMessageDeserializer, deps.EnableLifecycleTracing, deps.Metrics,
+      var stage = new StageInvocation(asyncStage, deps.ScopeFactory, deps.LifecycleMessageDeserializer, deps.Payloads, deps.EnableLifecycleTracing, deps.Metrics,
         new StageFailures(deps.Logger, deps.Metrics, asyncStage));
       try {
         await _processOutboxMessagesAsync(outboxSnapshot, stage, ct);
@@ -221,6 +243,7 @@ public static partial class LifecycleInvocationHelper {
     LifecycleStage Stage,
     IServiceScopeFactory ScopeFactory,
     ILifecycleMessageDeserializer Deserializer,
+    FlushPayloads Payloads,
     bool EnableLifecycleTracing,
     LifecycleMetrics? Metrics,
     StageFailures? Failures);
@@ -289,8 +312,9 @@ public static partial class LifecycleInvocationHelper {
       if (receptorInvoker is null) {
         return;
       }
-      var message = stage.Deserializer.DeserializeFromJsonElement(envelope.Payload, messageType);
-      MessageParseDiagnostics.Record(messageId, MessageParseSource.LifecycleStage, MessageParseKind.Payload);
+      // Read once per flush and shared by its stages (#1526); the envelope is still this stage's own, so hops and stamps
+      // it adds are never seen by another stage.
+      var message = stage.Payloads.GetOrRead(envelope, messageType, messageId, stage.Deserializer);
       var typedEnvelope = envelope.ReconstructWithPayload(message);
 
       stage.Metrics?.ReceptorInvocations.Add(1,
@@ -329,31 +353,35 @@ public static partial class LifecycleInvocationHelper {
   private sealed class StageFailures(ILogger? logger, LifecycleMetrics? metrics, LifecycleStage flushStage) : IReceptorFailureSink {
     private ExceptionDispatchInfo? _first;
 
+    /// <summary>Where the id of each message that failed is recorded, when the stage refuses failed messages (#2313).</summary>
+    public ISet<Guid>? Refused { get; init; }
+
     public void OnReceptorFailed(IMessageEnvelope envelope, LifecycleStage stage, string receptorId, Exception exception) {
       var messageType = TypeNameFormatter.DisplayName(envelope.Payload.GetType());
       if (logger is not null) {
-        Log.ReceptorFailed(logger, exception, receptorId, stage, messageType, envelope.MessageId.Value);
+        LifecycleInvocationLog.ReceptorFailed(logger, exception, receptorId, stage, messageType, envelope.MessageId.Value);
       }
-      _record(messageType, exception);
+      _record(messageType, envelope.MessageId.Value, exception);
     }
 
     public void RecordMessageFailure(string messageType, Guid messageId, Exception exception) {
       if (logger is not null) {
-        Log.MessageFailed(logger, exception, flushStage, messageType, messageId);
+        LifecycleInvocationLog.MessageFailed(logger, exception, flushStage, messageType, messageId);
       }
-      _record(messageType, exception);
+      _record(messageType, messageId, exception);
     }
 
     /// <summary>Throws the stage's first failure as it was thrown, or returns when none failed.</summary>
     public void ThrowFirst() => _first?.Throw();
 
-    private void _record(string messageType, Exception exception) {
+    private void _record(string messageType, Guid messageId, Exception exception) {
       _recordReceptorError(metrics, flushStage, messageType, exception);
       _first ??= ExceptionDispatchInfo.Capture(exception);
+      Refused?.Add(messageId);
     }
   }
 
-  private static partial class Log {
+  private static partial class LifecycleInvocationLog {
     [LoggerMessage(
       EventId = 1,
       Level = LogLevel.Error,

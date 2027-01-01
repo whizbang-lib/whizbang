@@ -64,6 +64,18 @@ public class SagaContinuationGeneratorTests {
       .Because("a cleanup declared for the abandoned case must not run after a successful one");
   }
 
+  /// <summary>
+  /// A trigger naming <see cref="SagaContinuationTriggers.Canceled"/> survives generation: a generator that renders only
+  /// the flags it knew would register it as None, and the cleanup would never start.
+  /// </summary>
+  [Test]
+  public async Task ACanceledTriggerSurvivesGenerationAsync() {
+    var continuation = SagaContinuationRegistry.For("GeneratorTestCanceledChain").Single();
+
+    await Assert.That(continuation.Trigger).IsEqualTo(SagaContinuationTriggers.Canceled);
+    await Assert.That(continuation.StartsAfter(SagaStatus.Canceled)).IsTrue();
+  }
+
   /// <summary>Several declarations on one saga all arrive.</summary>
   [Test]
   public async Task EveryDeclarationOnASagaArrivesAsync() {

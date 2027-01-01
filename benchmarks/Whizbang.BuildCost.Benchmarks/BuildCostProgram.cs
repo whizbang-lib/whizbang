@@ -18,13 +18,21 @@ internal static class BuildCostProgram {
     "Whizbang.Transports.HotChocolate.Generators",
   ];
 
+  // The generator build this program's own Roslyn can load (#2989): its net10.0 build compiles against the baseline
+  // Roslyn (WhizbangRoslynFollowsFramework), so it times the baseline build of each generator.
+#if WHIZBANG_ROSLYN_BASELINE
+  private const string ROSLYN_BUILD = "RoslynBaseline";
+#else
+  private const string ROSLYN_BUILD = "";
+#endif
+
   [RequiresAssemblyFiles]
   public static async Task<int> RunAsync(string[] args) {
     var options = BuildCostOptions.Parse(args);
     var root = _repositoryRoot();
     var configuration = typeof(BuildCostProgram).Assembly.GetCustomAttribute<AssemblyConfigurationAttribute>()?.Configuration ?? "Release";
     var paths = _generatorPackages
-        .Select(p => Path.Combine(root, "src", p, "bin", configuration, "netstandard2.0", p + ".dll"))
+        .Select(p => Path.Combine(root, "src", p, "bin", ROSLYN_BUILD, configuration, "netstandard2.0", p + ".dll"))
         .ToList();
     var missing = paths.Where(p => !File.Exists(p)).ToList();
     if (missing.Count > 0) {

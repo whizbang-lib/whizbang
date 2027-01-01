@@ -23,7 +23,7 @@ namespace Whizbang.Data.Dapper.Postgres.Tests;
 /// <see cref="PostgresSchemaInitializerBranchTests"/>) so each test controls exactly what schema exists
 /// going in.
 /// </summary>
-public class PostgresSchemaInitializerCoverageTests : IAsyncDisposable {
+public class PostgresSchemaInitializerCoverageTests {
   private string? _testDatabaseName;
   private string? _connectionString;
   private string _testConnectionString => _connectionString ?? throw new InvalidOperationException("Test not initialized");
@@ -32,11 +32,8 @@ public class PostgresSchemaInitializerCoverageTests : IAsyncDisposable {
   public async Task SetupAsync() {
     await SharedPostgresContainer.InitializeAsync();
 
-    _testDatabaseName = $"test_{Guid.NewGuid():N}";
+    _testDatabaseName = (await PerTestDatabaseFactory.CreateAsync("dpschemainit")).Name;
 
-    await using var adminConnection = new NpgsqlConnection(SharedPostgresContainer.ConnectionString);
-    await adminConnection.OpenAsync();
-    await adminConnection.ExecuteAsync($"CREATE DATABASE {_testDatabaseName}");
 
     var builder = new NpgsqlConnectionStringBuilder(SharedPostgresContainer.ConnectionString) {
       Database = _testDatabaseName
@@ -46,30 +43,13 @@ public class PostgresSchemaInitializerCoverageTests : IAsyncDisposable {
 
   [After(Test)]
   public async Task TeardownAsync() {
-    if (_testDatabaseName != null) {
-      try {
-        await using var adminConnection = new NpgsqlConnection(SharedPostgresContainer.ConnectionString);
-        await adminConnection.OpenAsync();
-
-        await adminConnection.ExecuteAsync($@"
-          SELECT pg_terminate_backend(pg_stat_activity.pid)
-          FROM pg_stat_activity
-          WHERE pg_stat_activity.datname = '{_testDatabaseName}'
-          AND pid <> pg_backend_pid()");
-
-        await adminConnection.ExecuteAsync($"DROP DATABASE IF EXISTS {_testDatabaseName} WITH (FORCE)");
-      } catch {
-        // Ignore cleanup errors
-      }
-
-      _testDatabaseName = null;
-      _connectionString = null;
+    if (_testDatabaseName is null) {
+      return;
     }
-  }
-
-  public async ValueTask DisposeAsync() {
-    await TeardownAsync();
-    GC.SuppressFinalize(this);
+    // Ends the test's sessions and drops its database under the setup guard, never failing the test for tidying up (#3174).
+    await PerTestDatabaseFactory.DropAsync(_testDatabaseName);
+    _testDatabaseName = null;
+    _connectionString = null;
   }
 
   /// <summary>Minimal provider so a test can force a specific set of migration scripts to run.</summary>
@@ -124,7 +104,6 @@ public class PostgresSchemaInitializerCoverageTests : IAsyncDisposable {
   /// which is the only behavior this mechanism adds.
   /// </remarks>
   [Test]
-  [NotInParallel]
   public async Task InitializeSchemaAsync_BatchedRegion_IsSentUntilItReportsNoRowsAsync() {
     const int rows = 7;
     const int size = 2;
@@ -173,9 +152,7 @@ public class PostgresSchemaInitializerCoverageTests : IAsyncDisposable {
   /// reason; with it the migration fails by name.
   /// </summary>
   [Test]
-  // The cap is a static, so this cannot run beside the convergence test above without the two
-  // disagreeing about what it is.
-  [NotInParallel]
+  [NotInParallel] // lowers the process-wide batch-pass cap every schema initializer in the run reads, so nothing else may run meanwhile
   public async Task InitializeSchemaAsync_BatchedRegionThatNeverConverges_FailsByNameAsync() {
     var original = PostgresSchemaInitializer.MaxBatchPasses;
     PostgresSchemaInitializer.MaxBatchPasses = 3;
@@ -208,7 +185,6 @@ public class PostgresSchemaInitializerCoverageTests : IAsyncDisposable {
   /// NULL and stop startup on a migration that had finished.
   /// </summary>
   [Test]
-  [NotInParallel]
   public async Task InitializeSchemaAsync_BatchedRegionReportingNullOrNoRow_IsDoneAfterOnePassAsync() {
     var quiet = new MigrationScript("913_coverage_quiet_regions", $"""
       {MigrationBatchRegions.BEGIN}

@@ -367,7 +367,8 @@ public class MaintenanceWorkerBranchCoverageTests {
     private readonly List<string> _calls = [];
     public List<EphemeralSnapshotTarget> Pairs { get; init; } = [];
     public List<TableRewriteCandidate> Candidates { get; init; } = [];
-    public int EpochsToClose { get; init; }
+    /// <summary>#3087: the epochs due; each closure statement closes up to its budget of them.</summary>
+    public int EpochsToClose { get; set; }
 
     public List<string> Snapshot() {
       lock (_calls) { return [.. _calls]; }
@@ -380,7 +381,15 @@ public class MaintenanceWorkerBranchCoverageTests {
     public async Task<int> CloseDigestEpochsAsync(int settleSeconds, int maxEpochs, CancellationToken cancellationToken = default) {
       await Task.Yield();
       _record("close-epochs");
-      return EpochsToClose;
+      var closed = Math.Min(maxEpochs, EpochsToClose);
+      EpochsToClose -= closed;
+      return closed;
+    }
+
+    public async Task<int> HealQueuedDigestEpochsAsync(CancellationToken cancellationToken = default) {
+      await Task.Yield();
+      _record("heal-epochs");
+      return 0;
     }
 
     public Task<IReadOnlyList<TableRewriteCandidate>> GetTablesNeedingRewriteAsync(CancellationToken cancellationToken = default)
@@ -418,7 +427,9 @@ public class MaintenanceWorkerBranchCoverageTests {
 
     await _build(sp.GetRequiredService<IServiceScopeFactory>()).RunMaintenanceOnceAsync(CancellationToken.None);
 
-    await Assert.That(coord.Snapshot()).IsEquivalentTo(["close-epochs", "perform-maintenance"], TUnit.Assertions.Enums.CollectionOrdering.Matching)
+    await Assert.That(coord.Snapshot()).IsEquivalentTo(
+        ["close-epochs", "close-epochs", "close-epochs", "close-epochs", "heal-epochs", "perform-maintenance"],
+        TUnit.Assertions.Enums.CollectionOrdering.Matching)
       .Because("a closure that suspends on the database must resume into the rest of the cycle; the reap "
              + "runs after closure, never instead of it and never before it");
   }

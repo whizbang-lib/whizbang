@@ -177,11 +177,22 @@ public sealed class UnknownConfigurationKeyCheckTests {
       ("Whizbang:Database:RoleAssignment:Enabled", []),
       ("Whizbang:Database:RoleAssignment:HoldLegacySessionLock", []),
       ("Whizbang:Database:Stamper:AdvisoryLockKey", []),
+      // #2559: the partition assigner always runs, in every driver, so nothing turns it off.
+      ("Whizbang:Database:PartitionAssigner:Enabled", []),
+      // #3028: the collective defaults moved from the Postgres options (process-wide and per database) to
+      // Whizbang:Collectives.
+      ("Whizbang:Postgres:CollectiveApplyBatchSize", ["Whizbang:Collectives:BatchSize"]),
+      ("Whizbang:Postgres:CollectiveApplyStatementTimeoutSeconds", ["Whizbang:Collectives:StatementTimeoutSeconds"]),
+      ("Whizbang:Postgres:CollectiveReplaySpecCacheCapacity", ["Whizbang:Collectives:ReplaySpecCacheCapacity"]),
+      ("Whizbang:Postgres:*:CollectiveApplyBatchSize", ["Whizbang:Collectives:BatchSize"]),
+      ("Whizbang:Postgres:*:CollectiveApplyStatementTimeoutSeconds", ["Whizbang:Collectives:StatementTimeoutSeconds"]),
+      ("Whizbang:Postgres:*:CollectiveReplaySpecCacheCapacity", ["Whizbang:Collectives:ReplaySpecCacheCapacity"]),
     ];
 
     var declared = _coreRemovedKeys();
 
-    await Assert.That(declared.Count).IsEqualTo(12).Because("the table held eight entries, #2027 removed one more and #2044 three");
+    await Assert.That(declared.Count).IsEqualTo(19)
+      .Because("the table held eight entries, #2027 removed one more, #2044 three, #2559 one and #3028 six");
     foreach (var (key, replacedBy) in expected) {
       var entry = declared.SingleOrDefault(d => d.Key == key);
       await Assert.That(entry).IsNotNull().Because($"{key} was in the table");

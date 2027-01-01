@@ -3,11 +3,13 @@
 
 using System.Collections.Generic;
 using System.Collections.Immutable;
+using System.Globalization;
 using System.Linq;
 using System.Text;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
+using Whizbang.Generators.Sagas;
 using Whizbang.Generators.Shared.Models;
 using Whizbang.Generators.Shared.Utilities;
 using Whizbang.Generators.Utilities;
@@ -41,9 +43,8 @@ public class PerspectiveRunnerGenerator : IIncrementalGenerator {
 
   /// <summary>The marker of an overwrite-only perspective (#1869).</summary>
   private const string OVERWRITE_ONLY_ATTRIBUTE = "Whizbang.Core.Attributes.OverwriteOnlyAttribute";
+  private const string INHERITDOC_LINE = "/// <inheritdoc/>";
 
-  /// <summary>The generated predicate's head; its body names the events whose Apply decides the row alone (#1869).</summary>
-  private const string DECIDES_THE_ROW_ALONE = "private static bool DecidesTheRowAlone(global::Whizbang.Core.IEvent @event) => ";
   private const string MUST_EXIST_ATTRIBUTE_NAME = "Whizbang.Core.Perspectives.MustExistAttribute";
 
   /// <summary>
@@ -153,6 +154,9 @@ public class PerspectiveRunnerGenerator : IIncrementalGenerator {
     // classification to register the marker the reaper reads.
     var keepsRewindFloor = !EphemeralConsumption.KeepsNoRewindFloor(classSymbol, eventTypeSymbols);
 
+    // #2463: a perspective that applies both kinds keeps a tip snapshot beside its reap-boundary floor.
+    var keepsTipSnapshot = EphemeralConsumption.KeepsTipSnapshot(eventTypeSymbols);
+
     // TtlRow perspective-row expiry (E2-4d): resolved virally like isEphemeral. If ANY applied [Ephemeral]
     // event chose TransientStorage.TtlRow, the perspective's rows expire; the TTL is the LONGEST of its
     // TtlRow events' TtlSeconds (keep the row until its longest-lived contributing data expires). -1 = the
@@ -194,6 +198,9 @@ public class PerspectiveRunnerGenerator : IIncrementalGenerator {
 
     // #2246: the write mode a perspective declares with [PerspectiveWriteMode], or -1 to take the service's.
     var writeMode = _resolveWriteMode(classSymbol);
+
+    // #2788: the order guarantee a perspective declares with [PerspectiveOrderGuarantee], or -1 to take the service's.
+    var orderGuarantee = ResolveOrderGuarantee(classSymbol);
 
     // Find StreamId property on model
     var streamKeyPropertyName = _findModelStreamIdProperty(modelType);
@@ -258,6 +265,11 @@ public class PerspectiveRunnerGenerator : IIncrementalGenerator {
     // [InheritScope] opts the perspective into the safer per-field default.
     var (inheritScopeOnCreate, inheritScopeAlways) = _extractInheritScope(modelType);
 
+    // #3063: where the model's soft-deleted records are kept ([DeletedLives] on the perspective), and the model's
+    // pre-upgrade deletion marker ([SoftDeleteMarker] on one member), each registered by a [ModuleInitializer].
+    var (deletedLivesRetention, deletedLivesArchiveAfterDays) = _resolveDeletedLives(classSymbol);
+    var (softDeleteMarker, softDeleteMarkerIsBool) = _resolveSoftDeleteMarker(namedModel);
+
     return new PerspectiveOrWarning(
         Info: new PerspectiveInfo(
             ClassName: TypeNameUtilities.FullyQualified(classSymbol),
@@ -278,6 +290,7 @@ public class PerspectiveRunnerGenerator : IIncrementalGenerator {
             InheritScopeAlways: inheritScopeAlways,
             IsEphemeral: isEphemeral,
             KeepsRewindFloor: keepsRewindFloor,
+            KeepsTipSnapshot: keepsTipSnapshot,
             TtlRowSeconds: ttlRowSeconds,
             IsFullHistory: isFullHistory,
             ArchivedStreamRowPolicy: archivedStreamRowPolicy,
@@ -289,7 +302,12 @@ public class PerspectiveRunnerGenerator : IIncrementalGenerator {
             UnconditionalPurgeEventTypes: unconditionalPurges.Length > 0 ? unconditionalPurges : null,
             IsOverwriteOnly: isOverwriteOnly,
             OverwriteDecisiveEventTypes: overwriteDecisive,
-            WriteMode: writeMode),
+            WriteMode: writeMode,
+            OrderGuarantee: orderGuarantee,
+            DeletedLivesRetention: deletedLivesRetention,
+            DeletedLivesArchiveAfterDays: deletedLivesArchiveAfterDays,
+            SoftDeleteMarkerJsonName: softDeleteMarker,
+            SoftDeleteMarkerIsBool: softDeleteMarkerIsBool),
         Warning: null
     );
   }
@@ -347,6 +365,59 @@ public class PerspectiveRunnerGenerator : IIncrementalGenerator {
     return ttlRowSeconds;
   }
 
+  /// <summary>The [ModuleInitializer]s that register a perspective's soft-delete declarations (#3063); empty for none.</summary>
+  private static string _softDeleteRegistration(PerspectiveInfo perspective, string modelTypeName) {
+    var registration = new StringBuilder();
+    if (perspective.DeletedLivesRetention >= 0) {
+      registration.Append("[global::System.Runtime.CompilerServices.ModuleInitializer]\n  internal static void _registerDeletedLives() =>\n")
+        .Append("      global::Whizbang.Core.Perspectives.PerspectiveSoftDeleteRetention.Register(typeof(").Append(modelTypeName)
+        .Append("), (global::Whizbang.Core.Perspectives.DeletedLivesRetention)").Append(perspective.DeletedLivesRetention.ToString(CultureInfo.InvariantCulture))
+        .Append(", ").Append(perspective.DeletedLivesArchiveAfterDays.ToString(CultureInfo.InvariantCulture)).Append(");\n");
+    }
+    if (perspective.SoftDeleteMarkerJsonName is { } marker) {
+      registration.Append("  [global::System.Runtime.CompilerServices.ModuleInitializer]\n  internal static void _registerSoftDeleteMarker() =>\n")
+        .Append("      global::Whizbang.Core.Perspectives.PerspectiveSoftDeleteMarkers.Register(\"").Append(perspective.ClrTypeName)
+        .Append("\", typeof(").Append(modelTypeName).Append("), \"").Append(marker).Append("\", ")
+        .Append(perspective.SoftDeleteMarkerIsBool ? "true" : "false").Append(");");
+    }
+    return registration.ToString();
+  }
+
+  /// <summary>
+  /// Reads a [DeletedLives] on the perspective class (#3063): the retention as its number, and the days a deleted record
+  /// stays in the table, or -1 for each when undeclared (the days are -1 too when the attribute names none).
+  /// </summary>
+  private static (int Retention, int ArchiveAfterDays) _resolveDeletedLives(INamedTypeSymbol classSymbol) {
+    var attribute = classSymbol.GetAttributes().FirstOrDefault(
+        static a => TypeNameUtilities.SimpleNameOrNull(a.AttributeClass) is "DeletedLivesAttribute" or "DeletedLives");
+    if (attribute is null || attribute.ConstructorArguments.Length == 0 || attribute.ConstructorArguments[0].Value is not int retention) {
+      return (-1, -1);
+    }
+    var days = attribute.NamedArguments.FirstOrDefault(static n => n.Key == "ArchiveAfterDays").Value.Value is int d ? d : -1;
+    return (retention, days);
+  }
+
+  /// <summary>
+  /// The model member marked [SoftDeleteMarker] (#3063), by the name the document stores it under, and whether it is a
+  /// <see cref="bool"/> (deleted when true) rather than a timestamp (deleted when set); null when none is marked.
+  /// </summary>
+  private static (string? JsonName, bool IsBool) _resolveSoftDeleteMarker(INamedTypeSymbol model) {
+    for (var type = model; type is not null; type = type.BaseType) {
+      foreach (var member in type.GetMembers()) {
+        if (member is not (IPropertySymbol or IFieldSymbol)
+            || !member.GetAttributes().Any(static a => TypeNameUtilities.SimpleNameOrNull(a.AttributeClass) is "SoftDeleteMarkerAttribute" or "SoftDeleteMarker")) {
+          continue;
+        }
+        var memberType = member is IPropertySymbol property ? property.Type : ((IFieldSymbol)member).Type;
+        var jsonName = member.GetAttributes()
+          .FirstOrDefault(static a => TypeNameUtilities.SimpleNameOrNull(a.AttributeClass) is "JsonPropertyNameAttribute")?
+          .ConstructorArguments.FirstOrDefault().Value as string ?? member.Name;
+        return (jsonName, memberType.SpecialType == SpecialType.System_Boolean);
+      }
+    }
+    return (null, false);
+  }
+
   /// <summary>
   /// Reads an explicit [RowTtl] on the perspective class, in seconds. Seconds outranks Days when both
   /// are declared. Returns a negative value when the attribute is absent or declares neither.
@@ -395,6 +466,20 @@ public class PerspectiveRunnerGenerator : IIncrementalGenerator {
       .Where(static a => TypeNameUtilities.SimpleNameOrNull(a.AttributeClass) is "PerspectiveWriteModeAttribute" or "PerspectiveWriteMode")
       // The attribute's one argument is the mode; an attribute that binds no argument (code that does not compile)
       // declares nothing, and the class takes the service's mode.
+      .Select(static a => a.ConstructorArguments)
+      .Where(static arguments => arguments.Length == 1)
+      .Select(static arguments => arguments[0].Value)
+      .OfType<int>()
+      .DefaultIfEmpty(-1)
+      .First();
+
+  /// <summary>
+  /// Reads [PerspectiveOrderGuarantee] on the perspective class (#2788): the declared guarantee's value, or -1 when the
+  /// class declares none (it then takes the service's).
+  /// </summary>
+  internal static int ResolveOrderGuarantee(INamedTypeSymbol classSymbol) =>
+    classSymbol.GetAttributes()
+      .Where(static a => TypeNameUtilities.SimpleNameOrNull(a.AttributeClass) is "PerspectiveOrderGuaranteeAttribute" or "PerspectiveOrderGuarantee")
       .Select(static a => a.ConstructorArguments)
       .Where(static arguments => arguments.Length == 1)
       .Select(static arguments => arguments[0].Value)
@@ -523,9 +608,14 @@ public class PerspectiveRunnerGenerator : IIncrementalGenerator {
   /// </summary>
   private static string? _extractStreamIdProperty(ITypeSymbol eventTypeSymbol) {
     // The [StreamId] the extractor uses (#1833): searched from the most derived type up, an override ahead of an
-    // inherited one. GetMembers() returns only declared members, so the chain is walked by StreamIdSelection.
-    return eventTypeSymbol is INamedTypeSymbol namedType ? StreamIdSelection.Select(namedType)?.Property.Name : null;
+    // inherited one. GetMembers() returns only declared members, so the chain is walked by StreamIdSelection. A saga event
+    // this project's saga generator has not emitted yet is read from SagaId, as discovery reads it (#2763).
+    return eventTypeSymbol is INamedTypeSymbol namedType ? SagaEventShapes.StreamIdPropertyOf(namedType) : null;
   }
+
+  /// <summary>The namespace the runners are generated into, named by the assembly.</summary>
+  private static string _generatedNamespace(string? compilationAssemblyName) =>
+      $"{compilationAssemblyName ?? "Whizbang.Core"}.Generated";
 
   /// <summary>
   /// Generates IPerspectiveRunner implementations for all discovered perspectives with models.
@@ -539,9 +629,15 @@ public class PerspectiveRunnerGenerator : IIncrementalGenerator {
       return;
     }
 
+    // The runner template, its namespace and its header are the same for every perspective: read them once (#1689).
+    var assembly = typeof(PerspectiveRunnerGenerator).Assembly;
+    var template = TemplateUtilities.GetEmbeddedTemplate(assembly, "PerspectiveRunnerClassTemplate.cs");
+    template = TemplateUtilities.ReplaceRegion(template, "NAMESPACE", $"namespace {_generatedNamespace(compilationAssemblyName)};");
+    template = TemplateUtilities.ReplaceHeaderRegion(assembly, template);
+
     // Generate a runner for each perspective
     foreach (var perspective in perspectives) {
-      var runnerSource = _generateRunnerSource(compilationAssemblyName, perspective);
+      var runnerSource = _generateRunnerSource(template, perspective);
       var runnerName = _getRunnerName(perspective.SimpleName);
       context.AddSource($"{runnerName}.g.cs", runnerSource);
 
@@ -556,19 +652,12 @@ public class PerspectiveRunnerGenerator : IIncrementalGenerator {
   }
 
   /// <summary>
-  /// Generates the C# source code for a perspective runner.
-  /// Uses template-based generation with unit-of-work pattern and AOT-compatible switch statements.
+  /// Generates the C# source code for a perspective runner: only what its perspective varies (its event list, traits,
+  /// Apply dispatch, empty model, optional overrides and registrations). The runner logic every perspective shares is in
+  /// the generic base it derives from (#2401).
   /// </summary>
-  private static string _generateRunnerSource(string? compilationAssemblyName, PerspectiveInfo perspective) {
-    var assemblyName = compilationAssemblyName ?? "Whizbang.Core";
-    var namespaceName = $"{assemblyName}.Generated";
-
-    // Load template from embedded resource
-    var template = TemplateUtilities.GetEmbeddedTemplate(
-        typeof(PerspectiveRunnerGenerator).Assembly,
-        "PerspectiveRunnerTemplate.cs"
-    );
-
+  /// <tests>tests/Whizbang.Generators.Tests/PerspectiveRunnerGeneratedSizeTests.cs:ARunner_EmitsOnlyWhatItsPerspectiveVaries_NotTheSharedRunnerLogicAsync</tests>
+  private static string _generateRunnerSource(string template, PerspectiveInfo perspective) {
     var runnerName = _getRunnerName(perspective.SimpleName);
     var perspectiveSimpleName = perspective.SimpleName;
 
@@ -576,69 +665,25 @@ public class PerspectiveRunnerGenerator : IIncrementalGenerator {
     var modelTypeName = perspective.InterfaceTypeArguments[0];
     var modelSimpleName = TypeNameUtilities.GetSimpleName(modelTypeName);
 
-    // Generate AOT-compatible switch cases for event application
-    var applyCases = _buildApplyCases(perspective, modelSimpleName, perspectiveSimpleName);
-
-    // Generate event types array for polymorphic deserialization
-    var eventTypesArray = _buildEventTypesArray(perspective);
-
-    // Generate ExtractStreamId methods (one per event type with StreamId)
-    var extractStreamIdMethods = _buildExtractStreamIdMethods(perspective);
-
-    // Generate upsert call - either simple UpsertAsync or UpsertWithPhysicalFieldsAsync
-    var upsertCode = _generateUpsertCode(perspective);
-    var prepareWriteCode = _generatePrepareWriteCode(perspective);
-
-    // Generate scope event handling code
-    var scopeEventCode = _generateScopeEventHandlingCode(perspective);
-
-    // Replace template markers
     var result = template;
-    result = TemplateUtilities.ReplaceRegion(result, "NAMESPACE", $"namespace {namespaceName};");
-    result = TemplateUtilities.ReplaceHeaderRegion(typeof(PerspectiveRunnerGenerator).Assembly, result);
-    result = TemplateUtilities.ReplaceRegion(result, "EVENT_TYPES", eventTypesArray.ToString());
-    result = TemplateUtilities.ReplaceRegion(result, "REPLAY_EVENT_TYPES", eventTypesArray.ToString());
-    result = TemplateUtilities.ReplaceRegion(result, "REBUILD_EVENT_TYPES", eventTypesArray.ToString());
-    result = TemplateUtilities.ReplaceRegion(result, "REKEYED_ROW_EVENT_TYPES", eventTypesArray.ToString());
-    // Issue #696: the resurrection-on-wake probe carries the handled event types (static array).
-    result = TemplateUtilities.ReplaceRegion(result, "HANDLED_EVENT_TYPES", eventTypesArray.ToString());
-    result = TemplateUtilities.ReplaceRegion(result, "EVENT_APPLY_CASES", applyCases.ToString());
-    result = TemplateUtilities.ReplaceRegion(result, "EXTRACT_STREAM_ID_METHODS", extractStreamIdMethods.ToString());
-    result = TemplateUtilities.ReplaceRegion(result, "UPSERT_CALL", upsertCode);
-    result = TemplateUtilities.ReplaceRegion(result, "PREPARE_WRITE_CALL", prepareWriteCode);
-    result = TemplateUtilities.ReplaceRegion(result, "SCOPE_EVENT_HANDLING", scopeEventCode);
-    result = TemplateUtilities.ReplaceRegion(
-        result,
-        "INHERIT_SCOPE_ON_CREATE",
-        $"private const global::Whizbang.Core.Lenses.ScopeFields _inheritScopeOnCreate = (global::Whizbang.Core.Lenses.ScopeFields){perspective.InheritScopeOnCreate};\n"
-        + $"  private const global::Whizbang.Core.Lenses.ScopeFields _inheritScopeAlways = (global::Whizbang.Core.Lenses.ScopeFields){perspective.InheritScopeAlways};");
-
-    result = TemplateUtilities.ReplaceRegion(result, "SNAPSHOT_SETTINGS", perspective.IsEphemeral
-        ? "var snapshotThreshold = _snapshotOptions.Value.EphemeralSnapshotEveryNEvents;\nvar snapshotRetention = _snapshotOptions.Value.EphemeralMaxSnapshotsPerStream;"
-        : "var snapshotThreshold = _snapshotOptions.Value.SnapshotEveryNEvents;\nvar snapshotRetention = _snapshotOptions.Value.MaxSnapshotsPerStream;");
-    result = TemplateUtilities.ReplaceRegion(result, "UNCONDITIONAL_PURGE",
-        perspective.UnconditionalPurgeEventTypes is { Length: > 0 } purgeTypes
-          ? $"private static bool IsUnconditionalPurge(global::Whizbang.Core.IEvent @event) => @event is {string.Join(" or ", purgeTypes)};"
-          : "private static bool IsUnconditionalPurge(global::Whizbang.Core.IEvent @event) => false;");
-    result = TemplateUtilities.ReplaceRegion(result, "OVERWRITE_ONLY",
-        $"private static readonly bool _isOverwriteOnly = {_csharpBool(perspective.IsOverwriteOnly)};\n"
-        + DECIDES_THE_ROW_ALONE
-        + (perspective.OverwriteDecisiveEventTypes is { Length: > 0 } decisive
-          ? $"@event is {string.Join(" or ", decisive)};"
-          : "false;"));
-    result = TemplateUtilities.ReplaceRegion(result, "IS_EPHEMERAL",
-        $"private const bool _isEphemeralPerspective = {_csharpBool(perspective.IsEphemeral)};\n"
-        + $"  private const bool _keepsRewindFloor = {_csharpBool(perspective.KeepsRewindFloor)};");
+    result = TemplateUtilities.ReplaceRegion(result, "EVENT_TYPES", string.Join(",\n", perspective.EventTypes.Select(static t => $"typeof({t})")));
+    result = TemplateUtilities.ReplaceRegion(result, "TRAITS", _buildTraits(perspective));
+    // AOT-compatible switch cases for event application
+    result = TemplateUtilities.ReplaceRegion(result, "EVENT_APPLY_CASES", _buildApplyCases(perspective, modelSimpleName, perspectiveSimpleName).ToString());
+    result = TemplateUtilities.ReplaceRegion(result, "EXTRACT_STREAM_ID_METHODS", _buildExtractStreamIdMethods(perspective).ToString());
+    result = TemplateUtilities.ReplaceRegion(result, "OVERRIDES", _buildOverrides(perspective, modelTypeName));
     // E2-4d: a TtlRow perspective registers its row TTL via a [ModuleInitializer] so the upsert stamps
     // expires_at. Non-TtlRow perspectives emit nothing (their rows never expire).
     result = TemplateUtilities.ReplaceRegion(result, "TTL_REGISTRATION", perspective.TtlRowSeconds >= 0
         ? $"[global::System.Runtime.CompilerServices.ModuleInitializer]\n  internal static void _registerRowTtl() =>\n      global::Whizbang.Core.Perspectives.PerspectiveTtlRegistry.Register(typeof({modelTypeName}), {perspective.TtlRowSeconds});"
         : "");
-    // The cap registers itself the same turnkey way the TTL does — a [ModuleInitializer], no consumer
+    // The cap registers itself the same turnkey way the TTL does, a [ModuleInitializer], no consumer
     // code, no reflection. Emitting nothing when undeclared keeps "absent" distinct from a cap of zero.
     result = TemplateUtilities.ReplaceRegion(result, "ROW_CAP_REGISTRATION", perspective.RowCapPerScope >= 0
         ? $"[global::System.Runtime.CompilerServices.ModuleInitializer]\n  internal static void _registerRowCap() =>\n      global::Whizbang.Core.Perspectives.PerspectiveRowCapRegistry.Register(typeof({modelTypeName}), {perspective.RowCapPerScope}, \"{perspective.RowCapScopeKey}\");"
         : "");
+    // #3063: a [DeletedLives] perspective registers its model's retention, and a [SoftDeleteMarker] its marker.
+    result = TemplateUtilities.ReplaceRegion(result, "SOFT_DELETE_REGISTRATION", _softDeleteRegistration(perspective, modelTypeName));
     // A1-6b: register a [FullHistory] perspective's name (matching its association target_name = its ClrTypeName)
     // so the close guard can refuse a discard-close of any stream it consumes. Empty for resumable perspectives.
     result = TemplateUtilities.ReplaceRegion(result, "FULL_HISTORY_REGISTRATION", perspective.IsFullHistory
@@ -660,7 +705,14 @@ public class PerspectiveRunnerGenerator : IIncrementalGenerator {
         "[global::System.Runtime.CompilerServices.ModuleInitializer]\n  internal static void _registerWriteMode() =>\n"
         + "      global::Whizbang.Core.Perspectives.PerspectiveWriteModes.Register(_archivedStreamRowsName, "
         + (perspective.WriteMode >= 0 ? $"(global::Whizbang.Core.Perspectives.PerspectiveWriteMode){perspective.WriteMode});" : "null);"));
-    // Stream groups register turnkey like the TTL and the cap — one [ModuleInitializer] per
+    // #2788: every generated runner registers its perspective's model and declared order guarantee (null to take the
+    // service's), turnkey like the write mode, so the host can refuse a strict perspective a collective is applied to.
+    result = TemplateUtilities.ReplaceRegion(result, "ORDER_GUARANTEE_REGISTRATION",
+        "[global::System.Runtime.CompilerServices.ModuleInitializer]\n  internal static void _registerOrderGuarantee() =>\n"
+        + "      global::Whizbang.Core.Perspectives.PerspectiveOrderGuarantees.Register(_archivedStreamRowsName, "
+        + $"typeof({modelTypeName}), "
+        + (perspective.OrderGuarantee >= 0 ? $"(global::Whizbang.Core.Perspectives.PerspectiveOrderGuarantee){perspective.OrderGuarantee});" : "null);"));
+    // Stream groups register turnkey like the TTL and the cap: one [ModuleInitializer] per
     // membership, decoded from the compact spec, so the maintenance cascade can compute the
     // eviction closure without reflection.
     result = TemplateUtilities.ReplaceRegion(result, "STREAM_GROUP_REGISTRATION",
@@ -678,9 +730,6 @@ public class PerspectiveRunnerGenerator : IIncrementalGenerator {
     // back into the model the next event is applied to. The copy is generated here, where the fields are known.
     result = TemplateUtilities.ReplaceRegion(result, "SPLIT_PHYSICAL_FIELD_REGISTRATION",
         _buildSplitPhysicalFieldRegistration(perspective, modelTypeName));
-    // Issue #983: a model the write strips in place has to be snapshotted before the write.
-    result = TemplateUtilities.ReplaceRegion(result, "SNAPSHOT_BEFORE_WRITE",
-        _buildSnapshotBeforeWrite(perspective, modelTypeName));
     result = result.Replace("__RUNNER_CLASS_NAME__", runnerName);
     result = result.Replace("__PERSPECTIVE_CLASS_NAME__", perspective.ClassName);
     result = result.Replace("__MODEL_TYPE_NAME__", modelTypeName);
@@ -688,6 +737,95 @@ public class PerspectiveRunnerGenerator : IIncrementalGenerator {
     result = result.Replace("__PERSPECTIVE_SIMPLE_NAME__", perspectiveSimpleName);
 
     return result;
+  }
+
+  /// <summary>
+  /// The runner traits that differ from their defaults, as object-initializer lines: the model's [InheritScope] fields,
+  /// whether its streams are ephemeral and keep a rewind floor and a tip snapshot, whether it is overwrite-only, whether it decides the
+  /// scope an IScopeEvent sets, and whether its snapshot is taken before the write.
+  /// </summary>
+  private static string _buildTraits(PerspectiveInfo perspective) {
+    var lines = new List<string>();
+    if (perspective.InheritScopeOnCreate != 63) {
+      lines.Add($"InheritScopeOnCreate = (global::Whizbang.Core.Lenses.ScopeFields){perspective.InheritScopeOnCreate},");
+    }
+    if (perspective.InheritScopeAlways != 0) {
+      lines.Add($"InheritScopeAlways = (global::Whizbang.Core.Lenses.ScopeFields){perspective.InheritScopeAlways},");
+    }
+    if (perspective.IsEphemeral) {
+      lines.Add("IsEphemeral = true,");
+    }
+    if (!perspective.KeepsRewindFloor) {
+      lines.Add("KeepsRewindFloor = false,");
+    }
+    if (perspective.KeepsTipSnapshot) {
+      lines.Add("KeepsTipSnapshot = true,");
+    }
+    if (perspective.IsOverwriteOnly) {
+      lines.Add("IsOverwriteOnly = true,");
+    }
+    if (perspective.HasScopeInterface) {
+      lines.Add("HasScopeInterface = true,");
+    }
+    if (_snapshotsBeforeWrite(perspective)) {
+      // The write strips this model's promoted fields in place, so its snapshot is taken first (issue #983).
+      lines.Add("SnapshotsBeforeWrite = true,");
+    }
+    // #3063: a perspective whose Apply can return an action, or whose model declares a pre-upgrade deletion marker, can
+    // leave a stream with a deleted record and no live one, so its missing-row read asks for the deleted record.
+    // The runner generator resolves a return type for every routed event (_resolveDispatches), so the list is always set.
+    if (perspective.EventReturnTypes!.Any(static r => r.ReturnType == ApplyReturnType.ApplyResult)
+        || perspective.SoftDeleteMarkerJsonName is not null) {
+      lines.Add("KeepsLives = true,");
+    }
+    return string.Join("\n", lines);
+  }
+
+  /// <summary>
+  /// The overrides a perspective needs beyond the base's defaults: the events whose Apply can only purge (#1151), the
+  /// events that decide an overwrite-only row alone (#1869), and the physical field values with their Split stripping.
+  /// </summary>
+  private static string _buildOverrides(PerspectiveInfo perspective, string modelTypeName) {
+    var sb = new StringBuilder();
+    if (perspective.UnconditionalPurgeEventTypes is { Length: > 0 } purgeTypes) {
+      sb.AppendLine(INHERITDOC_LINE);
+      sb.AppendLine($"protected override bool IsUnconditionalPurge(global::Whizbang.Core.IEvent @event) => @event is {string.Join(" or ", purgeTypes)};");
+      sb.AppendLine();
+    }
+    if (perspective.OverwriteDecisiveEventTypes is { Length: > 0 } decisive) {
+      sb.AppendLine(INHERITDOC_LINE);
+      sb.AppendLine($"protected override bool DecidesTheRowAlone(global::Whizbang.Core.IEvent @event) => @event is {string.Join(" or ", decisive)};");
+      sb.AppendLine();
+    }
+    // #2774: the row this runner writes is registered too, from the same static code its overrides call, so a row
+    // written outside a runner (a test's seed through the store) is exactly the runner's.
+    var values = "static _ => null";
+    var strip = "static model => model";
+    if (perspective.PhysicalFields is { Length: > 0 }) {
+      values = "_physicalFieldValuesOf";
+      sb.AppendLine(INHERITDOC_LINE);
+      sb.AppendLine($"protected override global::System.Collections.Generic.Dictionary<string, object?>? PhysicalFieldValues({modelTypeName} model) => _physicalFieldValuesOf(model);");
+      sb.AppendLine();
+      sb.AppendLine($"private static global::System.Collections.Generic.Dictionary<string, object?>? _physicalFieldValuesOf({modelTypeName} model) {{");
+      _appendPhysicalFieldValuesDictionary(sb, perspective);
+      sb.AppendLine("  return physicalFieldValues;");
+      sb.AppendLine("}");
+      sb.AppendLine();
+      if (perspective.StorageMode == 2) {
+        strip = "_stripPhysicalFieldsOf";
+        sb.AppendLine(INHERITDOC_LINE);
+        sb.AppendLine($"protected override {modelTypeName} StripPhysicalFields({modelTypeName} model) => _stripPhysicalFieldsOf(model);");
+        sb.AppendLine();
+        sb.AppendLine($"private static {modelTypeName} _stripPhysicalFieldsOf({modelTypeName} model) {{");
+        _appendSplitModePhysicalFieldStripping(sb, perspective);
+        sb.AppendLine("  return model;");
+        sb.AppendLine("}");
+        sb.AppendLine();
+      }
+    }
+    sb.Append("[global::System.Runtime.CompilerServices.ModuleInitializer]\n  internal static void _registerRowForm() =>\n"
+      + $"      global::Whizbang.Core.Perspectives.PerspectiveRowForms.Register<{modelTypeName}>({values}, {strip});\n");
+    return sb.ToString();
   }
 
   /// <summary>
@@ -729,41 +867,6 @@ public class PerspectiveRunnerGenerator : IIncrementalGenerator {
   }
 
   /// <summary>
-  /// Builds the typeof(...) list of handled event types used for polymorphic deserialization.
-  /// </summary>
-  private static StringBuilder _buildEventTypesArray(PerspectiveInfo perspective) {
-    var eventTypesArray = new StringBuilder();
-    for (int i = 0; i < perspective.EventTypes.Length; i++) {
-      eventTypesArray.Append($"      typeof({perspective.EventTypes[i]})");
-      if (i < perspective.EventTypes.Length - 1) {
-        eventTypesArray.AppendLine(",");
-      } else {
-        eventTypesArray.AppendLine();
-      }
-    }
-    return eventTypesArray;
-  }
-
-  /// <summary>
-  /// Builds one ExtractStreamId overload per event type that carries a [StreamId] property.
-  /// </summary>
-  private static StringBuilder _buildExtractStreamIdMethods(PerspectiveInfo perspective) {
-    var extractStreamIdMethods = new StringBuilder();
-    if (perspective.EventStreamIds != null) {
-      foreach (var eventStreamId in perspective.EventStreamIds) {
-        extractStreamIdMethods.AppendLine("  /// <summary>");
-        extractStreamIdMethods.AppendLine($"  /// Extracts the stream ID from {TypeNameUtilities.GetSimpleName(eventStreamId.EventTypeName)} event.");
-        extractStreamIdMethods.AppendLine("  /// </summary>");
-        extractStreamIdMethods.AppendLine($"  private static string ExtractStreamId({eventStreamId.EventTypeName} @event) {{");
-        extractStreamIdMethods.AppendLine($"    return @event.{eventStreamId.StreamIdPropertyName}.ToString();");
-        extractStreamIdMethods.AppendLine("  }");
-        extractStreamIdMethods.AppendLine();
-      }
-    }
-    return extractStreamIdMethods;
-  }
-
-  /// <summary>
   /// Emits the <c>[ModuleInitializer]</c> that registers a Split model's promoted columns and the code that
   /// copies them into a model loaded from its document. Empty for any other storage mode, whose document
   /// already holds every field.
@@ -785,7 +888,7 @@ public class PerspectiveRunnerGenerator : IIncrementalGenerator {
     }
 
     var columns = string.Join(", ", fields.Select(f =>
-        $"new global::Whizbang.Core.Perspectives.SplitPhysicalColumn(\"{f.ColumnName}\", {_csharpBool(f.IsVectorField)})"));
+        $"new global::Whizbang.Core.Perspectives.SplitPhysicalColumn(\"{f.ColumnName}\", {_csharpBool(f.IsVectorField)}){(f.IsSharedVector ? " { IsSharedVector = true }" : "")}"));
     var reads = fields.Select(f => (f.PropertyName, Read: _splitColumnRead(f))).ToArray();
     string hydrate;
     if (perspective.IsModelRecord) {
@@ -807,28 +910,39 @@ public class PerspectiveRunnerGenerator : IIncrementalGenerator {
   }
 
   /// <summary>
-  /// Emits <c>SnapshotBeforeWrite</c>, which the runner calls just before each write that a snapshot follows.
+  /// Builds one ExtractStreamId overload per event type that carries a [StreamId] property.
+  /// </summary>
+  private static StringBuilder _buildExtractStreamIdMethods(PerspectiveInfo perspective) {
+    var extractStreamIdMethods = new StringBuilder();
+    if (perspective.EventStreamIds != null) {
+      foreach (var eventStreamId in perspective.EventStreamIds) {
+        extractStreamIdMethods.AppendLine("/// <summary>");
+        extractStreamIdMethods.AppendLine($"/// Extracts the stream ID from {TypeNameUtilities.GetSimpleName(eventStreamId.EventTypeName)} event.");
+        extractStreamIdMethods.AppendLine("/// </summary>");
+        extractStreamIdMethods.AppendLine($"private static string ExtractStreamId({eventStreamId.EventTypeName} @event) {{");
+        extractStreamIdMethods.AppendLine($"  return @event.{eventStreamId.StreamIdPropertyName}.ToString();");
+        extractStreamIdMethods.AppendLine("}");
+        extractStreamIdMethods.AppendLine();
+      }
+    }
+    return extractStreamIdMethods;
+  }
+
+  /// <summary>
+  /// Whether the runner snapshots this model before the write rather than after it (issue #983).
   /// </summary>
   /// <remarks>
   /// The write of a Split model strips its promoted fields so the document never holds them. A record is
   /// stripped as a copy, but a class is stripped in place (it has no <c>with</c>), so the instance the runner
   /// snapshots after the write has lost them, and a rewind that starts from that snapshot writes their
-  /// defaults over the columns (issue #983). For that model this serializes the snapshot before the write,
-  /// when snapshots are on; for every other model it returns null and the snapshot is taken after the write
-  /// as before.
+  /// defaults over the columns. For that model the snapshot is serialized before the write, when snapshots are on
+  /// and only on a run whose snapshot is due (issue #1002); every other model is snapshotted after the write.
   /// </remarks>
-  private static string _buildSnapshotBeforeWrite(PerspectiveInfo perspective, string modelTypeName) {
-    var strippedInPlace = perspective.StorageMode == 2
-        && perspective.PhysicalFields is { Length: > 0 }
-        && !perspective.IsModelRecord
-        && perspective.ModelCopy is not { Problem: null };
-    return strippedInPlace
-        ? "// The write strips this model's promoted fields in place, so its snapshot is taken first (issue #983),\n" +
-          "// and only on a run whose snapshot is due (issue #1002).\n" +
-          $"private static JsonDocument? SnapshotBeforeWrite({modelTypeName} model) => ToSnapshotJson(model);"
-        : "// The write does not strip this model in place, so its snapshot is taken after the write.\n" +
-          $"private static JsonDocument? SnapshotBeforeWrite({modelTypeName} model) => null;";
-  }
+  private static bool _snapshotsBeforeWrite(PerspectiveInfo perspective) =>
+      perspective.StorageMode == 2
+      && perspective.PhysicalFields is { Length: > 0 }
+      && !perspective.IsModelRecord
+      && perspective.ModelCopy is not { Problem: null };
 
   /// <summary>The expression that reads one promoted column as its property's type.</summary>
   private static string _splitColumnRead(PhysicalFieldInfoCompact field) {
@@ -877,6 +991,7 @@ public class PerspectiveRunnerGenerator : IIncrementalGenerator {
         .Append(modelTypeName).Append("), \"").Append(field.PropertyName).Append("\", \"").Append(field.ColumnName)
         .Append("\", global::Whizbang.Core.Perspectives.FieldStorageMode.").Append(mode)
         .Append(", isVector: ").Append(_csharpBool(field.IsVectorField));
+
       // An enumeration's column holds its underlying number unless the author declared the column's type.
       if (field.EnumScalarType is { } scalar && string.IsNullOrWhiteSpace(field.ColumnType)) {
         sb.Append(", scalarType: typeof(global::").Append(scalar).Append(')');
@@ -885,115 +1000,13 @@ public class PerspectiveRunnerGenerator : IIncrementalGenerator {
         sb.Append(", columnType: \"").Append(field.ColumnType!.Replace("\\", "\\\\").Replace("\"", "\\\"")).Append('"');
       }
       sb.Append(");");
+      if (field.IsSharedVector) {
+        sb.Append("\n    global::Whizbang.Core.Perspectives.PerspectivePhysicalFieldRegistry.MarkSharedVector(typeof(")
+          .Append(modelTypeName).Append("), \"").Append(field.PropertyName).Append("\");");
+      }
     }
     sb.Append("\n  }");
     return sb.ToString();
-  }
-
-  /// <summary>
-  /// Generates the upsert code for the SaveModelAndCheckpointAsync method.
-  /// Uses UpsertWithPhysicalFieldsAsync when physical fields exist, UpsertAsync otherwise.
-  /// </summary>
-  private static string _generateUpsertCode(PerspectiveInfo perspective) {
-    var sb = new StringBuilder();
-
-    if (perspective.PhysicalFields == null || perspective.PhysicalFields.Length == 0) {
-      _appendSimpleUpsertCode(sb);
-    } else {
-      _appendPhysicalFieldsUpsertCode(sb, perspective);
-    }
-
-    return sb.ToString().TrimEnd('\r', '\n');
-  }
-
-  /// <summary>
-  /// Generates the body of the runner's PrepareRowWrite, the set-based twin of the upsert (#2246): the same physical
-  /// values and Split stripping the upsert code emits, from the same helpers, handed to the store's PrepareWrite.
-  /// </summary>
-  private static string _generatePrepareWriteCode(PerspectiveInfo perspective) {
-    var sb = new StringBuilder();
-    var hasPhysicalFields = perspective.PhysicalFields is { Length: > 0 };
-
-    if (hasPhysicalFields) {
-      _appendPhysicalFieldValuesDictionary(sb, perspective);
-      if (perspective.StorageMode == 2) {
-        _appendSplitModePhysicalFieldStripping(sb, perspective);
-      }
-    }
-
-    sb.AppendLine("    // Prepare the row write the upsert would make, with the same document, physical values and scope;");
-    sb.AppendLine("    // the batch's write sink writes it with the rest of the batch.");
-    sb.AppendLine("    return _perspectiveStore.PrepareWrite(");
-    sb.AppendLine("        streamId,");
-    sb.AppendLine("        model,");
-    sb.AppendLine("        scope ?? new global::Whizbang.Core.Lenses.PerspectiveScope(),");
-    // The upsert without physical fields writes a null scope as an empty one that forces no update; the one with
-    // physical fields passes the flag through. Each prepared write does what its upsert does.
-    sb.AppendLine(hasPhysicalFields ? "        forceUpdateScope," : "        scope != null && forceUpdateScope,");
-    sb.AppendLine("        metadata,");
-    sb.AppendLine("        expectedVersion,");
-    sb.AppendLine(hasPhysicalFields ? "        physicalFieldValues" : "        null");
-    sb.AppendLine("    );");
-
-    return sb.ToString().TrimEnd('\r', '\n');
-  }
-
-  /// <summary>
-  /// Emits the no-physical-fields branch: a simple UpsertAsync call with a scope-aware if/else
-  /// so zero-scope perspectives can use the scope-less overload.
-  /// </summary>
-  private static void _appendSimpleUpsertCode(StringBuilder sb) {
-    sb.AppendLine("    // Upsert model (insert or update) — metadata.EventId records the last applied event so the");
-    sb.AppendLine("    // next run can skip already-applied events (see RunWithEventsAsync idempotency guard), and");
-    sb.AppendLine("    // expectedVersion lands the write only on the row version the apply read (issue #928). The result says");
-    sb.AppendLine("    // whether the row was written: the store's ordering guard can refuse it quietly (#1342).");
-    sb.AppendLine("    if (scope != null) {");
-    sb.AppendLine("      return await _perspectiveStore.TryUpsertAsync(");
-    sb.AppendLine("          streamId,");
-    sb.AppendLine("          model,");
-    sb.AppendLine("          scope,");
-    sb.AppendLine("          forceUpdateScope,");
-    sb.AppendLine("          metadata,");
-    sb.AppendLine("          expectedVersion,");
-    sb.AppendLine("          cancellationToken");
-    sb.AppendLine("      );");
-    sb.AppendLine("    } else {");
-    sb.AppendLine("      return await _perspectiveStore.TryUpsertAsync(");
-    sb.AppendLine("          streamId,");
-    sb.AppendLine("          model,");
-    sb.AppendLine("          new global::Whizbang.Core.Lenses.PerspectiveScope(),");
-    sb.AppendLine("          false,");
-    sb.AppendLine("          metadata,");
-    sb.AppendLine("          expectedVersion,");
-    sb.AppendLine("          cancellationToken");
-    sb.AppendLine("      );");
-    sb.AppendLine("    }");
-  }
-
-  /// <summary>
-  /// Emits the physical-fields branch: builds the column-value dictionary, optionally strips
-  /// physical fields from the model for split mode, and calls UpsertWithPhysicalFieldsAsync.
-  /// </summary>
-  private static void _appendPhysicalFieldsUpsertCode(StringBuilder sb, PerspectiveInfo perspective) {
-    _appendPhysicalFieldValuesDictionary(sb, perspective);
-
-    if (perspective.StorageMode == 2 && perspective.PhysicalFields!.Length > 0) {
-      _appendSplitModePhysicalFieldStripping(sb, perspective);
-    }
-
-    sb.AppendLine("    // Upsert model with physical field values — metadata.EventId records the last applied event");
-    sb.AppendLine("    // so the next run can skip already-applied events (see RunWithEventsAsync idempotency guard), and");
-    sb.AppendLine("    // expectedVersion lands the write only on the row version the apply read (issue #928).");
-    sb.AppendLine("    return await _perspectiveStore.TryUpsertWithPhysicalFieldsAsync(");
-    sb.AppendLine("        streamId,");
-    sb.AppendLine("        model,");
-    sb.AppendLine("        physicalFieldValues,");
-    sb.AppendLine("        scope,");
-    sb.AppendLine("        forceUpdateScope,");
-    sb.AppendLine("        metadata,");
-    sb.AppendLine("        expectedVersion,");
-    sb.AppendLine("        cancellationToken");
-    sb.AppendLine("    );");
   }
 
   /// <summary>
@@ -1002,22 +1015,28 @@ public class PerspectiveRunnerGenerator : IIncrementalGenerator {
   /// preserved (no reflection).
   /// </summary>
   private static void _appendPhysicalFieldValuesDictionary(StringBuilder sb, PerspectiveInfo perspective) {
-    sb.AppendLine("    // Extract physical field values from model (including vector fields)");
-    sb.AppendLine("    // Vector fields are converted from float[] to Pgvector.Vector for EF Core compatibility");
-    sb.AppendLine("    var physicalFieldValues = new global::System.Collections.Generic.Dictionary<string, object?>");
-    sb.AppendLine("    {");
+    sb.AppendLine("  // Extract physical field values from model (including vector fields)");
+    sb.AppendLine("  // Vector fields are converted from float[] to Pgvector.Vector for EF Core compatibility");
+    sb.AppendLine("  var physicalFieldValues = new global::System.Collections.Generic.Dictionary<string, object?>");
+    sb.AppendLine("  {");
 
     for (int i = 0; i < perspective.PhysicalFields!.Length; i++) {
       var field = perspective.PhysicalFields[i];
       var comma = i < perspective.PhysicalFields.Length - 1 ? "," : "";
-      if (field.IsVectorField) {
-        sb.AppendLine($"      {{ \"{field.ColumnName}\", model.{field.PropertyName} != null ? new Pgvector.Vector(model.{field.PropertyName}) : null }}{comma}");
+      if (field.IsSharedVector) {
+        // A shared vector's reference is written as a null beside it (#2629), so every writer names both columns: the
+        // trigger moves the vector into its vector table and writes the hash, and an upsert that meets its row copies
+        // the hash its insert computed from EXCLUDED.
+        sb.AppendLine($"    {{ \"{field.ColumnName}\", model.{field.PropertyName} != null ? new Pgvector.Vector(model.{field.PropertyName}) : null }},");
+        sb.AppendLine($"    {{ \"{SharedVectorSql.HashColumn(field.ColumnName)}\", null }}{comma}");
+      } else if (field.IsVectorField) {
+        sb.AppendLine($"    {{ \"{field.ColumnName}\", model.{field.PropertyName} != null ? new Pgvector.Vector(model.{field.PropertyName}) : null }}{comma}");
       } else {
-        sb.AppendLine($"      {{ \"{field.ColumnName}\", model.{field.PropertyName} }}{comma}");
+        sb.AppendLine($"    {{ \"{field.ColumnName}\", model.{field.PropertyName} }}{comma}");
       }
     }
 
-    sb.AppendLine("    };");
+    sb.AppendLine("  };");
     sb.AppendLine();
   }
 
@@ -1031,60 +1050,28 @@ public class PerspectiveRunnerGenerator : IIncrementalGenerator {
   /// JsonCollectionOfStructsReaderWriter crashes on a null JSON token.
   /// </summary>
   private static void _appendSplitModePhysicalFieldStripping(StringBuilder sb, PerspectiveInfo perspective) {
-    sb.AppendLine("    // Split mode: exclude physical fields from JSONB — values stored in physical columns only");
+    sb.AppendLine("  // Split mode: exclude physical fields from JSONB: values stored in physical columns only");
     if (perspective.IsModelRecord) {
       var withProps = string.Join(", ", perspective.PhysicalFields!.Select(f =>
         f.IsVectorField ? $"{f.PropertyName} = global::System.Array.Empty<float>()" : $"{f.PropertyName} = default!"));
-      sb.AppendLine($"    model = model with {{ {withProps} }};");
+      sb.AppendLine($"  model = model with {{ {withProps} }};");
     } else if (perspective.ModelCopy is { Problem: null } copy) {
       // An init-only field cannot be assigned once the instance exists, so the document is written from a copy, and
       // the instance the runner applied keeps its fields for the snapshot taken after the write (issue #1002).
       var stripped = perspective.PhysicalFields!.ToDictionary(
           f => f.PropertyName, f => f.IsVectorField ? "global::System.Array.Empty<float>()" : "default!", StringComparer.Ordinal);
-      sb.AppendLine($"    model = {ModelCopy.Render(perspective.InterfaceTypeArguments[0], copy, "model", stripped)};");
+      sb.AppendLine($"  model = {ModelCopy.Render(perspective.InterfaceTypeArguments[0], copy, "model", stripped)};");
     } else {
       // An init-only field of a class that cannot be copied is reported (WHIZ808) rather than assigned.
       foreach (var field in perspective.PhysicalFields!.Where(f => !f.IsInitOnly)) {
         if (field.IsVectorField) {
-          sb.AppendLine($"    model.{field.PropertyName} = global::System.Array.Empty<float>();");
+          sb.AppendLine($"  model.{field.PropertyName} = global::System.Array.Empty<float>();");
         } else {
-          sb.AppendLine($"    model.{field.PropertyName} = default!;");
+          sb.AppendLine($"  model.{field.PropertyName} = default!;");
         }
       }
     }
     sb.AppendLine();
-  }
-
-  /// <summary>
-  /// Generates scope event handling code for the event loop.
-  /// When HasScopeInterface is true, generates IScopeEvent detection and ApplyScope call.
-  /// When false, generates a simple IScopeEvent check that uses the proposed scope directly.
-  /// </summary>
-  private static string _generateScopeEventHandlingCode(PerspectiveInfo perspective) {
-    var sb = new StringBuilder();
-
-    // Always generate IScopeEvent detection — perspectives that handle IScopeEvent-implementing
-    // events will get scope changes even without IPerspectiveScopeFor
-    sb.AppendLine("        if (@event is global::Whizbang.Core.IScopeEvent scopeEvent) {");
-    sb.AppendLine("          var proposedScope = scopeEvent.Scope;");
-
-    if (perspective.HasScopeInterface) {
-      // Perspective implements IPerspectiveScopeFor — let it decide the final scope
-      sb.AppendLine($"          if (perspective is global::Whizbang.Core.Perspectives.IPerspectiveScopeFor<{perspective.InterfaceTypeArguments[0]}> scopePerspective) {{");
-      // The current scope is the one an earlier scope event in this batch set, else the row's stored scope,
-      // never the last message's envelope scope (#1432).
-      sb.AppendLine("            var currentScope = scopeEventScope ?? applyRead.Scope ?? new global::Whizbang.Core.Lenses.PerspectiveScope();");
-      sb.AppendLine("            scopeEventScope = scopePerspective.ApplyScope(currentScope, proposedScope);");
-      sb.AppendLine("          } else {");
-      sb.AppendLine("            scopeEventScope = proposedScope;");
-      sb.AppendLine("          }");
-    } else {
-      // No IPerspectiveScopeFor — accept proposed scope directly
-      sb.AppendLine("          scopeEventScope = proposedScope;");
-    }
-    sb.AppendLine("        }");
-
-    return sb.ToString().TrimEnd('\r', '\n');
   }
 
   // ========================================
@@ -1339,8 +1326,10 @@ public class PerspectiveRunnerGenerator : IIncrementalGenerator {
   /// <c>ApplyResult&lt;T&gt;.Purge()</c>, <c>ModelAction.Purge</c> or <c>(null, ModelAction.Purge)</c> (the last two convert
   /// to <c>ApplyResult&lt;T&gt;</c>), as an expression body or a block holding only that return. Anything else, a condition,
   /// another statement, is left out: a wrong call deletes a row that should have survived, so the analysis only says
-  /// yes when the body leaves no other outcome.
+  /// yes when the body leaves no other outcome. The perspective registry reads the same rule (#2314).
   /// </summary>
+  internal static bool CanOnlyPurge(IMethodSymbol? implementation) => _canOnlyPurge(implementation);
+
   private static bool _canOnlyPurge(IMethodSymbol? implementation) =>
     implementation is { DeclaringSyntaxReferences.Length: 1 }
     && implementation.DeclaringSyntaxReferences[0].GetSyntax() is MethodDeclarationSyntax declaration
@@ -1594,7 +1583,8 @@ public class PerspectiveRunnerGenerator : IIncrementalGenerator {
         }
       }
 
-      columnName ??= NamingConventionUtilities.ToSnakeCase(property.Name);
+      // The declared name, else the snake_case of the property, folded as PostgreSQL folds a bare name (#2686)
+      columnName = PostgresIdentifiers.ColumnName(columnName, property.Name);
 
       return new PhysicalFieldInfoCompact(
           PropertyName: property.Name,
@@ -1606,7 +1596,8 @@ public class PerspectiveRunnerGenerator : IIncrementalGenerator {
           TypeName: TypeNameUtilities.FullyQualifiedWithNullability(property.Type),
           // Not assignable on an instance that exists: an init setter, or no setter at all. Either way the field is
           // set only through a copy, and a get-only one that stores a value makes the class uncopyable (WHIZ808).
-          IsInitOnly: property.SetMethod is not { IsInitOnly: false }
+          IsInitOnly: property.SetMethod is not { IsInitOnly: false },
+          IsSharedVector: isVectorField && VectorFieldDiscovery.IsShared(attribute)
       );
     }
 

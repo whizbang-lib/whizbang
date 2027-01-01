@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 using System.Text.Json;
+using Dapper;
 using Microsoft.Extensions.Logging.Abstractions;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
@@ -128,9 +129,7 @@ public class DapperStoredScopeReadBackTests : PostgresTestBase {
       new TestEvent { StreamId = streamId, Payload = "hopless" }, _jsonOptions.GetTypeInfo(typeof(TestEvent)));
 
     using var connection = await ConnectionFactory.CreateConnectionAsync();
-    await Executor.ExecuteAsync(
-      connection,
-      @"INSERT INTO wh_event_store
+    await connection.ExecuteAsync(@"INSERT INTO wh_event_store
           (event_id, stream_id, aggregate_id, aggregate_type, version, event_type, scope, created_at)
         VALUES
           (@EventId, @StreamId, @StreamId, @EventType, 1, @EventType, @Scope::jsonb, NOW());
@@ -149,7 +148,6 @@ public class DapperStoredScopeReadBackTests : PostgresTestBase {
 
   private DapperPostgresEventStore _createStore() => new(
     ConnectionFactory,
-    Executor,
     _jsonOptions,
     new EventEnvelopeJsonbAdapter(_jsonOptions),
     new JsonbSizeValidator(NullLogger<JsonbSizeValidator>.Instance),

@@ -8,9 +8,10 @@ using Whizbang.Core;
 namespace ECommerce.OrderService.API.GraphQL.Mutations;
 
 /// <summary>
-/// GraphQL mutations for order operations
+/// GraphQL mutations for order operations. [MutationType] lets HotChocolate's source generator register them.
 /// </summary>
-public class OrderMutations {
+[MutationType]
+public static partial class OrderMutations {
   /// <summary>
   /// Creates a new order
   /// </summary>
@@ -18,7 +19,7 @@ public class OrderMutations {
   /// <param name="lineItems">The order line items</param>
   /// <param name="dispatcher">The Whizbang dispatcher</param>
   /// <returns>The created order ID</returns>
-  public async Task<string> CreateOrderAsync(
+  public static async Task<string> CreateOrderAsync(
     string customerId,
     List<OrderLineItemInput> lineItems,
     [Service] IDispatcher dispatcher) {

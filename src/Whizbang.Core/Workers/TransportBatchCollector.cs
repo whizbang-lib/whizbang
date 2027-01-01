@@ -40,6 +40,25 @@ public sealed class TransportBatchCollector<T> : IAsyncDisposable {
   private readonly ITimer _hardMaxTimer;
   private bool _disposed;
 
+  // #2871: a failed flush is reported and its retry backs off. Guarded by _lock.
+  private readonly TimeProvider _clock;
+  private readonly Microsoft.Extensions.Logging.ILogger _logger;
+  private readonly Observability.TransportMetrics? _metrics;
+  // Set by a failed flush and cleared by the next successful one: while a retry is scheduled, an arrival waits for it.
+  private bool _retryPending;
+  private int _consecutiveFailures;
+  // Each distinct failure (type, SQLSTATE, message): when it was last logged and how many were not logged since.
+  private readonly Dictionary<string, (DateTimeOffset LoggedAt, int NotLogged)> _failureLog = [];
+
+  /// <summary>How many distinct failures the rate limiter currently remembers.</summary>
+  internal int DistinctFailuresTracked {
+    get {
+      lock (_lock) {
+        return _failureLog.Count;
+      }
+    }
+  }
+
   /// <summary>
   /// Event fired after a batch has been successfully flushed via the callback.
   /// Useful for synchronization in tests and production monitoring.
@@ -63,13 +82,39 @@ public sealed class TransportBatchCollector<T> : IAsyncDisposable {
   public TransportBatchCollector(
       TransportBatchOptions options,
       Func<IReadOnlyList<T>, Task> flushCallback,
-      TimeProvider? timeProvider = null) {
+      TimeProvider? timeProvider = null)
+    : this(options, flushCallback, timeProvider, logger: null, metrics: null) {
+  }
+
+  /// <summary>
+  /// Initializes a new <see cref="TransportBatchCollector{T}"/> that reports a failed flush: each distinct failure is
+  /// logged at Warning (rate-limited per <see cref="TransportBatchOptions.FailureLogIntervalMs"/>) and counted on
+  /// <see cref="TransportMetrics.InboxBatchFlushFailures"/>, and the kept batch is retried with a bounded exponential
+  /// backoff (<see cref="TransportBatchOptions.MaxRetryDelayMs"/>).
+  /// </summary>
+  /// <param name="options">Batch size, sliding window, hard max and retry configuration.</param>
+  /// <param name="flushCallback">Callback invoked with the collected batch when a flush triggers.</param>
+  /// <param name="timeProvider">The clock the windows and the retry run on. Null uses <see cref="TimeProvider.System"/>.</param>
+  /// <param name="logger">Where a failed flush is reported. Null reports nothing, though the retry still backs off.</param>
+  /// <param name="metrics">Where a failed flush is counted. Null counts nothing.</param>
+  /// <docs>messaging/transports/transport-consumer#failed-flushes-back-off</docs>
+  /// <tests>tests/Whizbang.Core.Component.Tests/Workers/TransportBatchCollectorFailureTests.cs</tests>
+  [System.Diagnostics.CodeAnalysis.SuppressMessage("Major Code Smell", "S3427:Method overloads with default parameter values should not overlap", Justification = "The three-parameter constructor is the published one and stays for binary compatibility; this one adds the failure reporting and takes every parameter explicitly.")]
+  public TransportBatchCollector(
+      TransportBatchOptions options,
+      Func<IReadOnlyList<T>, Task> flushCallback,
+      TimeProvider? timeProvider,
+      Microsoft.Extensions.Logging.ILogger? logger,
+      Observability.TransportMetrics? metrics) {
     ArgumentNullException.ThrowIfNull(options);
     ArgumentNullException.ThrowIfNull(flushCallback);
 
     _options = options;
     _flushCallback = flushCallback;
+    _logger = logger ?? Microsoft.Extensions.Logging.Abstractions.NullLogger.Instance;
+    _metrics = metrics;
     var clock = timeProvider ?? TimeProvider.System;
+    _clock = clock;
     // The timers belong to the collector, not to whoever constructed it: created with the flow suppressed, so a
     // tick (and the flush it starts) never runs in the constructing caller's context (#1868)
     _slideTimer = AmbientFreeTask.CreateTimer(clock, SlideTimerTick);
@@ -90,6 +135,12 @@ public sealed class TransportBatchCollector<T> : IAsyncDisposable {
 
     lock (_lock) {
       _pending.Add(message);
+
+      // #2871: a retry is scheduled for the batch ahead of this one; the message waits for it, so an arrival neither
+      // shortens the backoff nor starts a flush of its own.
+      if (_retryPending) {
+        return;
+      }
 
       // Start hard max timer on first message in batch
       if (_pending.Count == 1) {
@@ -148,8 +199,8 @@ public sealed class TransportBatchCollector<T> : IAsyncDisposable {
   // Recorded, so disposal waits for it instead of returning while it still hands a batch to the callback (#1721).
   // The batch is shared, so the flush runs without the context of the enqueuer that happened to fill it (#1868).
   private void _startBackgroundFlush() {
-#pragma warning disable RCS1075 // Exceptions handled in _flushBatchAsync (batch re-queued for retry)
-    InFlightFlushes.Track(AmbientFreeTask.Run(async () => { try { await _flushBatchAsync(); } catch { /* re-queued in _flushBatchAsync */ } }, CancellationToken.None));
+#pragma warning disable RCS1075 // A failure is reported (logged, counted) and the batch re-queued for a backed-off retry in _flushBatchAsync (#2871)
+    InFlightFlushes.Track(AmbientFreeTask.Run(async () => { try { await _flushBatchAsync(); } catch { /* reported and re-queued in _flushBatchAsync */ } }, CancellationToken.None));
 #pragma warning restore RCS1075
   }
 
@@ -181,20 +232,120 @@ public sealed class TransportBatchCollector<T> : IAsyncDisposable {
 
     try {
       await _invokeFlushCallbackAsync(batch);
-      OnBatchFlushed?.Invoke(batch.Count);
-    } catch (Exception) {
-      // Re-add failed batch to pending for retry on next flush
+    } catch (Exception ex) {
+      // Re-add failed batch to pending for retry, ahead of whatever arrived since
+      var batchSize = batch.Count;
+      int failures;
+      TimeSpan retryDelay;
       lock (_lock) {
         batch.AddRange(_pending);
         _pending = batch;
+        failures = ++_consecutiveFailures;
+        retryDelay = _retryDelay(failures);
+        _retryPending = true;
+      }
 
-        // Restart slide timer so the batch gets retried
-        _slideTimer.Change(TimeSpan.FromMilliseconds(_options.SlideMs), Timeout.InfiniteTimeSpan);
+      // #2871: a failure is reported before its retry is armed, and only while running; at dispose the timers are gone
+      // and the failure goes to the disposer instead.
+      if (!_disposed) {
+        _reportFailure(ex, batchSize, failures, retryDelay);
+        _slideTimer.Change(retryDelay, Timeout.InfiniteTimeSpan);
       }
 
       throw;
     }
+
+    lock (_lock) {
+      _consecutiveFailures = 0;
+      // A retry that succeeded releases what waited behind it to the sliding window.
+      if (_retryPending) {
+        _retryPending = false;
+        if (_pending.Count > 0) {
+          _slideTimer.Change(TimeSpan.FromMilliseconds(_options.SlideMs), Timeout.InfiniteTimeSpan);
+        }
+      }
+    }
+    OnBatchFlushed?.Invoke(batch.Count);
   }
+
+  // The sliding window, doubled per consecutive failure, never past MaxRetryDelayMs (nor below the window).
+  private TimeSpan _retryDelay(int failures) {
+    var cap = Math.Max(_options.MaxRetryDelayMs, _options.SlideMs);
+    var doubled = _options.SlideMs * Math.Pow(2, Math.Min(failures - 1, 30));
+    return TimeSpan.FromMilliseconds(Math.Min(doubled, cap));
+  }
+
+  // Counts every failure and logs each distinct one at most once per FailureLogIntervalMs, with the count not logged.
+  private void _reportFailure(Exception ex, int batchSize, int failures, TimeSpan retryDelay) {
+    var root = TransportBatchCollectorLog.RootCause(ex);
+    var errorType = TypeNameFormatter.ForLog(root.GetType());
+    var sqlState = TransportBatchCollectorLog.SqlStateOf(root) ?? "none";
+    _metrics?.InboxBatchFlushFailures.Add(1, new KeyValuePair<string, object?>("error_type", errorType));
+    if (!_logger.IsEnabled(Microsoft.Extensions.Logging.LogLevel.Warning)) {
+      return;
+    }
+
+    var key = errorType + "|" + sqlState + "|" + root.Message;
+    var now = _clock.GetUtcNow();
+    var interval = TimeSpan.FromMilliseconds(_options.FailureLogIntervalMs);
+    int notLogged;
+    lock (_lock) {
+      if (_failureLog.TryGetValue(key, out var seen) && now - seen.LoggedAt < interval) {
+        _failureLog[key] = (seen.LoggedAt, seen.NotLogged + 1);
+        return;
+      }
+      if (_failureLog.Count >= TransportBatchCollectorLog.MAX_DISTINCT_FAILURES_TRACKED) {
+        _failureLog.Clear();
+      }
+      notLogged = seen.NotLogged;
+      _failureLog[key] = (now, 0);
+    }
+    TransportBatchCollectorLog.FlushFailed(
+      _logger, ex, batchSize, errorType, sqlState, root.Message, retryDelay, failures, notLogged, interval);
+  }
+}
+
+/// <summary>
+/// The report of a failed transport batch flush (#2871). Not in the generic collector, so one definition serves every
+/// closed collector type.
+/// </summary>
+internal static partial class TransportBatchCollectorLog {
+  /// <summary>
+  /// The most distinct failures one collector's rate limiter remembers. A failure whose text changes on every attempt
+  /// would otherwise grow the record without bound; past the cap the record is cleared, so a failure is at worst logged
+  /// again.
+  /// </summary>
+  public const int MAX_DISTINCT_FAILURES_TRACKED = 32;
+
+  /// <summary>The failure that names what went wrong: the one carrying a SQLSTATE when any does, else the innermost.</summary>
+  public static Exception RootCause(Exception exception) {
+    for (var e = exception; e is not null; e = e.InnerException) {
+      if (SqlStateOf(e) is not null) {
+        return e;
+      }
+    }
+    return exception.GetBaseException();
+  }
+
+  /// <summary>
+  /// The SQLSTATE of a database failure: <see cref="System.Data.Common.DbException.SqlState"/> when the exception is a
+  /// provider's <c>DbException</c>, else what a provider published in <see cref="Exception.Data"/>, else null.
+  /// </summary>
+  /// <remarks>Core cannot reference a provider's exception type, so it reads the provider-neutral base class and, as
+  /// <see cref="TransportBatchFailureClassifier"/> does, <c>Data</c>.</remarks>
+  public static string? SqlStateOf(Exception exception) =>
+    exception is System.Data.Common.DbException { SqlState: { } state } ? state : exception.Data["SqlState"] as string;
+
+  [Microsoft.Extensions.Logging.LoggerMessage(
+    Level = Microsoft.Extensions.Logging.LogLevel.Warning,
+    Message = "Transport batch flush of {BatchSize} message(s) failed with {ErrorType} (SQLSTATE {SqlState}): {ErrorMessage}. "
+            + "The batch is kept and retried in {RetryDelay} (consecutive failure {ConsecutiveFailures}); messages that "
+            + "arrive meanwhile wait behind it. {NotLogged} identical failure(s) since this error was last logged were "
+            + "not logged; each distinct error is logged at most once per {LogInterval}.")]
+  [System.Diagnostics.CodeAnalysis.SuppressMessage("Major Code Smell", "S107:Methods should not have too many parameters", Justification = "A generated log method takes one parameter per placeholder, and each placeholder is a fact the report exists to carry: what failed, how, how big the batch was, and when it is retried.")]
+  public static partial void FlushFailed(
+    Microsoft.Extensions.Logging.ILogger logger, Exception exception, int batchSize, string errorType, string sqlState,
+    string errorMessage, TimeSpan retryDelay, int consecutiveFailures, int notLogged, TimeSpan logInterval);
 }
 
 /// <summary>

@@ -9,8 +9,19 @@
     <Project Path="benchmarks/Whizbang.Benchmarks/Whizbang.Benchmarks.csproj" />
   </Folder>
   <Folder Name="/samples/" />
+  <Folder Name="/samples/CentralService/">
+    <Project Path="samples/CentralService/CentralService.Sample.csproj" />
+  </Folder>
   <Folder Name="/samples/CollectiveEvents/">
     <Project Path="samples/CollectiveEvents/CollectiveEvents.Sample.csproj" />
+  </Folder>
+  <Folder Name="/samples/CustomerFanOut/">
+    <Project Path="samples/CustomerFanOut/CustomerFanOut.Sample/CustomerFanOut.Sample.csproj" />
+    <Project Path="samples/CustomerFanOut/CustomerFanOut.Sample.Tests/CustomerFanOut.Sample.Tests.csproj" />
+  </Folder>
+  <Folder Name="/samples/SagaClosingTheBooks/">
+    <Project Path="samples/SagaClosingTheBooks/SagaClosingTheBooks.Contracts/SagaClosingTheBooks.Contracts.csproj" />
+    <Project Path="samples/SagaClosingTheBooks/SagaClosingTheBooks.Sample/SagaClosingTheBooks.Sample.csproj" />
   </Folder>
   <Folder Name="/samples/ECommerce/">
     <Project Path="samples/ECommerce/ECommerce.AppHost/ECommerce.AppHost.csproj" />
@@ -27,6 +38,7 @@
     <Project Path="samples/ECommerce/ECommerce.UI/ECommerce.UI.csproj" />
   </Folder>
   <Folder Name="/samples/ECommerce/tests/">
+    <Project Path="samples/ECommerce/tests/ECommerce.BFF.API.Component.Tests/ECommerce.BFF.API.Component.Tests.csproj" />
     <Project Path="samples/ECommerce/tests/ECommerce.BFF.API.Tests/ECommerce.BFF.API.Tests.csproj" />
     <Project Path="samples/ECommerce/tests/ECommerce.InMemory.Integration.Tests/ECommerce.InMemory.Integration.Tests.csproj" />
     <Project Path="samples/ECommerce/tests/ECommerce.AzureServiceBus.Integration.Tests/ECommerce.AzureServiceBus.Integration.Tests.csproj" />
@@ -48,12 +60,18 @@
     <Project Path="src/Whizbang.Data.Dapper.Sqlite/Whizbang.Data.Dapper.Sqlite.csproj" />
     <Project Path="src/Whizbang.Data.EFCore.Custom/Whizbang.Data.EFCore.Custom.csproj" />
     <Project Path="src/Whizbang.Data.EFCore.Postgres.Generators/Whizbang.Data.EFCore.Postgres.Generators.csproj" />
+    <Project Path="src/Whizbang.Data.EFCore.Postgres.Generators/Whizbang.Data.EFCore.Postgres.Generators.RoslynBaseline.csproj" />
     <Project Path="src/Whizbang.Data.EFCore.Postgres/Whizbang.Data.EFCore.Postgres.csproj" />
     <Project Path="src/Whizbang.Data.Postgres/Whizbang.Data.Postgres.csproj" />
     <Project Path="src/Whizbang.Data.Schema/Whizbang.Data.Schema.csproj" />
     <Project Path="src/Whizbang.Generators.CodeFixes/Whizbang.Generators.CodeFixes.csproj" />
+    <Project Path="src/Whizbang.Generators.CodeFixes/Whizbang.Generators.CodeFixes.RoslynBaseline.csproj" />
+    <Project Path="src/Whizbang.Generators.FrameworkPackage/Whizbang.Generators.FrameworkPackage.csproj" />
+    <Project Path="src/Whizbang.Generators.FrameworkPackage/Whizbang.Generators.FrameworkPackage.RoslynBaseline.csproj" />
     <Project Path="src/Whizbang.Generators.Shared/Whizbang.Generators.Shared.csproj" />
+    <Project Path="src/Whizbang.Generators.Shared/Whizbang.Generators.Shared.RoslynBaseline.csproj" />
     <Project Path="src/Whizbang.Generators/Whizbang.Generators.csproj" />
+    <Project Path="src/Whizbang.Generators/Whizbang.Generators.RoslynBaseline.csproj" />
     <Project Path="src/Whizbang.Hosting.AspNet/Whizbang.Hosting.AspNet.csproj" />
     <Project Path="src/Whizbang.Hosting.Azure.ServiceBus/Whizbang.Hosting.Azure.ServiceBus.csproj" />
     <Project Path="src/Whizbang.Hosting.RabbitMQ/Whizbang.Hosting.RabbitMQ.csproj" />
@@ -61,36 +79,56 @@
     <Project Path="src/Whizbang.Rules/Whizbang.Rules.csproj" />
     <Project Path="src/Whizbang.Sagas.Contracts/Whizbang.Sagas.Contracts.csproj" />
     <Project Path="src/Whizbang.Sagas.Generators/Whizbang.Sagas.Generators.csproj" />
+    <Project Path="src/Whizbang.Sagas.Generators/Whizbang.Sagas.Generators.RoslynBaseline.csproj" />
     <Project Path="src/Whizbang.Sagas/Whizbang.Sagas.csproj" />
     <Project Path="src/Whizbang.SignalR/Whizbang.SignalR.csproj" />
     <Project Path="src/Whizbang.Testing/Whizbang.Testing.csproj" />
     <Project Path="src/Whizbang.TestAnalyzers/Whizbang.TestAnalyzers.csproj" />
     <Project Path="src/Whizbang.Transports.AzureServiceBus/Whizbang.Transports.AzureServiceBus.csproj" />
     <Project Path="src/Whizbang.Transports.HotChocolate.Generators/Whizbang.Transports.HotChocolate.Generators.csproj" />
+    <Project Path="src/Whizbang.Transports.HotChocolate.Generators/Whizbang.Transports.HotChocolate.Generators.RoslynBaseline.csproj" />
     <Project Path="src/Whizbang.Transports.RabbitMQ/Whizbang.Transports.RabbitMQ.csproj" />
     <Project Path="src/Whizbang.Transports.HotChocolate/Whizbang.Transports.HotChocolate.csproj" />
     <Project Path="src/Whizbang.Transports.Mutations/Whizbang.Transports.Mutations.csproj" />
     <Project Path="src/Whizbang.Transports.FastEndpoints/Whizbang.Transports.FastEndpoints.csproj" />
     <Project Path="src/Whizbang.Transports.FastEndpoints.Generators/Whizbang.Transports.FastEndpoints.Generators.csproj" />
+    <Project Path="src/Whizbang.Transports.FastEndpoints.Generators/Whizbang.Transports.FastEndpoints.Generators.RoslynBaseline.csproj" />
     <Project Path="src/Whizbang.Offloads.InMemory/Whizbang.Offloads.InMemory.csproj" />
     <Project Path="src/Whizbang.Offloads.AzureBlob/Whizbang.Offloads.AzureBlob.csproj" />
     <Project Path="src/Whizbang.Archive.AzureBlob/Whizbang.Archive.AzureBlob.csproj" />
+    <Project Path="src/Whizbang.Storage.AzureBlob/Whizbang.Storage.AzureBlob.csproj" />
+    <Project Path="src/Whizbang.Central.Client/Whizbang.Central.Client.csproj" />
+    <Project Path="src/Whizbang.Central/Whizbang.Central.csproj" />
+    <Project Path="src/Whizbang.Central.AzureKeyVault/Whizbang.Central.AzureKeyVault.csproj" />
   </Folder>
   <Folder Name="/test-diagnostics/">
     <Project Path="test-diagnostics/DiagnosticsTest.csproj" />
   </Folder>
   <Folder Name="/tests/">
+    <Project Path="tests/Whizbang.Central.Client.Tests/Whizbang.Central.Client.Tests.csproj" />
+    <Project Path="tests/Whizbang.Central.Tests/Whizbang.Central.Tests.csproj" />
+    <Project Path="tests/Whizbang.Central.Component.Tests/Whizbang.Central.Component.Tests.csproj" />
+    <Project Path="tests/Whizbang.Central.Integration.Tests/Whizbang.Central.Integration.Tests.csproj" />
     <Project Path="tests/Whizbang.CLI.Tests/Whizbang.CLI.Tests.csproj" />
     <Project Path="tests/Whizbang.CLI.Component.Tests/Whizbang.CLI.Component.Tests.csproj" />
     <Project Path="tests/Whizbang.Core.Component.Tests/Whizbang.Core.Component.Tests.csproj" />
     <Project Path="tests/Whizbang.Core.Integration.Tests/Whizbang.Core.Integration.Tests.csproj" />
     <Project Path="tests/Whizbang.Core.Tests/Whizbang.Core.Tests.csproj" />
+    <Project Path="tests/Whizbang.Core.Unit.DataProtection.Tests/Whizbang.Core.Unit.DataProtection.Tests.csproj" />
     <Project Path="tests/Whizbang.Core.Unit.Dispatcher.Tests/Whizbang.Core.Unit.Dispatcher.Tests.csproj" />
     <Project Path="tests/Whizbang.Core.Unit.Messaging.Tests/Whizbang.Core.Unit.Messaging.Tests.csproj" />
     <Project Path="tests/Whizbang.Core.Unit.Perspectives.Tests/Whizbang.Core.Unit.Perspectives.Tests.csproj" />
     <Project Path="tests/Whizbang.Core.Unit.Workers.Tests/Whizbang.Core.Unit.Workers.Tests.csproj" />
+    <Project Path="tests/Whizbang.Data.EFCore.Postgres.CompiledModel.Tests/Whizbang.Data.EFCore.Postgres.CompiledModel.Tests.csproj" />
+    <Project Path="tests/Whizbang.Data.EFCore.Postgres.ConventionIds.Fixtures/Whizbang.Data.EFCore.Postgres.ConventionIds.Fixtures.csproj" />
+    <Project Path="tests/Whizbang.Data.EFCore.Postgres.Ids.Fixtures/Whizbang.Data.EFCore.Postgres.Ids.Fixtures.csproj" />
+    <Project Path="tests/Whizbang.IndependentDeploy.Fixtures/Contracts.Earlier/Whizbang.IndependentDeploy.Contracts.Earlier.csproj" />
+    <Project Path="tests/Whizbang.IndependentDeploy.Fixtures/Contracts.Later/Whizbang.IndependentDeploy.Contracts.Later.csproj" />
+    <Project Path="tests/Whizbang.IndependentDeploy.Fixtures/Host.Earlier/Whizbang.IndependentDeploy.Host.Earlier.csproj" />
+    <Project Path="tests/Whizbang.IndependentDeploy.Fixtures/Host.Later/Whizbang.IndependentDeploy.Host.Later.csproj" />
     <Project Path="tests/Whizbang.Data.EFCore.Postgres.Tests/Whizbang.Data.EFCore.Postgres.Tests.csproj" />
     <Project Path="tests/Whizbang.Data.Dapper.Postgres.Tests/Whizbang.Data.Dapper.Postgres.Tests.csproj" />
+    <Project Path="tests/Whizbang.Data.Postgres.DataProtection.Integration.Tests/Whizbang.Data.Postgres.DataProtection.Integration.Tests.csproj" />
     <Project Path="tests/Whizbang.Data.Schema.Tests/Whizbang.Data.Schema.Tests.csproj" />
     <Project Path="tests/Whizbang.Data.Tests/Whizbang.Data.Tests.csproj" />
     <Project Path="tests/Whizbang.Documentation.Tests/Whizbang.Documentation.Tests.csproj" />
@@ -109,7 +147,10 @@
     <Project Path="tests/Whizbang.Migrate.Tests/Whizbang.Migrate.Tests.csproj" />
     <Project Path="tests/Whizbang.Migrate.Component.Tests/Whizbang.Migrate.Component.Tests.csproj" />
     <Project Path="tests/Whizbang.Observability.Tests/Whizbang.Observability.Tests.csproj" />
+    <Project Path="tests/Whizbang.NativeAot.GraphQL.Tests/Whizbang.NativeAot.GraphQL.Tests.csproj" />
+    <Project Path="tests/Whizbang.NativeAot.Integration.Tests/Whizbang.NativeAot.Integration.Tests.csproj" />
     <Project Path="tests/Whizbang.Observability.Component.Tests/Whizbang.Observability.Component.Tests.csproj" />
+    <Project Path="tests/Whizbang.Packages.Component.Tests/Whizbang.Packages.Component.Tests.csproj" />
     <Project Path="tests/Whizbang.Partitioning.Tests/Whizbang.Partitioning.Tests.csproj" />
     <Project Path="tests/Whizbang.Partitioning.Component.Tests/Whizbang.Partitioning.Component.Tests.csproj" />
     <Project Path="tests/Whizbang.Policies.Tests/Whizbang.Policies.Tests.csproj" />
@@ -132,9 +173,8 @@
     <Project Path="tests/Whizbang.Transports.HotChocolate.Component.Tests/Whizbang.Transports.HotChocolate.Component.Tests.csproj" />
     <Project Path="tests/Whizbang.Transports.Mutations.Tests/Whizbang.Transports.Mutations.Tests.csproj" />
     <Project Path="tests/Whizbang.Offloads.InMemory.Tests/Whizbang.Offloads.InMemory.Tests.csproj" />
-    <Project Path="tests/Whizbang.Offloads.AzureBlob.Tests/Whizbang.Offloads.AzureBlob.Tests.csproj" />
-    <Project Path="tests/Whizbang.Offloads.AzureBlob.Integration.Tests/Whizbang.Offloads.AzureBlob.Integration.Tests.csproj" />
-    <Project Path="tests/Whizbang.Archive.AzureBlob.Tests/Whizbang.Archive.AzureBlob.Tests.csproj" />
+    <Project Path="tests/Whizbang.Storage.AzureBlob.Tests/Whizbang.Storage.AzureBlob.Tests.csproj" />
+    <Project Path="tests/Whizbang.Storage.AzureBlob.Integration.Tests/Whizbang.Storage.AzureBlob.Integration.Tests.csproj" />
     <Project Path="tests/Whizbang.Archive.AzureBlob.Integration.Tests/Whizbang.Archive.AzureBlob.Integration.Tests.csproj" />
     <Project Path="tests/Whizbang.Transports.AzureServiceBus.Tests/Whizbang.Transports.AzureServiceBus.Tests.csproj" />
     <Project Path="tests/Whizbang.Transports.AzureServiceBus.Component.Tests/Whizbang.Transports.AzureServiceBus.Component.Tests.csproj" />
@@ -142,6 +182,7 @@
     <Project Path="tests/Whizbang.Transports.FastEndpoints.Tests/Whizbang.Transports.FastEndpoints.Tests.csproj" />
     <Project Path="tests/Whizbang.Transports.FastEndpoints.Integration.Tests/Whizbang.Transports.FastEndpoints.Integration.Tests.csproj" />
     <Project Path="tests/Whizbang.Transports.HotChocolate.Integration.Tests/Whizbang.Transports.HotChocolate.Integration.Tests.csproj" />
+    <Project Path="tests/Whizbang.Transports.HotChocolate.Postgres.Integration.Tests/Whizbang.Transports.HotChocolate.Postgres.Integration.Tests.csproj" />
     <Project Path="tests/Whizbang.Transports.RabbitMQ.Integration.Tests/Whizbang.Transports.RabbitMQ.Integration.Tests.csproj" />
   </Folder>
   <Folder Name="/tools/">

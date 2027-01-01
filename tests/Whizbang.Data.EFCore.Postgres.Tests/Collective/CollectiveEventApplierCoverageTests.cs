@@ -5,6 +5,7 @@
 
 using System.Linq.Expressions;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Diagnostics;
 using TUnit.Assertions.Extensions;
 using TUnit.Core;
 using Whizbang.Core.Lenses;
@@ -55,7 +56,7 @@ public class CollectiveEventApplierCoverageTests {
     await using var ctx = _newCtx();
 
     await Assert.That(() => CollectiveEventApplier<JobModel>.ApplyAsync(
-        entry, new Handler(), evt, resolver, ctx, Guid.NewGuid(), CollectiveApplyOptions.Default))
+        entry, new Handler(), evt, resolver, ctx, Guid.NewGuid(), CollectiveDefaults.BuiltIn()))
       .ThrowsExactly<InvalidOperationException>()
       .Because("the Invoker's return value must be the entry's declared ICollectiveSpec<TModel> — "
              + "anything else means the generator's Invoker shape or the handler is broken, and "
@@ -88,8 +89,10 @@ public class CollectiveEventApplierCoverageTests {
   }
 
   private static Ctx _newCtx() {
+    // EF Core fails the 21st provider a process builds; ignore it so this result never depends on what shares the shard (#2748).
     var options = new DbContextOptionsBuilder<Ctx>()
       .UseInMemoryDatabase($"applier-coverage-{Guid.NewGuid():N}")
+      .ConfigureWarnings(w => w.Ignore(CoreEventId.ManyServiceProvidersCreatedWarning))
       .Options;
     return new Ctx(options);
   }

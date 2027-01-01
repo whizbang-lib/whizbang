@@ -42,7 +42,7 @@ public class GraphQLLensTypeGeneratorTests {
     // Assert
     var code = GeneratorTestHelper.GetGeneratedSource(result, "WhizbangLensQueries.g.cs");
     await Assert.That(code).IsNotNull();
-    await Assert.That(code).Contains("GetOrders");
+    await Assert.That(code).Contains("descriptor.Field(\"orders\")");
     await Assert.That(code).Contains("IOrderLens");
   }
 
@@ -80,9 +80,9 @@ public class GraphQLLensTypeGeneratorTests {
     // Assert
     var code = GeneratorTestHelper.GetGeneratedSource(result, "WhizbangLensQueries.g.cs");
     await Assert.That(code).IsNotNull();
-    await Assert.That(code).Contains("GetOrders");
-    await Assert.That(code).Contains("GetProducts");
-    await Assert.That(code).Contains("GetCustomers");
+    await Assert.That(code).Contains("descriptor.Field(\"orders\")");
+    await Assert.That(code).Contains("descriptor.Field(\"products\")");
+    await Assert.That(code).Contains("descriptor.Field(\"customers\")");
   }
 
   /// <summary>
@@ -137,7 +137,7 @@ public class GraphQLLensTypeGeneratorTests {
     // Assert
     var code = GeneratorTestHelper.GetGeneratedSource(result, "WhizbangLensQueries.g.cs");
     await Assert.That(code).IsNotNull();
-    await Assert.That(code).Contains("[UsePaging(typeof(OrdersLensRowType), DefaultPageSize = 20, MaxPageSize = 50)]");
+    await Assert.That(code).Contains(".UsePaging<OrdersLensRowType>(options: new PagingOptions { DefaultPageSize = 20, MaxPageSize = 50 })");
   }
 
   /// <summary>
@@ -166,7 +166,7 @@ public class GraphQLLensTypeGeneratorTests {
     // Assert
     var code = GeneratorTestHelper.GetGeneratedSource(result, "WhizbangLensQueries.g.cs");
     await Assert.That(code).IsNotNull();
-    await Assert.That(code).DoesNotContain("[UsePaging");
+    await Assert.That(code).DoesNotContain(".UsePaging<");
   }
 
   /// <summary>
@@ -195,7 +195,7 @@ public class GraphQLLensTypeGeneratorTests {
     // Assert
     var code = GeneratorTestHelper.GetGeneratedSource(result, "WhizbangLensQueries.g.cs");
     await Assert.That(code).IsNotNull();
-    await Assert.That(code).Contains("[UseFiltering(typeof(OrdersLensRowFilterInputType))]");
+    await Assert.That(code).Contains(".UseFiltering<OrdersLensRowFilterInputType>()");
   }
 
   /// <summary>
@@ -224,7 +224,7 @@ public class GraphQLLensTypeGeneratorTests {
     // Assert
     var code = GeneratorTestHelper.GetGeneratedSource(result, "WhizbangLensQueries.g.cs");
     await Assert.That(code).IsNotNull();
-    await Assert.That(code).DoesNotContain("[UseFiltering");
+    await Assert.That(code).DoesNotContain(".UseFiltering<");
   }
 
   /// <summary>
@@ -253,7 +253,7 @@ public class GraphQLLensTypeGeneratorTests {
     // Assert
     var code = GeneratorTestHelper.GetGeneratedSource(result, "WhizbangLensQueries.g.cs");
     await Assert.That(code).IsNotNull();
-    await Assert.That(code).Contains("[UseSorting(typeof(OrdersLensRowSortInputType))]");
+    await Assert.That(code).Contains(".UseSorting<OrdersLensRowSortInputType>()");
   }
 
   /// <summary>
@@ -283,7 +283,7 @@ public class GraphQLLensTypeGeneratorTests {
     var code = GeneratorTestHelper.GetGeneratedSource(result, "WhizbangLensQueries.g.cs");
     await Assert.That(code).IsNotNull();
     // Should derive "orders" from "OrderReadModel" (remove ReadModel, pluralize, lowercase)
-    await Assert.That(code).Contains("GetOrders");
+    await Assert.That(code).Contains("descriptor.Field(\"orders\")");
   }
 
   /// <summary>
@@ -343,7 +343,7 @@ public class GraphQLLensTypeGeneratorTests {
     // Assert
     var code = GeneratorTestHelper.GetGeneratedSource(result, "WhizbangLensQueries.g.cs");
     await Assert.That(code).IsNotNull();
-    await Assert.That(code).Contains("[UseProjection]");
+    await Assert.That(code).Contains(".UseProjection<PerspectiveRow<");
   }
 
   /// <summary>
@@ -432,7 +432,7 @@ public class GraphQLLensTypeGeneratorTests {
     // Assert
     var code = GeneratorTestHelper.GetGeneratedSource(result, "WhizbangLensQueries.g.cs");
     await Assert.That(code).IsNotNull();
-    await Assert.That(code).Contains("GetProducts");
+    await Assert.That(code).Contains("descriptor.Field(\"products\")");
     await Assert.That(code).Contains("ProductLens");
   }
 
@@ -521,7 +521,7 @@ public class GraphQLLensTypeGeneratorTests {
     var code = GeneratorTestHelper.GetGeneratedSource(result, "WhizbangLensQueries.g.cs");
     await Assert.That(code).IsNotNull();
     // Should derive "customers" from "CustomerModel" (remove Model, pluralize, lowercase)
-    await Assert.That(code).Contains("GetCustomers");
+    await Assert.That(code).Contains("descriptor.Field(\"customers\")");
   }
 
   /// <summary>
@@ -551,7 +551,7 @@ public class GraphQLLensTypeGeneratorTests {
     var code = GeneratorTestHelper.GetGeneratedSource(result, "WhizbangLensQueries.g.cs");
     await Assert.That(code).IsNotNull();
     // Should derive "invoices" from "InvoiceDto" (remove Dto, pluralize, lowercase)
-    await Assert.That(code).Contains("GetInvoices");
+    await Assert.That(code).Contains("descriptor.Field(\"invoices\")");
   }
 
   /// <summary>
@@ -587,11 +587,11 @@ public class GraphQLLensTypeGeneratorTests {
     // Assert
     var code = GeneratorTestHelper.GetGeneratedSource(result, "WhizbangLensQueries.g.cs");
     await Assert.That(code).IsNotNull();
-    await Assert.That(code).Contains("GetAuditLogs");
-    await Assert.That(code).Contains("[UseFiltering(typeof(AuditLogsLensRowFilterInputType))]");
-    await Assert.That(code).Contains("[UseSorting(typeof(AuditLogsLensRowSortInputType))]");
-    await Assert.That(code).Contains("[UseProjection]");
-    await Assert.That(code).Contains("[UsePaging(typeof(AuditLogsLensRowType), DefaultPageSize = 25, MaxPageSize = 100)]");
+    await Assert.That(code).Contains("descriptor.Field(\"auditLogs\")");
+    await Assert.That(code).Contains(".UseFiltering<AuditLogsLensRowFilterInputType>()");
+    await Assert.That(code).Contains(".UseSorting<AuditLogsLensRowSortInputType>()");
+    await Assert.That(code).Contains(".UseProjection<PerspectiveRow<");
+    await Assert.That(code).Contains(".UsePaging<AuditLogsLensRowType>(options: new PagingOptions { DefaultPageSize = 25, MaxPageSize = 100 })");
   }
 
   /// <summary>
@@ -625,12 +625,12 @@ public class GraphQLLensTypeGeneratorTests {
     // Assert
     var code = GeneratorTestHelper.GetGeneratedSource(result, "WhizbangLensQueries.g.cs");
     await Assert.That(code).IsNotNull();
-    await Assert.That(code).Contains("GetSimple");
-    await Assert.That(code).DoesNotContain("[UseFiltering");
-    await Assert.That(code).DoesNotContain("[UseSorting");
-    await Assert.That(code).DoesNotContain("[UsePaging");
-    await Assert.That(code).DoesNotContain("[UseProjection]");
-    await Assert.That(code).Contains("[GraphQLType(typeof(NonNullType<ListType<NonNullType<SimpleLensRowType>>>))]");
+    await Assert.That(code).Contains("descriptor.Field(\"simple\")");
+    await Assert.That(code).DoesNotContain(".UseFiltering<");
+    await Assert.That(code).DoesNotContain(".UseSorting<");
+    await Assert.That(code).DoesNotContain(".UsePaging<");
+    await Assert.That(code).DoesNotContain(".UseProjection<");
+    await Assert.That(code).Contains(".Type<NonNullType<ListType<NonNullType<SimpleLensRowType>>>>()");
     await Assert.That(code).Contains("public sealed class SimpleLensRowType");
     await Assert.That(code).DoesNotContain("SimpleLensRowFilterInputType");
     await Assert.That(code).DoesNotContain("SimpleLensRowSortInputType");

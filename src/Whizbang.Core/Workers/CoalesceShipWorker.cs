@@ -96,7 +96,10 @@ public sealed partial class CoalesceShipWorker(
     } catch (OperationCanceledException) {
       return;
     } catch (Exception ex) {
-      LogRecoveryFailed(_logger, ex);
+      WorkerLoopRecovery.Report(
+        ex,
+        (transient, e) => LogRecoveryTransientFailed(_logger, e, transient.Reason, transient.SqlStateOrNone),
+        e => LogRecoveryFailed(_logger, e));
     }
 
     // First tick runs immediately after recovery: a restart with an already-quiet backlog
@@ -108,7 +111,10 @@ public sealed partial class CoalesceShipWorker(
       } catch (OperationCanceledException) {
         break;
       } catch (Exception ex) {
-        LogTickFailed(_logger, ex);
+        WorkerLoopRecovery.Report(
+          ex,
+          (transient, e) => LogTickTransientFailed(_logger, e, transient.Reason, transient.SqlStateOrNone),
+          e => LogTickFailed(_logger, e));
       }
 
       try {
@@ -256,11 +262,13 @@ public sealed partial class CoalesceShipWorker(
 
   /// <summary>
   /// The default composite factory: the generic raw-carry <see cref="CoalescedEventsComposite"/>
-  /// carrying each single's stored payload, wire type name, and ORIGINAL message id.
+  /// carrying each single's stored payload, wire type name, ORIGINAL message id, stream, and position in this
+  /// service's commit lane (#1628).
   /// </summary>
   /// <param name="batch">The fold batch.</param>
   /// <returns>The built composite.</returns>
   /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/StreamResolutionParityTests.cs:StoredStream_IsTheStreamTheProducerStoredItOnAsync</tests>
+  /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/CoalescedChildOriginSequenceTests.cs:BuildDefaultComposite_CarriesEachSinglesCommitSequenceInFoldOrderAsync</tests>
   public static CompositeEventBase BuildDefaultComposite(CoalesceFoldBatch batch) {
     ArgumentNullException.ThrowIfNull(batch);
     return new CoalescedEventsComposite {
@@ -271,7 +279,15 @@ public sealed partial class CoalesceShipWorker(
       InnerEventIds = [.. batch.Singles.Select(m => m.MessageId)],
       // #596: each single's OWN stream rides the wire, so the receiver's expansion restores
       // per-stream identity instead of collapsing every child onto the composite's stream.
-      InnerStreamIds = [.. batch.Singles.Select(m => m.StreamId ?? Guid.Empty)]
+      InnerStreamIds = [.. batch.Singles.Select(m => m.StreamId ?? Guid.Empty)],
+      // #1628: each single's position in this service's commit lane rides the wire, so each child carries the
+      // sequence a direct delivery of its single would, not the composite's (zero: a composite is never event-stored).
+      InnerCommitSequences = [.. batch.Singles.Select(m => m.SourceCommitSequence)],
+      // #2800: and each single's stream version, so a child of a single folded before its stamp still has a position.
+      InnerStreamVersions = [.. batch.Singles.Select(m => m.SourceStreamVersion)],
+      // #2832: and each single's derivation fingerprint, read from its stored envelope, so its child is compared like a
+      // direct delivery at every receiver: a repeat is silent, another emission under its id is refused.
+      InnerDerivationFingerprints = [.. batch.Singles.Select(m => m.Envelope.DerivationFingerprint)]
     };
   }
 
@@ -394,6 +410,14 @@ public sealed partial class CoalesceShipWorker(
   [LoggerMessage(EventId = 6, Level = LogLevel.Error,
     Message = "CoalesceShipWorker startup recovery release failed; per-tick backstop will retry")]
   static partial void LogRecoveryFailed(ILogger logger, Exception ex);
+
+  [LoggerMessage(EventId = 8, Level = LogLevel.Warning,
+    Message = "CoalesceShipWorker tick hit transient database failure ({Reason}, SQLSTATE {SqlState}); will retry next tick")]
+  static partial void LogTickTransientFailed(ILogger logger, Exception ex, string reason, string sqlState);
+
+  [LoggerMessage(EventId = 9, Level = LogLevel.Warning,
+    Message = "CoalesceShipWorker startup recovery hit transient database failure ({Reason}, SQLSTATE {SqlState}); per-tick backstop will retry")]
+  static partial void LogRecoveryTransientFailed(ILogger logger, Exception ex, string reason, string sqlState);
   /// <summary>The scope carried by a pending single, or null when it had none.</summary>
   private static ScopeDelta? _scopeOf(OutboxMessage message) =>
     message.Metadata.Hops.Count > 0 ? message.Metadata.Hops[0].Scope : null;

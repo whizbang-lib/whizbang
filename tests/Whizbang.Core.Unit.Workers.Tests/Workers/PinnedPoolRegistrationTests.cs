@@ -5,6 +5,7 @@
 
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
 using TUnit.Assertions.Extensions;
 using TUnit.Core;
 using Whizbang.Core.Workers;
@@ -242,5 +243,47 @@ public class PinnedPoolRegistrationTests {
   private sealed class CustomWorker : Microsoft.Extensions.Hosting.IHostedService {
     public Task StartAsync(CancellationToken cancellationToken) => Task.CompletedTask;
     public Task StopAsync(CancellationToken cancellationToken) => Task.CompletedTask;
+  }
+  /// <summary>
+  /// #2917: the pinned pool resolves through the shared resolver as the Pinned role; its explicit name still wins, and
+  /// a named entry marked as behind a transaction pooler warns once, since a pinned connection holds a session.
+  /// </summary>
+  [Test]
+  public async Task Register_ConnectionStringNameMarkedAsAPooler_WarnsOnceAsync() {
+    var logged = new List<string>();
+    var services = new ServiceCollection();
+    services.AddSingleton<IConfiguration>(new ConfigurationBuilder()
+      .AddInMemoryCollection(new Dictionary<string, string?> {
+        ["ConnectionStrings:app-db"] = "Host=pgbouncer;Database=test;Username=x;Password=x",
+        ["Whizbang:Postgres:app-db:TransactionPooler"] = "true",
+      })
+      .Build());
+    services.AddLogging(b => b.AddProvider(new ListLoggerProvider(logged)));
+    services.AddWhizbangPinnedWorkerPool(opts => {
+      opts.Enabled = true;
+      opts.ConnectionStringName = "app-db";
+    });
+    services.AddWhizbangPostgresPinnedPool();
+
+    var pool = services.BuildServiceProvider().GetRequiredService<IPinnedConnectionPool>();
+
+    await Assert.That(pool).IsTypeOf<PinnedConnectionPool>();
+    await Assert.That(logged.Where(m => m.Contains("TransactionPooler", StringComparison.Ordinal))).Count().IsEqualTo(1);
+    await Assert.That(logged.Single(m => m.Contains("TransactionPooler", StringComparison.Ordinal))).Contains("Pinned");
+  }
+
+  private sealed class ListLoggerProvider(List<string> sink) : ILoggerProvider {
+    public ILogger CreateLogger(string categoryName) => new ListLogger(sink);
+    public void Dispose() { }
+
+    private sealed class ListLogger(List<string> sink) : ILogger {
+      public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
+      public bool IsEnabled(LogLevel logLevel) => true;
+      public void Log<TState>(LogLevel logLevel, EventId eventId, TState state, Exception? exception, Func<TState, Exception?, string> formatter) {
+        lock (sink) {
+          sink.Add(formatter(state, exception));
+        }
+      }
+    }
   }
 }

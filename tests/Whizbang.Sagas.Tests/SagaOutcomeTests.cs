@@ -41,12 +41,29 @@ public class SagaOutcomeTests {
   // ── The policy ───────────────────────────────────────────────────────
 
   /// <summary>A run that succeeded commits; one that stopped partway rolls back.</summary>
+  /// <param name="status">The status the run ended in.</param>
+  /// <param name="expected">The outcome it signals.</param>
   [Test]
   [Arguments(SagaStatus.Completed, SagaOutcome.Commit)]
   [Arguments(SagaStatus.Failed, SagaOutcome.Rollback)]
   [Arguments(SagaStatus.Abandoned, SagaOutcome.Rollback)]
+  [Arguments(SagaStatus.Canceled, SagaOutcome.Rollback)]
   public async Task EveryTerminalStatusHasAnOutcomeAsync(SagaStatus status, SagaOutcome expected) {
     await Assert.That(SagaOutcomePolicy.Default.OutcomeFor(status)).IsEqualTo(expected);
+  }
+
+  /// <summary>
+  /// A canceled run and an abandoned run both roll back, whatever the saga declared for a partly failed run: each was
+  /// stopped partway (#2693, decision 11). A stalled run, not final, has no outcome.
+  /// </summary>
+  /// <docs>fundamentals/sagas/closing-the-books#design-no-continuation-after-a-stop</docs>
+  [Test]
+  public async Task OutcomeFor_CanceledAndAbandoned_AreRollbackAsync() {
+    var tolerant = new SagaOutcomePolicy(SagaOutcome.Commit);
+
+    await Assert.That(tolerant.OutcomeFor(SagaStatus.Canceled)).IsEqualTo((SagaOutcome?)SagaOutcome.Rollback);
+    await Assert.That(tolerant.OutcomeFor(SagaStatus.Abandoned)).IsEqualTo((SagaOutcome?)SagaOutcome.Rollback);
+    await Assert.That(tolerant.OutcomeFor(SagaStatus.Stalled)).IsNull();
   }
 
   /// <summary>Some items failing rolls the run back unless the saga said otherwise.</summary>
@@ -129,7 +146,7 @@ public class SagaOutcomeTests {
 
     await Assert.That(key).IsEqualTo($"saga-outcome:OutcomeTestsKey:{_sagaId}");
     await Assert.That(key).IsNotEqualTo(SagaCompletionGuard.ClaimKey("OutcomeTestsKey", _sagaId));
-    await Assert.That(key).IsNotEqualTo(SagaAbandonGuard.ClaimKey("OutcomeTestsKey", _sagaId));
+    await Assert.That(key).IsNotEqualTo(SagaStallGuard.ClaimKey("OutcomeTestsKey", _sagaId));
   }
 
   // ── Completion signals the outcome ───────────────────────────────────
@@ -200,12 +217,13 @@ public class SagaOutcomeTests {
     await service.CompleteSagaAsync(_ctx(), SagaStatus.Failed, "item-1", 0, 1, 1, CancellationToken.None);
 
     await Assert.That(emitter.Published.OfType<ISagaOutcomeEvent>()).IsEmpty();
-    await Assert.That(emitter.ClaimsAttempted.Count).IsEqualTo(1)
-      .Because("only the completion claim is taken; an extra claim per run would cost every saga that never asked");
+    await Assert.That(emitter.ClaimsAttempted).IsEquivalentTo([
+        SagaCompletionGuard.ClaimKey("OutcomeTestsNotOptedIn", _sagaId), SagaClosedGuard.ClaimKey("OutcomeTestsNotOptedIn", _sagaId)])
+      .Because("no outcome claim is taken; an extra claim per run would cost every saga that never asked");
   }
 
   /// <summary>
-  /// A caller that loses the completion claim still signals the outcome.
+  /// A caller that loses the completion claim to another completion still signals the outcome.
   /// </summary>
   /// <remarks>
   /// The loss window the separate claim closes: if only the completion winner signaled, a process
@@ -218,6 +236,7 @@ public class SagaOutcomeTests {
     SagaOutcomeRegistry.Register(NAME, SagaOutcomePolicy.Default);
     var emitter = new ClaimingEmitter();
     emitter.Claimed.Add(SagaCompletionGuard.ClaimKey(NAME, _sagaId));
+    emitter.Holders[SagaCompletionGuard.ClaimKey(NAME, _sagaId)] = SagaFinalityGuard.HolderId(NAME, _sagaId, SagaStatus.Failed);
     var service = new OutcomeTestSagaService(NAME, emitter);
 
     var won = await service.CompleteSagaAsync(_ctx(), SagaStatus.Failed, "item-1", 0, 1, 1, CancellationToken.None);
@@ -244,47 +263,50 @@ public class SagaOutcomeTests {
     await Assert.That(won).IsTrue();
   }
 
-  // ── Explicit rollback ────────────────────────────────────────────────
+  // ── Cancel ───────────────────────────────────────────────────────────
 
-  /// <summary>A cancel rolls the run back, with the caller's reason, before it reaches a status.</summary>
+  /// <summary>
+  /// A cancel rolls the run back, with the caller's reason, and the signal names the status the run ended in:
+  /// <see cref="SagaStatus.Canceled"/>.
+  /// </summary>
   [Test]
-  public async Task AnExplicitRollbackSignalsRollbackWithTheReasonAsync() {
+  public async Task ACancelSignalsRollbackWithTheReasonAsync() {
     const string NAME = "OutcomeTestsExplicit";
     SagaOutcomeRegistry.Register(NAME, SagaOutcomePolicy.Default);
     var emitter = new ClaimingEmitter();
     var service = new OutcomeTestSagaService(NAME, emitter);
 
-    var won = await service.RollbackSagaAsync(_ctx(), "canceled by an operator", CancellationToken.None);
+    var result = await service.CancelSagaAsync(_ctx(), "canceled by an operator", CancellationToken.None);
 
-    await Assert.That(won).IsTrue();
+    await Assert.That(result.Status).IsEqualTo(SagaCancelStatus.Canceled);
     var rolledBack = emitter.Published.OfType<SagaRolledBackEvent>().Single();
     await Assert.That(rolledBack.Reason).IsEqualTo("canceled by an operator");
-    await Assert.That(rolledBack.FinalStatus).IsNull()
-      .Because("the run had not ended; a status here would claim it had");
+    await Assert.That(rolledBack.FinalStatus).IsEqualTo((SagaStatus?)SagaStatus.Canceled)
+      .Because("a cancel is how the run ended, so the signal says so");
     await Assert.That(rolledBack.StreamId).IsEqualTo(_sagaId);
   }
 
-  /// <summary>An explicit rollback is honored for a saga that did not opt in.</summary>
+  /// <summary>A cancel rolls back a saga that did not opt in.</summary>
   /// <remarks>
-  /// Opting in decides whether completion signals on its own. A caller asking for a rollback by name
-  /// has made the decision already, and silently doing nothing would leave it believing it had.
+  /// Opting in decides whether completion signals on its own. A caller canceling has made the decision already, and
+  /// silently doing nothing would leave it believing it had.
   /// </remarks>
   [Test]
-  public async Task AnExplicitRollbackWorksWithoutOptingInAsync() {
+  public async Task ACancelRollsBackWithoutOptingInAsync() {
     var emitter = new ClaimingEmitter();
     var service = new OutcomeTestSagaService("OutcomeTestsExplicitNotOptedIn", emitter);
 
-    await service.RollbackSagaAsync(_ctx(), "canceled", CancellationToken.None);
+    await service.CancelSagaAsync(_ctx(), "canceled", CancellationToken.None);
 
     await Assert.That(emitter.Published.OfType<SagaRolledBackEvent>().Count()).IsEqualTo(1);
   }
 
   /// <summary>A blank reason is refused: a rollback nobody can explain is one nobody can audit.</summary>
   [Test]
-  public async Task AnExplicitRollbackNeedsAReasonAsync() {
+  public async Task ACancelNeedsAReasonAsync() {
     var service = new OutcomeTestSagaService("OutcomeTestsNoReason", new ClaimingEmitter());
 
-    await Assert.That(async () => await service.RollbackSagaAsync(_ctx(), " ", CancellationToken.None))
+    await Assert.That(async () => await service.CancelSagaAsync(_ctx(), " ", CancellationToken.None))
       .Throws<ArgumentException>();
   }
 
@@ -298,7 +320,7 @@ public class SagaOutcomeTests {
     var emitter = new ClaimingEmitter();
     var service = new OutcomeTestSagaService(NAME, emitter);
 
-    await service.RollbackSagaAsync(_ctx(), "canceled", CancellationToken.None);
+    await service.CancelSagaAsync(_ctx(), "canceled", CancellationToken.None);
     await service.CompleteSagaAsync(_ctx(), SagaStatus.Completed, "item-1", 1, 0, 1, CancellationToken.None);
 
     await Assert.That(emitter.Published.OfType<SagaRolledBackEvent>().Count()).IsEqualTo(1);
@@ -306,75 +328,37 @@ public class SagaOutcomeTests {
       .Because("both outcomes share one claim, so the first asked for is the outcome");
   }
 
-  /// <summary>A second explicit rollback reports that it was not the one that signaled.</summary>
+  /// <summary>A second cancel reports that it was not the one that decided, and signals nothing.</summary>
   [Test]
-  public async Task ASecondRollbackIsNotSignaledAgainAsync() {
+  public async Task ASecondCancelIsNotSignaledAgainAsync() {
     var emitter = new ClaimingEmitter();
     var service = new OutcomeTestSagaService("OutcomeTestsTwice", emitter);
 
-    await service.RollbackSagaAsync(_ctx(), "first", CancellationToken.None);
-    var second = await service.RollbackSagaAsync(_ctx(), "second", CancellationToken.None);
+    await service.CancelSagaAsync(_ctx(), "first", CancellationToken.None);
+    var second = await service.CancelSagaAsync(_ctx(), "second", CancellationToken.None);
 
-    await Assert.That(second).IsFalse();
+    await Assert.That(second.Status).IsNotEqualTo(SagaCancelStatus.Canceled);
     await Assert.That(emitter.Published.OfType<SagaRolledBackEvent>().Single().Reason).IsEqualTo("first");
   }
 
   // ── The watchdog ─────────────────────────────────────────────────────
 
-  /// <summary>An abandoned run is rolled back.</summary>
-  /// <remarks>
-  /// Abandonment is the path a stuck run takes, and it is the one no completion call covers: the
-  /// watchdog stops waiting, publishes the abandonment, and nothing else ever ends the run.
-  /// </remarks>
+  /// <summary>
+  /// A run the watchdog stalls is not rolled back (#2693, decision 14): a stall is not final, the run's deadline still
+  /// runs, and an operator may re-drive it. Only the deadline's abandonment rolls it back.
+  /// </summary>
   [Test]
-  public async Task AnAbandonedRunIsRolledBackAsync() {
-    const string NAME = "OutcomeTestsAbandoned";
+  public async Task AStalledRunIsNotRolledBackAsync() {
+    const string NAME = "OutcomeTestsStalled";
     SagaOutcomeRegistry.Register(NAME, SagaOutcomePolicy.Default);
     var emitter = new ClaimingEmitter();
     var service = _stalledService(NAME, emitter);
 
     var outcome = await service.TryRecoverViaWatchdogTickAsync(_tickAtTheStallLimit(NAME), CancellationToken.None);
 
-    await Assert.That(outcome).IsEqualTo(WatchdogTickOutcome.Abandoned);
-    var rolledBack = emitter.Published.OfType<SagaRolledBackEvent>().Single();
-    await Assert.That(rolledBack.FinalStatus).IsEqualTo(SagaStatus.Abandoned);
-    await Assert.That(rolledBack.StreamId).IsEqualTo(_sagaId);
-  }
-
-  /// <summary>
-  /// A tick that already abandoned the run still rolls it back on a retry.
-  /// </summary>
-  /// <remarks>
-  /// A tick that won the abandonment claim and died before the rollback leaves a retried tick that
-  /// loses the abandonment claim. The rollback must not be tied to winning it.
-  /// </remarks>
-  [Test]
-  public async Task ARetriedAbandonmentStillRollsBackAsync() {
-    const string NAME = "OutcomeTestsAbandonRetried";
-    SagaOutcomeRegistry.Register(NAME, SagaOutcomePolicy.Default);
-    var emitter = new ClaimingEmitter();
-    emitter.Claimed.Add(SagaAbandonGuard.ClaimKey(NAME, _sagaId));
-    var service = _stalledService(NAME, emitter);
-
-    await service.TryRecoverViaWatchdogTickAsync(_tickAtTheStallLimit(NAME), CancellationToken.None);
-
-    await Assert.That(emitter.Published.OfType<SagaRolledBackEvent>().Count()).IsEqualTo(1);
-  }
-
-  /// <summary>
-  /// At abandonment a failed signal propagates, so the tick is retried rather than the rollback lost.
-  /// </summary>
-  /// <remarks>
-  /// Unlike completion, no later tick exists to retry it: the abandoning tick is the last in its chain.
-  /// </remarks>
-  [Test]
-  public async Task AFailedRollbackAtAbandonmentPropagatesAsync() {
-    const string NAME = "OutcomeTestsAbandonThrows";
-    SagaOutcomeRegistry.Register(NAME, SagaOutcomePolicy.Default);
-    var service = _stalledService(NAME, new ClaimingEmitter { ThrowOnOutcome = true });
-
-    await Assert.That(async () => await service.TryRecoverViaWatchdogTickAsync(_tickAtTheStallLimit(NAME), CancellationToken.None))
-      .Throws<InvalidOperationException>();
+    await Assert.That(outcome).IsEqualTo(WatchdogTickOutcome.Stalled);
+    await Assert.That(emitter.Published.OfType<SagaRolledBackEvent>()).IsEmpty();
+    await Assert.That(emitter.Published.OfType<SagaCompletionStalledEvent>().Count()).IsEqualTo(1);
   }
 
   /// <summary>
@@ -424,7 +408,8 @@ public class SagaOutcomeTests {
 
     await service.TryRecoverViaWatchdogTickAsync(_tick(NAME), CancellationToken.None);
 
-    await Assert.That(emitter.ClaimsAttempted).IsEmpty();
+    await Assert.That(emitter.ClaimsAttempted).IsEquivalentTo([SagaClosedGuard.ClaimKey(NAME, _sagaId)])
+      .Because("no outcome claim is taken; the tick only closes the run's books (#2690)");
   }
 
   /// <summary>
@@ -519,7 +504,11 @@ public class SagaOutcomeTests {
     public List<IEvent> Published { get; } = [];
     public HashSet<string> Claimed { get; } = new(StringComparer.Ordinal);
     public List<string> ClaimsAttempted { get; } = [];
+    public Dictionary<string, Guid> Holders { get; } = new(StringComparer.Ordinal);
     public bool ThrowOnOutcome { get; init; }
+
+    public Task<Guid?> GetClaimHolderAsync(string claimKey, CancellationToken cancellationToken)
+      => Task.FromResult(Holders.TryGetValue(claimKey, out var holder) ? holder : (Guid?)null);
 
     public Task PublishAsync<TEvent>(TEvent eventData) where TEvent : IEvent {
       Published.Add(eventData);
@@ -631,7 +620,7 @@ public class SagaOutcomeTests {
     : BaseSagaService<OutcomeInitiatedEvent, OutcomeItemsDispatchedEvent, OutcomeItemStartedEvent,
                       OutcomeItemCompletedEvent, OutcomeItemFailedEvent, OutcomeCompletedEvent,
                       OutcomeResetEvent, OutcomeHookStartedEvent, OutcomeHookCompletedEvent>(
-        sagaName, emitter, itemRepository, terminalReader, options: null, NullLogger<OutcomeTestSagaService>.Instance) {
+        sagaName, emitter, itemRepository, terminalReader, new SagaOptions(), NullLogger<OutcomeTestSagaService>.Instance) {
 
     protected override Task<BaseSagaModel?> LoadProjectionAsync(Guid sagaId, CancellationToken cancellationToken) =>
       Task.FromResult(projection);

@@ -55,6 +55,11 @@ public class DeadLetterOperatorEndpointsTests {
       CohortReleases.Add((fingerprint, stagger));
       return Task.FromResult(42);
     }
+    public List<(string Fp, string Note)> CohortGiveUps { get; } = [];
+    public Task<int> GiveUpHeldCohortAsync(string fingerprint, string note, CancellationToken ct = default) {
+      CohortGiveUps.Add((fingerprint, note));
+      return Task.FromResult(91);
+    }
 
     public int FetchDueCalls;
     public int? LastFetchDueMax;
@@ -63,6 +68,7 @@ public class DeadLetterOperatorEndpointsTests {
     public readonly List<Guid> ScheduledIds = [];
     public readonly List<DateTimeOffset> ScheduledTimes = [];
     public readonly List<Guid> HeldIds = [];
+    public readonly List<Guid> OperatorHeldIds = [];
     public readonly List<Guid> GaveUpIds = [];
     public readonly List<string> ResetGenerations = [];
     public int ResetResult { get; set; }
@@ -75,6 +81,10 @@ public class DeadLetterOperatorEndpointsTests {
     public Task<bool> RecoverAsync(Guid deadLetterId, CancellationToken ct = default) => Task.FromResult(true);
     public Task MarkHoldingAsync(Guid deadLetterId, CancellationToken ct = default) {
       HeldIds.Add(deadLetterId);
+      return Task.CompletedTask;
+    }
+    public Task MarkHeldByOperatorAsync(Guid deadLetterId, CancellationToken ct = default) {
+      OperatorHeldIds.Add(deadLetterId);
       return Task.CompletedTask;
     }
     public Task MarkPermanentlyFailedAsync(Guid deadLetterId, CancellationToken ct = default) {
@@ -183,7 +193,9 @@ public class DeadLetterOperatorEndpointsTests {
     var resp = await client.PostAsync($"/whizbang/dlq/{id}/hold", content: null);
 
     await Assert.That(resp.StatusCode).IsEqualTo(HttpStatusCode.NoContent);
-    await Assert.That(svc.HeldIds).Contains(id);
+    await Assert.That(svc.OperatorHeldIds).IsEquivalentTo([id])
+      .Because("the endpoint's hold is an operator's, which nothing automatic makes due again (#2860)");
+    await Assert.That(svc.HeldIds).IsEmpty();
   }
 
   [Test]
@@ -333,6 +345,38 @@ public class DeadLetterOperatorEndpointsTests {
     var body = await resp.Content.ReadAsStringAsync();
     await Assert.That(body).Contains("42")
       .Because("the released count is the operator's receipt");
+  }
+
+  /// <summary>
+  /// #3077: the supported way to settle a held cohort an operator has decided will never be retried (a stranded saga's
+  /// scope-less triggers, held in every service that stored them) without hand-written SQL: every held row of the cohort
+  /// is marked permanently failed, with the operator's note, in one call.
+  /// </summary>
+  [Test]
+  public async Task PostCohortGiveUp_SettlesTheHeldCohort_AndReportsCountAsync() {
+    var svc = new FakeRecoveryService();
+    using var host = _buildHost(svc);
+    await host.StartAsync();
+    var client = host.GetTestClient();
+
+    var resp = await client.PostAsync("/whizbang/dlq/cohorts/fp-abc123def45678/give-up?note=stranded%20saga%20triggers", content: null);
+
+    await Assert.That(resp.StatusCode).IsEqualTo(HttpStatusCode.OK);
+    await Assert.That(svc.CohortGiveUps).IsEquivalentTo([("fp-abc123def45678", "stranded saga triggers")]);
+    await Assert.That(await resp.Content.ReadAsStringAsync()).Contains("91").Because("the settled count is the operator's receipt");
+  }
+
+  [Test]
+  public async Task PostCohortGiveUp_WithNoNote_SaysTheOperatorGaveUpAsync() {
+    var svc = new FakeRecoveryService();
+    using var host = _buildHost(svc);
+    await host.StartAsync();
+    var client = host.GetTestClient();
+
+    var resp = await client.PostAsync("/whizbang/dlq/cohorts/fp-abc123def45678/give-up", content: null);
+
+    await Assert.That(resp.StatusCode).IsEqualTo(HttpStatusCode.OK);
+    await Assert.That(svc.CohortGiveUps.Single().Note).Contains("operator");
   }
 
 }

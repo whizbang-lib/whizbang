@@ -30,6 +30,11 @@ namespace Whizbang.Data.EFCore.Postgres.Tests;
 /// complete. The requester's paced worker, the owner's redelivery receptor and the requester's answer receptor are the
 /// production ones; only the transport between them is the test, which carries each message by hand.
 /// </summary>
+/// <remarks>
+/// The worker's loop runs on <see cref="TickedClock"/>, whose timer fires when the test says so (#3260). The loop re-arms its
+/// timer at the end of every tick, and advancing a plain fake clock while it does fires nothing: the timer is then due one
+/// period after the new time, which no step of the test supplies, and the test waited for a window nobody would ask for.
+/// </remarks>
 /// <code-under-test>src/Whizbang.Core/Workers/SubscriptionBackfillWorker.cs</code-under-test>
 /// <code-under-test>src/Whizbang.Data.EFCore.Postgres/RedeliveryRequestReceptor.cs</code-under-test>
 /// <code-under-test>src/Whizbang.Data.EFCore.Postgres/BackfillWindowAnswerReceptor.cs</code-under-test>
@@ -54,7 +59,7 @@ public class PacedBackfillEndToEndTests : EFCoreTestBase {
     }
     var jsonOptions = JsonContextRegistry.CreateCombinedOptions();
     var serializer = new EnvelopeSerializer(jsonOptions);
-    var clock = new FakeTimeProvider(_start);
+    var clock = new TickedClock(_start);
     var integrity = Options.Create(new StreamIntegrityOptions { RepairMode = IntegrityRepairMode.AutoRepairCapped });
 
     // The requesting service: its paced worker and its answer receptor, over the shared store.
@@ -98,11 +103,13 @@ public class PacedBackfillEndToEndTests : EFCoreTestBase {
       BackfillWindowAnswer answer;
       do {
         // A minute of the worker's clock buys a window; the worker asks only once the last one has answered.
-        clock.Advance(TimeSpan.FromMinutes(1));
-        var request = _payload<RequestRedeliveryCommand>(await requests.Published.Reader.ReadAsync(testToken), jsonOptions);
+        await clock.TickAsync(testToken);
+        var request = _payload<RequestRedeliveryCommand>(requests.TakePublished(), jsonOptions);
         windows++;
+        await clock.TickAsync(testToken);
+        await Assert.That(requests.Published.Reader.Count).IsEqualTo(0).Because("a window awaiting its answer is not followed by another");
         await ownerReceptor.HandleAsync(request, testToken);
-        answer = await _drainOwnerAsync(answers, jsonOptions, delivered, testToken);
+        answer = _drainOwner(answers, jsonOptions, delivered);
         await answerReceptor.HandleAsync(answer, testToken);
       } while (answer.HasMore && windows < 10);
     } finally {
@@ -139,7 +146,7 @@ public class PacedBackfillEndToEndTests : EFCoreTestBase {
     }
     var jsonOptions = JsonContextRegistry.CreateCombinedOptions();
     var serializer = new EnvelopeSerializer(jsonOptions);
-    var clock = new FakeTimeProvider(_start);
+    var clock = new TickedClock(_start);
     var integrity = Options.Create(new StreamIntegrityOptions { RepairMode = IntegrityRepairMode.AutoRepairCapped });
 
     var answers = new ChannelTransport();
@@ -154,19 +161,19 @@ public class PacedBackfillEndToEndTests : EFCoreTestBase {
     var ownerReceptor = new RedeliveryRequestReceptor(
       ownerServices.GetRequiredService<IServiceScopeFactory>(), NullLogger<RedeliveryRequestReceptor>.Instance);
 
-    // Each window's outcome, written from inside the publish once its answer was handled: the answer, and the backfill's
+    // Each window's outcome, recorded from inside the publish once its answer was handled: the answer, and the backfill's
     // progress as the answer left it.
-    var applied = Channel.CreateUnbounded<(BackfillWindowAnswer Answer, SubscriptionBackfillCursor Progress)>();
+    var outcomes = new List<(BackfillWindowAnswer Answer, SubscriptionBackfillCursor Progress)>();
     var delivered = new List<Guid>();
     BackfillWindowAnswerReceptor? answerReceptor = null;
     IWorkCoordinator? reader = null;
     var requests = new AnsweringTransport(async (published, cancellationToken) => {
       var request = _payload<RequestRedeliveryCommand>(published, jsonOptions);
       await ownerReceptor.HandleAsync(request, cancellationToken);
-      var answer = await _drainOwnerAsync(answers, jsonOptions, delivered, cancellationToken);
+      var answer = _drainOwner(answers, jsonOptions, delivered);
       await answerReceptor!.HandleAsync(answer, cancellationToken);
       var progress = (await reader!.GetSubscriptionBackfillsAsync(cancellationToken)).Single();
-      await applied.Writer.WriteAsync((answer, progress), cancellationToken);
+      outcomes.Add((answer, progress));
     });
     var requester = new ServiceCollection();
     requester.AddScoped<IWorkCoordinator>(_ => _coordinator());
@@ -188,15 +195,14 @@ public class PacedBackfillEndToEndTests : EFCoreTestBase {
     using var worker = new SubscriptionBackfillWorker(
       requesterServices.GetRequiredService<IServiceScopeFactory>(), integrity, NullLogger<SubscriptionBackfillWorker>.Instance, clock);
     await worker.StartAsync(testToken);
-    var outcomes = new List<(BackfillWindowAnswer Answer, SubscriptionBackfillCursor Progress)>();
     try {
-      (BackfillWindowAnswer Answer, SubscriptionBackfillCursor Progress) outcome;
+      var ticks = 0;
       do {
-        clock.Advance(TimeSpan.FromMinutes(1));
-        outcome = await applied.Reader.ReadAsync(testToken);
-        outcomes.Add(outcome);
-      } while (outcome.Answer.HasMore && outcome.Progress.Window == outcome.Answer.Window
-               && outcome.Progress.AnswerDueBy is null && outcomes.Count < 10);
+        await clock.TickAsync(testToken);
+        ticks++;
+        await Assert.That(outcomes).Count().IsEqualTo(ticks).Because("each tick asks for one window and has its answer before it ends");
+      } while (outcomes[^1].Answer.HasMore && outcomes[^1].Progress.Window == outcomes[^1].Answer.Window
+               && outcomes[^1].Progress.AnswerDueBy is null && outcomes.Count < 10);
     } finally {
       await worker.StopAsync(CancellationToken.None);
     }
@@ -216,11 +222,13 @@ public class PacedBackfillEndToEndTests : EFCoreTestBase {
   private EFCoreWorkCoordinator<WorkCoordinationDbContext> _coordinator() =>
     new(CreateDbContext(), JsonContextRegistry.CreateCombinedOptions());
 
-  /// <summary>Takes the owner's bundles for one window, recording their events, up to and including its answer.</summary>
-  private static async Task<BackfillWindowAnswer> _drainOwnerAsync(
-      ChannelTransport answers, JsonSerializerOptions jsonOptions, List<Guid> delivered, CancellationToken cancellationToken) {
+  /// <summary>
+  /// Takes the owner's bundles for one window, recording their events, up to and including its answer. The owner's
+  /// receptor has returned, so everything it answered with is there.
+  /// </summary>
+  private static BackfillWindowAnswer _drainOwner(ChannelTransport answers, JsonSerializerOptions jsonOptions, List<Guid> delivered) {
     while (true) {
-      var (envelope, envelopeType) = await answers.Published.Reader.ReadAsync(cancellationToken);
+      var (envelope, envelopeType) = answers.TakePublished();
       if (envelopeType!.Contains(nameof(BackfillWindowAnswer), StringComparison.Ordinal)) {
         return _payload<BackfillWindowAnswer>((envelope, envelopeType), jsonOptions);
       }
@@ -251,9 +259,50 @@ public class PacedBackfillEndToEndTests : EFCoreTestBase {
     return eventId;
   }
 
+  /// <summary>
+  /// The worker's clock, with its loop's timer in the test's hands: each <see cref="TickAsync"/> fires it once, whatever
+  /// it is armed for, and returns when the tick has ended, which the loop reports by re-arming the timer. So no advance can
+  /// miss the timer, and no tick runs that the test did not ask for.
+  /// </summary>
+  private sealed class TickedClock(DateTimeOffset start) : FakeTimeProvider(start) {
+    private readonly Channel<TimeSpan> _ended = Channel.CreateUnbounded<TimeSpan>();
+    private Action? _fire;
+
+    /// <summary>One tick of the loop, a minute after the last one: enough to buy a window.</summary>
+    public async Task TickAsync(CancellationToken cancellationToken) {
+      Advance(TimeSpan.FromMinutes(1));
+      _fire!();
+      await _ended.Reader.ReadAsync(cancellationToken);
+    }
+
+    // The first timer is the loop's, made with the worker.
+    public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period) {
+      if (_fire is not null) {
+        return base.CreateTimer(callback, state, dueTime, period);
+      }
+      _fire = () => callback(state);
+      return new LoopTimer(_ended.Writer);
+    }
+
+    private sealed class LoopTimer(ChannelWriter<TimeSpan> ended) : ITimer {
+      public bool Change(TimeSpan dueTime, TimeSpan period) => ended.TryWrite(period);
+
+      public void Dispose() {
+        // Fired by hand: nothing is armed.
+      }
+
+      public ValueTask DisposeAsync() => ValueTask.CompletedTask;
+    }
+  }
+
   private sealed class ChannelTransport : ITransport {
     public Channel<(IMessageEnvelope Envelope, string? EnvelopeType)> Published { get; } =
       Channel.CreateUnbounded<(IMessageEnvelope, string?)>();
+
+    /// <summary>The next message, which the step before it has already published.</summary>
+    public (IMessageEnvelope Envelope, string? EnvelopeType) TakePublished() =>
+      Published.Reader.TryRead(out var published) ? published : throw new InvalidOperationException("Nothing was published.");
+
     public bool IsInitialized => true;
     public TransportCapabilities Capabilities => TransportCapabilities.PublishSubscribe;
     public Task InitializeAsync(CancellationToken cancellationToken = default) => Task.CompletedTask;

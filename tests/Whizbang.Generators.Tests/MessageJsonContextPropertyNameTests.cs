@@ -203,12 +203,12 @@ public class MessageJsonContextPropertyNameTests {
     await Assert.That(code).DoesNotContain("\"Hidden\"")
       .Because("Condition = Always is the same as an unconditional [JsonIgnore]");
 
-    await Assert.That(_writeFilterFor(code, "Tenant")).IsEqualTo("static (_, value) => value is not null;");
+    await Assert.That(_writeFilterFor(code, "Tenant")).IsEqualTo("ShouldSerializeWhenNotNull;");
     await Assert.That(_writeFilterFor(code, "IsSystem")).IsEqualTo(
-      "static (_, value) => !global::System.Collections.Generic.EqualityComparer<bool>.Default.Equals((bool)value!, default!);");
+      "ShouldSerializeWhenNotDefault<bool>;");
     await Assert.That(_writeFilterFor(code, "Always")).IsNull()
       .Because("Condition = Never always writes the property");
-    await Assert.That(_writeFilterFor(code, "ReadOnlyInput")).IsEqualTo("static (_, _) => false;");
+    await Assert.That(_writeFilterFor(code, "ReadOnlyInput")).IsEqualTo("ShouldSerializeNever;");
   }
 
   [Test]

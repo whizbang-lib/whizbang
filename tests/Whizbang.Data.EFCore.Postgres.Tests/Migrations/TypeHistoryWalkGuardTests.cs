@@ -110,7 +110,7 @@ public partial class TypeHistoryWalkGuardTests {
       .ToDictionary(f => f.Key, f => f.Value.NormalizedBody, StringComparer.Ordinal);
 
   private static IEnumerable<(string Name, string Sql)> _migrations(string directory) =>
-    Directory.EnumerateFiles(directory, "*.sql").Order(StringComparer.Ordinal)
+    Directory.EnumerateFiles(directory, "*.sql").Order(MigrationFileOrder.Instance)
       .Select(f => (Path.GetFileName(f), File.ReadAllText(f)));
 
   private static string _migrationsDirectory() =>

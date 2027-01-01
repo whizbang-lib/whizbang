@@ -26,7 +26,6 @@ namespace Whizbang.Data.Dapper.Postgres.Tests;
 /// <code-under-test>src/Whizbang.Data.Dapper.Postgres/PostgresSchemaInitializer.cs</code-under-test>
 /// <code-under-test>src/Whizbang.Data.Postgres/CatalogCheckedDdl.cs</code-under-test>
 [Category("Integration")]
-[NotInParallel("DapperSchemaInitialization")]
 public sealed partial class DapperSchemaAgainstRunningWorkersTests {
   private PerTestDatabase _database;
 

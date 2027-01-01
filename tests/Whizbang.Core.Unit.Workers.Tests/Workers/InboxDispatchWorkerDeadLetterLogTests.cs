@@ -110,7 +110,7 @@ public sealed class InboxDispatchWorkerDeadLetterLogTests {
   public async Task Dispatch_ThatThrowsBelowTheBound_LogsWarningAndNoRecordAsync() {
     var h = new InboxDispatchUnitHarness();
     h.Commits.Throw = new InvalidOperationException("commit channel closed");
-    var work = InboxDispatchUnitHarness.Work(attempts: 1, messageType: DOMAIN_TYPE);
+    var work = InboxDispatchUnitHarness.Work(attempts: 1);
 
     await h.Worker.DispatchQueuedAsync(work, CancellationToken.None);
 

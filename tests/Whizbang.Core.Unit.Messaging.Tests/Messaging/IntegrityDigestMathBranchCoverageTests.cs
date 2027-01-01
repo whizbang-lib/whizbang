@@ -55,4 +55,36 @@ public class IntegrityDigestMathBranchCoverageTests {
     await Assert.That(IntegrityDigestMath.IsInsideSettle(null, null, _settle)).IsFalse()
       .Because("recomputed rows carry no update time, and a null time must never skip the comparison");
   }
+
+  // #2676: update times are stamped by the database's clock and the floor is read from this host's. A database clock
+  // running ahead of the host's (a container VM drifts ahead of its host) stamps a bucket "after now", and with no
+  // settle window that bucket was skipped as in flight, so the audit never recorded its divergence.
+  [Test]
+  public async Task IsInsideSettle_NoWindow_OriginStampedAheadOfThisClock_IsOutsideAsync() {
+    await Assert.That(IntegrityDigestMath.IsInsideSettle(_inside(), null, TimeSpan.Zero)).IsFalse()
+      .Because("with no settle window nothing is held back, whatever clock stamped the bucket");
+  }
+
+  [Test]
+  public async Task IsInsideSettle_NoWindow_LocalStampedAheadOfThisClock_IsOutsideAsync() {
+    await Assert.That(IntegrityDigestMath.IsInsideSettle(null, _inside(), TimeSpan.Zero)).IsFalse()
+      .Because("with no settle window the local side holds nothing back either");
+  }
+
+  [Test]
+  public async Task IsInsideSettle_ANegativeWindow_IsNoWindowAsync() {
+    await Assert.That(IntegrityDigestMath.IsInsideSettle(_inside(), _inside(), TimeSpan.FromMinutes(-5))).IsFalse()
+      .Because("a negative window is no window, not a floor moved into the future");
+  }
+
+  [Test]
+  public async Task Difference_IsEachLaneXoredAndTheCountsDifference_ANothingHeldSideFoldingAsZeroAsync() {
+    var origin = new StreamDigest { EventType = "T", StreamId = Guid.Empty, DigestLo = 12, DigestHi = 10, EventCount = 5 };
+    var local = new StreamDigest { EventType = "T", StreamId = Guid.Empty, DigestLo = 5, DigestHi = 3, EventCount = 3 };
+
+    await Assert.That(IntegrityDigestMath.Difference(origin, local)).IsEqualTo((12L ^ 5, 10L ^ 3, 2L));
+    await Assert.That(IntegrityDigestMath.Difference(origin, null)).IsEqualTo((12L, 10L, 5L))
+      .Because("a side that holds nothing folds as zero");
+    await Assert.That(() => IntegrityDigestMath.Difference(null!, local)).Throws<ArgumentNullException>();
+  }
 }

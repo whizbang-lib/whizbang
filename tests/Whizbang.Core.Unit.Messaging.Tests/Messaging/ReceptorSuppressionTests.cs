@@ -12,6 +12,8 @@ using Whizbang.Core;
 using Whizbang.Core.Dispatch;
 using Whizbang.Core.Messaging;
 using Whizbang.Core.Observability;
+using Whizbang.Core.Security;
+using Whizbang.Core.Tags;
 using Whizbang.Core.ValueObjects;
 
 namespace Whizbang.Core.Tests.Messaging;
@@ -450,6 +452,103 @@ public class ReceptorSuppressionTests {
 
     // Assert — null ProcessingMode means live, receptor should fire
     await Assert.That(tracker.InvocationCount).IsEqualTo(1);
+  }
+
+  #endregion
+
+  #region Tag Hook Suppression During Replay and Rebuild (#3129)
+
+  private sealed class RecordingMessageTagProcessor : IMessageTagProcessor {
+    public List<(Type MessageType, LifecycleStage Stage)> Calls { get; } = [];
+
+    public ValueTask ProcessTagsAsync(
+        object message,
+        Type messageType,
+        LifecycleStage stage,
+        IScopeContext? scope = null,
+        CancellationToken ct = default) {
+      Calls.Add((messageType, stage));
+      return ValueTask.CompletedTask;
+    }
+  }
+
+  private static ServiceProvider _createServiceProviderWithTagProcessor(IMessageTagProcessor tagProcessor) {
+    var services = new ServiceCollection();
+    services.AddSingleton(tagProcessor);
+    return services.BuildServiceProvider();
+  }
+
+  [Test]
+  [Arguments(ProcessingMode.Replay)]
+  [Arguments(ProcessingMode.Rebuild)]
+  public async Task InvokeAsync_ReplayOrRebuild_NoReceptorsRegistered_AlreadyProcessedEvent_SuppressesTagProcessingAsync(ProcessingMode mode) {
+    // Arrange: terminal stages like PostAllPerspectivesDetached commonly have zero receptors
+    // registered while still invoking tag hooks; already-processed events must suppress tags too.
+    var tagProcessor = new RecordingMessageTagProcessor();
+    var registry = new TestReceptorRegistry(new InvocationTracker());
+    var invoker = new ReceptorInvoker(registry, _createServiceProviderWithTagProcessor(tagProcessor));
+    var context = new LifecycleExecutionContext {
+      CurrentStage = LifecycleStage.PostAllPerspectivesDetached,
+      ProcessingMode = mode,
+      IsNewEvent = false
+    };
+
+    // Act
+    await invoker.InvokeAsync(_wrapInEnvelope(new TestMessage("replayed")), LifecycleStage.PostAllPerspectivesDetached, context);
+
+    // Assert
+    await Assert.That(tagProcessor.Calls).IsEmpty();
+  }
+
+  [Test]
+  [Arguments(ProcessingMode.Replay)]
+  [Arguments(ProcessingMode.Rebuild)]
+  public async Task InvokeAsync_ReplayOrRebuild_AlwaysFireReceptor_AlreadyProcessedEvent_SuppressesTagProcessingAsync(ProcessingMode mode) {
+    // Arrange: opted-in [ReceptorIdempotent(AlwaysFire = true)] receptors run during replay,
+    // but message tag hooks on already-processed events must remain suppressed.
+    var tracker = new InvocationTracker();
+    var tagProcessor = new RecordingMessageTagProcessor();
+    var registry = new TestReceptorRegistry(tracker);
+    registry.RegisterReceptor<TestMessage>("OptedInReceptor", LifecycleStage.PostPerspectiveInline, fireDuringReplay: true);
+    var invoker = new ReceptorInvoker(registry, _createServiceProviderWithTagProcessor(tagProcessor));
+    var context = new LifecycleExecutionContext {
+      CurrentStage = LifecycleStage.PostPerspectiveInline,
+      ProcessingMode = mode,
+      IsNewEvent = false
+    };
+
+    // Act
+    await invoker.InvokeAsync(_wrapInEnvelope(new TestMessage("replayed")), LifecycleStage.PostPerspectiveInline, context);
+
+    // Assert
+    await Assert.That(tracker.InvocationCount).IsEqualTo(1);
+    await Assert.That(tagProcessor.Calls).IsEmpty();
+  }
+
+  [Test]
+  [Arguments(false)]
+  [Arguments(true)]
+  public async Task InvokeAsync_ReplayMode_NewLateEvent_ProcessesTagHooksOnceAsync(bool registerAlwaysFireReceptor) {
+    // Arrange: brand-new out-of-order arrivals (IsNewEvent = true) during replay have never run
+    // their side-effect tag hooks and must still process tags once.
+    var tracker = new InvocationTracker();
+    var tagProcessor = new RecordingMessageTagProcessor();
+    var registry = new TestReceptorRegistry(tracker);
+    if (registerAlwaysFireReceptor) {
+      registry.RegisterReceptor<TestMessage>("OptedInReceptor", LifecycleStage.PostAllPerspectivesInline, fireDuringReplay: true);
+    }
+    var invoker = new ReceptorInvoker(registry, _createServiceProviderWithTagProcessor(tagProcessor));
+    var context = new LifecycleExecutionContext {
+      CurrentStage = LifecycleStage.PostAllPerspectivesInline,
+      ProcessingMode = ProcessingMode.Replay,
+      IsNewEvent = true
+    };
+
+    // Act
+    await invoker.InvokeAsync(_wrapInEnvelope(new TestMessage("late-arrival")), LifecycleStage.PostAllPerspectivesInline, context);
+
+    // Assert
+    await Assert.That(tagProcessor.Calls).Count().IsEqualTo(1);
   }
 
   #endregion

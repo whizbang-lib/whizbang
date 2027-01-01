@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Diagnostics;
 using Npgsql;
 using TUnit.Core;
 using Whizbang.Core.Lenses;
@@ -234,8 +235,10 @@ public class BitemporalWritePathTests : EFCoreTestBase {
   }
 
   private BitemporalWriteDbContext _createContext() {
+    // EF Core fails the 21st provider a process builds; ignore it so this result never depends on what shares the shard (#2748).
     var options = new DbContextOptionsBuilder<BitemporalWriteDbContext>()
       .UseNpgsql(ConnectionString)
+      .ConfigureWarnings(w => w.Ignore(CoreEventId.ManyServiceProvidersCreatedWarning))
       .Options;
     return new BitemporalWriteDbContext(options);
   }

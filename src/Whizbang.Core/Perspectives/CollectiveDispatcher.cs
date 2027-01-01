@@ -87,7 +87,8 @@ public sealed class CollectiveDispatcher : ICollectiveDispatcher {
     ArgumentNullException.ThrowIfNull(evt);
     ArgumentNullException.ThrowIfNull(dbContextOrSession);
 
-    var eventType = evt.GetType();
+    // #2620: a fan-out is tagged with the foreign event it carries, so its spans and metrics name the event that changed.
+    var eventType = evt is FanOutCollectiveEvent fanOut ? fanOut.Event.GetType() : evt.GetType();
     var eventTypeName = TypeNameFormatter.DisplayName(eventType);
     var eventNamespace = TypeNameFormatter.NamespaceOf(eventType) ?? string.Empty;
 
@@ -103,7 +104,7 @@ public sealed class CollectiveDispatcher : ICollectiveDispatcher {
       activity.SetTag(TAG_EVENT_ID, collectiveEventId);
     }
 
-    var matchingEntries = _entries.Where(e => e.EventType == eventType).ToList();
+    var matchingEntries = _entries.Where(e => e.AppliesTo(evt)).ToList();
     if (matchingEntries.Count == 0) {
       activity?.SetTag(TAG_HANDLER_COUNT, 0);
       // No perspective subscribed — not an error. Still increment the
@@ -197,6 +198,27 @@ public sealed class CollectiveDispatcher : ICollectiveDispatcher {
       AffectedRowCount: totalAffectedRows) {
       ChangedProperties = changed,
     };
+  }
+
+  /// <inheritdoc/>
+  /// <remarks>
+  /// The executor of the entry's model and the resolver of the collective's scope kind are the ones
+  /// <see cref="DispatchAsync"/> uses. A missing one is no fingerprint (null), never an error: the comparison it feeds is
+  /// a report, and a replay must not fail for it.
+  /// </remarks>
+  /// <tests>tests/Whizbang.Core.Unit.Perspectives.Tests/Perspectives/CollectiveDispatcherFingerprintTests.cs</tests>
+  public Task<CollectiveSpecFingerprints?> FingerprintAsync(
+      CollectiveApplyEntry entry, ICollectiveEvent evt, object dbContextOrSession, CancellationToken cancellationToken = default) {
+    ArgumentNullException.ThrowIfNull(entry);
+    ArgumentNullException.ThrowIfNull(evt);
+    ArgumentNullException.ThrowIfNull(dbContextOrSession);
+    var resolver = _resolvers.FirstOrDefault(r => r.ScopeKind == evt.Scope.ScopeKind);
+    var executor = _executors.FirstOrDefault(e => e.ModelType == entry.ModelType);
+    if (resolver is null || executor is null) {
+      return Task.FromResult<CollectiveSpecFingerprints?>(null);
+    }
+    var handler = _services.GetRequiredService(entry.HandlerType);
+    return executor.FingerprintAsync(entry, handler, evt, resolver, dbContextOrSession, cancellationToken);
   }
 
   // The executor asks the entry for its spec exactly once, so the spec's setters are read as it hands it over, without

@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -89,8 +90,9 @@ public class PartitionMaintenanceStepTests : EFCoreTestBase {
   public async Task WithAnInitConnection_ChangesTheTablesThroughItAsync() {
     // The application connection names a database that does not exist, so a run that used it would fail.
     var unreachable = new NpgsqlConnectionStringBuilder(ConnectionString) { Database = "wh_no_such_database" }.ConnectionString;
+    // EF Core fails the 21st provider a process builds; ignore it so this result never depends on what shares the shard (#2748).
     await using var applicationContext = new WorkCoordinationDbContext(
-      new DbContextOptionsBuilder<WorkCoordinationDbContext>().UseNpgsql(unreachable).Options);
+      new DbContextOptionsBuilder<WorkCoordinationDbContext>().UseNpgsql(unreachable).ConfigureWarnings(w => w.Ignore(CoreEventId.ManyServiceProvidersCreatedWarning)).Options);
     await using var services = _services(enabled: true, context: applicationContext, initConnection: ConnectionString);
 
     await _step().RunAsync(services, CancellationToken.None);
@@ -101,7 +103,8 @@ public class PartitionMaintenanceStepTests : EFCoreTestBase {
 
   [Test]
   public async Task AContextWithoutTheFrameworkModel_WorksInThePublicSchemaAsync() {
-    await using var context = new BareContext(new DbContextOptionsBuilder<BareContext>().UseNpgsql(ConnectionString).Options);
+    // EF Core fails the 21st provider a process builds; ignore it so this result never depends on what shares the shard (#2748).
+    await using var context = new BareContext(new DbContextOptionsBuilder<BareContext>().UseNpgsql(ConnectionString).ConfigureWarnings(w => w.Ignore(CoreEventId.ManyServiceProvidersCreatedWarning)).Options);
     var services = new ServiceCollection();
     services.AddSingleton(context);
     services.AddSingleton(Options.Create(new MaintenanceWorkerOptions {
@@ -162,7 +165,8 @@ public class PartitionMaintenanceStepTests : EFCoreTestBase {
   [Arguments(false)]
   public async Task TheDriver_RegistersTheStepAndTheFrameworkTables_WithOrWithoutHostLoggingAsync(bool hostLogging) {
     var services = new ServiceCollection();
-    services.AddDbContext<PostgresTestDbContext>(o => o.UseInMemoryDatabase("PartitionRegistration"));
+    // EF Core fails the 21st provider a process builds; ignore it so this result never depends on what shares the shard (#2748).
+    services.AddDbContext<PostgresTestDbContext>(o => o.UseInMemoryDatabase("PartitionRegistration").ConfigureWarnings(w => w.Ignore(CoreEventId.ManyServiceProvidersCreatedWarning)));
     if (hostLogging) {
       services.AddLogging();
       services.AddSingleton<TimeProvider>(new FakeTimeProvider(_now));

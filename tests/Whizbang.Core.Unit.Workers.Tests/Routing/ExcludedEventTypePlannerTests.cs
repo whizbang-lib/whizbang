@@ -108,9 +108,10 @@ public class ExcludedEventTypePlannerTests {
   }
 
   [Test]
-  public async Task Plan_ExcludedTypeOnAnAbsorbedNamespace_IsAllowedWithAWarningAndExcludedAsync() {
-    // Absorbing keeps unconsumed events of a namespace; excluding one noisy type of it is a deliberate refinement, so
-    // it is allowed, and the warning says that type will not be stored.
+  public async Task Plan_ExcludedTypeOnAnAbsorbedNamespace_IsAllowedWithAWarningAsync() {
+    // Absorbing keeps every event of a namespace, so nothing on it is excluded at the broker (#2835): the transport
+    // consumer falls the subscription back to receiving everything. The planner still lists the type, and warns that
+    // it is still delivered and stored.
     var logger = new RecordingRoutingLogger();
     var options = new RoutingOptions().AbsorbNamespaces(FIXTURE_TOPIC).ExcludeEventType<NoisyEvent>();
 
@@ -118,7 +119,7 @@ public class ExcludedEventTypePlannerTests {
 
     await Assert.That(plan[FIXTURE_TOPIC]).IsEquivalentTo([_noisySubject]);
     await Assert.That(logger.Has(LogLevel.Warning,
-      $"absorbed namespace {FIXTURE_TOPIC}: event type {TypeNameFormatter.Format(typeof(NoisyEvent))} is excluded at the broker and will not be delivered"))
+      $"absorbed namespace {FIXTURE_TOPIC}: event type {TypeNameFormatter.Format(typeof(NoisyEvent))} is listed as excluded, but nothing on an absorbed namespace is excluded at the broker, so it is still delivered and stored"))
       .IsTrue();
   }
 

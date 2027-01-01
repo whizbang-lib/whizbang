@@ -1,14 +1,14 @@
 // Copyright (c) whizbang-lib contributors.
 // SPDX-License-Identifier: MIT
 
-using HotChocolate;
+using System.Diagnostics.CodeAnalysis;
 using HotChocolate.Execution.Configuration;
-using HotChocolate.Resolvers;
-using HotChocolate.Types;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Whizbang.Core.Observability;
 using Whizbang.Core.Startup;
+using Whizbang.GraphQLFields;
+using Whizbang.Transports.HotChocolate.Types;
 
 namespace Whizbang.Transports.HotChocolate;
 
@@ -20,40 +20,12 @@ namespace Whizbang.Transports.HotChocolate;
 /// <docs>operations/startup/startup-status</docs>
 public sealed record WhizbangStartupStatusGraphOptions(bool IncludeReasons);
 
-/// <summary>
-/// The <c>whizbangStartup</c> query field: the same two-section <see cref="StartupStatusReport"/>
-/// every surface serves, contributed as a type extension so <c>[Authorize]</c> and the existing
-/// Whizbang GraphQL security integration apply to it exactly as to any other field.
-/// </summary>
-/// <remarks>
-/// A GraphQL schema whose build touches Whizbang lens types may not be buildable during
-/// <c>Migrate</c> at all — which is why the minimal-API surface is the primary one and this field
-/// is a convenience. A diagnostic reachable only through the subsystem under diagnosis is not a
-/// diagnostic.
-/// </remarks>
-/// <docs>operations/startup/startup-status</docs>
-/// <tests>tests/Whizbang.Transports.HotChocolate.Tests/Unit/StartupStatusQueryTests.cs</tests>
-[ExtendObjectType(OperationTypeNames.Query)]
-public sealed class WhizbangStartupQueries {
-  /// <summary>The startup status of this instance plus the fleet, as the status surface projects it.</summary>
-#pragma warning disable CA1822, S2325 // HotChocolate binds resolvers on instance members of the type extension
-  public Task<StartupStatusReport> GetWhizbangStartupAsync(IResolverContext context, CancellationToken cancellationToken) {
-    var services = context.Services;
-    var options = services.GetService<WhizbangStartupStatusGraphOptions>();
-    return StartupStatusReporter.BuildAsync(
-      services.GetService<IStartupPipelineState>(),
-      services.GetService<IStartupReadySignal>(),
-      services.GetService<IServiceInstanceProvider>(),
-      services.GetService<IStartupFleetStatusSource>(),
-      options?.IncludeReasons ?? false,
-      cancellationToken);
-  }
-#pragma warning restore CA1822, S2325
-}
-
 /// <summary>Registers the <c>whizbangStartup</c> query field. Opt-in — one explicit call.</summary>
 /// <docs>operations/startup/startup-status</docs>
 public static class HotChocolateStartupStatusExtensions {
+  /// <summary>The enums <see cref="StartupStatusReport"/> reaches, each registered as a constructed EnumType.</summary>
+  internal static readonly Type[] ReportEnums = [typeof(StartupStepStatus), typeof(StartupStepOutcome)];
+
   /// <summary>
   /// Adds the <c>whizbangStartup</c> query field to the schema. Publishing internal state is the
   /// host's decision, so nothing contributes this field implicitly.
@@ -61,6 +33,16 @@ public static class HotChocolateStartupStatusExtensions {
   /// <param name="builder">The HotChocolate request executor builder.</param>
   /// <param name="includeReasons">Whether to include per-step <c>reason</c> strings and raw fleet
   /// failure text. Off by default — reasons carry content the framework does not control.</param>
+  /// <remarks>
+  /// HotChocolate builds the field's GraphQL output type from the report's public properties, read by reflection, so the
+  /// properties of every type the report reaches are declared here: a trimmed or native publish keeps them, and the
+  /// schema does not fail with an object type that defines no field (#3142).
+  /// </remarks>
+  [DynamicDependency(DynamicallyAccessedMemberTypes.PublicProperties, typeof(StartupStatusReport))]
+  [DynamicDependency(DynamicallyAccessedMemberTypes.PublicProperties, typeof(InstanceStatusSection))]
+  [DynamicDependency(DynamicallyAccessedMemberTypes.PublicProperties, typeof(StepStatusEntry))]
+  [DynamicDependency(DynamicallyAccessedMemberTypes.PublicProperties, typeof(FleetStatusSection))]
+  [DynamicDependency(DynamicallyAccessedMemberTypes.PublicProperties, typeof(FleetStatusEntry))]
   public static IRequestExecutorBuilder AddWhizbangStartupStatus(
       this IRequestExecutorBuilder builder,
       bool includeReasons = false) {
@@ -71,6 +53,12 @@ public static class HotChocolateStartupStatusExtensions {
       bool.TryParse(sp.GetService<IConfiguration>()?["Whizbang:StartupStatusGraph:IncludeReasons"], out var configured)
         ? configured
         : includeReasons));
-    return builder.AddTypeExtension<WhizbangStartupQueries>();
+    // Each enum of ReportEnums as a constructed type that declares its values: inferred, HotChocolate would build
+    // EnumType<T> with MakeGenericType and read the values with Enum.GetValues(Type), and native AOT can run neither
+    // for a value type (#3142).
+    builder
+      .AddType(new DeclaredEnumType<StartupStepStatus>())
+      .AddType(new DeclaredEnumType<StartupStepOutcome>());
+    return GeneratedQueryFields.Add(builder, nameof(WhizbangStartupQueries), WhizbangStartupQueries.Initialize);
   }
 }

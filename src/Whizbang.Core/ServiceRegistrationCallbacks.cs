@@ -68,6 +68,7 @@ public static class ServiceRegistrationCallbacks {
   private static readonly AccumulatedCallbacks<Action<IServiceCollection>> _pinnedIdRegistry = new(_lock);
   private static readonly AccumulatedCallbacks<Action<IServiceCollection>> _rawReceptors = new(_lock);
   private static readonly AccumulatedCallbacks<Action<IServiceCollection>> _collectiveApplyRegistry = new(_lock);
+  private static readonly AccumulatedCallbacks<Action<IServiceCollection>> _perspectiveFanOutRegistry = new(_lock);
 
   /// <summary>
   /// One startup slot every assembly sets: each assignment adds a callback, null clears them, and the combined
@@ -112,11 +113,9 @@ public static class ServiceRegistrationCallbacks {
       }
     }
 
-    public (string? Assembly, TCallback Callback)[] Entries {
-      get {
-        lock (gate) {
-          return [.. _entries];
-        }
+    public (string? Assembly, TCallback Callback)[] GetEntries() {
+      lock (gate) {
+        return [.. _entries];
       }
     }
 
@@ -150,7 +149,7 @@ public static class ServiceRegistrationCallbacks {
 
   /// <summary>Test-only: snapshot the accumulated dispatcher registrations for save/restore.</summary>
   internal static IReadOnlyList<Action<IServiceCollection>> SnapshotDispatcherRegistrations() =>
-    [.. _dispatcher.Entries.Select(e => e.Callback)];
+    [.. _dispatcher.GetEntries().Select(e => e.Callback)];
 
   /// <summary>Test-only: restore a previously snapshotted dispatcher registration set.</summary>
   internal static void RestoreDispatcherRegistrations(IReadOnlyList<Action<IServiceCollection>> snapshot) =>
@@ -190,7 +189,7 @@ public static class ServiceRegistrationCallbacks {
 
   /// <summary>Test-only: snapshot the accumulated catalog registrations for save/restore.</summary>
   internal static IReadOnlyList<Action<IServiceCollection>> SnapshotMessageTypeCatalogRegistrations() =>
-    [.. _messageTypeCatalog.Entries.Select(e => e.Callback)];
+    [.. _messageTypeCatalog.GetEntries().Select(e => e.Callback)];
 
   /// <summary>Test-only: restore a previously snapshotted registration set.</summary>
   internal static void RestoreMessageTypeCatalogRegistrations(IReadOnlyList<Action<IServiceCollection>> snapshot) =>
@@ -217,7 +216,7 @@ public static class ServiceRegistrationCallbacks {
     services.AddSingleton<IMessageTypeCatalog>(sp => {
       var scope = sp.GetService<ServiceAssemblyScope>() ?? ServiceAssemblyScope.Unscoped;
       var probe = new ServiceCollection();
-      foreach (var (_, register) in _messageTypeCatalog.Entries.Where(e => scope.Includes(e.Assembly))) {
+      foreach (var (_, register) in _messageTypeCatalog.GetEntries().Where(e => scope.Includes(e.Assembly))) {
         register(probe);
       }
       using var probeProvider = probe.BuildServiceProvider();
@@ -248,6 +247,57 @@ public static class ServiceRegistrationCallbacks {
   /// consumer opts out via <c>WhizbangCoreOptions.AutoRegisterAspNetHosting = false</c>.
   /// </summary>
   public static Action<IServiceCollection>? HostingIntegration { get; set; }
+
+  // #2502: each storage provider package's turnkey registration, by provider name (the package's own module initializer,
+  // and the generated one of every assembly compiled against it, register it; the same name twice keeps one).
+  private static readonly Dictionary<string, Action<IServiceCollection>> _storageProviders = new(StringComparer.Ordinal);
+
+  /// <summary>
+  /// Registers a storage provider package's turnkey registration (#2502), which <see cref="ServiceCollectionExtensions.AddWhizbang"/>
+  /// runs unless the host opts out (<see cref="WhizbangCoreOptions.AutoRegisterStorageProviders"/>). Called by the
+  /// package when it loads; registering the same provider again replaces its registration, so loading twice adds nothing.
+  /// The registration activates each feature from configuration when the container is built, so a package that is
+  /// referenced and not configured changes nothing.
+  /// </summary>
+  /// <param name="provider">The provider name, for example <c>azure-blob</c>.</param>
+  /// <param name="register">Adds the provider's services.</param>
+  /// <docs>fundamentals/storage/azure-blob#turnkey-activation</docs>
+  /// <tests>tests/Whizbang.Core.Component.Tests/Configuration/StorageProviderTurnkeyTests.cs</tests>
+  public static void RegisterStorageProvider(string provider, Action<IServiceCollection> register) {
+    ArgumentException.ThrowIfNullOrWhiteSpace(provider);
+    ArgumentNullException.ThrowIfNull(register);
+    lock (_lock) {
+      _storageProviders[provider] = register;
+    }
+  }
+
+  /// <summary>The storage providers whose packages are loaded, by name, in order, as a new snapshot on each call.</summary>
+  /// <returns>A snapshot of the loaded storage provider names.</returns>
+  /// <docs>fundamentals/storage/azure-blob#startup-report</docs>
+  /// <tests>tests/Whizbang.Core.Component.Tests/Configuration/StorageProviderTurnkeyTests.cs</tests>
+  public static IReadOnlyList<string> GetStorageProviders() {
+    lock (_lock) {
+      return [.. _storageProviders.Keys.Order(StringComparer.Ordinal)];
+    }
+  }
+
+  /// <summary>Runs every registered storage provider's registration, in provider-name order.</summary>
+  internal static void InvokeStorageProviders(IServiceCollection services) {
+    List<Action<IServiceCollection>> registrations;
+    lock (_lock) {
+      registrations = [.. _storageProviders.OrderBy(p => p.Key, StringComparer.Ordinal).Select(p => p.Value)];
+    }
+    foreach (var register in registrations) {
+      register(services);
+    }
+  }
+
+  /// <summary>Removes a storage provider's registration. Used for testing purposes only.</summary>
+  internal static void UnregisterStorageProvider(string provider) {
+    lock (_lock) {
+      _storageProviders.Remove(provider);
+    }
+  }
 
   /// <summary>Registers <paramref name="assembly"/>'s lens services. Called from generated code (#2243).</summary>
   /// <param name="assembly">The registering assembly's name.</param>
@@ -289,6 +339,16 @@ public static class ServiceRegistrationCallbacks {
   /// <tests>tests/Whizbang.Core.Tests/ServiceScope/ServiceScopedRegistrationTests.cs:EverySlot_ReplaysOnlyTheHostsOwnServiceAsync</tests>
   public static void RegisterCollectiveApplyRegistry(string assembly, Action<IServiceCollection> register) =>
     _collectiveApplyRegistry.Add(assembly, register);
+
+  /// <summary>
+  /// Registers <paramref name="assembly"/>'s perspective fan-outs as its contribution to the fan-out registry the host
+  /// serves. Called from generated code (#2618).
+  /// </summary>
+  /// <param name="assembly">The registering assembly's name.</param>
+  /// <param name="register">The registration.</param>
+  /// <tests>tests/Whizbang.Core.Tests/ServiceScope/ServiceScopedRegistrationTests.cs:EverySlot_ReplaysOnlyTheHostsOwnServiceAsync</tests>
+  public static void RegisterPerspectiveFanOutRegistry(string assembly, Action<IServiceCollection> register) =>
+    _perspectiveFanOutRegistry.Add(assembly, register);
 
   /// <summary>Registers <paramref name="assembly"/>'s message-type catalog. Called from generated code (#2243).</summary>
   /// <param name="assembly">The registering assembly's name.</param>
@@ -403,14 +463,14 @@ public static class ServiceRegistrationCallbacks {
   /// <summary>Every included callback, in the order the slots have always been replayed.</summary>
   private static List<(Delegate Key, Action<IServiceCollection> Run)> _steps(ServiceAssemblyScope scope, ServiceRegistrationOptions options) {
     var steps = new List<(Delegate Key, Action<IServiceCollection> Run)>();
-    foreach (var (_, callback) in _lensServices.Entries.Where(e => scope.Includes(e.Assembly))) {
+    foreach (var (_, callback) in _lensServices.GetEntries().Where(e => scope.Includes(e.Assembly))) {
       steps.Add((callback, services => callback(services, options)));
     }
-    foreach (var (_, callback) in _perspectiveServices.Entries.Where(e => scope.Includes(e.Assembly))) {
+    foreach (var (_, callback) in _perspectiveServices.GetEntries().Where(e => scope.Includes(e.Assembly))) {
       steps.Add((callback, services => callback(services, options)));
     }
-    foreach (var slot in (AccumulatedCallbacks<Action<IServiceCollection>>[])[_dispatcher, _rawReceptors, _pinnedIdRegistry, _collectiveApplyRegistry]) {
-      foreach (var (_, callback) in slot.Entries.Where(e => scope.Includes(e.Assembly))) {
+    foreach (var slot in (AccumulatedCallbacks<Action<IServiceCollection>>[])[_dispatcher, _rawReceptors, _pinnedIdRegistry, _collectiveApplyRegistry, _perspectiveFanOutRegistry]) {
+      foreach (var (_, callback) in slot.GetEntries().Where(e => scope.Includes(e.Assembly))) {
         steps.Add((callback, callback));
       }
     }
@@ -451,13 +511,14 @@ public static class ServiceRegistrationCallbacks {
   /// </summary>
   internal static IDisposable ReplaceForTesting() {
     lock (_lock) {
-      var lens = _lensServices.Entries;
-      var perspective = _perspectiveServices.Entries;
-      var dispatcher = _dispatcher.Entries;
-      var raw = _rawReceptors.Entries;
-      var pinned = _pinnedIdRegistry.Entries;
-      var collective = _collectiveApplyRegistry.Entries;
-      var catalog = _messageTypeCatalog.Entries;
+      var lens = _lensServices.GetEntries();
+      var perspective = _perspectiveServices.GetEntries();
+      var dispatcher = _dispatcher.GetEntries();
+      var raw = _rawReceptors.GetEntries();
+      var pinned = _pinnedIdRegistry.GetEntries();
+      var collective = _collectiveApplyRegistry.GetEntries();
+      var fanOut = _perspectiveFanOutRegistry.GetEntries();
+      var catalog = _messageTypeCatalog.GetEntries();
       Reset();
       return new SlotRestore(() => {
         _lensServices.Restore(lens);
@@ -466,6 +527,7 @@ public static class ServiceRegistrationCallbacks {
         _rawReceptors.Restore(raw);
         _pinnedIdRegistry.Restore(pinned);
         _collectiveApplyRegistry.Restore(collective);
+        _perspectiveFanOutRegistry.Restore(fanOut);
         _messageTypeCatalog.Restore(catalog);
       });
     }
@@ -491,7 +553,9 @@ public static class ServiceRegistrationCallbacks {
       PinnedIdRegistry = null;
       MessageTypeCatalog = null;
       _collectiveApplyRegistry.Set(null);
+      _perspectiveFanOutRegistry.Set(null);
       HostingIntegration = null;
+      _storageProviders.Clear();
     }
   }
 }

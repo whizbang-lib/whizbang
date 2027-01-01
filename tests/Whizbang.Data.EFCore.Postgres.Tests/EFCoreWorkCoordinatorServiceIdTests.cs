@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Diagnostics;
 using Npgsql;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
@@ -66,8 +67,10 @@ public class EFCoreWorkCoordinatorServiceIdTests : EFCoreTestBase {
       await ddl.ExecuteNonQueryAsync();
     }
 
+    // EF Core fails the 21st provider a process builds; ignore it so this result never depends on what shares the shard (#2748).
     var options = new DbContextOptionsBuilder<SchemaScopedDbContext>()
       .UseNpgsql(ConnectionString)
+      .ConfigureWarnings(w => w.Ignore(CoreEventId.ManyServiceProvidersCreatedWarning))
       .Options;
     await using var schemaScoped = new SchemaScopedDbContext(options);
     var coordinator = new EFCoreWorkCoordinator<SchemaScopedDbContext>(

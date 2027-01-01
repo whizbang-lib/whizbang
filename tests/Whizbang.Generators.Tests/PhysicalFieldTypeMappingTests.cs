@@ -153,7 +153,7 @@ public class PhysicalFieldTypeMappingTests {
     var schema = _schemaFor("long");
 
     await Assert.That(schema).Contains("BIGINT");
-    await Assert.That(schema).DoesNotContain("value INTEGER");
+    await Assert.That(schema).DoesNotContain("\"\"value\"\" INTEGER");
   }
 
   [Test]
@@ -171,7 +171,7 @@ public class PhysicalFieldTypeMappingTests {
   public async Task PhysicalField_StringWithMaxLength_BecomesVarcharAsync() {
     var schema = _schemaFor("string", "MaxLength = 64");
 
-    await Assert.That(schema).Contains("CHECK (length(value) <= 64) NOT VALID");
+    await Assert.That(schema).Contains("CHECK (length(\"\"value\"\") <= 64) NOT VALID");
   }
 
   /// <summary>
@@ -196,7 +196,7 @@ public class PhysicalFieldTypeMappingTests {
   public async Task PhysicalField_DefaultsToJsonb_OnlyForObjectsCollectionsAndDictionariesAsync(string clrType, bool jsonb) {
     var schema = _schemaFor(clrType);
 
-    await Assert.That(schema.Contains("value jsonb", StringComparison.Ordinal)).IsEqualTo(jsonb);
+    await Assert.That(schema.Contains("\"\"value\"\" jsonb", StringComparison.Ordinal)).IsEqualTo(jsonb);
   }
 
   [Test]
@@ -233,7 +233,7 @@ public class PhysicalFieldTypeMappingTests {
     var result = GeneratorTestHelper.RunGenerator<PerspectiveSchemaGenerator>(source);
     var schema = GeneratorTestHelper.GetGeneratedSource(result, "PerspectiveSchemas.g.sql.cs") ?? string.Empty;
 
-    await Assert.That(schema).Contains("value jsonb");
+    await Assert.That(schema).Contains("\"\"value\"\" jsonb");
     await Assert.That(result.Diagnostics).DoesNotContain(d => d.Severity == DiagnosticSeverity.Error);
   }
 

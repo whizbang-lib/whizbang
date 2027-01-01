@@ -82,6 +82,28 @@ public class SubscriptionResilienceOptions {
   public TimeSpan ReconnectBackoffResetAfter { get; set; } = TimeSpan.FromSeconds(30);
 
   /// <summary>
+  /// How long after a connection recovery another one is skipped.
+  /// </summary>
+  /// <remarks>
+  /// <para>
+  /// A transport asks for a connection recovery when it loses its connection, and the consumer answers by replacing
+  /// every live subscription. One recovery runs at a time: a request that arrives while a recovery is running, or
+  /// within this long after the last one finished, is skipped and counted
+  /// (<c>whizbang.transport.connection_recoveries_suppressed</c>), because the recovery already re-established every
+  /// subscription and a second one would only add load to a broker that may already be struggling. A connection that
+  /// is still lost keeps reporting errors, so the first request after the cooldown runs a recovery.
+  /// </para>
+  /// <para>
+  /// <see cref="TimeSpan.Zero"/> keeps recovery single-flight but skips nothing after one finishes.
+  /// </para>
+  /// </remarks>
+  /// <value>Default: 30 seconds</value>
+  /// <docs>messaging/transports/transport-consumer#subscription-resilience</docs>
+  /// <tests>tests/Whizbang.Core.Tests/Resilience/SubscriptionResilienceOptionsTests.cs:ConnectionRecoveryCooldown_Default_IsThirtySecondsAsync</tests>
+  /// <tests>tests/Whizbang.Core.Component.Tests/Workers/TransportConsumerWorkerRecoveryStormTests.cs</tests>
+  public TimeSpan ConnectionRecoveryCooldown { get; set; } = TimeSpan.FromSeconds(30);
+
+  /// <summary>
   /// If true, retry indefinitely until subscription succeeds or cancellation is requested.
   /// If false, mark subscription as failed after <see cref="InitialRetryAttempts"/>.
   /// </summary>

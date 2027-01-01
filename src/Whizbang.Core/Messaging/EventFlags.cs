@@ -138,6 +138,27 @@ public enum EventFlags {
   /// <docs>fundamentals/events/superseding-events</docs>
   Superseding = 1 << 7,
 
+  /// <summary>
+  /// Treatment flag: an operator <strong>excluded this event from integrity checks</strong> (#2588). Set only on a
+  /// received event (history recorded under another origin), only by <c>IIntegrityExclusions</c>, never by a writer or
+  /// the wire. The SQL eligibility rule (version 2) reads <c>(flags &amp; 256) = 0</c>, so every stream digest, sealed
+  /// epoch, held fold and checkpoint count leaves the event out, and the comparison removes it from the origin's answer
+  /// too. It does not change replay: the event stays in the log and its perspectives keep it. Reversed by unexcluding.
+  /// </summary>
+  /// <docs>resilience/integrity-exclusions</docs>
+  IntegrityExcluded = 1 << 8,
+
+  /// <summary>
+  /// Provenance flag: this received event came in a redelivery bundle its <strong>writer answered</strong> about its own
+  /// events (#2867). A redelivery child's stored first hop is the bundle's lineage hop, which names the service that
+  /// answered; with this flag that name is the writer's, so the origin correction counts it like any writer's first hop
+  /// instead of giving the event to the owner of its type's namespace. Set by the receiver from the bundle's
+  /// <c>AnsweredByWriter</c>, and by the correction on a child it returns to the service that answered it once the
+  /// owner disowned it. Not read by any eligibility rule.
+  /// </summary>
+  /// <docs>resilience/stream-integrity#the-first-hop-names-the-origin</docs>
+  AnsweredByWriter = 1 << 9,
+
   // Future flags add new values here without requiring schema migrations.
 }
 

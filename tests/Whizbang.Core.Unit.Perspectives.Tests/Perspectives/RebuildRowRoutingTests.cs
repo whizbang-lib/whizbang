@@ -86,10 +86,10 @@ public class RebuildRowRoutingTests {
     var source = new[] { _event("p1", commit: 2, version: 1), _event("p2", commit: 5, version: 2) };
     var other = new[] { _event("q1", commit: 3, version: 1) };
 
-    var merged = RebuildRowRouting.Merge([target, source, other, []]);
+    var merged = RebuildRowRouting.Merge([target, source, other, []], StreamOrderRule.SequenceFirst);
 
     await Assert.That(merged.Select(_marker).ToList()).IsEquivalentTo(["t1", "p1", "q1", "t2", "p2"]);
-    await Assert.That(ReplayEventOrder.Order(merged)).IsSameReferenceAs(merged)
+    await Assert.That(ReplayEventOrder.Order(merged, StreamOrderRule.SequenceFirst)).IsSameReferenceAs(merged)
       .Because("a merged batch is already in fold order; ordering it as one stream would sort versions of different streams");
   }
 
@@ -99,7 +99,7 @@ public class RebuildRowRoutingTests {
     var unstamped = new[] { _event("u1", commit: null, version: 1) };
     var alsoUnstamped = new[] { _event("v1", commit: null, version: 1) };
 
-    var merged = RebuildRowRouting.Merge([unstamped, stamped, alsoUnstamped]);
+    var merged = RebuildRowRouting.Merge([unstamped, stamped, alsoUnstamped], StreamOrderRule.SequenceFirst);
 
     await Assert.That(merged.Select(_marker).ToList()).IsEquivalentTo(["s1", "u1", "v1"])
       .Because("a commit sequence is the only cross-stream order; heads that have none keep the order the streams came in");
@@ -110,19 +110,38 @@ public class RebuildRowRoutingTests {
     var first = new[] { _event("o2", commit: 1, version: 1, originSequence: 20) };
     var second = new[] { _event("o1", commit: 2, version: 1, originSequence: 10) };
 
-    var merged = RebuildRowRouting.Merge([first, second]);
+    var merged = RebuildRowRouting.Merge([first, second], StreamOrderRule.SequenceFirst);
 
     await Assert.That(merged.Select(_marker).ToList()).IsEquivalentTo(["o1", "o2"])
       .Because("every event comes from one origin, whose own sequence is the order it produced them in");
   }
 
   [Test]
+  public async Task Merge_SingleOrigin_VersionFirst_KeepsEachStreamsVersionOrder_AndMergesStreamsByTheOriginsSequenceAsync() {
+    // #2994: one origin, two streams. The first stream's creating event (origin version 1) was stamped after its update
+    // (version 2); versions only order events of one stream, so each stream keeps its version order and the streams are
+    // merged by the origin's commit sequence.
+    var first = new[] {
+      _event("a-update", commit: 1, version: 1, originSequence: 10, originVersion: 2),
+      _event("a-created", commit: 2, version: 2, originSequence: 30, originVersion: 1),
+    };
+    var second = new[] { _event("b-created", commit: 3, version: 1, originSequence: 20, originVersion: 1) };
+
+    var merged = RebuildRowRouting.Merge([first, second], StreamOrderRule.VersionFirst);
+
+    await Assert.That(merged.Select(_marker).ToList())
+      .IsEquivalentTo(["b-created", "a-created", "a-update"], TUnit.Assertions.Enums.CollectionOrdering.Matching)
+      .Because("the first stream folds its creating event before its update, and the second stream's event, committed "
+        + "at the origin before the first stream's head, goes first");
+  }
+
+  [Test]
   public async Task Merge_OneOrNoStream_IsThatStreamsOwnReplayOrderAsync() {
     var only = new[] { _event("b", commit: 2, version: 2), _event("a", commit: 1, version: 1) };
 
-    await Assert.That(RebuildRowRouting.Merge([only]).Select(_marker).ToList()).IsEquivalentTo(["a", "b"]);
-    await Assert.That(RebuildRowRouting.Merge([]).Count).IsEqualTo(0);
-    await Assert.That(() => RebuildRowRouting.Merge(null!)).Throws<ArgumentNullException>();
+    await Assert.That(RebuildRowRouting.Merge([only], StreamOrderRule.SequenceFirst).Select(_marker).ToList()).IsEquivalentTo(["a", "b"]);
+    await Assert.That(RebuildRowRouting.Merge([], StreamOrderRule.SequenceFirst).Count).IsEqualTo(0);
+    await Assert.That(() => RebuildRowRouting.Merge(null!, StreamOrderRule.SequenceFirst)).Throws<ArgumentNullException>();
   }
 
   [Test]
@@ -130,7 +149,7 @@ public class RebuildRowRoutingTests {
     var first = new[] { _event("x2", commit: 2, version: 1, originSequence: 1) };
     var second = new[] { _event("x1", commit: 1, version: 1) };
 
-    var merged = RebuildRowRouting.Merge([first, second]);
+    var merged = RebuildRowRouting.Merge([first, second], StreamOrderRule.SequenceFirst);
 
     await Assert.That(merged.Select(_marker).ToList()).IsEquivalentTo(["x1", "x2"]);
     await Assert.That(merged[0].Payload).IsTypeOf<Probe>();
@@ -227,16 +246,19 @@ public class RebuildRowRoutingTests {
 
   private static string _marker(MessageEnvelope<IEvent> envelope) => ((Probe)envelope.Payload).Marker;
 
-  private static MessageEnvelope<IEvent> _event(string marker, long? commit = null, long? version = null, long? originSequence = null) => new() {
-    MessageId = MessageId.New(),
-    Payload = new Probe(marker),
-    Hops = [],
-    DispatchContext = new MessageDispatchContext { Mode = DispatchModes.Local, Source = MessageSource.Local },
-    LocalCommitSequence = commit,
-    LocalStreamVersion = version,
-    SourceServiceId = originSequence is null ? Guid.Empty : _origin,
-    SourceCommitSequence = originSequence ?? 0,
-  };
+  private static MessageEnvelope<IEvent> _event(
+      string marker, long? commit = null, long? version = null, long? originSequence = null, long? originVersion = null) =>
+    new() {
+      MessageId = MessageId.New(),
+      Payload = new Probe(marker),
+      Hops = [],
+      DispatchContext = new MessageDispatchContext { Mode = DispatchModes.Local, Source = MessageSource.Local },
+      LocalCommitSequence = commit,
+      LocalStreamVersion = version,
+      SourceServiceId = originSequence is null ? Guid.Empty : _origin,
+      SourceCommitSequence = originSequence ?? 0,
+      SourceStreamVersion = originVersion,
+    };
 
   private class RecordingRunner : IPerspectiveRunner {
     public List<(Guid Row, IReadOnlyList<MessageEnvelope<IEvent>> Events)> Folded { get; } = [];

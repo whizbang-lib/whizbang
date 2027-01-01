@@ -140,6 +140,31 @@ public class InMemoryEventStoreTests : EventStoreContractTests {
     await Assert.That(events[0].Hops[0].ServiceInstance.ServiceName).IsEqualTo("TestService");
   }
 
+  /// <summary>
+  /// #2800: a received event's origin stream version rides the replay read beside its origin sequence, as the Postgres
+  /// stores read it from the row.
+  /// </summary>
+  [Test]
+  public async Task ReadPolymorphicAsync_CarriesTheOriginStreamVersionAsync() {
+    var eventStore = new InMemoryEventStore();
+    var streamId = Guid.NewGuid();
+    await eventStore.AppendAsync(streamId, new MessageEnvelope<TestEvent> {
+      MessageId = MessageId.New(),
+      Payload = new TestEvent { StreamId = streamId, Payload = "received" },
+      Hops = [],
+      DispatchContext = new MessageDispatchContext { Mode = DispatchModes.Local, Source = MessageSource.Local },
+      SourceServiceId = Guid.NewGuid(),
+      SourceStreamVersion = 12,
+    });
+
+    var read = new List<MessageEnvelope<IEvent>>();
+    await foreach (var e in eventStore.ReadPolymorphicAsync(streamId, null, [typeof(TestEvent)])) {
+      read.Add(e);
+    }
+
+    await Assert.That(read.Single().SourceStreamVersion).IsEqualTo(12L);
+  }
+
   [Test]
   public async Task AppendAsync_WithMessage_WithNullMessage_ShouldThrowAsync() {
     // Arrange

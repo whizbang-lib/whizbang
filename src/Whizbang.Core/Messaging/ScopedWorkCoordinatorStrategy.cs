@@ -21,6 +21,8 @@ namespace Whizbang.Core.Messaging;
 /// Groups optional lifecycle and tracing dependencies for <see cref="ScopedWorkCoordinatorStrategy"/>.
 /// </summary>
 public record ScopedWorkCoordinatorDependencies {
+  /// <summary>The time-ordering check for queued message ids (#2528); the default validator when null.</summary>
+  public Whizbang.Core.Validation.GuidOrderingValidator? GuidOrdering { get; init; }
   /// <summary>Service scope factory for resolving lifecycle invokers.</summary>
   public IServiceScopeFactory? ScopeFactory { get; init; }
   /// <summary>Deserializer for lifecycle messages.</summary>
@@ -92,6 +94,7 @@ public partial class ScopedWorkCoordinatorStrategy(
   public void QueueOutboxMessage(OutboxMessage message) {
     ObjectDisposedException.ThrowIf(_disposed, this);
     StreamIdGuard.ThrowIfNonNullEmpty(message.StreamId, message.MessageId, "ScopedStrategy.QueueOutbox", message.MessageType);
+    (_dependencies.GuidOrdering ?? Whizbang.Core.Validation.GuidOrderingValidator.Default).ValidateMessageId(message.MessageId, message.MessageType, "ScopedStrategy.QueueOutbox");
 
     _queues.AddOutboxMessage(message, _dependencies.SystemEventOptions);
     LogQueuedOutboxMessage(_logger, message.MessageId, message.Destination);
@@ -101,6 +104,7 @@ public partial class ScopedWorkCoordinatorStrategy(
   public void QueueInboxMessage(InboxMessage message) {
     ObjectDisposedException.ThrowIf(_disposed, this);
     StreamIdGuard.ThrowIfNonNullEmpty(message.StreamId, message.MessageId, "ScopedStrategy.QueueInbox", message.MessageType);
+    (_dependencies.GuidOrdering ?? Whizbang.Core.Validation.GuidOrderingValidator.Default).ValidateMessageId(message.MessageId, message.MessageType, "ScopedStrategy.QueueInbox");
 
     _queues.AddInboxMessage(message);
     LogQueuedInboxMessage(_logger, message.MessageId, message.HandlerName);
@@ -207,6 +211,11 @@ public partial class ScopedWorkCoordinatorStrategy(
       // #1546: the store refused the write for mixing ephemeral and Sourced events on one stream. It rolled back
       // and the caller has the refusal; the same write is refused every time, so it is withdrawn rather than
       // offered to a later flush (which it would fail too) or to the disposal safety net.
+      _queues.Clear();
+      throw;
+    } catch (StreamVersionConflictException) {
+      // #2659: refused because a stream it appends to moved since its handling read it. It rolled back and the caller
+      // has the conflict; the same write names the same stale version every time, so it is withdrawn as above.
       _queues.Clear();
       throw;
     } catch (StreamSealedException) {

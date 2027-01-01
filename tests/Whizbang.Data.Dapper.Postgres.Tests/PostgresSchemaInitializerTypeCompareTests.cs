@@ -19,7 +19,7 @@ namespace Whizbang.Data.Dapper.Postgres.Tests;
 /// type change is still destructive (event replay).
 /// </summary>
 /// <code-under-test>src/Whizbang.Data.Dapper.Postgres/PostgresSchemaInitializer.cs</code-under-test>
-public class PostgresSchemaInitializerTypeCompareTests : IAsyncDisposable {
+public class PostgresSchemaInitializerTypeCompareTests {
   // The generator's perspective snapshot shape, plus physical columns in the types the generator and authors use.
   private const string BASE_COLUMNS =
     "id UUID PRIMARY KEY DEFAULT gen_random_uuid(), " +
@@ -44,13 +44,8 @@ public class PostgresSchemaInitializerTypeCompareTests : IAsyncDisposable {
   public async Task SetupAsync() {
     await SharedPostgresContainer.InitializeAsync();
 
-    _testDatabaseName = $"test_{Guid.NewGuid():N}";
+    _testDatabaseName = (await PerTestDatabaseFactory.CreateAsync("dpschematype")).Name;
 
-    await using var adminConnection = new NpgsqlConnection(SharedPostgresContainer.ConnectionString);
-    await adminConnection.OpenAsync();
-#pragma warning disable S2077 // The database name is the test's own generated test_<guid>; a database name cannot be a query parameter.
-    await adminConnection.ExecuteAsync($"CREATE DATABASE {_testDatabaseName}");
-#pragma warning restore S2077
 
     var builder = new NpgsqlConnectionStringBuilder(SharedPostgresContainer.ConnectionString) {
       Database = _testDatabaseName
@@ -60,21 +55,13 @@ public class PostgresSchemaInitializerTypeCompareTests : IAsyncDisposable {
 
   [After(Test)]
   public async Task TeardownAsync() {
-    if (_testDatabaseName != null) {
-      await using var adminConnection = new NpgsqlConnection(SharedPostgresContainer.ConnectionString);
-      await adminConnection.OpenAsync();
-#pragma warning disable S2077 // The database name is the test's own generated test_<guid>; a database name cannot be a query parameter.
-      await adminConnection.ExecuteAsync($"DROP DATABASE IF EXISTS {_testDatabaseName} WITH (FORCE)");
-#pragma warning restore S2077
-
-      _testDatabaseName = null;
-      _connectionString = null;
+    if (_testDatabaseName is null) {
+      return;
     }
-  }
-
-  public async ValueTask DisposeAsync() {
-    await TeardownAsync();
-    GC.SuppressFinalize(this);
+    // Ends the test's sessions and drops its database under the setup guard, never failing the test for tidying up (#3174).
+    await PerTestDatabaseFactory.DropAsync(_testDatabaseName);
+    _testDatabaseName = null;
+    _connectionString = null;
   }
 
   private static KeyValuePair<string, string>[] _perspective(string table, string columns) =>

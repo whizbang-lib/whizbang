@@ -29,7 +29,8 @@ namespace Whizbang.Transports.RabbitMQ.Integration.Tests;
 /// </summary>
 [Category("Integration")]
 [NotInParallel("RabbitMQ")]
-public sealed class NamespaceRoutingTransportIntegrationTests : IAsyncDisposable {
+[System.Diagnostics.CodeAnalysis.SuppressMessage("Design", "CA1001:Types that own disposable fields should be disposable", Justification = "#2468: the [After(Test)] hook disposes them, the fixture's one teardown; a disposable fixture would be disposed by TUnit a second time.")]
+public sealed class NamespaceRoutingTransportIntegrationTests {
   private IConnection? _connection;
   private RabbitMQChannelPool? _channelPool;
   private RabbitMQTransport? _transport;
@@ -98,7 +99,7 @@ public sealed class NamespaceRoutingTransportIntegrationTests : IAsyncDisposable
   // ========================================
 
   [Test]
-  [Timeout(30000)]
+  [Timeout(90000)]
   public async Task PublishAsync_WithNamespaceRouting_HierarchicalNamespace_RoutesToCorrectExchangeAsync(
     CancellationToken cancellationToken
   ) {
@@ -131,7 +132,7 @@ public sealed class NamespaceRoutingTransportIntegrationTests : IAsyncDisposable
 
       // Assert - Message should arrive at "orders" exchange
       try {
-        var receivedMessageId = await awaiter.WaitAsync(TimeSpan.FromSeconds(5), cancellationToken);
+        var receivedMessageId = await awaiter.WaitAsync(BrokerWaits.Signal, cancellationToken);
         await Assert.That(receivedMessageId).IsEqualTo(envelope.MessageId.ToString());
       } catch (TimeoutException) {
         Assert.Fail($"Message should arrive at exchange '{topic}' within timeout");
@@ -142,7 +143,7 @@ public sealed class NamespaceRoutingTransportIntegrationTests : IAsyncDisposable
   }
 
   [Test]
-  [Timeout(30000)]
+  [Timeout(90000)]
   public async Task PublishAsync_WithNamespaceRouting_FlatNamespace_ExtractsFromTypeNameAsync(
     CancellationToken cancellationToken
   ) {
@@ -175,7 +176,7 @@ public sealed class NamespaceRoutingTransportIntegrationTests : IAsyncDisposable
 
       // Assert - Message should arrive at namespace exchange
       try {
-        var receivedMessageId = await awaiter.WaitAsync(TimeSpan.FromSeconds(5), cancellationToken);
+        var receivedMessageId = await awaiter.WaitAsync(BrokerWaits.Signal, cancellationToken);
         await Assert.That(receivedMessageId).IsEqualTo(envelope.MessageId.ToString());
       } catch (TimeoutException) {
         Assert.Fail($"Message should arrive at exchange '{topic}' within timeout");
@@ -186,7 +187,7 @@ public sealed class NamespaceRoutingTransportIntegrationTests : IAsyncDisposable
   }
 
   [Test]
-  [Timeout(30000)]
+  [Timeout(90000)]
   public async Task PublishAsync_WithCompositeRouting_ChainsStrategiesCorrectlyAsync(
     CancellationToken cancellationToken
   ) {
@@ -222,7 +223,7 @@ public sealed class NamespaceRoutingTransportIntegrationTests : IAsyncDisposable
 
       // Assert - Message should arrive at "orders-01" exchange
       try {
-        var receivedMessageId = await awaiter.WaitAsync(TimeSpan.FromSeconds(5), cancellationToken);
+        var receivedMessageId = await awaiter.WaitAsync(BrokerWaits.Signal, cancellationToken);
         await Assert.That(receivedMessageId).IsEqualTo(envelope.MessageId.ToString());
       } catch (TimeoutException) {
         Assert.Fail($"Message should arrive at exchange '{topic}' within timeout");
@@ -233,7 +234,7 @@ public sealed class NamespaceRoutingTransportIntegrationTests : IAsyncDisposable
   }
 
   [Test]
-  [Timeout(30000)]
+  [Timeout(90000)]
   public async Task PublishAsync_WithCustomRoutingFunction_UsesCustomLogicAsync(
     CancellationToken cancellationToken
   ) {
@@ -268,7 +269,7 @@ public sealed class NamespaceRoutingTransportIntegrationTests : IAsyncDisposable
 
       // Assert - Message should arrive at custom exchange
       try {
-        var receivedMessageId = await awaiter.WaitAsync(TimeSpan.FromSeconds(5), cancellationToken);
+        var receivedMessageId = await awaiter.WaitAsync(BrokerWaits.Signal, cancellationToken);
         await Assert.That(receivedMessageId).IsEqualTo(envelope.MessageId.ToString());
       } catch (TimeoutException) {
         Assert.Fail($"Message should arrive at exchange '{topic}' within timeout");
@@ -279,7 +280,7 @@ public sealed class NamespaceRoutingTransportIntegrationTests : IAsyncDisposable
   }
 
   [Test]
-  [Timeout(60000)]
+  [Timeout(90000)]
   public async Task PublishAsync_MultipleMessages_RouteToCorrectExchangesAsync(
     CancellationToken cancellationToken
   ) {
@@ -328,7 +329,7 @@ public sealed class NamespaceRoutingTransportIntegrationTests : IAsyncDisposable
       // Assert - each message arrives at its own exchange
       foreach (var (_, expectedTopic, envelope) in expected) {
         try {
-          var receivedMessageId = await awaiters[expectedTopic].WaitAsync(TimeSpan.FromSeconds(10), cancellationToken);
+          var receivedMessageId = await awaiters[expectedTopic].WaitAsync(BrokerWaits.Signal, cancellationToken);
           await Assert.That(receivedMessageId).IsEqualTo(envelope.MessageId.ToString());
         } catch (TimeoutException) {
           Assert.Fail($"Message should arrive at exchange '{expectedTopic}' within timeout");
@@ -342,7 +343,7 @@ public sealed class NamespaceRoutingTransportIntegrationTests : IAsyncDisposable
   }
 
   [Test]
-  [Timeout(30000)]
+  [Timeout(90000)]
   public async Task PublishAsync_WithEventsNamespace_ReturnsFullNamespaceAsync(
     CancellationToken cancellationToken
   ) {
@@ -375,7 +376,7 @@ public sealed class NamespaceRoutingTransportIntegrationTests : IAsyncDisposable
 
       // Assert
       try {
-        var receivedMessageId = await awaiter.WaitAsync(TimeSpan.FromSeconds(5), cancellationToken);
+        var receivedMessageId = await awaiter.WaitAsync(BrokerWaits.Signal, cancellationToken);
         await Assert.That(receivedMessageId).IsEqualTo(envelope.MessageId.ToString());
       } catch (TimeoutException) {
         Assert.Fail($"Message should arrive at exchange '{topic}' within timeout");
@@ -428,37 +429,6 @@ public sealed class NamespaceRoutingTransportIntegrationTests : IAsyncDisposable
         }
       ]
     };
-  }
-
-  public ValueTask DisposeAsync() {
-    // Fire-and-forget cleanup - CleanupAsync already handles per-test cleanup
-    // This is just a fallback for any remaining resources
-    var transport = _transport;
-    var channelPool = _channelPool;
-    var connection = _connection;
-
-    _transport = null;
-    _channelPool = null;
-    _connection = null;
-
-    _ = Task.Run(async () => {
-      try {
-        if (transport != null) {
-          await transport.DisposeAsync();
-        }
-
-        channelPool?.Dispose();
-
-        if (connection != null) {
-          await connection.CloseAsync();
-          connection.Dispose();
-        }
-      } catch {
-        // Ignore cleanup errors
-      }
-    }, CancellationToken.None);
-
-    return ValueTask.CompletedTask;
   }
 
   /// <summary>

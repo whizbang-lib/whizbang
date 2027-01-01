@@ -441,6 +441,7 @@ public sealed class AspireIntegrationFixture : IAsyncDisposable {
         runtimeReceptorRegistry: sp.GetRequiredService<IReceptorRegistry>(),
         eventMarkerResolver: sp.GetRequiredService<IEventMarkerResolver>(),
         ephemeralModeResolver: sp.GetRequiredService<IEphemeralModeResolver>(),
+        routingOptions: Microsoft.Extensions.Options.Options.Create(new Whizbang.Core.Routing.RoutingOptions()),
         options: consumerOptions
       )
     );
@@ -585,6 +586,7 @@ public sealed class AspireIntegrationFixture : IAsyncDisposable {
         runtimeReceptorRegistry: sp.GetRequiredService<IReceptorRegistry>(),
         eventMarkerResolver: sp.GetRequiredService<IEventMarkerResolver>(),
         ephemeralModeResolver: sp.GetRequiredService<IEphemeralModeResolver>(),
+        routingOptions: Microsoft.Extensions.Options.Options.Create(new Whizbang.Core.Routing.RoutingOptions()),
         options: consumerOptions
       )
     );
@@ -734,18 +736,14 @@ public sealed class AspireIntegrationFixture : IAsyncDisposable {
             -- Truncate core infrastructure tables (INVENTORY schema)
             TRUNCATE TABLE inventory.wh_event_store, inventory.wh_outbox, inventory.wh_inbox, inventory.wh_perspective_cursors, inventory.wh_perspective_events, inventory.wh_active_streams, inventory.wh_message_deduplication CASCADE;
 
-            -- Truncate all perspective tables (INVENTORY schema)
-            TRUNCATE TABLE inventory.wh_per_inventory_level_dto CASCADE;
-            TRUNCATE TABLE inventory.wh_per_order_read_model CASCADE;
-            TRUNCATE TABLE inventory.wh_per_product_dto CASCADE;
+            -- Clear every read model (INVENTORY schema): a read model's name is a view over its store
+            PERFORM inventory.wh_clear_read_models();
 
             -- Truncate core infrastructure tables (BFF schema)
             TRUNCATE TABLE bff.wh_event_store, bff.wh_outbox, bff.wh_inbox, bff.wh_perspective_cursors, bff.wh_perspective_events, bff.wh_active_streams, bff.wh_message_deduplication CASCADE;
 
-            -- Truncate all perspective tables (BFF schema)
-            TRUNCATE TABLE bff.wh_per_inventory_level_dto CASCADE;
-            TRUNCATE TABLE bff.wh_per_order_read_model CASCADE;
-            TRUNCATE TABLE bff.wh_per_product_dto CASCADE;
+            -- Clear every read model (BFF schema)
+            PERFORM bff.wh_clear_read_models();
           EXCEPTION
             WHEN undefined_table THEN
               -- Tables don't exist, nothing to clean up

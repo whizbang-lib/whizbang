@@ -24,7 +24,8 @@ public static class FastEndpointsWhizbangExtensions {
   /// <remarks>
   /// Adds the <see cref="FieldPermissionJson"/> masking to the host's JSON options, which FastEndpoints writes
   /// responses with, so <c>[FieldPermission]</c> members are masked for a caller without the permission. A
-  /// generated endpoint whose model has protected members refuses to respond when the masking is missing.
+  /// generated endpoint whose model has protected members refuses to respond when the masking is missing. The same
+  /// options write each <c>[Protected]</c> member as the value the caller was given, never sealed.
   /// Calling this more than once adds the masking once.
   /// </remarks>
   /// <param name="services">The service collection</param>

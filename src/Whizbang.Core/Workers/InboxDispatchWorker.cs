@@ -70,6 +70,8 @@ public sealed partial class InboxDispatchWorker : BackgroundService {
   private readonly WorkCompletionMeter? _completionMeter;
   private readonly IInboxHandlerCommitChannel _handlerCommitChannel;
   private readonly Whizbang.Core.Observability.CompositeMetrics? _compositeMetrics;
+  // #3246: this service's own id once the store named it; a service's id never changes, so a known one is kept.
+  private System.Runtime.CompilerServices.StrongBox<Guid>? _knownLocalServiceId;
   private readonly IFailureChannel _failureChannel;
   private readonly InboxDispatchWorkerOptions _options;
   private readonly WorkCoordinatorOptions _coordinatorOptions;
@@ -98,6 +100,14 @@ public sealed partial class InboxDispatchWorker : BackgroundService {
   // as they did pre-slice-3.
   private readonly Whizbang.Core.Messaging.WorkCoordinatorGate? _gate;
 
+  // #3007: the dispatch's slots, shared by fresh and re-taken work; every call is made under _dispatchLock. A consumer that
+  // finds nothing it may take counts itself in _dispatchWaiters and waits on _dispatchWake, which is released once per
+  // waiter woken, so the semaphore never counts more than the consumers waiting.
+  private readonly FairShareDispatchQueue<InboxWork> _dispatchQueue;
+  private readonly Lock _dispatchLock = new();
+  private readonly SemaphoreSlim _dispatchWake = new(0);
+  private int _dispatchWaiters;
+
   /// <summary>Constructor.</summary>
   [System.Diagnostics.CodeAnalysis.SuppressMessage("Major Code Smell", "S107:Methods should not have too many parameters", Justification = "Worker has many cooperating DI-injected dependencies by design; bundling them into a container type would add indirection without reducing coupling.")]
   [System.Diagnostics.CodeAnalysis.SuppressMessage("Style", "IDE0290:Use primary constructor", Justification = "Explicit constructor required because dotnet format's IDE0290 rewrite collided with the leading [SuppressMessage] attribute + multi-paragraph XML doc, producing CS1587. Keeping explicit form.")]
@@ -119,6 +129,7 @@ public sealed partial class InboxDispatchWorker : BackgroundService {
     IReceptorRegistry runtimeReceptorRegistry,
     IDeadLetterStore deadLetterStore,
     IGenerationProvider generationProvider,
+    IOptions<ClaimWorkerOptions> claimOptions,
     LeaseRegistry? leaseRegistry = null,
     TimeProvider? timeProvider = null,
     InboxDeserializeCache? deserializeCache = null,
@@ -160,7 +171,18 @@ public sealed partial class InboxDispatchWorker : BackgroundService {
     _dlqMetrics = dlqMetrics;
     _inboxMetrics = inboxMetrics;
     _gate = gate;
+    // #3007: a row is re-taken work when its claim charged a second attempt or later: its lease lapsed, or an attempt failed.
+    // A row with no stream shares the empty stream's order, as it shared one queue before.
+    _dispatchQueue = new FairShareDispatchQueue<InboxWork>(
+      ClampPartitionCount(_options.MaxConcurrentDispatch, _gate?.MaxConcurrent),
+      ArgumentGuard.NotNull(claimOptions).Value.MinimumWorkShare,
+      work => work.StreamId.GetValueOrDefault(),
+      work => work.Attempts > 1);
   }
+
+  /// <summary>The dispatch consumers reserved for fresh work, and guaranteed to re-taken work while both have work (#3007).</summary>
+  /// <tests>tests/Whizbang.Core.Component.Tests/Workers/InboxDispatchWorkerParallelismTests.cs:TheReservedConsumers_FollowTheConfiguredMinimumWorkShareAsync</tests>
+  internal int ReservedDispatchSlots => _dispatchQueue.Reserved;
 
   /// <summary>
   /// Clamp the configured internal-dispatch fan-out against the gate's
@@ -205,21 +227,19 @@ public sealed partial class InboxDispatchWorker : BackgroundService {
       return;
     }
 
-    // Slice 14: stream-affinity hash partitioning. Spawn N internal queues + N consumer tasks.
-    // The demux loop reads from the main inbox channel and routes each work to the queue indexed
-    // by (StreamId.GetHashCode() mod N). Same-stream messages always land in the same queue, so
-    // per-stream FIFO is preserved automatically — different streams parallelize across queues.
-    // Different streams that hash-collide share a queue and process serially within that queue,
-    // which is benign (different-stream order has no FIFO requirement).
-    // v0.660 slice 3: clamp internal dispatch fan-out against the gate's cap.
-    // See ClampPartitionCount XML doc for rationale.
+    // Slice 14: N consumers dispatch in parallel; a stream's rows run one at a time and in order. #3007: the consumers take
+    // from one queue shared by fresh and re-taken work (FairShareDispatchQueue) instead of N first-in, first-out queues
+    // chosen by stream, where a row waited behind whatever slow row sat at its queue's head, whatever either's class.
+    // v0.660 slice 3: the fan-out is clamped against the gate's cap. See ClampPartitionCount XML doc for rationale.
     var configured = _options.MaxConcurrentDispatch;
-    var partitionCount = ClampPartitionCount(configured, _gate?.MaxConcurrent);
+    var partitionCount = _dispatchQueue.Slots;
     if (partitionCount < Math.Max(1, configured)) {
       LogPartitionCountClamped(_logger, configured, partitionCount, _gate!.MaxConcurrent);
     }
-    var partitions = new Channel<InboxWork>[partitionCount];
-    var consumers = _startPartitionConsumers(partitions, stoppingToken);
+    var consumers = new Task[partitionCount];
+    for (var i = 0; i < partitionCount; i++) {
+      consumers[i] = Task.Run(() => _consumeDispatchQueueAsync(stoppingToken), stoppingToken);
+    }
     // #1788: the rows this process holds keep their leases while they wait. The finally below disposes the timer,
     // which ends the keeper, before awaiting it.
     var keeperTimer = _leaseRenewalOptions.Enabled
@@ -229,15 +249,18 @@ public sealed partial class InboxDispatchWorker : BackgroundService {
 
     try {
       await foreach (var work in _inboxChannelWriter.Reader.ReadAllAsync(stoppingToken)) {
-        var partitionIndex = (int)((uint)work.StreamId.GetHashCode() % (uint)partitionCount);
-        await partitions[partitionIndex].Writer.WriteAsync(work, stoppingToken).ConfigureAwait(false);
+        lock (_dispatchLock) {
+          _dispatchQueue.Enqueue(work);
+        }
+        _wakeDispatchConsumers(all: false);
       }
     } catch (OperationCanceledException) {
       // expected on shutdown
     } finally {
-      foreach (var p in partitions) {
-        p.Writer.TryComplete();
+      lock (_dispatchLock) {
+        _dispatchQueue.EndInput();
       }
+      _wakeDispatchConsumers(all: true);
       try {
         await Task.WhenAll(consumers).ConfigureAwait(false);
       } catch (OperationCanceledException) {
@@ -264,35 +287,64 @@ public sealed partial class InboxDispatchWorker : BackgroundService {
   }
 
   /// <summary>
-  /// Creates each partition's queue and starts its single consumer, which dispatches the partition's
-  /// work in order until the queue completes or the worker stops.
+  /// One dispatch consumer (#3007): takes the next row the dispatch queue lets run, dispatches it, and frees its slot,
+  /// until the input has ended and nothing is left queued, or the worker stops.
   /// </summary>
   /// <remarks>
-  /// Its own method rather than inline in <see cref="ExecuteAsync"/>: inside the async state machine
-  /// the loop picked up a compiler-generated branch beside its own condition, and here it has only the
-  /// condition it was written with.
+  /// A consumer that finds nothing it may take waits to be woken by a row queued, a slot freed or the input ending. The
+  /// queue decides which (<see cref="FairShareDispatchQueue{T}.Next"/>): a row may be queued and still not runnable, and
+  /// a consumer waits for it rather than stopping.
   /// </remarks>
-  private Task[] _startPartitionConsumers(Channel<InboxWork>[] partitions, CancellationToken stoppingToken) {
-    var partitionCount = partitions.Length;
-    var consumers = new Task[partitionCount];
-    for (var i = 0; i < partitionCount; i++) {
-      partitions[i] = Channel.CreateUnbounded<InboxWork>(new UnboundedChannelOptions {
-        SingleReader = true,
-        SingleWriter = true,
-        AllowSynchronousContinuations = false
-      });
-      var partitionReader = partitions[i].Reader;
-      consumers[i] = Task.Run(async () => {
-        try {
-          await foreach (var work in partitionReader.ReadAllAsync(stoppingToken)) {
-            await DispatchQueuedAsync(work, stoppingToken);
+  /// <docs>fundamentals/work-coordinator/inbox-dispatch#fresh-and-re-taken-work</docs>
+  /// <tests>tests/Whizbang.Core.Component.Tests/Workers/InboxDispatchWorkerParallelismTests.cs</tests>
+  private async Task _consumeDispatchQueueAsync(CancellationToken stoppingToken) {
+    try {
+      while (true) {
+        DispatchStep step;
+        InboxWork work;
+        lock (_dispatchLock) {
+          step = _dispatchQueue.Next(out work);
+          if (step == DispatchStep.Wait) {
+            _dispatchWaiters++;
           }
-        } catch (OperationCanceledException) {
-          // shutdown
         }
-      }, stoppingToken);
+        if (step == DispatchStep.Take) {
+          await _dispatchTakenAsync(work, stoppingToken).ConfigureAwait(false);
+        } else if (step == DispatchStep.Finished) {
+          // Pass the end on: another consumer may be waiting to learn it.
+          _wakeDispatchConsumers(all: false);
+          return;
+        } else {
+          await _dispatchWake.WaitAsync(stoppingToken).ConfigureAwait(false);
+        }
+      }
+    } catch (OperationCanceledException) {
+      // shutdown
     }
-    return consumers;
+  }
+
+  /// <summary>Dispatches a taken row and frees its slot however the dispatch ends, waking a consumer that may now take one.</summary>
+  private async Task _dispatchTakenAsync(InboxWork work, CancellationToken stoppingToken) {
+    try {
+      await DispatchQueuedAsync(work, stoppingToken).ConfigureAwait(false);
+    } finally {
+      lock (_dispatchLock) {
+        _dispatchQueue.Complete(work);
+      }
+      _wakeDispatchConsumers(all: false);
+    }
+  }
+
+  /// <summary>Wakes one waiting dispatch consumer, or all of them; never counts a wake no consumer is waiting for.</summary>
+  private void _wakeDispatchConsumers(bool all) {
+    int wake;
+    lock (_dispatchLock) {
+      wake = all ? _dispatchWaiters : Math.Min(1, _dispatchWaiters);
+      _dispatchWaiters -= wake;
+    }
+    if (wake > 0) {
+      _ = _dispatchWake.Release(wake);
+    }
   }
 
   /// <summary>Lapsed held rows one keeper sweep logs individually before the rest are summarized (#1788).</summary>
@@ -522,10 +574,18 @@ public sealed partial class InboxDispatchWorker : BackgroundService {
   /// <summary>
   /// The failure reason recorded on the inbox row for an exception from dispatch: the oversized-message
   /// reason when a <see cref="MessagePayloadTooLargeException"/> is anywhere in the chain (a handler that
-  /// produced a message over the limit), otherwise unknown.
+  /// produced a message over the limit), the security-context reason for a refusal for a missing context (#3079),
+  /// otherwise unknown.
   /// </summary>
+  /// <tests>tests/Whizbang.Core.Unit.Workers.Tests/Workers/InboxDispatchWorkerSecurityContextRequiredTests.cs:ClassifyHandlerFailure_ASecurityContextRefusal_IsSecurityContextRequiredAsync</tests>
   internal static MessageFailureReason ClassifyHandlerFailure(Exception ex) => ex switch {
     MessagePayloadTooLargeException => MessageFailureReason.MessagePayloadTooLarge,
+    // #3079: a receiver that requires a context refused one the message does not carry; it is refused the same way again
+    Whizbang.Core.Security.Exceptions.SecurityContextRequiredException => MessageFailureReason.SecurityContextRequired,
+    // #2659: the attempt lost a race for its stream; the redelivery reads the stream again
+    StreamVersionConflictException => MessageFailureReason.StreamVersionConflict,
+    // #2832: the attempt's awaited write named a derived id another emission holds; a redelivery derives it again
+    DerivedIdCollisionException => MessageFailureReason.DerivedIdCollision,
     AggregateException aggregate => aggregate.InnerExceptions.Any(e => ClassifyHandlerFailure(e) == MessageFailureReason.MessagePayloadTooLarge)
       ? MessageFailureReason.MessagePayloadTooLarge
       : MessageFailureReason.Unknown,
@@ -655,12 +715,20 @@ public sealed partial class InboxDispatchWorker : BackgroundService {
       // Lifecycle stages: scope-once, fire Pre + Post + (optional) PostAllPerspectives/PostLifecycle.
       // The lifecycle invocation no-ops cleanly when ILifecycleMessageDeserializer or IReceptorInvoker
       // is absent — same as the legacy publisher's _invokeInboxLifecycleStagesAsync.
-      // Pass `ct` (lease token) for inline awaits + `stoppingToken` for fire-and-forget detached
-      // stages so the latter aren't canceled when the lease disposes on dispatch return.
+      // Pass `ct` (lease token) for inline awaits. Fire-and-forget detached stages never run on it: they run until the
+      // host's stop has run out their grace period (#2661, #2683), so the lease disposing on dispatch return leaves them be.
       await using var scope = _scopeFactory.CreateAsyncScope();
       var secTimeoutSeconds = _options.SecurityContextTimeoutSeconds;
-      var secOutcome = await SecurityContextHelper.TryEstablishFullContextWithTimeoutAsync(
-        work.Envelope, scope.ServiceProvider, secTimeoutSeconds, ct);
+      SecurityContextEstablishmentOutcome secOutcome;
+      try {
+        secOutcome = await SecurityContextHelper.TryEstablishFullContextWithTimeoutAsync(
+          work.Envelope, scope.ServiceProvider, secTimeoutSeconds, ct);
+      } catch (Whizbang.Core.Security.Exceptions.SecurityContextRequiredException contextRefusal) {
+        // #3079: the policy requires a context the message does not carry. The stored envelope is refused the same way on
+        // every attempt, so it is dead-lettered now under its own reason and held, never retried to MaxAttemptsExceeded.
+        await _deadLetterMissingContextAsync(work, contextRefusal, ct);
+        return;
+      }
       if (secOutcome == SecurityContextEstablishmentOutcome.TimedOut) {
         LogInboxSecurityContextTimedOut(_logger, work.MessageId, secTimeoutSeconds);
         await SecurityContextHelper.EnqueueSecurityContextTimeoutFailureAsync(
@@ -706,26 +774,52 @@ public sealed partial class InboxDispatchWorker : BackgroundService {
       // domain triggers).
       var stateOnly = work.Envelope.StateOnly;
 
+      // #2714: a message of a stream with a message parked on an operating-mode hold parks behind it, so the stream keeps
+      // its order; the parked streams are known in this process, so any other message costs no database read.
+      var locks = scope.ServiceProvider.GetService<Whizbang.Core.OperatingMode.OperatingModeLocks>();
+      if (!stateOnly && locks is not null && await locks.ParkBehindAsync(work.MessageId, work.StreamId, ct)) {
+        _releaseTerminal(work.MessageId);
+        return;
+      }
+
       // The receptor interceptors are asked before the row is completed (#1996), so a denied message can still be
       // dead-lettered or retried. A host with no interceptor returns at once.
       if (!stateOnly && typedEnvelope is not null && receptorInvoker is not null) {
         var admission = await receptorInvoker.EvaluateAdmissionAsync(typedEnvelope, ReceptorDenial.InboxHandlingStages, ct);
         if (!admission.Allow) {
+          // #2714: a capability on Hold parks the message on its lock in place of its completion: no attempt is spent and
+          // nothing is dead-lettered; it returns to the inbox when the capability does.
+          if (admission.HeldCapability is { } held && locks is not null && await locks.ParkAsync(work.MessageId, held, work.StreamId, ct)) {
+            _releaseTerminal(work.MessageId);
+            return;
+          }
           await _handleReceptorDenialAsync(work, admission, ct);
           return;
         }
       }
 
+      // #1390 (D10): a command whose locks resolve to Wait and are not free is parked on its lock in place of its
+      // completion, and returns to the inbox holding its key; a free key is acquired here and re-entered by its receptor.
+      if (!stateOnly && typedEnvelope?.Payload is { } payload
+          && scope.ServiceProvider.GetService<Whizbang.Core.Locks.NamedLocks>() is { } namedLocks
+          && await namedLocks.TryParkAsync(payload, typedEnvelope, ct)) {
+        _releaseTerminal(work.MessageId);
+        return;
+      }
+
+      IReadOnlyList<OutboxMessage>? refusalOutbox = null;
       if (!stateOnly) {
-        await InvokeInboxLifecycleStageAsync(
+        refusalOutbox = await InvokeInboxLifecycleStageAsync(
           work, typedEnvelope, receptorInvoker, LifecycleStage.PreInboxDetached, LifecycleStage.PreInboxInline,
-          "PreInbox", ct, detachedCancellationToken: stoppingToken);
+          "PreInbox", ct);
         LogDiagPreInboxReturned(_logger, work.MessageId);
       }
 
       // Mark inbox completion via handler-commit channel — InboxHandlerWorker batches these and
-      // calls commit_handler_batch.
-      var commitRequest = _buildCommitRequest(work, status: (int)MessageProcessingStatus.EventStored);
+      // calls commit_handler_batch. A refusal at the inline PreInbox stage (#2653) completes the row the same way, and its
+      // refusal event rides this completion's outbox messages: no write of its own.
+      var commitRequest = _buildCommitRequest(work, status: (int)MessageProcessingStatus.EventStored,
+        newOutboxMessages: refusalOutbox is { Count: > 0 } ? refusalOutbox : null);
       await _enqueueCommitAsync(commitRequest, ct);
       LogDiagCommitEnqueued(_logger, work.MessageId, commitRequest.InboxCompletion.Status);
 
@@ -733,7 +827,7 @@ public sealed partial class InboxDispatchWorker : BackgroundService {
       if (!stateOnly) {
         await InvokeInboxLifecycleStageAsync(
           work, typedEnvelope, receptorInvoker, LifecycleStage.PostInboxDetached, LifecycleStage.PostInboxInline,
-          "PostInbox", ct, detachedCancellationToken: stoppingToken);
+          "PostInbox", ct);
         LogDiagPostInboxReturned(_logger, work.MessageId);
       }
 
@@ -743,10 +837,10 @@ public sealed partial class InboxDispatchWorker : BackgroundService {
       if (!stateOnly && ReceivedEventPostPerspectiveStages.FiredOnReceipt(work.MessageType, typedEnvelope?.Payload, scope.ServiceProvider)) {
         await InvokeInboxLifecycleStageAsync(
           work, typedEnvelope, receptorInvoker, LifecycleStage.PostAllPerspectivesDetached, LifecycleStage.PostAllPerspectivesInline,
-          "PostAllPerspectives", ct, detachedCancellationToken: stoppingToken);
+          "PostAllPerspectives", ct);
         await InvokeInboxLifecycleStageAsync(
           work, typedEnvelope, receptorInvoker, LifecycleStage.PostLifecycleDetached, LifecycleStage.PostLifecycleInline,
-          "PostLifecycle", ct, detachedCancellationToken: stoppingToken);
+          "PostLifecycle", ct);
       }
     });
   }
@@ -754,22 +848,24 @@ public sealed partial class InboxDispatchWorker : BackgroundService {
   /// <summary>
   /// Slice 15: deserialize the message payload once per dispatch (or hit the cache on
   /// re-delivery within TTL). The envelope is null when deserialization fails; the refusal is
-  /// set when the serializer refused the payload itself (see <see cref="IsPayloadRefusal"/>), which
-  /// the caller dead-letters. Any other failure (a type name this build does not register) is
-  /// logged once and the lifecycle stages no-op, as before.
+  /// set when the serializer refused the payload or could not resolve its message type
+  /// (see <see cref="IsPayloadRefusal"/>), which the caller dead-letters or fails without
+  /// completing or deduplicating (#938, #3207). Unexpected non-refusal faults are logged once
+  /// and the lifecycle stages no-op, as before.
   /// </summary>
   private (IMessageEnvelope? Envelope, Exception? Refusal) _resolveTypedEnvelope(InboxWork work) {
     // The handler name rides on the typed envelope's dispatch context so an emission made while handling
     // this row derives an identity that names the handler; a sibling handler row of the same message
-    // then cannot derive the same id (EmissionIdentity).
+    // then cannot derive the same id (EmissionIdentity). The scheme the row first ran under rides with it, so a receptor
+    // the handling invokes locally derives the first run's ids on a retry (#2633).
     if (_deserializeCache is not null && _deserializeCache.TryGet(work.MessageId, out var cached) && cached is not null) {
-      return (work.Envelope.ReconstructWithPayload(cached, work.HandlerName), null);
+      return (work.Envelope.ReconstructWithPayload(cached, work.HandlerName, work.DerivationScheme), null);
     }
     try {
       var message = _lifecycleMessageDeserializer.DeserializeFromJsonElement(work.Envelope.Payload, work.MessageType);
       MessageParseDiagnostics.Record(work.MessageId, MessageParseSource.ReceptorDispatch, MessageParseKind.Payload);
       _deserializeCache?.Set(work.MessageId, message, InboxPayload.Bytes(work.Envelope.Payload));
-      return (work.Envelope.ReconstructWithPayload(message, work.HandlerName), null);
+      return (work.Envelope.ReconstructWithPayload(message, work.HandlerName, work.DerivationScheme), null);
     } catch (Exception ex) when (IsPayloadRefusal(ex)) {
       return (null, ex);
     } catch (Exception ex) {
@@ -782,10 +878,12 @@ public sealed partial class InboxDispatchWorker : BackgroundService {
   }
 
   /// <summary>
-  /// Whether the serializer refused the payload itself: a <see cref="System.Text.Json.JsonException"/>
-  /// (malformed or mismatched JSON, a discriminator out of place) or a <see cref="NotSupportedException"/>
-  /// (metadata no registered context holds) anywhere in the chain. Either is terminal on this build: the
-  /// same bytes fail the same way on every retry.
+  /// Whether the serializer refused the payload or could not resolve its message type: a
+  /// <see cref="System.Text.Json.JsonException"/> (malformed or mismatched JSON, a discriminator out
+  /// of place), a <see cref="NotSupportedException"/> (metadata no registered context holds), or an
+  /// <see cref="InvalidOperationException"/> reporting an unresolvable message type
+  /// (<c>"Failed to resolve message type..."</c>) anywhere in the chain. Any of these means this build
+  /// cannot handle the row safely: completing it would delete it and write deduplication (#938, #3207).
   /// </summary>
   /// <param name="ex">The exception the deserializer raised, possibly wrapped.</param>
   /// <returns><see langword="true"/> when a refusal was found.</returns>
@@ -795,7 +893,36 @@ public sealed partial class InboxDispatchWorker : BackgroundService {
       if (current is System.Text.Json.JsonException or NotSupportedException) {
         return true;
       }
+      if (current is InvalidOperationException ioe
+          && ioe.Message.StartsWith("Failed to resolve message type", StringComparison.Ordinal)) {
+        return true;
+      }
       if (current is AggregateException aggregate && aggregate.InnerExceptions.Any(IsPayloadRefusal)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  /// <summary>
+  /// The dead-letter reason of a payload refusal (#3220): <see cref="MessageFailureReason.SerializationError"/> when the
+  /// serializer refused the JSON itself (a <see cref="System.Text.Json.JsonException"/> anywhere in the chain), which no
+  /// build changes and which stays held for review; otherwise
+  /// <see cref="MessageFailureReason.SerializerRegistrationMissing"/>, the build's gap (a message type name it has not
+  /// registered, or metadata no registered context holds), which the first start of a later build replays once.
+  /// </summary>
+  /// <param name="refusal">The refusal <see cref="IsPayloadRefusal"/> found.</param>
+  /// <returns>The reason the row is dead-lettered under.</returns>
+  /// <tests>tests/Whizbang.Core.Unit.Workers.Tests/Workers/InboxDispatchWorkerUndeserializablePayloadTests.cs:ClassifyPayloadRefusal_SeparatesARegistrationGapFromAMalformedPayloadAsync</tests>
+  internal static MessageFailureReason ClassifyPayloadRefusal(Exception refusal) =>
+    _carriesMalformedJson(refusal) ? MessageFailureReason.SerializationError : MessageFailureReason.SerializerRegistrationMissing;
+
+  private static bool _carriesMalformedJson(Exception ex) {
+    for (Exception? current = ex; current is not null; current = current.InnerException) {
+      if (current is System.Text.Json.JsonException) {
+        return true;
+      }
+      if (current is AggregateException aggregate && aggregate.InnerExceptions.Any(_carriesMalformedJson)) {
         return true;
       }
     }
@@ -812,12 +939,31 @@ public sealed partial class InboxDispatchWorker : BackgroundService {
   /// <docs>messaging/transports/transport-consumer#unreadable-messages</docs>
   /// <tests>tests/Whizbang.Core.Unit.Workers.Tests/Workers/InboxDispatchWorkerUndeserializablePayloadTests.cs</tests>
   private async Task _deadLetterUndeserializableAsync(InboxWork work, Exception refusal, CancellationToken ct) {
-    const MessageFailureReason reason = Whizbang.Core.Messaging.MessageFailureReason.SerializationError;
+    // #3220: the build's gap (an unregistered type) is replayed by a later build; a malformed payload is held for review.
+    var reason = ClassifyPayloadRefusal(refusal);
     var cause = refusal.GetBaseException();
+    var outlook = reason == MessageFailureReason.SerializerRegistrationMissing
+      ? "this build has no serializer registration for its type, so it is held until a build that registers it replays it"
+      : "which a retry will not change";
     var detail = $"The payload of inbox message {work.MessageId} ({work.MessageType}) could not be deserialized, "
-      + $"which a retry will not change: {TypeNameFormatter.ForLog(cause.GetType())}: {cause.Message}";
+      + $"{outlook}: {TypeNameFormatter.ForLog(cause.GetType())}: {cause.Message}";
     LogUndeserializablePayload(_logger, work.MessageId, work.MessageType, refusal);
     await _deadLetterOrFailAsync(work, reason, detail, refusal, ct);
+  }
+
+  /// <summary>
+  /// Dead-letters an inbox row the receiver's security policy refused for a missing context (#3079), at its first refusal
+  /// and under <see cref="MessageFailureReason.SecurityContextRequired"/>, which recovery holds for review. No receptor ran
+  /// and the row is never completed; without a store the attempt fails under the same reason.
+  /// </summary>
+  /// <docs>fundamentals/security/message-security#exceptions</docs>
+  /// <tests>tests/Whizbang.Core.Unit.Workers.Tests/Workers/InboxDispatchWorkerSecurityContextRequiredTests.cs:AMissingRequiredContext_DeadLettersAsSecurityContextRequired_NotMaxAttemptsAsync</tests>
+  /// <tests>tests/Whizbang.Core.Unit.Workers.Tests/Workers/InboxDispatchWorkerSecurityContextRequiredTests.cs:AMissingRequiredContext_WithNoDeadLetterStore_FailsTheAttemptUnderItsOwnReasonAsync</tests>
+  private Task _deadLetterMissingContextAsync(
+      InboxWork work, Whizbang.Core.Security.Exceptions.SecurityContextRequiredException refusal, CancellationToken ct) {
+    var detail = $"Inbox message {work.MessageId} ({work.MessageType}) was refused by this service's security policy: "
+      + $"{refusal.Message} Every attempt of the same message is refused the same way, so it is held for review.";
+    return _deadLetterOrFailAsync(work, MessageFailureReason.SecurityContextRequired, detail, refusal, ct);
   }
 
   /// <summary>
@@ -904,9 +1050,11 @@ public sealed partial class InboxDispatchWorker : BackgroundService {
   /// </summary>
   private async Task _discardRepairBundleAsync(
       InboxWork work, ICompositeEvent composite, IServiceProvider scopeProvider, CancellationToken ct) {
-#pragma warning disable CA1873 // TypeNameFormatter.ForLog reads Type.Name: no cost to defer (#2267)
-    LogRepairBundleDiscarded(_logger, work.MessageId, TypeNameFormatter.ForLog(composite.GetType()));
+    if (_logger.IsEnabled(LogLevel.Information)) {
+#pragma warning disable CA1873 // guarded by the IsEnabled check above, which the rule does not see through (#2548)
+      LogRepairBundleDiscarded(_logger, work.MessageId, TypeNameFormatter.ForLog(composite.GetType()));
 #pragma warning restore CA1873
+    }
     scopeProvider.GetService<StreamIntegrityMetrics>()?.RepairTrafficDiscarded.Add(
       1, new KeyValuePair<string, object?>("role", "consumer_bundle"));
     var commitRequest = _buildCommitRequest(
@@ -932,7 +1080,7 @@ public sealed partial class InboxDispatchWorker : BackgroundService {
   /// </summary>
   private static (CompositeInboxFanout.FanoutResult Result, bool FannedOut) _expandComposite(
       ICompositeEvent composite, InboxWork work, IServiceProvider scopeProvider, FanoutDirective? directive,
-      string? compositeTypeName, Func<string, bool>? hasConsumer, Func<string, Guid?>? ownerOf) {
+      string? compositeTypeName, Func<string, bool>? hasConsumer, Func<Guid, string, Guid?>? ownerOf) {
     CompositeInboxFanout.FanoutResult Empty() =>
       new(CompositeInboxFanout.FanoutOutcome.Expanded, [], null, compositeTypeName);
     var result = directive switch {
@@ -948,21 +1096,29 @@ public sealed partial class InboxDispatchWorker : BackgroundService {
   }
 
   /// <summary>
-  /// The true-owner lookup for a redelivery bundle's children (#2116): a child of a type this receiver's ownership map
+  /// The true-origin lookup for a redelivery bundle's children (#2116, #2867): a child this receiver already holds under a
+  /// first hop that names a known origin keeps that origin; otherwise a child of a type this receiver's ownership map
   /// gives to a service other than the origin the bundle names is stored under that owner. The map is read from the
   /// store once per bundle (repair traffic, not the ordinary path). Null when the bundle names no origin, the map knows no
   /// owner, or the map cannot be read: then every child keeps the bundle's origin, as before, and a record stored under
   /// the wrong origin is left for the misattributed-origin correction.
   /// </summary>
-  private async Task<Func<string, Guid?>?> _bundleOwnersAsync(
+  private async Task<Func<Guid, string, Guid?>?> _bundleOwnersAsync(
       RedeliveryComposite bundle, IServiceProvider scopeProvider, CancellationToken ct) {
-    if (bundle.OriginServiceId == Guid.Empty || scopeProvider.GetService<IWorkCoordinator>() is not { } coordinator) {
+    // #2867: a bundle its writer answered names every child's writer, as a first hop would; ownership has no say.
+    if (bundle.AnsweredByWriter || bundle.OriginServiceId == Guid.Empty || scopeProvider.GetService<IWorkCoordinator>() is not { } coordinator) {
       return null;
     }
     try {
       var claims = await coordinator.GetIntegrityDomainClaimsAsync(ct).ConfigureAwait(false);
+      var ownership = new IntegrityDomainOwnership(claims);
+      if (ownership.GetOwners().Count == 0) {
+        return null;
+      }
       var ownedDomains = scopeProvider.GetOptionsValue<RoutingOptions>()?.OwnedDomains ?? new HashSet<string>();
-      return MisattributedOrigin.ForBundle(bundle.OriginServiceId, new IntegrityDomainOwnership(claims), ownedDomains);
+      // #2867: a held child whose stored first hop names a known origin keeps it; ownership is only the fallback.
+      var firstHops = await coordinator.GetFirstHopOriginsAsync(bundle.InnerEventIds, ct).ConfigureAwait(false);
+      return MisattributedOrigin.ForBundle(bundle.OriginServiceId, ownership, ownedDomains, firstHops);
     } catch (Exception ex) when (ex is not OperationCanceledException) {
       LogBundleOwnershipUnavailable(_logger, bundle.OriginServiceId, ex);
       return null;
@@ -1001,6 +1157,58 @@ public sealed partial class InboxDispatchWorker : BackgroundService {
       LogHandledLedgerUnavailable(_logger, bundleId, ids.Count, ex);
       return null;
     }
+  }
+
+  /// <summary>
+  /// #3246: refuses the children of an expansion that are this service's own events attributed to another service
+  /// (<see cref="ReturnedOwnEvents"/>): a consumer that answered a repair, or re-published, with events it only received
+  /// names itself as their origin, and stored they are a second copy of this service's history in that consumer's lane.
+  /// A refused child is not stored and not reconciled; the refusal is counted and logged at Warning, naming the origin
+  /// and the first event refused. This service's own id is read from the store only when a child of an owned type arrives
+  /// under an origin, and kept once known, so the ordinary path pays nothing; while it is unknown nothing is refused.
+  /// </summary>
+  /// <docs>resilience/stream-integrity#an-event-this-service-wrote-comes-back</docs>
+  /// <tests>tests/Whizbang.Core.Component.Tests/Workers/InboxDispatchWorkerCompositeCommitTests.ReturnedOwnEvents.cs:Redelivery_FromAConsumer_RefusesThisServicesOwnEvents_AChildUnderTheConsumersIdAndAPlainEventUnderItsOwnAsync</tests>
+  /// <tests>tests/Whizbang.Core.Component.Tests/Workers/InboxDispatchWorkerCompositeCommitTests.ReturnedOwnEvents.cs:OrdinaryComposite_AttributedToThisService_KeepsEveryChildAsync</tests>
+  private async Task<CompositeInboxFanout.FanoutResult> _refuseReturnedOwnEventsAsync(
+      CompositeInboxFanout.FanoutResult result, InboxWork work, IServiceProvider scopeProvider, CancellationToken ct) {
+    var ownedDomains = scopeProvider.GetOptionsValue<RoutingOptions>()?.OwnedDomains;
+    if (ownedDomains is not { Count: > 0 }
+        || !result.Children.Any(c => c.IsEvent && c.SourceServiceId != Guid.Empty && ReturnedOwnEvents.IsOwnType(c.MessageType, ownedDomains))) {
+      return result;
+    }
+    var localServiceId = await _localServiceIdAsync(scopeProvider, ct).ConfigureAwait(false);
+    var kept = new List<InboxMessage>(result.Children.Count);
+    List<InboxMessage>? refused = null;
+    foreach (var child in result.Children) {
+      if (child.IsEvent && ReturnedOwnEvents.IsReturned(child.MessageType, child.SourceServiceId, localServiceId, ownedDomains)) {
+        (refused ??= []).Add(child);
+      } else {
+        kept.Add(child);
+      }
+    }
+    if (refused is null) {
+      return result;
+    }
+    _compositeMetrics?.ChildrenReturnedOwn.Add(refused.Count);
+    LogReturnedOwnEventsRefused(_logger, refused.Count, work.MessageId, refused[0].SourceServiceId, refused[0].MessageId, refused[0].MessageType);
+    return result with { Children = kept };
+  }
+
+  /// <summary>#3246: this service's own id, read from the store once it is known; <see cref="Guid.Empty"/> until then.</summary>
+  private async Task<Guid> _localServiceIdAsync(IServiceProvider scopeProvider, CancellationToken ct) {
+    if (Volatile.Read(ref _knownLocalServiceId) is { } known) {
+      return known.Value;
+    }
+    if (scopeProvider.GetService<IWorkCoordinator>() is not { } coordinator) {
+      return Guid.Empty;
+    }
+    var id = await coordinator.GetLocalServiceIdAsync(ct).ConfigureAwait(false);
+    if (id != Guid.Empty) {
+      // A reference, so a concurrent dispatch reads the whole id or none of it.
+      Volatile.Write(ref _knownLocalServiceId, new System.Runtime.CompilerServices.StrongBox<Guid>(id));
+    }
+    return id;
   }
 
   /// <summary>Reports the children of a redelivery bundle stored under their type's true owner (#2116).</summary>
@@ -1084,6 +1292,8 @@ public sealed partial class InboxDispatchWorker : BackgroundService {
       : null;
     var (result, fannedOut) = _expandComposite(composite, work, scopeProvider, pre.Directive, compositeTypeName, hasConsumer, ownerOf);
     if (result.Outcome == CompositeInboxFanout.FanoutOutcome.Expanded) {
+      // #3246: this service's own events among the children, attributed to the service that sent them back, are refused.
+      result = await _refuseReturnedOwnEventsAsync(result, work, scopeProvider, ct).ConfigureAwait(false);
       _recordExpansion(result, fannedOut);
       if (composite is RedeliveryComposite redelivered) {
         _recordReattributed(result, redelivered, work, scopeProvider);
@@ -1266,7 +1476,9 @@ public sealed partial class InboxDispatchWorker : BackgroundService {
       await receptorInvoker.InvokeAsync(typedEnvelope, LifecycleStage.PostInboxInline,
         baseContext with { CurrentStage = LifecycleStage.PostInboxInline }, ct);
     }
-    var collected = collecting.Collector.Collected;
+    // A snapshot, and the collector is released with it: work a receptor started that outlives the hook is not part of
+    // this commit, so a write it makes later goes through the outbox (#2944)
+    var collected = collecting.Release();
     return new PreFanoutResult(
       collected.Count == 0 ? null : collected,
       controlling.Control.Directive);
@@ -1302,7 +1514,7 @@ public sealed partial class InboxDispatchWorker : BackgroundService {
 
   [System.Diagnostics.CodeAnalysis.SuppressMessage("Major Code Smell", "S107:Methods should not have too many parameters", Justification = "Lifecycle stage invocation requires the full set of stage descriptors + ambient context; bundling would obscure call-site intent.")]
   [System.Diagnostics.CodeAnalysis.SuppressMessage("Code Smell", "S3776:Cognitive Complexity of methods should not be too high", Justification = "Lifecycle invocation handles the full detached-vs-inline branch matrix + receptor resolution + envelope reuse fallback; the branches are interrelated and splitting would force passing the typed envelope through helper boundaries.")]
-  internal async Task InvokeInboxLifecycleStageAsync(
+  internal async Task<IReadOnlyList<OutboxMessage>?> InvokeInboxLifecycleStageAsync(
       InboxWork work,
       IMessageEnvelope? typedEnvelope,
       IReceptorInvoker? receptorInvoker,
@@ -1310,16 +1522,16 @@ public sealed partial class InboxDispatchWorker : BackgroundService {
       LifecycleStage inlineStage,
       string stageName,
       CancellationToken cancellationToken,
-      CancellationToken detachedCancellationToken = default) {
+      CancellationToken? detachedCancellationToken = null) {
     // Phase H step 9: detached lifecycle stages run fire-and-forget on a separate scheduler
     // and outlive the dispatch. They MUST NOT use the lease token — when the lease disposes
     // on dispatch completion, the still-running detached tasks would throw a first-chance OCE
-    // each (production observed thousands of OCEs/sec on a consumer's service). Callers pass the worker's
-    // stoppingToken (or CancellationToken.None) here so detached stages run until shutdown.
-    // If left default, falls back to <paramref name="cancellationToken"/> for backward-compat.
-    var detachedCt = detachedCancellationToken == default ? cancellationToken : detachedCancellationToken;
+    // each (production observed thousands of OCEs/sec on a consumer's service). With no token given they run on the
+    // container's detached-stage token, which the host's stop cancels once their grace period has run out (#2683). The
+    // worker's own stopping token would end them as the stop began. A default token once fell back to the lease, which
+    // dropped every detached stage that went on after the dispatch returned (#2661).
     if (typedEnvelope is null || receptorInvoker is null) {
-      return;
+      return null;
     }
     // PostInbox is where this service handles the message, so ImmediateDetached fires once, after it,
     // and after no other stage (#1386): after the detached stage when one runs (a receptor without
@@ -1358,9 +1570,10 @@ public sealed partial class InboxDispatchWorker : BackgroundService {
       || _receptorRegistry.HasReceptors(inlineStage, work.MessageType)
       || RuntimeHasReceptors(runtimeMessageType, inlineStage);
     if (!hasDetached && !hasInline) {
-      return;
+      return null;
     }
 
+    IReadOnlyList<OutboxMessage>? refusalOutbox = null;
     try {
       var lifecycleContext = new LifecycleExecutionContext {
         CurrentStage = detachedStage,
@@ -1383,6 +1596,9 @@ public sealed partial class InboxDispatchWorker : BackgroundService {
         // throughput collapse on a consumer's service (10 msg/min vs target 1000s/min) traced here.
         // If pool starvation comes back, fix it at the host via ThreadPool.SetMinThreads.
         DetachedWork.Track(Task.Run(async () => {
+          // Flows the dispatch's security context, but not its unit of work or its reads (#2944)
+          DispatchOutboxCollector.ClearForDetachedWork();
+          var detachedCt = CancellationToken.None;
           try {
             // Fresh DI scope is required (detached body outlives the dispatch scope; needs
             // its own DbContext etc.). But we do NOT re-establish security context: the
@@ -1392,6 +1608,7 @@ public sealed partial class InboxDispatchWorker : BackgroundService {
             // Re-establishing wastes a security-extractor round-trip and (with DB-backed
             // extractors) competes for connections with the actual dispatch path.
             await using var detachedScope = _scopeFactory.CreateAsyncScope();
+            detachedCt = detachedCancellationToken ?? DetachedStageCancellation.HostStopping(detachedScope.ServiceProvider);
             var detachedInvoker = detachedScope.ServiceProvider.GetService<IReceptorInvoker>();
             if (detachedInvoker is null) {
               return;
@@ -1402,7 +1619,11 @@ public sealed partial class InboxDispatchWorker : BackgroundService {
               await _invokeImmediateDetachedAsync(detachedInvoker, typedEnvelope, ctx, work.MessageId, detachedCt);
             }
           } catch (OperationCanceledException) when (detachedCt.IsCancellationRequested) {
-            // graceful shutdown
+            LogDetachedStageStopped(_logger, stageName + "Detached", work.MessageId);
+          } catch (Exception ex) when (CommandRefusal.Find(ex) is { } refused) {
+            // #2653: a refusal is the message's outcome. Its completion is already queued (PostInbox) or about to be
+            // (PreInbox); routing it to the failure channel would race that completion and retry a refused command.
+            _endRefusalRaisedOutsideTheInvoker(work, typedEnvelope, stageName + "Detached", refused);
           } catch (Exception ex) {
             _logLifecycleError(work.MessageId, stageName + "Detached", ex);
             // Slice 7 of release/v0.645.0-alpha.1 — mirrors Slice 1's outbox fix:
@@ -1417,17 +1638,22 @@ public sealed partial class InboxDispatchWorker : BackgroundService {
               Reason = ClassifyHandlerFailure(ex),
             }, detachedCt);
           }
-        }, detachedCt));
+          // Started without a token: a stage the stop ends still runs its body, which logs that it did not finish
+        }, CancellationToken.None));
       }
 
       // Inline: blocks until complete
       if (hasInline) {
         lifecycleContext = lifecycleContext with { CurrentStage = inlineStage };
-        await receptorInvoker.InvokeAsync(typedEnvelope, inlineStage, lifecycleContext, cancellationToken);
+        // #2653: a refusal at the inline PreInbox stage hands its refusal event back here, for the row's completion
+        using (var capture = inlineStage == LifecycleStage.PreInboxInline ? CommandRefusal.BeginCapture() : default) {
+          await receptorInvoker.InvokeAsync(typedEnvelope, inlineStage, lifecycleContext, cancellationToken);
+          refusalOutbox = capture.Messages;
+        }
         if (isHandlingStage && !hasDetached) {
           // ImmediateDetached is never part of the inbox unit of work (#1393): it starts after the handler, in its
           // own scope, and its failure is logged without failing the message
-          DetachedWork.Track(_runImmediateDetachedAsync(typedEnvelope, lifecycleContext, work.MessageId, detachedCt));
+          DetachedWork.Track(_runImmediateDetachedAsync(typedEnvelope, lifecycleContext, work.MessageId, detachedCancellationToken));
         }
       }
     } catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) {
@@ -1437,6 +1663,9 @@ public sealed partial class InboxDispatchWorker : BackgroundService {
       // receptor rejected; enough restarts would quarantine healthy traffic. The partition
       // consumer catches this and ends its loop, leaving the row for the next claim cycle.
       throw;
+    } catch (Exception ex) when (CommandRefusal.Find(ex) is { } refused) {
+      // #2653: an invoker that let a refusal out still ends it as a refusal, never as a failure that retries it
+      _endRefusalRaisedOutsideTheInvoker(work, typedEnvelope, stageName, refused);
     } catch (Exception ex) {
       _logLifecycleError(work.MessageId, stageName, ex);
       // Slice 7 of release/v0.645.0-alpha.1 — mirrors Slice 1's outbox fix:
@@ -1451,6 +1680,18 @@ public sealed partial class InboxDispatchWorker : BackgroundService {
         Reason = ClassifyHandlerFailure(ex),
       }, cancellationToken);
     }
+    return refusalOutbox;
+  }
+
+  /// <summary>
+  /// Ends a refusal that reached the worker instead of ending in the receptor invoker (#2653), as the invoker would have
+  /// ended it: nothing goes to the failure channel, so the row completes, and no later stage handles the message.
+  /// </summary>
+  /// <docs>fundamentals/receptors/command-refusal#one-classifier</docs>
+  /// <tests>tests/Whizbang.Core.Component.Tests/Workers/InboxDispatchWorkerCommandRefusalTests.cs</tests>
+  private void _endRefusalRaisedOutsideTheInvoker(InboxWork work, IMessageEnvelope typedEnvelope, string stageName, CommandRefusedException refused) {
+    CommandRefusal.MarkRefused(typedEnvelope, refused);
+    LogInboxStageRefused(_logger, work.MessageId, work.MessageType, stageName, refused.Code, refused.Reason);
   }
 
   /// <summary>
@@ -1465,11 +1706,12 @@ public sealed partial class InboxDispatchWorker : BackgroundService {
 
   // ImmediateDetached after the handler, in a scope of its own, when no PostInboxDetached task is there to run it
   private Task _runImmediateDetachedAsync(IMessageEnvelope envelope, LifecycleExecutionContext context, Guid messageId,
-      CancellationToken detachedCt) =>
+      CancellationToken? detachedCt) =>
     Task.Run(async () => {
       await using var scope = _scopeFactory.CreateAsyncScope();
       if (scope.ServiceProvider.GetService<IReceptorInvoker>() is { } invoker) {
-        await _invokeImmediateDetachedAsync(invoker, envelope, context, messageId, detachedCt);
+        await _invokeImmediateDetachedAsync(invoker, envelope, context, messageId,
+          detachedCt ?? DetachedStageCancellation.HostStopping(scope.ServiceProvider));
       }
     }, CancellationToken.None);
 
@@ -1480,7 +1722,7 @@ public sealed partial class InboxDispatchWorker : BackgroundService {
       await invoker.InvokeAsync(envelope, LifecycleStage.ImmediateDetached,
         context with { CurrentStage = LifecycleStage.ImmediateDetached }, detachedCt);
     } catch (OperationCanceledException) when (detachedCt.IsCancellationRequested) {
-      // graceful shutdown
+      LogDetachedStageStopped(_logger, nameof(LifecycleStage.ImmediateDetached), messageId);
     } catch (Exception ex) {
       _logLifecycleError(messageId, nameof(LifecycleStage.ImmediateDetached), ex);
     }
@@ -1523,6 +1765,12 @@ public sealed partial class InboxDispatchWorker : BackgroundService {
   static partial void LogCompositeExceedsConsumerBudget(
     ILogger logger, string compositeType, int childCount, int budget, int chunks);
 
+  [LoggerMessage(EventId = 91, Level = LogLevel.Warning,
+    Message = "Composite {CompositeMessageId} carried {Count} event(s) of this service's own types attributed to origin {Origin}, " +
+              "which only received them (first {EventId}, {EventType}); they were refused and not stored: this service's own " +
+              "events are never stored as another service's (#3246)")]
+  static partial void LogReturnedOwnEventsRefused(ILogger logger, int count, Guid compositeMessageId, Guid origin, Guid eventId, string eventType);
+
   [LoggerMessage(EventId = 86, Level = LogLevel.Warning,
     Message = "Redelivery bundle {CompositeMessageId} names origin {BundleOrigin}, which does not own the type of {Count} of its " +
               "event(s); they are stored under their owner with no origin sequence, and are not reconciled under {BundleOrigin} (#2116)")]
@@ -1537,6 +1785,10 @@ public sealed partial class InboxDispatchWorker : BackgroundService {
     Message = "Redelivery bundle {BundleId}: the handled ledger could not be read, so none of its {ChildCount} repaired " +
               "events can be proven never handled; each is stored state only and runs no receptor")]
   static partial void LogHandledLedgerUnavailable(ILogger logger, Guid bundleId, int childCount, Exception exception);
+
+  [LoggerMessage(EventId = 89, Level = LogLevel.Information,
+    Message = "Inbox message {MessageId} ({MessageType}) was refused at {Stage} ({Code}): {Reason}. It completes without a retry")]
+  static partial void LogInboxStageRefused(ILogger logger, Guid messageId, string messageType, string stage, string code, string reason);
 
   [LoggerMessage(EventId = 1, Level = LogLevel.Information,
     Message = "InboxDispatchWorker started: maxInboxAttempts={MaxInboxAttempts}")]
@@ -1636,6 +1888,10 @@ public sealed partial class InboxDispatchWorker : BackgroundService {
       LogLifecycleError(_logger, messageId, stage, ex);
     }
   }
+
+  [LoggerMessage(EventId = 90, Level = LogLevel.Information,
+    Message = "Detached lifecycle stage {Stage} for message {MessageId} did not finish: the host is stopping")]
+  private static partial void LogDetachedStageStopped(ILogger logger, string stage, Guid messageId);
 
   [LoggerMessage(EventId = 26, Level = LogLevel.Warning, Message = "InboxDispatchWorker composite fan-out failed for message {MessageId}: {Reason} — {Detail}; dead-lettering composite row")]
   static partial void LogCompositeFanoutFailed(ILogger logger, Guid messageId, string reason, string? detail);

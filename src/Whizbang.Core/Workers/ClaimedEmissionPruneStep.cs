@@ -56,7 +56,12 @@ public sealed partial class ClaimedEmissionPruneStep(
   public string Name => "claimed-emission-prune";
 
   /// <inheritdoc />
-  public async Task RunAsync(IServiceProvider services, CancellationToken cancellationToken) {
+  public Task RunAsync(MaintenanceRunContext context) {
+    ArgumentNullException.ThrowIfNull(context);
+    return _runStepAsync(context.Services, context.CancellationToken);
+  }
+
+  private async Task _runStepAsync(IServiceProvider services, CancellationToken cancellationToken) {
     ArgumentNullException.ThrowIfNull(services);
     if (services.GetService<IClaimedEmissionStore>() is not { } claims || !_isThisInstancesTurn(services)) {
       return;

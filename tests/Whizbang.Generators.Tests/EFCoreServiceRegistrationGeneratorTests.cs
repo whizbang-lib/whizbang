@@ -609,6 +609,144 @@ public partial class EFCoreServiceRegistrationGeneratorTests {
   }
 
   /// <summary>
+  /// The generated context's OnConfiguring calls the base context's, then the consumer's hook, then gives the options what
+  /// strongly-typed ids need when they lack the Whizbang options extension (#2518): last, so it sees a provider the hook
+  /// sets. Its OnModelCreating hands the convention the context, which refuses options it could not reach.
+  /// </summary>
+  [Test]
+  public async Task Generator_WithDiscoveredDbContext_GeneratesOnConfiguringThatConfiguresAfterTheBaseAndTheHookAsync() {
+    var source = $$"""
+      using Microsoft.EntityFrameworkCore;
+      using Whizbang.Data.EFCore.Custom;
+
+      namespace TestApp;
+
+      {{PERSPECTIVE_BOILERPLATE}}
+
+      [WhizbangDbContext]
+      public partial class TestDbContext : DbContext {
+        public TestDbContext(DbContextOptions<TestDbContext> options) : base(options) { }
+      }
+      """;
+
+    var result = await GeneratorTestHelpers.RunServiceRegistrationGeneratorAsync(source);
+
+    var sourceText = result.GeneratedSources.Single(s => s.HintName.Contains("TestDbContext.Generated")).SourceText.ToString();
+    var onConfiguring = sourceText.IndexOf("protected override void OnConfiguring(DbContextOptionsBuilder optionsBuilder) {", StringComparison.Ordinal);
+    var baseCall = sourceText.IndexOf("base.OnConfiguring(optionsBuilder);", StringComparison.Ordinal);
+    var hook = sourceText.IndexOf("OnConfiguringExtended(optionsBuilder);", StringComparison.Ordinal);
+    var configure = sourceText.IndexOf("WhizbangIdConvention.Configure(optionsBuilder);", StringComparison.Ordinal);
+    await Assert.That(onConfiguring).IsGreaterThan(0);
+    await Assert.That(baseCall).IsGreaterThan(onConfiguring);
+    await Assert.That(hook).IsGreaterThan(baseCall);
+    await Assert.That(configure).IsGreaterThan(hook);
+    await Assert.That(sourceText).Contains("partial void OnConfiguringExtended(DbContextOptionsBuilder optionsBuilder);");
+    await Assert.That(sourceText).Contains("WhizbangIdConvention.Apply(modelBuilder, this);");
+  }
+
+  /// <summary>
+  /// Every generated context gives each protected perspective model member the protected reader, last in OnModelCreating
+  /// so it sees each member's stored type after the temporal and id conventions (#2918).
+  /// </summary>
+  [Test]
+  public async Task Generator_WithDiscoveredDbContext_AppliesTheProtectedDocumentMembersLastInOnModelCreatingAsync() {
+    var source = $$"""
+      using Microsoft.EntityFrameworkCore;
+      using Whizbang.Data.EFCore.Custom;
+
+      namespace TestApp;
+
+      {{PERSPECTIVE_BOILERPLATE}}
+
+      [WhizbangDbContext]
+      public partial class TestDbContext : DbContext {
+        public TestDbContext(DbContextOptions<TestDbContext> options) : base(options) { }
+      }
+      """;
+
+    var result = await GeneratorTestHelpers.RunServiceRegistrationGeneratorAsync(source);
+
+    var sourceText = result.GeneratedSources.Single(s => s.HintName.Contains("TestDbContext.Generated")).SourceText.ToString();
+    var ids = sourceText.IndexOf("WhizbangIdConvention.Apply(modelBuilder, this);", StringComparison.Ordinal);
+    var temporal = sourceText.IndexOf("CanonicalTemporalConvention.Apply(modelBuilder);", StringComparison.Ordinal);
+    var protectedMembers = sourceText.IndexOf("Perspectives.ProtectedDocumentMembers.Apply(modelBuilder);", StringComparison.Ordinal);
+    await Assert.That(temporal).IsGreaterThan(0);
+    await Assert.That(ids).IsGreaterThan(temporal);
+    await Assert.That(protectedMembers).IsGreaterThan(ids);
+  }
+
+  /// <summary>
+  /// A context that overrides OnConfiguring itself gets WHIZ711 at its override, naming the hook, and no second override
+  /// from the generator (#2518).
+  /// </summary>
+  [Test]
+  public async Task Generator_WithDbContextThatOverridesOnConfiguring_ReportsWhiz711Async() {
+    var source = $$"""
+      using Microsoft.EntityFrameworkCore;
+      using Whizbang.Data.EFCore.Custom;
+
+      namespace TestApp;
+
+      {{PERSPECTIVE_BOILERPLATE}}
+
+      [WhizbangDbContext]
+      public partial class TestDbContext : DbContext {
+        public TestDbContext(DbContextOptions<TestDbContext> options) : base(options) { }
+
+        protected override void OnConfiguring(DbContextOptionsBuilder optionsBuilder) { }
+      }
+      """;
+
+    var result = await GeneratorTestHelpers.RunServiceRegistrationGeneratorAsync(source);
+
+    var whiz711 = result.Diagnostics.Where(d => d.Id == "WHIZ711").ToList();
+    var sourceText = result.GeneratedSources.Single(s => s.HintName.Contains("TestDbContext.Generated")).SourceText.ToString();
+    await Assert.That(whiz711).Count().IsEqualTo(1);
+    await Assert.That(whiz711[0].Severity).IsEqualTo(Microsoft.CodeAnalysis.DiagnosticSeverity.Error);
+    await Assert.That(whiz711[0].GetMessage(System.Globalization.CultureInfo.InvariantCulture)).Contains("OnConfiguringExtended");
+    await Assert.That(whiz711[0].Location.SourceTree).IsNotNull().Because("it points at the consumer's override");
+    await Assert.That(sourceText).DoesNotContain("void OnConfiguring(");
+  }
+
+  /// <summary>
+  /// Only an override of Entity Framework's <c>OnConfiguring(DbContextOptionsBuilder)</c> is the consumer's own: a method
+  /// that only shares its name, one that overrides nothing or one that overrides an overload with another parameter list,
+  /// gets no WHIZ711, and the generated context still overrides <c>OnConfiguring</c> (#2518).
+  /// </summary>
+  [Test]
+  [Arguments("public void OnConfiguring(string reason) { }", "")]
+  [Arguments(
+    "protected override void OnConfiguring(DbContextOptionsBuilder optionsBuilder, int attempt) { }",
+    "public abstract class AttemptingContext : DbContext {\n  protected AttemptingContext(DbContextOptions options) : base(options) { }\n  protected virtual void OnConfiguring(DbContextOptionsBuilder optionsBuilder, int attempt) { }\n}")]
+  public async Task Generator_WithAnOnConfiguringThatIsNotEntityFrameworksOverride_ReportsNoWhiz711Async(
+      string member, string baseContext) {
+    var baseType = baseContext.Length == 0 ? "DbContext" : "AttemptingContext";
+    var source = $$"""
+      using Microsoft.EntityFrameworkCore;
+      using Whizbang.Data.EFCore.Custom;
+
+      namespace TestApp;
+
+      {{PERSPECTIVE_BOILERPLATE}}
+
+      {{baseContext}}
+
+      [WhizbangDbContext]
+      public partial class TestDbContext : {{baseType}} {
+        public TestDbContext(DbContextOptions<TestDbContext> options) : base(options) { }
+
+        {{member}}
+      }
+      """;
+
+    var result = await GeneratorTestHelpers.RunServiceRegistrationGeneratorAsync(source);
+
+    var sourceText = result.GeneratedSources.Single(s => s.HintName.Contains("TestDbContext.Generated")).SourceText.ToString();
+    await Assert.That(result.Diagnostics.Where(d => d.Id == "WHIZ711")).IsEmpty();
+    await Assert.That(sourceText).Contains("protected override void OnConfiguring(DbContextOptionsBuilder optionsBuilder) {");
+  }
+
+  /// <summary>
   /// Test that generated code includes required using directives.
   /// Must include Whizbang.Data.EFCore.Postgres.Generated for ConfigureWhizbang() extension.
   /// </summary>
@@ -1068,9 +1206,10 @@ public partial class EFCoreServiceRegistrationGeneratorTests {
 
     var sourceText = registration!.SourceText.ToString();
 
-    // Should try the name-init connection string first, the convention-based PgBouncer bypass —
+    // Should try the name-init connection string first, the convention-based PgBouncer bypass, through the one
+    // resolver's schema-initialization role (#2917).
     await Assert.That(sourceText).Contains("-init");
-    await Assert.That(sourceText).Contains("GetConnectionString");
+    await Assert.That(sourceText).Contains("SchemaInitConnection.FromConfiguration(config, initConnectionStringKey, null, logger)");
 
     // Should resolve IConfiguration from the service provider
     await Assert.That(sourceText).Contains("IConfiguration");
@@ -1080,6 +1219,35 @@ public partial class EFCoreServiceRegistrationGeneratorTests {
 
     // Should pass initConnStr to EnsureWhizbangDatabaseInitializedAsync
     await Assert.That(sourceText).Contains("EnsureWhizbangDatabaseInitializedAsync");
+  }
+
+  /// <summary>
+  /// A context the host does not register is skipped before the <c>-init</c> connection is read, as the path without
+  /// one skips it: every context of a loaded assembly registers an initializer, and the host initializes its own.
+  /// </summary>
+  [Test]
+  public async Task Generator_InitializationCallback_SkipsAContextTheHostDoesNotRegister_BeforeTheInitConnectionAsync() {
+    var source = $$"""
+      using Microsoft.EntityFrameworkCore;
+      using Whizbang.Data.EFCore.Custom;
+
+      namespace TestApp;
+
+      {{PERSPECTIVE_BOILERPLATE}}
+
+      [WhizbangDbContext]
+      public class TestDbContext : DbContext {
+        public TestDbContext(DbContextOptions<TestDbContext> options) : base(options) { }
+      }
+      """;
+
+    var result = await GeneratorTestHelpers.RunServiceRegistrationGeneratorAsync(source);
+    var sourceText = result.GeneratedSources.First(s => s.HintName.Contains("EFCoreModelRegistration")).SourceText.ToString();
+
+    var check = sourceText.IndexOf("!isService.IsService(typeof(global::TestApp.TestDbContext))", StringComparison.Ordinal);
+    await Assert.That(check).IsGreaterThan(-1);
+    await Assert.That(check).IsLessThan(sourceText.IndexOf("if (initConnStr != null)", StringComparison.Ordinal))
+      .Because("an unregistered context must be skipped before its -init connection builds a context for it");
   }
 
   #endregion
@@ -1273,9 +1441,9 @@ public partial class EFCoreServiceRegistrationGeneratorTests {
     var sourceText = schemaExtensions!.SourceText.ToString();
 
     // Should include physical fields as columns in CREATE TABLE
-    await Assert.That(sourceText).Contains("activity_id UUID")
+    await Assert.That(sourceText).Contains("\"\"activity_id\"\" UUID")
       .Because("Physical field ActivityId should be in DDL as activity_id UUID column");
-    await Assert.That(sourceText).Contains("activity_tree_id TEXT")
+    await Assert.That(sourceText).Contains("\"\"activity_tree_id\"\" TEXT")
       .Because("Physical field ActivityTreeId should be in DDL as activity_tree_id TEXT column");
 
     // Should include indexes for physical fields marked with Indexed = true
@@ -1357,21 +1525,21 @@ public partial class EFCoreServiceRegistrationGeneratorTests {
     var sourceText = schemaExtensions!.SourceText.ToString();
 
     // Each keyword alias type must map to its correct PostgreSQL type, NOT fall through to TEXT
-    await Assert.That(sourceText).Contains("count INTEGER")
+    await Assert.That(sourceText).Contains("\"\"count\"\" INTEGER")
       .Because("int should map to INTEGER, not TEXT");
-    await Assert.That(sourceText).Contains("big_count BIGINT")
+    await Assert.That(sourceText).Contains("\"\"big_count\"\" BIGINT")
       .Because("long should map to BIGINT, not TEXT");
-    await Assert.That(sourceText).Contains("small_count SMALLINT")
+    await Assert.That(sourceText).Contains("\"\"small_count\"\" SMALLINT")
       .Because("short should map to SMALLINT, not TEXT");
-    await Assert.That(sourceText).Contains("is_active BOOLEAN")
+    await Assert.That(sourceText).Contains("\"\"is_active\"\" BOOLEAN")
       .Because("bool should map to BOOLEAN, not TEXT");
-    await Assert.That(sourceText).Contains("label TEXT")
+    await Assert.That(sourceText).Contains("\"\"label\"\" TEXT")
       .Because("string should map to TEXT");
-    await Assert.That(sourceText).Contains("price NUMERIC")
+    await Assert.That(sourceText).Contains("\"\"price\"\" NUMERIC")
       .Because("decimal should map to NUMERIC, not TEXT");
-    await Assert.That(sourceText).Contains("score DOUBLE PRECISION")
+    await Assert.That(sourceText).Contains("\"\"score\"\" DOUBLE PRECISION")
       .Because("double should map to DOUBLE PRECISION, not TEXT");
-    await Assert.That(sourceText).Contains("rating REAL")
+    await Assert.That(sourceText).Contains("\"\"rating\"\" REAL")
       .Because("float should map to REAL, not TEXT");
   }
 
@@ -1435,15 +1603,15 @@ public partial class EFCoreServiceRegistrationGeneratorTests {
 
     var sourceText = schemaExtensions!.SourceText.ToString();
 
-    await Assert.That(sourceText).Contains("correlation_id UUID")
+    await Assert.That(sourceText).Contains("\"\"correlation_id\"\" UUID")
       .Because("Guid should map to UUID");
     await Assert.That(sourceText).Contains("created_at TIMESTAMPTZ")
       .Because("DateTime should map to TIMESTAMPTZ");
     await Assert.That(sourceText).Contains("updated_at TIMESTAMPTZ")
       .Because("DateTimeOffset should map to TIMESTAMPTZ");
-    await Assert.That(sourceText).Contains("birth_date DATE")
+    await Assert.That(sourceText).Contains("\"\"birth_date\"\" DATE")
       .Because("DateOnly should map to DATE");
-    await Assert.That(sourceText).Contains("start_time TIME")
+    await Assert.That(sourceText).Contains("\"\"start_time\"\" TIME")
       .Because("TimeOnly should map to TIME");
   }
 
@@ -1504,13 +1672,13 @@ public partial class EFCoreServiceRegistrationGeneratorTests {
 
     var sourceText = schemaExtensions!.SourceText.ToString();
 
-    await Assert.That(sourceText).Contains("correlation_id UUID")
+    await Assert.That(sourceText).Contains("\"\"correlation_id\"\" UUID")
       .Because("global::System.Guid should map to UUID");
     await Assert.That(sourceText).Contains("created_at TIMESTAMPTZ")
       .Because("global::System.DateTime should map to TIMESTAMPTZ");
-    await Assert.That(sourceText).Contains("is_active BOOLEAN")
+    await Assert.That(sourceText).Contains("\"\"is_active\"\" BOOLEAN")
       .Because("global::System.Boolean should map to BOOLEAN");
-    await Assert.That(sourceText).Contains("count INTEGER")
+    await Assert.That(sourceText).Contains("\"\"count\"\" INTEGER")
       .Because("global::System.Int32 should map to INTEGER");
   }
 
@@ -1574,13 +1742,13 @@ public partial class EFCoreServiceRegistrationGeneratorTests {
 
     var sourceText = schemaExtensions!.SourceText.ToString();
 
-    await Assert.That(sourceText).Contains("count INTEGER")
+    await Assert.That(sourceText).Contains("\"\"count\"\" INTEGER")
       .Because("int? should map to INTEGER after stripping nullable suffix");
-    await Assert.That(sourceText).Contains("is_active BOOLEAN")
+    await Assert.That(sourceText).Contains("\"\"is_active\"\" BOOLEAN")
       .Because("bool? should map to BOOLEAN after stripping nullable suffix");
-    await Assert.That(sourceText).Contains("big_count BIGINT")
+    await Assert.That(sourceText).Contains("\"\"big_count\"\" BIGINT")
       .Because("long? should map to BIGINT after stripping nullable suffix");
-    await Assert.That(sourceText).Contains("price NUMERIC")
+    await Assert.That(sourceText).Contains("\"\"price\"\" NUMERIC")
       .Because("decimal? should map to NUMERIC after stripping nullable suffix");
     await Assert.That(sourceText).Contains("created_at TIMESTAMPTZ")
       .Because("DateTime? should map to TIMESTAMPTZ after stripping nullable suffix");
@@ -1661,7 +1829,7 @@ public partial class EFCoreServiceRegistrationGeneratorTests {
 
         if (line.Contains(".UseNpgsql(", StringComparison.Ordinal)) { configurations++; }
         if (line.Contains("npgsqlOptions.UseWhizbangFunctions()", StringComparison.Ordinal)) { functions++; }
-        if (line.Contains("npgsqlOptions.EnableRetryOnFailure(", StringComparison.Ordinal)) { retries++; }
+        if (line.Contains("npgsqlOptions.ExecutionStrategy(dependencies => new global::Whizbang.Data.EFCore.Postgres.WhizbangRetryingExecutionStrategy(dependencies))", StringComparison.Ordinal)) { retries++; }
         if (line.Contains("npgsqlOptions.UseVector()", StringComparison.Ordinal)) { vectorMappings++; }
       }
     }
@@ -1672,7 +1840,8 @@ public partial class EFCoreServiceRegistrationGeneratorTests {
     await Assert.That(functions).IsEqualTo(configurations)
       .Because("collective-apply ExecuteUpdate cannot translate JsonbSet without the translators");
     await Assert.That(retries).IsEqualTo(configurations)
-      .Because("a context without retry fails on the first transient error instead of surviving it");
+      .Because("a context without the framework's strategy fails on the first transient error, a read-only pooled session's "
+        + "25006 (#3019) among them, or retries for a caller that canceled (#3271)");
     await Assert.That(vectorMappings).IsEqualTo(configurations)
       .Because("the data-source handler is not the EF mapping: without npgsqlOptions.UseVector() the "
         + "model refuses a vector property and nothing can be initialized");
@@ -1883,14 +2052,14 @@ public partial class EFCoreServiceRegistrationGeneratorTests {
 
     // Named down to the column, because the framework's own migration tracking carries a
     // content_hash VARCHAR(64) and a looser assertion matches that instead of the column under test.
-    await Assert.That(sourceText).Contains("label TEXT", StringComparison.Ordinal)
+    await Assert.That(sourceText).Contains("\"\"label\"\" TEXT", StringComparison.Ordinal)
       .Because("the column keeps the type the length does not change; in PostgreSQL a limited type "
              + "is a constraint and nothing else.");
-    await Assert.That(sourceText).DoesNotContain("label VARCHAR", StringComparison.OrdinalIgnoreCase)
+    await Assert.That(sourceText).DoesNotContain("\"\"label\"\" VARCHAR", StringComparison.OrdinalIgnoreCase)
       .Because("emitting the limited type would constrain a new database while an established one "
              + "stayed unconstrained, since the table is only ever created or added to.");
 
-    await Assert.That(sourceText).Contains("CHECK (length(label) <= 64) NOT VALID", StringComparison.Ordinal)
+    await Assert.That(sourceText).Contains("CHECK (length(\"\"label\"\") <= 64) NOT VALID", StringComparison.Ordinal)
       .Because("the declared length is enforced from now on, on tables that already exist as well "
              + "as new ones, without scanning what is already there.");
     await Assert.That(sourceText).Contains("FROM pg_constraint WHERE conname = 'ck_wh_per_lineage_label_len'", StringComparison.Ordinal)
@@ -2032,7 +2201,7 @@ public partial class EFCoreServiceRegistrationGeneratorTests {
     var sourceText = schemaExtensions!.SourceText.ToString();
 
     // The promoted property by its column, the document one by its extraction, in declared order.
-    await Assert.That(sourceText).Contains("(tenant_id, (data ->> 'EntityType'))", StringComparison.Ordinal)
+    await Assert.That(sourceText).Contains("(\"\"tenant_id\"\", (data ->> 'EntityType'))", StringComparison.Ordinal)
       .Because("a composite mixes a column and an extraction, and keeps the declared order, since "
              + "the order is what decides which filters the index can answer.");
 
@@ -2454,9 +2623,11 @@ public partial class EFCoreServiceRegistrationGeneratorTests {
     await Assert.That(schemaExtensions).IsNotNull();
     var sourceText = schemaExtensions!.SourceText.ToString();
 
-    // The generated code should call dbContext.RegisterPerspectiveAssociationsAsync(...)
-    // This only happens when perspectives are detected and matched to the DbContext
-    await Assert.That(sourceText).Contains("await dbContext.RegisterPerspectiveAssociationsAsync(");
+    // The generated code calls RegisterPerspectiveAssociationsAsync through its class, fully qualified, because the
+    // associations are generated into <assembly name>.Generated and this file into <context namespace>.Generated
+    // (#3105). This only happens when perspectives are detected and matched to the DbContext.
+    await Assert.That(sourceText).Contains(
+      "await global::TestAssembly.Generated.EFCorePerspectiveAssociationExtensions.RegisterPerspectiveAssociationsAsync(dbContext, ");
   }
 
   /// <summary>
@@ -2484,8 +2655,10 @@ public partial class EFCoreServiceRegistrationGeneratorTests {
     var schemaExtensions = result.GeneratedSources.First(s => s.HintName.Contains("SchemaExtensions")).SourceText.ToString();
     var registration = string.Join("\n", result.GeneratedSources.Select(s => s.SourceText.ToString()));
 
-    await Assert.That(schemaExtensions).Contains("logger, cancellationToken, _collectiveEventTypes.Value);")
-      .Because("the step passes the handled set the pass resolved, the set its hash was computed over");
+    await Assert.That(schemaExtensions).Contains("logger, cancellationToken, _collectiveEventTypes.Value, _fanOutEventTypes.Value);")
+      .Because("the step passes the handled set and the fan-out set (#2619) the pass resolved, the sets its hash was computed over");
+    await Assert.That(schemaExtensions).Contains("SchemaCollectiveHandlers.ResolveFanOutEventTypes(dbContext, serviceProvider)")
+      .Because("the fan-out set is read from the host's fan-out registry for the pass and for the currency check");
     await Assert.That(registration).Contains("IsWhizbangSchemaCurrentAsync(ct, scope.ServiceProvider)")
       .Because("the currency check must hash the same handled set the pass would write");
   }
@@ -2618,8 +2791,8 @@ public partial class EFCoreServiceRegistrationGeneratorTests {
     await Assert.That(sourceText).Contains("EFCorePostgresLensQuery<global::TestApp.ModelA, global::TestApp.ModelB>");
 
     // Should include table name mappings for both models
-    await Assert.That(sourceText).Contains("[typeof(global::TestApp.ModelA)] = \"wh_per_model_a\"");
-    await Assert.That(sourceText).Contains("[typeof(global::TestApp.ModelB)] = \"wh_per_model_b\"");
+    await Assert.That(sourceText).Contains("[typeof(global::TestApp.ModelA)] = \"wh_per_model_a__store\"");
+    await Assert.That(sourceText).Contains("[typeof(global::TestApp.ModelB)] = \"wh_per_model_b__store\"");
 
     // Should pass scopeContextAccessor and whizbangOptions to constructor
     // (constructor requires 4 params: context, tableNames, scopeContextAccessor, whizbangOptions)
@@ -2785,9 +2958,9 @@ public partial class EFCoreServiceRegistrationGeneratorTests {
       .Because("Multi-model LensQuery constructor requires IOptions<WhizbangCoreOptions> parameter");
 
     // Should include all three table name mappings
-    await Assert.That(sourceText).Contains("[typeof(global::TestApp.ModelA)] = \"wh_per_model_a\"");
-    await Assert.That(sourceText).Contains("[typeof(global::TestApp.ModelB)] = \"wh_per_model_b\"");
-    await Assert.That(sourceText).Contains("[typeof(global::TestApp.ModelC)] = \"wh_per_model_c\"");
+    await Assert.That(sourceText).Contains("[typeof(global::TestApp.ModelA)] = \"wh_per_model_a__store\"");
+    await Assert.That(sourceText).Contains("[typeof(global::TestApp.ModelB)] = \"wh_per_model_b__store\"");
+    await Assert.That(sourceText).Contains("[typeof(global::TestApp.ModelC)] = \"wh_per_model_c__store\"");
   }
 
   /// <summary>
@@ -2827,8 +3000,8 @@ public partial class EFCoreServiceRegistrationGeneratorTests {
 
     // Table names should use wh_per_ prefix with snake_case model names
     // These should match what the perspective pipeline generates
-    await Assert.That(sourceText).Contains("\"wh_per_model_a\"");
-    await Assert.That(sourceText).Contains("\"wh_per_model_b\"");
+    await Assert.That(sourceText).Contains("\"wh_per_model_a__store\"");
+    await Assert.That(sourceText).Contains("\"wh_per_model_b__store\"");
 
     // The table names in multi-model registration should be in a Dictionary
     await Assert.That(sourceText).Contains("global::System.Collections.Generic.Dictionary<global::System.Type, string>");
@@ -2837,6 +3010,7 @@ public partial class EFCoreServiceRegistrationGeneratorTests {
   #endregion
 
   #region PerspectiveDataCoalescer registration — WORKAROUND(dotnet/efcore#38625)
+  // upstream-workaround: dotnet/efcore#38625
 
   // EF Core 10's ComplexProperty().ToJson() materializes a JSON-absent complex collection as null (the CLR
   // `= []` initializer is ignored), so rows written before a nested collection property was added are

@@ -8,27 +8,21 @@ using HotChocolate.Data.Filters;
 using HotChocolate.Data.Filters.Expressions;
 using HotChocolate.Language;
 using HotChocolate.Types;
-using Whizbang.Core;
-using Whizbang.Core.Lenses;
-using Whizbang.Core.Perspectives;
 
 namespace Whizbang.Transports.HotChocolate.Types;
 
 /// <summary>
 /// Builds the expression of one operation of a <see cref="WhizbangIdOperationFilterInputType"/>, comparing the id
-/// property with id values. <c>in</c> is a tree of equalities rather than a <c>Contains</c> call: Entity Framework
-/// Core translates an id equality both for a value-converted column and for an id inside a JSON document, but
-/// cannot translate <c>Contains</c> over ids in a document.
+/// property with id values. <c>in</c> is a tree of equalities rather than a <c>Contains</c> call, so each equality can
+/// be answered by an index the way a single <c>eq</c> is.
 /// </summary>
 /// <remarks>
 /// <para>
-/// An id inside a perspective row's document is compared by its inner <c>Value</c>
-/// (<c>w.Data.OrderId.Value == guid</c>), everywhere else by the id itself. The document case is the one an index can answer: a strong id carries
-/// no index over its own extraction (its stored form is an object, which no declared cast reaches), so the index that
-/// answers it is the whole-document GIN index of <c>[PerspectiveQueries(MatchOnAnyField = true)]</c>, through the
-/// containment rewrite, and that rewrite turns an equality on the inner value into <c>data @&gt; ...</c> but leaves an
-/// equality on the id object as an unindexed extraction. A value-converted column, a field promoted to a column of its
-/// own and an optional id keep the id-to-id comparison, which the provider maps through the column's converter.
+/// The id is compared with the id itself everywhere: a value-converted column, a field promoted to a column of its own,
+/// an optional id, and an id inside a perspective row's document. Inside a document a strongly-typed id is a uuid
+/// scalar stored as its UUID string (#2518), so the equality translates to a uuid comparison of the stored text.
+/// Before #2518 the id was stored as the object <c>{"Value": ...}</c> and a document's id was compared by its inner
+/// <c>Value</c>, a member the scalar mapping no longer has.
 /// </para>
 /// <para>
 /// The equalities of <c>in</c> are joined as a balanced tree, so a list of n ids nests about log2(n) deep. A chain
@@ -58,8 +52,8 @@ internal sealed class WhizbangIdFilterHandler : QueryableOperationHandlerBase {
   /// </summary>
   public override bool CanHandle(
       ITypeCompletionContext context,
-      IFilterInputTypeDefinition typeDefinition,
-      IFilterFieldDefinition fieldDefinition) => false;
+      IFilterInputTypeConfiguration typeConfiguration,
+      IFilterFieldConfiguration fieldConfiguration) => false;
 
   /// <inheritdoc />
   public override Expression HandleOperation(
@@ -73,18 +67,36 @@ internal sealed class WhizbangIdFilterHandler : QueryableOperationHandlerBase {
   /// <param name="id">The parsed id, or null.</param>
   /// <returns>The equality.</returns>
   internal static Expression IdEquals(Expression property, object? id) =>
-    id is IWhizbangId value && _isInDocument(property)
-      ? FilterExpressionBuilder.Equals(_valueOf(property), value.ToGuid())
-      : FilterExpressionBuilder.Equals(property, id);
+    Expression.Equal(property, _parameter(id, property.Type));
 
   /// <summary>Whether the property differs from the id.</summary>
   /// <param name="property">The id property.</param>
   /// <param name="id">The parsed id, or null.</param>
   /// <returns>The inequality.</returns>
   internal static Expression IdNotEquals(Expression property, object? id) =>
-    id is IWhizbangId value && _isInDocument(property)
-      ? FilterExpressionBuilder.NotEquals(_valueOf(property), value.ToGuid())
-      : FilterExpressionBuilder.NotEquals(property, id);
+    Expression.NotEqual(property, _parameter(id, property.Type));
+
+  /// <summary>
+  /// The id as a value a query provider parameterizes: a member of a constant, converted to the property's type.
+  /// HotChocolate's FilterExpressionBuilder does the same through ExpressionParameter&lt;T&gt;, closed with
+  /// MakeGenericMethod, which native AOT cannot run for a struct id (#3142); the holder here is not generic.
+  /// </summary>
+  private static Expression _parameter(object? id, Type type) =>
+    id is null
+      ? Expression.Constant(null, type)
+      : Expression.Convert(Expression.Field(Expression.Constant(new IdHolder(id)), IdHolder.ValueField), type);
+
+  /// <summary>Holds a filter's id, so the id reaches the expression as a member of a constant.</summary>
+  /// <param name="value">The boxed id.</param>
+  private sealed class IdHolder(object value) {
+    /// <summary>The <see cref="Value"/> field, read once.</summary>
+    internal static readonly System.Reflection.FieldInfo ValueField = typeof(IdHolder).GetField(nameof(Value))!;
+
+    /// <summary>The boxed id.</summary>
+#pragma warning disable S1104, CA1051 // a field, not a property: the expression reads it with Expression.Field
+    public readonly object Value = value;
+#pragma warning restore S1104, CA1051
+  }
 
   /// <summary>
   /// Whether the property equals any of the ids: one equality per id joined as a balanced tree, or false for none.
@@ -97,13 +109,6 @@ internal sealed class WhizbangIdFilterHandler : QueryableOperationHandlerBase {
     return equalities.Count == 0 ? Expression.Constant(false) : _balanced(equalities, 0, equalities.Count);
   }
 
-  /// <summary>
-  /// The id's Guid, read through the <c>Value</c> member its generated registration recorded. An id reaches a filter
-  /// only once its scalar exists, which needs its recorded conversion, recorded by the same registration.
-  /// </summary>
-  private static MemberExpression _valueOf(Expression property) =>
-    Expression.MakeMemberAccess(property, WhizbangIdProviderRegistry.GetValueMembers()[property.Type]);
-
   private static Expression _balanced(List<Expression> equalities, int start, int count) {
     if (count == 1) {
       return equalities[start];
@@ -112,27 +117,4 @@ internal sealed class WhizbangIdFilterHandler : QueryableOperationHandlerBase {
     var half = count / 2;
     return Expression.OrElse(_balanced(equalities, start, half), _balanced(equalities, start + half, count - half));
   }
-
-  /// <summary>
-  /// Whether the property is an id, not an optional one, read from a field of a perspective row's document that is
-  /// not promoted to a column of its own.
-  /// </summary>
-  private static bool _isInDocument(Expression property) {
-    if (Nullable.GetUnderlyingType(property.Type) is not null) {
-      return false;
-    }
-
-    // Walks out to the model's own field, the member read straight from the row's Data.
-    for (var member = property as MemberExpression; member is not null; member = member.Expression as MemberExpression) {
-      if (member.Expression is MemberExpression { Member.Name: nameof(PerspectiveRow<>.Data) } data
-          && _isPerspectiveRow(data.Expression!.Type)) {
-        return !PerspectivePhysicalFieldRegistry.TryResolve(member.Member.DeclaringType!, member.Member.Name, out _);
-      }
-    }
-
-    return false;
-  }
-
-  private static bool _isPerspectiveRow(Type type) =>
-    type.IsGenericType && type.GetGenericTypeDefinition() == typeof(PerspectiveRow<>);
 }

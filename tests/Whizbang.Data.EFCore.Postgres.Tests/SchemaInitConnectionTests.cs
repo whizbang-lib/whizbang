@@ -3,6 +3,7 @@
 
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
 using TUnit.Core;
@@ -91,5 +92,41 @@ public class SchemaInitConnectionTests {
 
     await Assert.That(() => SchemaInitConnection.For(null!, typeof(string))).Throws<ArgumentNullException>();
     await Assert.That(() => SchemaInitConnection.For(provider, null!)).Throws<ArgumentNullException>();
+  }
+  // #2917: schema initialization resolves through the shared resolver as the Init role. Its order is unchanged: only
+  // its own -init key gives it a connection of its own, never -direct.
+
+  [Test]
+  public async Task FromConfiguration_WithADirectKeyButNoInitKey_IsStillNoneAsync() {
+    var config = _config(
+      ("ConnectionStrings:orders-db", "Host=pooler;Username=app"),
+      ("ConnectionStrings:orders-db-direct", "Host=primary;Username=app"));
+
+    var init = SchemaInitConnection.FromConfiguration(config, "orders-db", legacyConnectionStringName: null);
+
+    await Assert.That(init.ConnectionString).IsNull()
+      .Because("a deployment with a -direct key and no -init key kept schema work on the application's connection");
+  }
+
+  [Test]
+  public async Task FromConfiguration_OnAPoolerMarkedConnection_WarnsOnceAsync() {
+    var logged = new List<string>();
+    var config = _config(
+      ("ConnectionStrings:orders-db", "Host=pooler;Username=app"),
+      ("Whizbang:Postgres:orders-db:TransactionPooler", "true"));
+
+    SchemaInitConnection.FromConfiguration(config, "orders-db", null, new ListLogger(logged));
+    var init = SchemaInitConnection.FromConfiguration(config, "orders-db", null, new ListLogger(logged));
+
+    await Assert.That(init.ConnectionString).IsNull();
+    await Assert.That(logged).Count().IsEqualTo(1);
+    await Assert.That(logged[0]).Contains("Init").And.Contains("ConnectionStrings:orders-db-init");
+  }
+
+  private sealed class ListLogger(List<string> sink) : ILogger {
+    public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
+    public bool IsEnabled(LogLevel logLevel) => true;
+    public void Log<TState>(LogLevel logLevel, EventId eventId, TState state, Exception? exception, Func<TState, Exception?, string> formatter) =>
+      sink.Add(formatter(state, exception));
   }
 }

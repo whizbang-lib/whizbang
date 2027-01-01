@@ -79,10 +79,11 @@ public static class WhizbangNamingConvention {
   // connection string, so it does not count as configured (#1660).
   private static bool _isConfigured(Microsoft.Extensions.Configuration.IConfiguration configuration, string name) {
     var connectionStrings = configuration.GetSection("ConnectionStrings");
+    // The key itself, or any suffix a connection role reads after it (-direct, -init, -signal, -maintenance, -readonly).
     return !string.IsNullOrWhiteSpace(connectionStrings[name])
-      || !string.IsNullOrWhiteSpace(connectionStrings[name + "-direct"])
-      || !string.IsNullOrWhiteSpace(connectionStrings[name + "-init"]);
+      || Whizbang.Core.Configuration.ConnectionRoles.AllSuffixes.Any(suffix => !string.IsNullOrWhiteSpace(connectionStrings[name + suffix]));
   }
+
 }
 
 /// <summary>Source-generated logging for connection string naming.</summary>

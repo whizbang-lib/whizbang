@@ -18,7 +18,7 @@ namespace Whizbang.Data.Dapper.Postgres.Tests;
 /// gated on the wh_settings 'clr_type_name_format_version' marker so it never re-scans once at v2.
 /// </summary>
 [Category("Integration")]
-public class NormalizeClrTypeNamesMigrationTests : IAsyncDisposable {
+public class NormalizeClrTypeNamesMigrationTests {
   private string? _testDatabaseName;
   private string? _connectionString;
 
@@ -26,10 +26,7 @@ public class NormalizeClrTypeNamesMigrationTests : IAsyncDisposable {
   public async Task SetupAsync() {
     await SharedPostgresContainer.InitializeAsync();
 
-    _testDatabaseName = $"test_{Guid.NewGuid():N}";
-    await using var admin = new NpgsqlConnection(SharedPostgresContainer.ConnectionString);
-    await admin.OpenAsync();
-    await admin.ExecuteAsync($"CREATE DATABASE {_testDatabaseName}");
+    _testDatabaseName = (await PerTestDatabaseFactory.CreateAsync("dpnormclr")).Name;
 
     _connectionString = new NpgsqlConnectionStringBuilder(SharedPostgresContainer.ConnectionString) {
       Database = _testDatabaseName,
@@ -46,20 +43,10 @@ public class NormalizeClrTypeNamesMigrationTests : IAsyncDisposable {
     if (_testDatabaseName is null) {
       return;
     }
-    try {
-      await using var admin = new NpgsqlConnection(SharedPostgresContainer.ConnectionString);
-      await admin.OpenAsync();
-      await admin.ExecuteAsync($@"SELECT pg_terminate_backend(pid) FROM pg_stat_activity
-        WHERE datname = '{_testDatabaseName}' AND pid <> pg_backend_pid()");
-      await admin.ExecuteAsync($"DROP DATABASE IF EXISTS {_testDatabaseName} WITH (FORCE)");
-    } catch { /* ignore */ }
+    // Ends the test's sessions and drops its database under the setup guard, never failing the test for tidying up (#3174).
+    await PerTestDatabaseFactory.DropAsync(_testDatabaseName);
     _testDatabaseName = null;
     _connectionString = null;
-  }
-
-  public async ValueTask DisposeAsync() {
-    await TeardownAsync();
-    GC.SuppressFinalize(this);
   }
 
   [Test]

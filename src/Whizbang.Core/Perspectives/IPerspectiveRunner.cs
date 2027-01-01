@@ -206,12 +206,59 @@ public interface IPerspectiveRunner {
   /// <param name="physicalStreamId">The stored stream whose events are replayed</param>
   /// <param name="perspectiveName">Name of the perspective to run</param>
   /// <param name="cancellationToken">Cancellation token</param>
-  /// <returns>One cursor completion per materialised target stream</returns>
+  /// <returns>One cursor completion per materialized target stream</returns>
   async Task<IReadOnlyList<PerspectiveCursorCompletion>> RunRebuildAsync(
     Guid physicalStreamId,
     string perspectiveName,
     CancellationToken cancellationToken = default
   ) => [await RunAsync(physicalStreamId, perspectiveName, null, cancellationToken)];
+
+  /// <summary>
+  /// Reads, with one round trip, the events <see cref="RunRebuildAsync"/> would read for each of
+  /// <paramref name="physicalStreamIds"/>: every stream from its start, its events in its own order, a stream with none
+  /// mapped to an empty list (#2513). A rebuild reads its streams a batch at a time through this and folds each with
+  /// <see cref="RunRebuildWithEventsAsync"/>.
+  /// </summary>
+  /// <remarks>
+  /// The default returns <see langword="null"/>, and each stream is read on its own by <see cref="RunRebuildAsync"/>.
+  /// A runner returns <see langword="null"/> too when its event store cannot read the batch as the per-stream read
+  /// would (it reads no streams in batches, an upcaster widens the read, or a stream needs the archive).
+  /// </remarks>
+  /// <param name="physicalStreamIds">The stored streams to read.</param>
+  /// <param name="cancellationToken">Cancellation token.</param>
+  /// <returns>Each stream's events, or <see langword="null"/> when the runner does not read rebuild streams in batches.</returns>
+  /// <docs>fundamentals/perspectives/rebuild#batched-reads</docs>
+  /// <tests>tests/Whizbang.Core.Unit.Perspectives.Tests/Perspectives/IPerspectiveRunnerDefaultsTests.cs:ReadRebuildEventsAsync_Default_ReturnsNullAsync</tests>
+  Task<IReadOnlyDictionary<Guid, IReadOnlyList<MessageEnvelope<IEvent>>>?> ReadRebuildEventsAsync(
+    IReadOnlyList<Guid> physicalStreamIds,
+    CancellationToken cancellationToken = default
+  ) => Task.FromResult<IReadOnlyDictionary<Guid, IReadOnlyList<MessageEnvelope<IEvent>>>?>(null);
+
+  /// <summary>
+  /// <see cref="RunRebuildAsync"/> with the physical stream's events already read by
+  /// <see cref="ReadRebuildEventsAsync"/> (#2513): partitions and folds them exactly as <see cref="RunRebuildAsync"/>
+  /// folds the events it reads, and reads nothing of the stream itself.
+  /// </summary>
+  /// <remarks>The default ignores <paramref name="events"/> and calls <see cref="RunRebuildAsync"/>, which reads them.</remarks>
+  /// <param name="physicalStreamId">The stored stream whose events are replayed.</param>
+  /// <param name="perspectiveName">Name of the perspective to run.</param>
+  /// <param name="events">The stream's events, as <see cref="ReadRebuildEventsAsync"/> read them.</param>
+  /// <param name="batchState">
+  /// The reads the rebuild planned for the stream's batch (<see cref="IPerspectiveStateSource"/>): its rows, the purge
+  /// markers of the missing ones and the commit sequences of its events, each read once for the whole batch; null to
+  /// read them per stream.
+  /// </param>
+  /// <param name="cancellationToken">Cancellation token.</param>
+  /// <returns>One cursor completion per materialized target stream.</returns>
+  /// <docs>fundamentals/perspectives/rebuild#batched-reads</docs>
+  /// <tests>tests/Whizbang.Core.Unit.Perspectives.Tests/Perspectives/IPerspectiveRunnerDefaultsTests.cs:RunRebuildWithEventsAsync_Default_RunsTheRebuildThatReadsItsOwnEventsAsync</tests>
+  Task<IReadOnlyList<PerspectiveCursorCompletion>> RunRebuildWithEventsAsync(
+    Guid physicalStreamId,
+    string perspectiveName,
+    IReadOnlyList<MessageEnvelope<IEvent>> events,
+    IPerspectiveBatchState? batchState = null,
+    CancellationToken cancellationToken = default
+  ) => RunRebuildAsync(physicalStreamId, perspectiveName, cancellationToken);
 
   /// <summary>
   /// Rebuilds a stream archived through a prefix without reading the archive (#1931): restores the stream's newest live
@@ -253,7 +300,26 @@ public interface IPerspectiveRunner {
     string perspectiveName,
     IReadOnlyList<IReadOnlyList<MessageEnvelope<IEvent>>> rekeyedSources,
     CancellationToken cancellationToken = default
-  ) => await RunWithEventsAsync(rowStreamId, perspectiveName, null, RebuildRowRouting.Merge(rekeyedSources), cancellationToken);
+  ) => await RunWithEventsAsync(
+    // A runner with no store shares one with no earlier release, so it takes the accepted rule (#2994).
+    rowStreamId, perspectiveName, null, RebuildRowRouting.Merge(rekeyedSources, StreamOrderRule.VersionFirst), cancellationToken);
+
+  /// <summary>
+  /// Replays <paramref name="streamId"/>'s row in memory from the stream's start, as a rewind does, and returns the
+  /// collective applies the replay decided again (#3028 addendum A.6) and whether the row it ends with differs from the
+  /// stored one, writing nothing. The applies decided again are the ones the collective replay applier is asked to decide
+  /// again in this flow (a recapture's delta, the legacy settling pass) or, on a flagged rewind, from its records. Null when
+  /// the row's history can no longer be replayed, so its decisions are final.
+  /// </summary>
+  /// <param name="streamId">The row.</param>
+  /// <param name="perspectiveName">The perspective.</param>
+  /// <param name="cancellationToken">Cancellation token.</param>
+  /// <returns>The decisions, or null for a row whose history is gone.</returns>
+  /// <docs>fundamentals/messaging/collective-events#recapturing-recorded-decisions</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/Collective/CollectiveRecaptureTests.cs</tests>
+  Task<CollectiveRowRedecision?> DecideCollectivesAgainAsync(
+    Guid streamId, string perspectiveName, CancellationToken cancellationToken = default) =>
+    Task.FromResult<CollectiveRowRedecision?>(null);
 
   /// <summary>
   /// Rewinds a perspective by restoring from the nearest snapshot before the triggering event,
@@ -330,4 +396,29 @@ public interface IPerspectiveRunner {
     await BootstrapSnapshotAsync(streamId, perspectiveName, lastProcessedEventId, cancellationToken).ConfigureAwait(false);
     return SnapshotBootstrapOutcome.NotReported;
   }
+
+  /// <summary>
+  /// Takes the reap-driven bootstrap snapshot at the reap boundary rather than at the cursor (#2296): the model as of
+  /// <paramref name="boundaryEventId"/>, the last event whose body the maintenance cycle is about to reap, so a late event
+  /// placed below the cursor but above the boundary still finds a rewind floor.
+  /// </summary>
+  /// <remarks>
+  /// The default, for a runner that cannot fold to a boundary, takes the bootstrap at the cursor
+  /// (<see cref="TryBootstrapSnapshotAsync"/>).
+  /// </remarks>
+  /// <param name="streamId">Stream to bootstrap</param>
+  /// <param name="perspectiveName">Perspective to bootstrap</param>
+  /// <param name="lastProcessedEventId">The cursor's last processed event ID</param>
+  /// <param name="boundaryEventId">The last event, by version, whose body the cycle is about to reap</param>
+  /// <param name="cancellationToken">Cancellation token</param>
+  /// <returns>What the bootstrap did.</returns>
+  /// <docs>fundamentals/events/ephemeral-events#the-reap-boundary-snapshot</docs>
+  /// <tests>tests/Whizbang.Core.Unit.Perspectives.Tests/Perspectives/ReapBoundarySnapshotRunnerTests.cs</tests>
+  Task<SnapshotBootstrapOutcome> TryBootstrapSnapshotThroughAsync(
+    Guid streamId,
+    string perspectiveName,
+    Guid lastProcessedEventId,
+    Guid boundaryEventId,
+    CancellationToken cancellationToken = default) =>
+    TryBootstrapSnapshotAsync(streamId, perspectiveName, lastProcessedEventId, cancellationToken);
 }

@@ -9,7 +9,6 @@ using Npgsql;
 using TUnit.Assertions.Extensions;
 using TUnit.Core;
 using Whizbang.Data.Dapper.Postgres;
-using Whizbang.Testing.Containers;
 
 namespace Whizbang.Data.Dapper.Postgres.Tests;
 
@@ -18,71 +17,15 @@ namespace Whizbang.Data.Dapper.Postgres.Tests;
 /// Verifies wh_message_associations table and register_message_associations() function.
 /// Uses SharedPostgresContainer with per-test database isolation.
 /// </summary>
-/// <docs>core-concepts/message-associations</docs>
-public class MessageAssociationRegistryTests : IAsyncDisposable {
-  private string? _testDatabaseName;
-  private string? _connectionString;
-
-  [Before(Test)]
-  public async Task SetupAsync() {
-    // Initialize shared container (only starts once)
-    await SharedPostgresContainer.InitializeAsync();
-
-    // Create unique database for THIS test
-    _testDatabaseName = $"test_{Guid.NewGuid():N}";
-
-    await using var adminConnection = new NpgsqlConnection(SharedPostgresContainer.ConnectionString);
-    await adminConnection.OpenAsync();
-    await adminConnection.ExecuteAsync($"CREATE DATABASE {_testDatabaseName}");
-
-    // Build connection string for the test database
-    var builder = new NpgsqlConnectionStringBuilder(SharedPostgresContainer.ConnectionString) {
-      Database = _testDatabaseName
-    };
-    _connectionString = builder.ConnectionString;
-
-    // Initialize schema with migration
-    var initializer = new PostgresSchemaInitializer(_connectionString);
-    await initializer.InitializeSchemaAsync();
-  }
-
-  [After(Test)]
-  public async Task TeardownAsync() {
-    // Drop the test-specific database to clean up
-    if (_testDatabaseName != null) {
-      try {
-        await using var adminConnection = new NpgsqlConnection(SharedPostgresContainer.ConnectionString);
-        await adminConnection.OpenAsync();
-
-        // Terminate connections to the test database
-        await adminConnection.ExecuteAsync($@"
-          SELECT pg_terminate_backend(pg_stat_activity.pid)
-          FROM pg_stat_activity
-          WHERE pg_stat_activity.datname = '{_testDatabaseName}'
-          AND pid <> pg_backend_pid()");
-
-        await adminConnection.ExecuteAsync($"DROP DATABASE IF EXISTS {_testDatabaseName} WITH (FORCE)");
-      } catch {
-        // Ignore cleanup errors
-      }
-
-      _testDatabaseName = null;
-      _connectionString = null;
-    }
-  }
-
-  public async ValueTask DisposeAsync() {
-    await TeardownAsync();
-    GC.SuppressFinalize(this);
-  }
-
+/// <docs>fundamentals/messages/message-associations</docs>
+public class MessageAssociationRegistryTests : PostgresTestBase {
   /// <summary>
   /// Verifies wh_message_associations table exists with correct schema.
   /// </summary>
   [Test]
   public async Task MessageAssociationsTable_Exists_WithCorrectSchemaAsync() {
     // Arrange
-    await using var conn = new NpgsqlConnection(_connectionString);
+    await using var conn = new NpgsqlConnection(ConnectionString);
     await conn.OpenAsync();
 
     // Act - Query table schema
@@ -125,7 +68,7 @@ public class MessageAssociationRegistryTests : IAsyncDisposable {
   [Test]
   public async Task MessageAssociationsTable_HasUniqueConstraint_OnAssociationColumnsAsync() {
     // Arrange
-    await using var conn = new NpgsqlConnection(_connectionString);
+    await using var conn = new NpgsqlConnection(ConnectionString);
     await conn.OpenAsync();
 
     // Act - Query constraints
@@ -153,7 +96,7 @@ public class MessageAssociationRegistryTests : IAsyncDisposable {
   [Test]
   public async Task RegisterMessageAssociationsFunction_Exists_WithCorrectSignatureAsync() {
     // Arrange
-    await using var conn = new NpgsqlConnection(_connectionString);
+    await using var conn = new NpgsqlConnection(ConnectionString);
     await conn.OpenAsync();
 
     // Act - Query function signature
@@ -178,7 +121,7 @@ public class MessageAssociationRegistryTests : IAsyncDisposable {
   [Test]
   public async Task RegisterMessageAssociations_InsertsNewAssociations_SuccessfullyAsync() {
     // Arrange
-    await using var conn = new NpgsqlConnection(_connectionString);
+    await using var conn = new NpgsqlConnection(ConnectionString);
     await conn.OpenAsync();
     await _cleanupAssociationsAsync(conn);
 
@@ -224,7 +167,7 @@ public class MessageAssociationRegistryTests : IAsyncDisposable {
   [Test]
   public async Task RegisterMessageAssociations_UpdatesTimestamp_OnConflictAsync() {
     // Arrange
-    await using var conn = new NpgsqlConnection(_connectionString);
+    await using var conn = new NpgsqlConnection(ConnectionString);
     await conn.OpenAsync();
     await _cleanupAssociationsAsync(conn);
 
@@ -270,7 +213,7 @@ public class MessageAssociationRegistryTests : IAsyncDisposable {
   [Test]
   public async Task RegisterMessageAssociations_DeletesRemovedAssociations_CorrectlyAsync() {
     // Arrange
-    await using var conn = new NpgsqlConnection(_connectionString);
+    await using var conn = new NpgsqlConnection(ConnectionString);
     await conn.OpenAsync();
     await _cleanupAssociationsAsync(conn);
 
@@ -345,7 +288,7 @@ public class MessageAssociationRegistryTests : IAsyncDisposable {
   [Test]
   public async Task RegisterMessageAssociations_DuplicateEntriesInJson_ThrowsPostgresExceptionAsync() {
     // Arrange
-    await using var conn = new NpgsqlConnection(_connectionString);
+    await using var conn = new NpgsqlConnection(ConnectionString);
     await conn.OpenAsync();
     await _cleanupAssociationsAsync(conn);
 
@@ -385,7 +328,7 @@ public class MessageAssociationRegistryTests : IAsyncDisposable {
   [Test]
   public async Task RegisterMessageAssociations_CalledTwice_IsIdempotentAsync() {
     // Arrange
-    await using var conn = new NpgsqlConnection(_connectionString);
+    await using var conn = new NpgsqlConnection(ConnectionString);
     await conn.OpenAsync();
     await _cleanupAssociationsAsync(conn);
 

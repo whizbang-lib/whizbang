@@ -38,6 +38,13 @@ public class VectorFieldAttributeTests {
   }
 
   [Test]
+  public async Task Shared_IsOffUnlessDeclaredAsync() {
+    await Assert.That(new VectorFieldAttribute(768).Shared).IsFalse()
+      .Because("sharing adds a table and a join, so the developer opts in (owner decision, 2026-11-25)");
+    await Assert.That(new VectorFieldAttribute(768) { Shared = true }.Shared).IsTrue();
+  }
+
+  [Test]
   public async Task VectorFieldAttribute_Constructor_ThrowsForInvalidDimensionsAsync() {
     await Assert.That(() => new VectorFieldAttribute(0)).Throws<ArgumentOutOfRangeException>();
     await Assert.That(() => new VectorFieldAttribute(-1)).Throws<ArgumentOutOfRangeException>();

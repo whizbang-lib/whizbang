@@ -29,6 +29,7 @@ public class MigrationReversalTests {
   [Arguments("-- Reversal: reversible", SchemaChangeReversal.Reversible)]
   [Arguments("-- Reversal: lossy (dropping the column discards what the newer version wrote)", SchemaChangeReversal.Lossy)]
   [Arguments("--   Reversal:   irreversible", SchemaChangeReversal.Irreversible)]
+  [Arguments("      -- Reversal: reversible (the EF Core generator indents each line it emits)", SchemaChangeReversal.Reversible)]
   public async Task TheHeader_DeclaresTheKindAsync(string header, SchemaChangeReversal kind) {
     await Assert.That(MigrationReversal.DeclaredBy($"-- Migration: 999_X.sql\n{header}\nSELECT 1;")).IsEqualTo(kind);
   }

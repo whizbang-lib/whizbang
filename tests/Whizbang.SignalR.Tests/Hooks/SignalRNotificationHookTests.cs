@@ -209,6 +209,37 @@ public class SignalRNotificationHookTests {
   }
 
   [Test]
+  public async Task OnTaggedMessage_ARowTheMessageCarries_ReachesClientsWithNoStorageKeyAndNoSentinelAsync() {
+    // #3319: a perspective row's soft-delete key is a public property only so native AOT can map it. A notification
+    // carries the message as serialized, which never writes the key, so neither it nor the live record's sentinel
+    // reaches a SignalR client.
+    var sentNotifications = new List<(string Method, NotificationMessage? Notification)>();
+    var hook = new SignalRNotificationHook<TestHub>(new MockHubContext<TestHub>(new MockHubClientsCapture(sentNotifications)));
+    var message = new TestRowEvent {
+      Row = new PerspectiveRow<TestRowModel> {
+        Id = Whizbang.Core.ValueObjects.TrackedGuid.New(),
+        Data = new TestRowModel { Name = "live" },
+        Metadata = new PerspectiveMetadata(),
+        Scope = new PerspectiveScope(),
+        Version = 1,
+      },
+    };
+    var context = new TagContext<SignalTagAttribute> {
+      Attribute = new SignalTagAttribute { Tag = "row-changed", Group = "all", Priority = SignalPriority.Normal },
+      Message = message,
+      MessageType = typeof(TestRowEvent),
+      Payload = JsonSerializer.SerializeToElement(message)
+    };
+
+    await hook.OnTaggedMessageAsync(context, CancellationToken.None);
+
+    var sent = JsonSerializer.Serialize(sentNotifications.Single().Notification);
+    await Assert.That(sent).DoesNotContain(Whizbang.Core.Perspectives.PerspectiveLives.KEY_MEMBER, StringComparison.OrdinalIgnoreCase);
+    await Assert.That(sent).DoesNotContain(Guid.Empty.ToString()).Because("the sentinel never surfaces");
+    await Assert.That(sent).Contains("\"DeletedId\":null").Because("the row's public surface is unchanged");
+  }
+
+  [Test]
   public async Task Constructor_ThrowsArgumentNullException_WhenHubContextIsNullAsync() {
     // Act & Assert
     await Assert.That(() => new SignalRNotificationHook<TestHub>(null!)).Throws<ArgumentNullException>();
@@ -226,6 +257,14 @@ public class SignalRNotificationHookTests {
   }
 
   // Test hub
+  private sealed record TestRowModel {
+    public string Name { get; init; } = "";
+  }
+
+  private sealed record TestRowEvent {
+    public required PerspectiveRow<TestRowModel> Row { get; init; }
+  }
+
   private sealed class TestHub : Hub;
 
   // Mock implementations

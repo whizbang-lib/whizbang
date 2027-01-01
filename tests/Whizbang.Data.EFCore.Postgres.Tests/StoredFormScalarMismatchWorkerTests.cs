@@ -182,7 +182,7 @@ public class StoredFormScalarMismatchWorkerTests : EFCoreTestBase {
     // The stored-form migration, exactly as the generator emits it for the declaration, through the real phase.
     var schema = (string)(await _scalarAsync(conn, "SELECT table_schema FROM information_schema.tables WHERE table_name = 'wh_per_order'", cancellationToken))!;
     var healthyBefore = await _scalarAsync(conn, $"SELECT data::text FROM wh_per_order WHERE id = '{healthy}'", cancellationToken);
-    var migration = StoredFormMigrationSql.Generated(schema, "wh_per_order", "wh_per_order.Status:Int32->String", StoredFormStep.ToText("Status"),
+    var migration = StoredFormMigrationSql.Generated(schema, "wh_per_order__store", "wh_per_order.Status:Int32->String", StoredFormStep.ToText("Status"),
       StoredFormStep.RetryParkedStreams(TypeNameFormatter.GetPerspectiveName(typeof(OrderPerspective))));
     // Waited on from before the migration: the retry falls due the moment the conversion commits.
     var recovered = pipeline.Applied.WaitAsync(items => items.Contains(poisoned), cancellationToken, fromNow: true);
@@ -203,9 +203,12 @@ public class StoredFormScalarMismatchWorkerTests : EFCoreTestBase {
       .IsEqualTo("\"123\"").Because("the number the earlier release stored is now the string the model reads");
     await Assert.That(await _scalarAsync(conn, $"SELECT data::text FROM wh_per_order WHERE id = '{healthy}'", cancellationToken))
       .IsEqualTo(healthyBefore).Because("a row already in the new form is left alone");
+    // The journal is shared: once it exists, the dictionary-pairs rewrite (#1911) records its own rows in it too, so
+    // this migration's row is read by its name rather than assumed to be the only one.
     var status = await StoredFormMigrationJournal.ReadAsync(conn, schema, [migration], cancellationToken);
-    await Assert.That(status.Single().State).IsEqualTo(StoredFormMigrationState.Applied);
-    await Assert.That(status.Single().RowsConverted).IsEqualTo(1L);
+    var converted = status.Single(s => s.Name == migration.Name);
+    await Assert.That(converted.State).IsEqualTo(StoredFormMigrationState.Applied);
+    await Assert.That(converted.RowsConverted).IsEqualTo(1L);
     pipeline.ResumeHandOffs();
 
     // No clock is moved: the migration brought the parked stream's retry forward, so the claim loop picks it up,
@@ -1014,7 +1017,7 @@ public class StoredFormScalarMismatchWorkerTests : EFCoreTestBase {
 
   private static async Task _storeStatusAsync(NpgsqlConnection conn, Guid streamId, string jsonValue, CancellationToken ct) {
     await using var cmd = conn.CreateCommand();
-    cmd.CommandText = "UPDATE wh_per_order SET data = jsonb_set(data, '{Status}', @value::jsonb) WHERE id = @id";
+    cmd.CommandText = "UPDATE wh_per_order__store SET data = jsonb_set(data, '{Status}', @value::jsonb) WHERE id = @id";
     cmd.Parameters.AddWithValue("value", jsonValue);
     cmd.Parameters.AddWithValue("id", streamId);
     await Assert.That(await cmd.ExecuteNonQueryAsync(ct)).IsEqualTo(1).Because("the applied row must exist to be changed");

@@ -24,9 +24,8 @@ namespace Whizbang.Data.Dapper.Postgres.Tests.Collective;
 /// </summary>
 /// <docs>fundamentals/messaging/collective-events</docs>
 /// <tests>src/Whizbang.Data.Dapper.Postgres/Collective/DapperCollectiveSpecCompiler.cs</tests>
-[NotInParallel("PostgreSQL")]
 public class DapperCollectivePhysicalColumnIntegrationTests : PostgresTestBase {
-  private const string SPLIT_TABLE = "wh_per_dapper_physical_ticket";
+  private const string SPLIT_TABLE = "wh_per_dapper_physical_ticket__store";
   private const string EXTRACTED_TABLE = "wh_per_dapper_physical_order";
   private static readonly IReadOnlyDictionary<Type, string> _noSiblings = new Dictionary<Type, string>();
 
@@ -372,7 +371,7 @@ public class DapperCollectivePhysicalColumnIntegrationTests : PostgresTestBase {
     var table = typeof(TModel) == typeof(TicketModel) ? SPLIT_TABLE : EXTRACTED_TABLE;
     return DapperCollectiveEventApplier<TModel>.ApplyAsync(
       entry, new SpecHandler(), new PhysicalCollectiveEvent { Scope = new TenantCollectiveScope(tenant) },
-      new TenantCollectiveScopeResolver(), ConnectionFactory, table, _noSiblings, CollectiveApplyOptions.Default);
+      new TenantCollectiveScopeResolver(), ConnectionFactory, table, _noSiblings, CollectiveDefaults.BuiltIn());
   }
 
   private async Task _createTablesAsync() {

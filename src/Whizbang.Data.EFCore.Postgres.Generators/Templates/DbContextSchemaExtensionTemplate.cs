@@ -36,8 +36,12 @@ public static class __DBCONTEXT_CLASS__SchemaExtensions {
   // (or currency check) that is running; null when they cannot be known. The associations step writes them with the
   // gate marker, and its hash covers them, so a start whose handler set changed runs the step again.
   private static readonly global::System.Threading.AsyncLocal<global::System.Collections.Generic.IReadOnlyList<string>?> _collectiveEventTypes = new();
+  // #2619: the event types this host's perspectives fan out, read from its fan-out registry for the same pass. The step
+  // writes each as a perspective association to the collective sink, and the hash covers them.
+  private static readonly global::System.Threading.AsyncLocal<global::System.Collections.Generic.IReadOnlyList<string>?> _fanOutEventTypes = new();
   private static string _associationsHash =>
-    global::Whizbang.Core.Perspectives.CollectiveRoutingAssociations.AssociationsHash(_perspectiveAssociationsHash, _collectiveEventTypes.Value);
+    global::Whizbang.Core.Perspectives.CollectiveRoutingAssociations.AssociationsHash(
+      _perspectiveAssociationsHash, _collectiveEventTypes.Value, _fanOutEventTypes.Value);
   private const string _associationsHashKey = "associations:__DBCONTEXT_CLASS__";
   /// <summary>
   /// Ensures Whizbang database schema is fully initialized for __DBCONTEXT_CLASS__.
@@ -83,6 +87,58 @@ public static class __DBCONTEXT_CLASS__SchemaExtensions {
       dbContext, logger, initConnectionString, serviceProvider, commandTimeoutSeconds, cancellationToken);
   }
 
+  /// <summary>
+  /// Creates the real schema of the named read models in this context's database, without a host (#2774): the
+  /// framework's own schema, applied as a start that holds the application's schema applies it, then each named model's
+  /// table from the same generated SQL the schema pass runs, with every index, side table and view its storage layout
+  /// declares. No other read model's table is created.
+  /// </summary>
+  /// <remarks>
+  /// For a test of SQL that reads read models directly: the layout is the framework's, never a copy of it. Idempotent;
+  /// calling it again re-applies the named models' SQL, as a later start would.
+  /// </remarks>
+  /// <param name="dbContext">The __DBCONTEXT_CLASS__ instance.</param>
+  /// <param name="models">The read model types to create, each the model of one of this context's perspectives.</param>
+  /// <param name="logger">Optional logger.</param>
+  /// <param name="initConnectionString">Optional direct connection string, as for EnsureWhizbangDatabaseInitializedAsync.</param>
+  /// <param name="cancellationToken">Cancellation token.</param>
+  /// <docs>operations/testing/read-model-sql#creating-the-real-schema</docs>
+  public static async Task CreateWhizbangReadModelSchemaAsync(
+    this __DBCONTEXT_FQN__ dbContext,
+    global::System.Collections.Generic.IEnumerable<Type> models,
+    ILogger? logger = null,
+    string? initConnectionString = null,
+    CancellationToken cancellationToken = default) {
+    ArgumentNullException.ThrowIfNull(dbContext);
+    var statements = global::Whizbang.Data.EFCore.Postgres.ReadModelSchemaSelection.Select(models, GetReadModelTables(), GetPerspectiveEntries(), "__DBCONTEXT_CLASS__");
+    await using (var turn = await Whizbang.Data.EFCore.Postgres.SchemaInitializationBarrier.EnterAsync(
+      dbContext, null, "__SCHEMA__", logger, cancellationToken)) {
+      await _ensureWhizbangDatabaseInitializedCoreAsync(
+        dbContext, logger, initConnectionString, null, null, cancellationToken, frameworkOnly: true);
+    }
+    var segmentConnectionFactory = Whizbang.Data.EFCore.Postgres.SchemaBoundaryConnections.Resolve(dbContext, initConnectionString, null);
+    await dbContext.Database.OpenConnectionAsync(cancellationToken);
+    using var schemaTimeoutScope = Whizbang.Data.Postgres.SchemaCommandTimeout.ScopeTo(_schemaCommandTimeoutSeconds);
+    dbContext.Database.SetCommandTimeout(TimeSpan.FromSeconds(_schemaCommandTimeoutSeconds));
+    try {
+      // A host provisions the extensions the read models need at its capability stage; there is no host here.
+      var connection = (Npgsql.NpgsqlConnection)dbContext.Database.GetDbConnection();
+      var ct = cancellationToken;
+      // __ENSURE_REQUIRED_EXTENSIONS__
+      foreach (var sql in statements) {
+        await _applySchemaSqlAsync(dbContext, segmentConnectionFactory, sql, logger, cancellationToken);
+      }
+      // #2773: no instance runs here, so each read contract takes its final form, as a real deployment's does once
+      // every instance reads contracts.
+      await CloseReadContractWindowAsync(connection, logger, cancellationToken);
+      // A type the SQL created (pgvector's) is read by the connections opened after it.
+      await connection.ReloadTypesAsync(cancellationToken);
+    } finally {
+      Whizbang.Data.EFCore.Postgres.SchemaContextCommandTimeout.Reset(dbContext.Database, logger, "__SCHEMA__");
+      await dbContext.Database.CloseConnectionAsync();
+    }
+  }
+
   /// <summary>The initialization itself, run inside the in-process barrier.</summary>
   private static async Task _ensureWhizbangDatabaseInitializedCoreAsync(
     __DBCONTEXT_FQN__ dbContext,
@@ -90,7 +146,8 @@ public static class __DBCONTEXT_CLASS__SchemaExtensions {
     string? initConnectionString,
     IServiceProvider? serviceProvider,
     int? commandTimeoutSeconds,
-    CancellationToken cancellationToken) {
+    CancellationToken cancellationToken,
+    bool frameworkOnly = false) {
 
     // The managed-object reconcile's settings, read before anything touches the database: a setting that is not one
     // fails the start here, before this instance registers itself or migrates, as on the Dapper driver.
@@ -104,15 +161,24 @@ public static class __DBCONTEXT_CLASS__SchemaExtensions {
     // #2022: the incompatibility override let this build start on a schema it did not create. It serves the schema as it
     // is: nothing is bootstrapped, elected, migrated or converged, and the instance's row records the override.
     var incompatibilityOverride = assessment?.OverriddenReason;
+    // #2553: W! first. The application's schema stood down, or is served as it is: this start applies the W! migrations
+    // alone, and leaves every perspective table, association, registry and stored form as it is.
+    // #2774: a test's creation of named read models applies the framework's schema alone, as a held application does.
+    var applicationHeld = assessment?.HoldsApplication == true || frameworkOnly;
+    _applicationHeld.Value = applicationHeld;
     _schemaCommandTimeout.Value = commandTimeoutSeconds ?? Whizbang.Data.Postgres.SchemaCommandTimeout.Resolve(initConnectionString);
+    using var schemaTimeoutScope = Whizbang.Data.Postgres.SchemaCommandTimeout.ScopeTo(_schemaCommandTimeoutSeconds);
     _ledgerApplicationVersion.Value = Whizbang.Data.Postgres.SchemaLedgerVersion.ApplicationVersionOf(serviceProvider);
     // #2131: every stored-form conversion this start applies records the versions that applied it, so the rollback gate
     // counts it like a migration. Set here, for the whole start, so no conversion has to be handed it.
     using var storedFormApplier = Whizbang.Data.Postgres.StoredFormApplier.ScopeTo(new Whizbang.Data.Postgres.StoredFormApplier(
       "__LIBRARY_VERSION__", _ledgerApplicationVersion.Value ?? Whizbang.Data.Postgres.SchemaLedgerVersion.UNKNOWN));
     _collectiveEventTypes.Value = Whizbang.Data.EFCore.Postgres.SchemaCollectiveHandlers.Resolve(dbContext, serviceProvider);
+    _fanOutEventTypes.Value = Whizbang.Data.EFCore.Postgres.SchemaCollectiveHandlers.ResolveFanOutEventTypes(dbContext, serviceProvider);
     var sw = global::System.Diagnostics.Stopwatch.StartNew();
     var migrationsApplied = 0;
+    // #2596: whether this start's own pass applied anything, so the Converge stage runs its shared work again.
+    var passApplied = false;
     var phases = new global::System.Collections.Generic.List<(string Name, long Ms, string Status)>();
     var phaseSw = new global::System.Diagnostics.Stopwatch();
     // Process-stable, so every instance initializing this schema computes the SAME key and the
@@ -136,8 +202,10 @@ public static class __DBCONTEXT_CLASS__SchemaExtensions {
       try {
         await using var schemaConnection = segmentConnectionFactory();
         await schemaConnection.OpenAsync(cancellationToken);
-        await using var createSchema = new Npgsql.NpgsqlCommand(
-          @"CREATE SCHEMA IF NOT EXISTS __QUOTED_SCHEMA__", schemaConnection);
+        await using var createSchema = new Whizbang.Data.Postgres.WhizbangNpgsqlCommand(
+          @"CREATE SCHEMA IF NOT EXISTS __QUOTED_SCHEMA__", schemaConnection) {
+          CommandTimeout = _schemaCommandTimeoutSeconds,
+        };
         await createSchema.ExecuteNonQueryAsync(cancellationToken);
       } catch (Npgsql.PostgresException ex) when (ex.SqlState == "42P06") {
         // Another instance created it between the existence check and the create. IF NOT EXISTS is
@@ -165,13 +233,11 @@ public static class __DBCONTEXT_CLASS__SchemaExtensions {
     // so a marked subset is applied first, in Preflight, by every instance in turn under the schema
     // lock (#1636). The bootstrap waits for that lock rather than skipping, retries a transient
     // failure itself, and throws a SchemaBootstrapException for any other, which fails this
-    // attempt in Preflight: it is deliberately outside the catch below. What follows it is not
+    // attempt in Preflight: it is deliberately outside the election's catch. What follows it is not
     // allowed to be fatal: every failure in the election ends with this instance migrating under
     // the advisory lock alone, which is exactly how it behaved before any of it existed.
     // ═══════════════════════════════════════════════════════════════════════════
-    var staging = new Whizbang.Data.Postgres.SchemaStaging(
-      Whizbang.Data.Postgres.SchemaStage.Unstaged, null, "staged startup was not attempted");
-    // The host's clock, for the migrator's keepalive and the long phases' progress lines.
+    // The host's clock, for the long phases' progress lines.
     var startupClock = serviceProvider?.GetService(typeof(TimeProvider)) as TimeProvider ?? TimeProvider.System;
     // #2127: the migrator duty this instance holds, from the election until this method returns, however it returns.
     // Holding a grant here starts its keepalive, which renews the lease on the role's renew interval through every
@@ -181,12 +247,15 @@ public static class __DBCONTEXT_CLASS__SchemaExtensions {
     // #2165: the keepalive renews only while the schema work reports progress, so a migrator that is alive but stuck lets
     // its role lapse to another instance. Every committed step, phase announcement and counted batch this start reports
     // reaches the duty through the route below, for as long as this method runs.
-    await using var migratorDuty = new Whizbang.Data.Postgres.MigratorDuty(startupClock, logger,
-      Whizbang.Data.Postgres.MigratorDuty.StallLimitFor(
-        (serviceProvider?.GetService(typeof(Microsoft.Extensions.Options.IOptions<Whizbang.Core.Startup.RoleAssignmentOptions>))
-          as Microsoft.Extensions.Options.IOptions<Whizbang.Core.Startup.RoleAssignmentOptions>)?.Value,
-        _schemaCommandTimeoutSeconds));
+    await using var migratorDuty = Whizbang.Data.Postgres.MigratorElection.CreateDuty(
+      serviceProvider, _schemaCommandTimeoutSeconds, logger);
     using var migratorProgress = Whizbang.Data.Postgres.StartupProgress.ReportTo(migratorDuty.NoteProgress);
+    // #2561: the one migrator election both Postgres drivers run (the bootstrap, the registration, the vote, then the
+    // wait or the takeover before the schema lock), in shared runtime code so the drivers cannot drift.
+    // None on a Current schema, which has nothing to elect for, or with no connection of its own to elect on.
+    var election = segmentConnectionFactory is null || schemaIsCurrent ? null : new Whizbang.Data.Postgres.MigratorElectionRequest(
+      segmentConnectionFactory, "__SCHEMA__", lockId, GetBootstrapScripts(), _schemaCommandTimeoutSeconds,
+      (c, ct) => _isSchemaCurrentAsync(c, ct), incompatibilityOverride);
 
     if (schemaIsCurrent) {
       // Current (#1992): nothing to bootstrap, elect or migrate. This instance only joins the registry (no lock), so an
@@ -209,57 +278,13 @@ public static class __DBCONTEXT_CLASS__SchemaExtensions {
           "__SCHEMA__", logger, cancellationToken);
       }
       await Whizbang.Data.Postgres.SchemaInitializationStages.SchemaCurrentAsync(serviceProvider, cancellationToken);
-    } else if (segmentConnectionFactory is not null) {
-      // Phase 0: the bootstrap. Reports whether an election is actually possible now rather
-      // than whether the scripts appeared to work.
-      var canElect = await Whizbang.Data.Postgres.SchemaBootstrapPhase.ApplyAsync(
-        new Whizbang.Data.Postgres.SchemaBootstrapRequest(
-          segmentConnectionFactory, lockId, GetBootstrapScripts(), "__SCHEMA__", _schemaCommandTimeoutSeconds),
-        serviceProvider, TimeProvider.System, logger, cancellationToken);
-
-      try {
-        // Phase 1: join the registry, then contend for the duty. Registering is Preflight's last step
-        // (#1636): it comes after the bootstrap closure and the instance and role table DDL, so the row
-        // is written once its tables are ready, and the stages held until then (log-only before the row
-        // existed) are written with it. It has to precede the vote: the capability function refuses an
-        // instance it cannot find, and that refusal would say nothing about contention.
-        if (canElect
-            && serviceProvider?.GetService(typeof(Whizbang.Core.Observability.IServiceInstanceProvider))
-               is Whizbang.Core.Observability.IServiceInstanceProvider instanceProvider) {
-          await Whizbang.Data.Postgres.SchemaInitializationStages.RegisteringAsync(serviceProvider, cancellationToken);
-          var registered = await Whizbang.Data.Postgres.MigratorDutyStaging.RegisterAsync(
-            async ct => {
-              await Whizbang.Data.Postgres.SchemaBootstrapPhase.RegisterInstanceAsync(
-                segmentConnectionFactory, "__SCHEMA__", instanceProvider,
-                liveness: Whizbang.Data.Postgres.InstanceRegistrationLiveness.Of(serviceProvider), cancellationToken: ct);
-              // The row exists now: the stage held until it did is written.
-              await Whizbang.Data.Postgres.SchemaInitializationStages.RegisteredAsync(serviceProvider, ct);
-            },
-            "__SCHEMA__", logger, cancellationToken);
-          if (registered) {
-            await Whizbang.Data.Postgres.SchemaInitializationStages.ElectingAsync(serviceProvider, cancellationToken);
-            staging = await Whizbang.Data.Postgres.MigratorDutyStaging.ElectAsync(
-              serviceProvider.GetService(typeof(Whizbang.Core.Startup.IDutyElector))
-                as Whizbang.Core.Startup.IDutyElector,
-              "__SCHEMA__", logger, cancellationToken);
-            await migratorDuty.HoldAsync(staging);
-          } else {
-            staging = new Whizbang.Data.Postgres.SchemaStaging(
-              Whizbang.Data.Postgres.SchemaStage.Unstaged, null, "this instance could not join the registry");
-          }
-        }
-      } catch (Exception ex) when (ex is not OperationCanceledException) {
-        // Belt and braces. The election already answers rather than throws; this catches anything
-        // it could not foresee and keeps it out of the startup path.
-        logger?.LogWarning(ex,
-          "Staged startup could not be arranged for schema {Schema}; this instance will migrate "
-          + "under the advisory lock alone", "__SCHEMA__");
-      }
-    }
-
-    // #1636: the election's outcome, or Elect skipped when no election was held (Current reported its own skip).
-    if (!schemaIsCurrent) {
-      await Whizbang.Data.Postgres.SchemaInitializationStages.ElectedAsync(serviceProvider, staging, cancellationToken);
+    } else if (election is not null) {
+      // Bootstrap, register, vote, and report Elect. The bootstrap fails the attempt loudly; nothing about the election
+      // is fatal, and every failure in it ends with this instance migrating under the advisory lock alone.
+      await Whizbang.Data.Postgres.MigratorElection.StageAsync(migratorDuty, election, serviceProvider, logger, cancellationToken);
+    } else {
+      // #1636: no election could be held (no connection of its own), so Elect is reported skipped.
+      await Whizbang.Data.Postgres.SchemaInitializationStages.ElectedAsync(serviceProvider, migratorDuty.Staging, cancellationToken);
     }
 
     // The stored-form rewrite, committed before the transaction that indexes its result. An index
@@ -320,7 +345,7 @@ public static class __DBCONTEXT_CLASS__SchemaExtensions {
         var declaredKeys = await global::Whizbang.Data.Postgres.Perspectives.DeclaredKeySpellingPass.RewriteAsync(
           rewriteConnectionFactory, "__SCHEMA__",
           Whizbang.Data.EFCore.Postgres.Perspectives.DeclaredKeyShapes.ForModel(
-            dbContext.Model, Whizbang.Data.EFCore.Postgres.Perspectives.PerspectiveDocumentSerialization.Options),
+            dbContext.Model, Whizbang.Data.EFCore.Postgres.Perspectives.DocumentKeyAgreement.DocumentOptionsFor(dbContext.Model)),
           _schemaCommandTimeoutSeconds, startupClock, logger, cancellationToken);
 
         // The app's stored-form migrations first, so a value a rename moves is converted to the canonical temporal
@@ -330,11 +355,20 @@ public static class __DBCONTEXT_CLASS__SchemaExtensions {
         var storedFormMigrations = GetStoredFormMigrations();
         await global::Whizbang.Data.Postgres.StoredFormMigrationSql.DeclareAsync(
           rewriteConnectionFactory, "__SCHEMA__", storedFormMigrations, cancellationToken);
+        // A dictionary an earlier release stored as an object becomes an array of key/value pairs before the temporal
+        // rewrite, so a temporal held in a dictionary's value is at the path the readers read (#1911).
         var rewrites = global::System.Linq.Enumerable.ToList(global::System.Linq.Enumerable.Concat(global::System.Linq.Enumerable.Concat(
-          global::Whizbang.Data.Postgres.StoredFormMigrationSql.ForPhase("__SCHEMA__", storedFormMigrations),
+          global::System.Linq.Enumerable.Concat(
+            global::Whizbang.Data.Postgres.StoredFormMigrationSql.ForPhase("__SCHEMA__", storedFormMigrations),
+          global::System.Linq.Enumerable.Select(
+            Whizbang.Data.EFCore.Postgres.Perspectives.DictionaryPairsRewrite.ForModel(
+              dbContext.Model,
+              Whizbang.Data.EFCore.Postgres.Perspectives.DocumentKeyAgreement.DocumentOptionsFor(dbContext.Model),
+              "__SCHEMA__"),
+            t => (t.Name, t.Sql))),
           Whizbang.Data.EFCore.Postgres.Perspectives.CanonicalTemporalRewrite.ForModel(
             dbContext.Model,
-            Whizbang.Data.EFCore.Postgres.Perspectives.PerspectiveDocumentSerialization.Options,
+            Whizbang.Data.EFCore.Postgres.Perspectives.DocumentKeyAgreement.DocumentOptionsFor(dbContext.Model),
             "__SCHEMA__")),
           GetPhysicalColumnRewrites()));
         await Whizbang.Data.Postgres.CanonicalTemporalRewritePhase.ApplyAsync(
@@ -344,10 +378,61 @@ public static class __DBCONTEXT_CLASS__SchemaExtensions {
         // type, concurrently, now that the conversion has committed. One that cannot be is left to the schema pass.
         await global::Whizbang.Data.Postgres.StoredFormIndexRebuild.ApplyAsync(
           rewriteConnectionFactory, storedFormMigrations, _schemaCommandTimeoutSeconds, logger, cancellationToken);
-        // Last, once a [StoredForm(DefaultWhenMissing)] has filled what it fills: a required member still missing from
+        // Then, once a [StoredForm(DefaultWhenMissing)] has filled what it fills: a required member still missing from
         // stored rows is reported, and each table checked is recorded, settled when nothing changed or is missing.
         await global::Whizbang.Data.Postgres.Perspectives.DeclaredKeySpellingPass.SettleAsync(
           rewriteConnectionFactory, "__SCHEMA__", declaredKeys, _schemaCommandTimeoutSeconds, startupClock, logger, cancellationToken);
+        // Last and on its own, so a failure here skips nothing above.
+        try {
+          // A strongly-typed id an earlier release stored as {"Value": ...} becomes the UUID string (#2518): one slice here,
+          // a batch at a time from where the journal says the last one stopped, each batch committed under the rewrite's own
+          // lock, so a sibling's schema pass never waits on it; the maintenance cycle carries on until every table is
+          // settled. Queries read both forms meanwhile, so nothing waits on it. It runs only once every live instance reads
+          // and writes the UUID string (the schema's strong-id document gate), so nothing writes the object form behind it.
+          await global::Whizbang.Data.Postgres.BatchedRewriteRunner.RunAsync(
+            new global::Whizbang.Data.Postgres.BatchedRewriteRequest(
+              rewriteConnectionFactory, "__SCHEMA__", global::Whizbang.Data.Postgres.BatchedRewriteLockKey.Compute("__SCHEMA__"),
+              global::System.Linq.Enumerable.ToList(global::System.Linq.Enumerable.Select(
+                Whizbang.Data.EFCore.Postgres.Perspectives.StrongIdScalarRewrite.ForModel(
+                  dbContext.Model,
+                  Whizbang.Data.EFCore.Postgres.Perspectives.DocumentKeyAgreement.DocumentOptionsFor(dbContext.Model),
+                  "__SCHEMA__"),
+                t => (t.Name, t.Sql))),
+              _schemaCommandTimeoutSeconds),
+            global::Whizbang.Data.Postgres.BatchedRewriteBudget.ForStartup(_schemaCommandTimeoutSeconds),
+            (connection, ct) => global::Whizbang.Data.Postgres.StrongIdDocumentGate.RewriteHoldAsync(connection, "__SCHEMA__", ct),
+            global::Whizbang.Data.Postgres.StoredFormApplier.Current,
+            startupClock,
+            logger,
+            cancellationToken);
+        } catch (Exception ex) when (ex is not OperationCanceledException) {
+          logger?.LogWarning(ex,
+            "The strong-id stored-form slice did not complete for {Schema}; the maintenance cycle carries it on",
+            "__SCHEMA__");
+        }
+        // Then, on its own too: for a model aligned with DocumentKeyAlignment.AlignWithModel (the default), a document the atomic upsert
+        // wrote under the serializer's keys before moves to the keys the model reads (#3139). The keys come from the model;
+        // one slice here, a batch at a time under the rewrite's own lock, and the maintenance cycle carries on. It waits
+        // while an instance of another release is live, so nothing writes the serializer's key behind it.
+        try {
+          await global::Whizbang.Data.Postgres.BatchedRewriteRunner.RunAsync(
+            new global::Whizbang.Data.Postgres.BatchedRewriteRequest(
+              rewriteConnectionFactory, "__SCHEMA__", global::Whizbang.Data.Postgres.BatchedRewriteLockKey.Compute("__SCHEMA__"),
+              global::System.Linq.Enumerable.ToList(global::System.Linq.Enumerable.Select(
+                Whizbang.Data.EFCore.Postgres.Perspectives.DocumentKeyRewrite.ForModel(dbContext.Model, "__SCHEMA__"),
+                t => (t.Name, t.Sql))),
+              _schemaCommandTimeoutSeconds),
+            global::Whizbang.Data.Postgres.BatchedRewriteBudget.ForStartup(_schemaCommandTimeoutSeconds),
+            Whizbang.Data.EFCore.Postgres.Perspectives.DocumentKeyRewrite.FleetHold(serviceProvider, "__SCHEMA__"),
+            global::Whizbang.Data.Postgres.StoredFormApplier.Current,
+            startupClock,
+            logger,
+            cancellationToken);
+        } catch (Exception ex) when (ex is not OperationCanceledException) {
+          logger?.LogWarning(ex,
+            "The document-key stored-form slice did not complete for {Schema}; the maintenance cycle carries it on",
+            "__SCHEMA__");
+        }
       } catch (Exception ex) when (ex is not OperationCanceledException
           and not Whizbang.Data.Postgres.StoredFormConversionBlockedException) {
         // A conversion blocked by values it cannot read is the one failure that stops startup: it names the
@@ -396,44 +481,21 @@ public static class __DBCONTEXT_CLASS__SchemaExtensions {
         new Whizbang.Data.Postgres.SchemaRollbackRequest(
           rollbackConnectionFactory, "__SCHEMA__", lockId,
           new Whizbang.Core.Versioning.VersionSighting("__LIBRARY_VERSION__", _ledgerApplicationVersion.Value, rollingInstance),
-          rollback.AllowLossy, _schemaCommandTimeoutSeconds),
+          rollback, _schemaCommandTimeoutSeconds, GetWhizbangSchemaContent(dbContext, serviceProvider)),
         startupClock, logger, cancellationToken);
     }
 
-    if (segmentConnectionFactory is not null && !schemaIsCurrent) {
-      await Whizbang.Data.Postgres.MigratorPreLockPhase.RunAsync(
-        migratorDuty,
-        new Whizbang.Data.Postgres.PreLockPhaseSteps(
-          WaitAsync: async (stage, ct) => {
-            await using var waitConnection = segmentConnectionFactory();
-            await waitConnection.OpenAsync(ct);
-            var isWaiter = stage == Whizbang.Data.Postgres.SchemaStage.Waiter;
-            // A waiter watches the migrator: its assignment row, or, while an older release may be the migrator, the
-            // holding that release records (judged by the one liveness rule, #2044). Anyone else watches the schema lock.
-            global::System.Func<global::System.Threading.CancellationToken, global::System.Threading.Tasks.Task<bool>> isMigrating = isWaiter
-              ? c => Whizbang.Data.Postgres.MigratorWatch.IsMigratingElsewhereAsync(waitConnection, "__SCHEMA__", c)
-              : c => Whizbang.Data.Postgres.AdvisoryLockProbe.IsHeldElsewhereAsync(waitConnection, lockId, c);
-            if (!isWaiter && !await Whizbang.Data.Postgres.AdvisoryLockProbe.IsHeldElsewhereAsync(waitConnection, lockId, ct)) {
-              return true;
-            }
-            // Another instance is doing the schema work; this one waits for it, and says so first.
-            await Whizbang.Data.Postgres.SchemaInitializationStages.MigratingAsync(
-              serviceProvider, "waiting for the instance migrating the schema", ct);
-            await Whizbang.Data.Postgres.SchemaInitializationObservers.LockContendedAsync(serviceProvider, "__SCHEMA__", ct);
-            var waitOutcome = await Whizbang.Data.Postgres.SchemaMigrationDeferral.DeferAsync(
-              c => _isSchemaCurrentAsync(waitConnection, c), isMigrating, TimeProvider.System, "__SCHEMA__", logger, ct);
-            return !isWaiter || waitOutcome == Whizbang.Data.Postgres.SchemaDeferralOutcome.MigratingInstanceGone;
-          },
-          ElectAsync: ct => Whizbang.Data.Postgres.MigratorDutyStaging.ElectAsync(
-            serviceProvider?.GetService(typeof(Whizbang.Core.Startup.IDutyElector)) as Whizbang.Core.Startup.IDutyElector,
-            "__SCHEMA__", logger, ct),
-          // On the system clock, like the deferral's own polls: a host clock frozen by a test must not stall a vote.
-          PauseAsync: (vote, ct) => Task.Delay(Whizbang.Data.Postgres.MigratorPreLockPhase.ReelectionDelay(vote), TimeProvider.System, ct),
-          WorkAsync: async _ => {
-            await rollBackAsync(segmentConnectionFactory);
-            await rewriteStoredFormsAsync(segmentConnectionFactory);
-          }),
-        "__SCHEMA__", logger, cancellationToken);
+    if (election is not null) {
+      _ = await Whizbang.Data.Postgres.MigratorElection.RunPreLockAsync(
+        migratorDuty, election,
+        async _ => {
+          await rollBackAsync(segmentConnectionFactory!);
+          // #2553: a stored-form conversion is the application's: a held application schema is left as it is.
+          if (!applicationHeld) {
+            await rewriteStoredFormsAsync(segmentConnectionFactory!);
+          }
+        },
+        serviceProvider, logger, cancellationToken);
     }
 
     // The keepalive renews the migrator's assignment on the role's renew interval, so no phase loses it by running
@@ -518,13 +580,18 @@ public static class __DBCONTEXT_CLASS__SchemaExtensions {
                 infraChanged = true;
               } else {
                 // Hashes cannot see a declared object dropped by hand either. The tables missing one have their
-                // hashes forgotten, so the slow path's pass builds them again (the managed-object ledger, #1252).
-                var tablesMissingObjects = await Whizbang.Data.Postgres.Schema.ManagedSchemaReconciler.TablesMissingDeclaredObjectsAsync(
-                  connection, "__SCHEMA__", GetManagedSchemaObjects(), cancellationToken);
+                // hashes forgotten (each keyed by its read model's name; the ledger names the store, #2773), so the slow path's pass builds them again (the managed-object ledger, #1252).
+                // #2553: those tables are the application's; a held application schema is left as it is.
+                global::System.Collections.Generic.IReadOnlyList<string> tablesMissingObjects = applicationHeld
+                  ? []
+                  : await Whizbang.Data.Postgres.Schema.ManagedSchemaReconciler.TablesMissingDeclaredObjectsAsync(
+                    connection, "__SCHEMA__", GetManagedSchemaObjects(), cancellationToken);
                 if (tablesMissingObjects.Count > 0) {
-                  await using (var forget = new Npgsql.NpgsqlCommand(
-                    @"DELETE FROM __QUOTED_SCHEMA__.wh_schema_migrations WHERE file_name = ANY(@keys)", connection)) {
-                    forget.Parameters.AddWithValue("keys", tablesMissingObjects.Select(t => "perspective:" + t).ToArray());
+                  await using (var forget = new Whizbang.Data.Postgres.WhizbangNpgsqlCommand(
+                    @"DELETE FROM __QUOTED_SCHEMA__.wh_schema_migrations WHERE file_name = ANY(@keys)", connection) {
+                    CommandTimeout = _schemaCommandTimeoutSeconds,
+                  }) {
+                    forget.Parameters.AddWithValue("keys", tablesMissingObjects.Select(t => "perspective:" + global::Whizbang.Core.Perspectives.PerspectiveStoreNames.ContractOf(t)).ToArray());
                     await forget.ExecuteNonQueryAsync(cancellationToken);
                   }
                   logger?.LogInformation(
@@ -651,6 +718,8 @@ public static class __DBCONTEXT_CLASS__SchemaExtensions {
           var registriesRan = await _runRecordedStepAsync(steps, connection, pass, _registriesStep, async ct => {
             await ReconcilePerspectiveRegistryAsync(dbContext, logger, ct);
             await ReconcileMessageTypeRegistryAsync(dbContext, serviceProvider, logger, ct);
+            // #2773: with no earlier release live, every read contract takes its final form now.
+            await CloseReadContractWindowAsync(connection, logger, ct);
           }, cancellationToken);
           phases.Add(("Registries", phaseSw.ElapsedMilliseconds, registriesRan ? "completed" : "skipped (hash match)"));
 
@@ -661,6 +730,7 @@ public static class __DBCONTEXT_CLASS__SchemaExtensions {
             break;
           }
           steps.CompletePass();
+          passApplied = steps.AppliedAny;
 
           sw.Stop();
           var phaseSummary = string.Join(", ", phases.Select(p => $"{p.Name}={p.Ms}ms({p.Status})"));
@@ -676,7 +746,7 @@ public static class __DBCONTEXT_CLASS__SchemaExtensions {
           logger?.LogDebug("Cleared Npgsql connection pools to refresh function OID mappings");
         } finally {
           // Reset command timeout to default
-          try { dbContext.Database.SetCommandTimeout(null); } catch { /* best effort */ }
+          Whizbang.Data.EFCore.Postgres.SchemaContextCommandTimeout.Reset(dbContext.Database, logger, "__SCHEMA__");
         }
 
         break; // Success — exit outer retry loop
@@ -726,23 +796,58 @@ public static class __DBCONTEXT_CLASS__SchemaExtensions {
     // index until autovacuum next analyzes the table (#1004). Outside the transaction and the lock, and
     // never fatal: a table left unanalyzed is found by the maintenance step.
     await Whizbang.Data.Postgres.SchemaInitializationStages.ConvergingAsync(serviceProvider, cancellationToken);
-    if (incompatibilityOverride is not null) {
+    if (incompatibilityOverride is not null || applicationHeld) {
       // #2022: a build serving past an incompatibility verdict changes nothing: no analyze, no reconcile, no settings.
+      // #2553: nor does a start that holds the application's schema, whose tables these all concern.
       return;
     }
-    await _analyzeNewlyIndexedTablesAsync(dbContext, segmentConnectionFactory, logger, cancellationToken);
+    // #2596: every unit of heavy work runs through the session: shared work once per schema per build, and all of it
+    // under one of the fleet's heavy-start permits, given back when this method returns. Without a connection of its
+    // own there is no ledger to claim from, and the work runs as before the cap existed.
+    await using var startupWork = Whizbang.Data.Postgres.StartupWorkSessions.Begin(
+      segmentConnectionFactory, "__SCHEMA__", serviceProvider, passApplied, logger);
+    await _analyzeNewlyIndexedTablesAsync(dbContext, segmentConnectionFactory, startupWork, logger, cancellationToken);
 
-    // The managed-object reconcile runs at every start, the fast path included: an object retired by a release
-    // whose schema hash did not change, or dropped by hand, is found by reading the catalog, not the hash. After
-    // the commit, on a connection of its own, because DROP INDEX CONCURRENTLY cannot run in a transaction.
-    await _reconcileManagedObjectsAsync(dbContext, reconcileSettings, segmentConnectionFactory, serviceProvider, logger, cancellationToken);
+    // A strongly-typed id in a document is written as its UUID string only once every live instance reads it (#2518):
+    // this start asks the schema's gate, so a restart after it opened writes the UUID string from its first write, and
+    // a closed or missing gate keeps the object form every release reads. The maintenance cycle asks again.
+    await _checkStrongIdDocumentGateAsync(dbContext, segmentConnectionFactory, logger, cancellationToken);
 
-    // Each perspective table's fillfactor and autovacuum settings follow its model at every start, the fast path
-    // included, except on the tables listed in perspective_storage_manual_tables (#1747). One catalog read; a table
-    // already in line is not altered. Never fatal.
-    await Whizbang.Data.EFCore.Postgres.PerspectiveStorageReconcile.RunAsync(
-      dbContext, "__SCHEMA__", global::System.Linq.Enumerable.Select(GetPerspectiveEntries(), e => e.Sql), segmentConnectionFactory,
-      logger, cancellationToken);
+    // #2608: every start, the fast path included, reports what this instance declares; the managed-object reconcile
+    // runs once per schema per build, and again on a start whose pass applied anything. After the commit, on a
+    // connection of its own, because DROP INDEX CONCURRENTLY cannot run in a transaction.
+    await _reconcileManagedObjectsAsync(dbContext, reconcileSettings, segmentConnectionFactory, serviceProvider, startupWork, logger, cancellationToken);
+
+    // #2561: the perspective registry, once per schema per build (#2596). No hash covers it, so a start that skips the
+    // pass's registries step (a hash-clean restart, a Current schema, a waiter behind a migrator of another build, a
+    // restored database) checks what is stored against what this build declares, and reconciles only when they differ,
+    // under the schema lock. Never fatal; a check that failed is not recorded done. #2578: whatever the connection
+    // registration: on a connection of its own when one can be opened, otherwise on the context's, which a host that
+    // registers no separate connection configured.
+    var registryPayloads = _perspectiveRegistryPayloads();
+    _ = await startupWork.RunAsync(
+      global::Whizbang.Core.Startup.FrameworkStartupWork.PERSPECTIVE_REGISTRY,
+      Whizbang.Data.Postgres.StartupWorkInputs.Of(registryPayloads), async ct =>
+        (segmentConnectionFactory is not null
+          ? await Whizbang.Data.Postgres.PerspectiveRegistryCurrency.ConvergeAsync(
+            segmentConnectionFactory, "__SCHEMA__", registryPayloads, _schemaCommandTimeoutSeconds, serviceProvider, logger, ct)
+          : await Whizbang.Data.Postgres.PerspectiveRegistryCurrency.ConvergeAsync(
+            (Npgsql.NpgsqlConnection)dbContext.Database.GetDbConnection(), "__SCHEMA__", registryPayloads,
+            _schemaCommandTimeoutSeconds, serviceProvider, logger, ct))
+        != Whizbang.Data.Postgres.PerspectiveRegistryConvergence.Failed,
+      cancellationToken);
+
+    // Each perspective table's fillfactor and autovacuum settings follow its model, once per schema per build (#2596),
+    // except on the tables listed in perspective_storage_manual_tables (#1747). One catalog read; a table already in
+    // line is not altered. Never fatal; a run that left a table behind is not recorded done.
+    var perspectiveSql = global::System.Linq.Enumerable.ToList(
+      global::System.Linq.Enumerable.Select(GetPerspectiveEntries(), e => e.Sql));
+    _ = await startupWork.RunAsync(
+      global::Whizbang.Core.Startup.FrameworkStartupWork.PERSPECTIVE_STORAGE_SETTINGS,
+      Whizbang.Data.Postgres.StartupWorkInputs.Of(perspectiveSql), async ct =>
+        (await Whizbang.Data.EFCore.Postgres.PerspectiveStorageReconcile.RunAsync(
+          dbContext, "__SCHEMA__", perspectiveSql, segmentConnectionFactory, logger, ct)).Completed,
+      cancellationToken);
 
     // No maintenance here (#1351). Schema initialization runs on every instance at every start, and a
     // service that scales out on its backlog starts instances at the peak of a load: the purge runs in
@@ -779,7 +884,7 @@ public static class __DBCONTEXT_CLASS__SchemaExtensions {
   private static async Task<global::System.Collections.Generic.HashSet<string>> _getDuplicateFrameworkOverloadNamesAsync(
       Npgsql.NpgsqlConnection connection, CancellationToken ct) {
     var duplicates = new global::System.Collections.Generic.HashSet<string>(StringComparer.Ordinal);
-    await using (var cmd = connection.CreateCommand()) {
+    await using (var cmd = Whizbang.Data.Postgres.WhizbangCommand.CreateWhizbangCommand(connection)) {
       cmd.CommandText = @"
         SELECT p.proname FROM pg_proc p
         JOIN pg_namespace n ON p.pronamespace = n.oid
@@ -787,7 +892,7 @@ public static class __DBCONTEXT_CLASS__SchemaExtensions {
         GROUP BY p.proname HAVING COUNT(*) > 1";
       var schemaName = "__SCHEMA__";
       cmd.Parameters.AddWithValue("schema", string.IsNullOrEmpty(schemaName) ? "public" : schemaName);
-      cmd.CommandTimeout = 30;
+      cmd.CommandTimeout = _schemaCommandTimeoutSeconds;
       await using var reader = await cmd.ExecuteReaderAsync(ct);
       while (await reader.ReadAsync(ct)) {
         duplicates.Add(reader.GetString(0));
@@ -902,7 +1007,7 @@ public static class __DBCONTEXT_CLASS__SchemaExtensions {
       string migrationName,
       global::System.Threading.CancellationToken cancellationToken) {
     var connection = dbContext.Database.GetDbConnection();
-    await using var cmd = connection.CreateCommand();
+    await using var cmd = Whizbang.Data.Postgres.WhizbangCommand.CreateWhizbangCommand(connection);
     cmd.CommandText = sql;
     cmd.CommandTimeout = _schemaCommandTimeoutSeconds;
     if (dbContext.Database.CurrentTransaction is not null) {
@@ -938,6 +1043,9 @@ public static class __DBCONTEXT_CLASS__SchemaExtensions {
   // #2027: the application version this pass records in the migration ledger beside the library version, resolved from
   // the host's services for the pass that is running (the same ambient shape as the command timeout above).
   private static readonly global::System.Threading.AsyncLocal<string?> _ledgerApplicationVersion = new();
+  // #2553: this start leaves the application's schema as it is (its verdict stood it down, or its override serves it as
+  // it is): the pass applies the W! migrations alone. Set for the whole start, so no step has to be handed it.
+  private static readonly global::System.Threading.AsyncLocal<bool> _applicationHeld = new();
 
   /// <summary>
   /// How long any one schema statement may take: the initialization connection string's
@@ -973,6 +1081,7 @@ public static class __DBCONTEXT_CLASS__SchemaExtensions {
   public static async Task<bool> IsWhizbangSchemaCurrentAsync(
       this __DBCONTEXT_FQN__ dbContext, CancellationToken cancellationToken = default, IServiceProvider? serviceProvider = null) {
     _collectiveEventTypes.Value = Whizbang.Data.EFCore.Postgres.SchemaCollectiveHandlers.Resolve(dbContext, serviceProvider);
+    _fanOutEventTypes.Value = Whizbang.Data.EFCore.Postgres.SchemaCollectiveHandlers.ResolveFanOutEventTypes(dbContext, serviceProvider);
     await using var connectionScope = await Whizbang.Data.Postgres.CoordinatorConnectionScope.AcquireForEfCoreAsync(
       (Npgsql.NpgsqlConnection)dbContext.Database.GetDbConnection(), cancellationToken);
     var connection = connectionScope.Connection;
@@ -983,7 +1092,7 @@ public static class __DBCONTEXT_CLASS__SchemaExtensions {
         connection, "__SCHEMA__", GetManagedSchemaObjects(), cancellationToken)).Count > 0) {
       return false;
     }
-    var documentOptions = Whizbang.Data.EFCore.Postgres.Perspectives.PerspectiveDocumentSerialization.Options;
+    var documentOptions = Whizbang.Data.EFCore.Postgres.Perspectives.DocumentKeyAgreement.DocumentOptionsFor(dbContext.Model);
     return await global::Whizbang.Data.Postgres.StoredFormSettlement.IsSettledAsync(
       connection,
       "__SCHEMA__",
@@ -992,11 +1101,67 @@ public static class __DBCONTEXT_CLASS__SchemaExtensions {
         r => r.Name),
       global::System.Linq.Enumerable.Concat(
         global::System.Linq.Enumerable.Select(GetStoredFormMigrations(), m => (m.Name, m.Table)),
-        global::System.Linq.Enumerable.Select(
-          Whizbang.Data.EFCore.Postgres.Perspectives.DeclaredKeyShapes.ForModel(dbContext.Model, documentOptions),
-          t => (t.JournalName, t.Table))),
+        global::System.Linq.Enumerable.Concat(
+          global::System.Linq.Enumerable.Select(
+            Whizbang.Data.EFCore.Postgres.Perspectives.DeclaredKeyShapes.ForModel(dbContext.Model, documentOptions),
+            t => (t.JournalName, t.Table)),
+          // The strong-id rewrite is not waited on (#2518): queries read both forms, and the maintenance cycle finishes it.
+          global::System.Linq.Enumerable.Select(
+            Whizbang.Data.EFCore.Postgres.Perspectives.DictionaryPairsRewrite.ForModel(dbContext.Model, documentOptions, "__SCHEMA__"),
+            t => (t.Name, t.Table)))),
       global::System.Linq.Enumerable.Select(GetPhysicalColumnRewrites(), r => r.Name),
       cancellationToken);
+  }
+
+  /// <summary>
+  /// What this context's schema pass records (#2553): every migration file, perspective table, the associations set and
+  /// every stored-form and temporal-form conversion, by the gate's name for each, with the content hash recorded for it. The rollback gate judges a recorded
+  /// change this build defines identically as current, whatever version applied it.
+  /// </summary>
+  /// <param name="dbContext">The __DBCONTEXT_CLASS__ instance.</param>
+  /// <param name="serviceProvider">The host's services, for the collective event types its handlers apply (#2145),
+  /// which the associations hash covers; null reads them from the host the context was built from.</param>
+  /// <returns>Each change by ledger name, with its content hash.</returns>
+  public static global::System.Collections.Generic.IReadOnlyDictionary<string, string> GetWhizbangSchemaContent(
+      this __DBCONTEXT_FQN__ dbContext, IServiceProvider? serviceProvider = null) {
+    var content = new global::System.Collections.Generic.Dictionary<string, string>(StringComparer.Ordinal);
+    foreach (var (name, sql) in GetMigrationScripts()) {
+      content[name] = _migrationHash(_transformMigrationSql(sql, "__SCHEMA__"));
+    }
+    foreach (var (name, sql) in GetPerspectiveEntries()) {
+      content[$"perspective:{name}"] = _contentHash(sql);
+    }
+    // The hash the associations step records, over this host's collective handlers, without setting the pass's own.
+    var associations = global::Whizbang.Core.Perspectives.CollectiveRoutingAssociations.AssociationsHash(
+      _perspectiveAssociationsHash, Whizbang.Data.EFCore.Postgres.SchemaCollectiveHandlers.Resolve(dbContext, serviceProvider),
+      Whizbang.Data.EFCore.Postgres.SchemaCollectiveHandlers.ResolveFanOutEventTypes(dbContext, serviceProvider));
+    if (associations.Length > 0) {
+      content[_associationsHashKey] = associations;
+    }
+    // The stored-form conversions, by the gate's name for each, with the hash each records (#2553): the statement the
+    // rewrite phase runs, or what a declared-key check declares. The same lists rewriteStoredFormsAsync builds.
+    var documentOptions = Whizbang.Data.EFCore.Postgres.Perspectives.DocumentKeyAgreement.DocumentOptionsFor(dbContext.Model);
+    foreach (var (name, sql) in global::Whizbang.Data.Postgres.StoredFormMigrationSql.ForPhase("__SCHEMA__", GetStoredFormMigrations())) {
+      content["stored-form:" + name] = global::Whizbang.Data.Postgres.StoredFormApplier.ContentHash(sql);
+    }
+    foreach (var pairs in Whizbang.Data.EFCore.Postgres.Perspectives.DictionaryPairsRewrite.ForModel(dbContext.Model, documentOptions, "__SCHEMA__")) {
+      content["stored-form:" + pairs.Name] = global::Whizbang.Data.Postgres.StoredFormApplier.ContentHash(pairs.Sql);
+    }
+    foreach (var declared in Whizbang.Data.EFCore.Postgres.Perspectives.DeclaredKeyShapes.ForModel(dbContext.Model, documentOptions)) {
+      content["stored-form:" + declared.JournalName] = declared.ContentHash;
+    }
+    foreach (var (table, sql) in Whizbang.Data.EFCore.Postgres.Perspectives.CanonicalTemporalRewrite.ForModel(dbContext.Model, documentOptions, "__SCHEMA__")) {
+      content["temporal-form:" + table] = global::Whizbang.Data.Postgres.StoredFormApplier.ContentHash(sql);
+    }
+    // #2518: the strong-id rewrite records the hash of its one-batch statement, which the maintenance cycle runs too.
+    foreach (var strongIds in Whizbang.Data.EFCore.Postgres.Perspectives.StrongIdScalarRewrite.ForModel(dbContext.Model, documentOptions, "__SCHEMA__")) {
+      content["stored-form:" + strongIds.Name] = global::Whizbang.Data.Postgres.StoredFormApplier.ContentHash(strongIds.Sql);
+    }
+    // #3139: the document-key rewrite, recorded the same way.
+    foreach (var documentKeys in Whizbang.Data.EFCore.Postgres.Perspectives.DocumentKeyRewrite.ForModel(dbContext.Model, "__SCHEMA__")) {
+      content["stored-form:" + documentKeys.Name] = global::Whizbang.Data.Postgres.StoredFormApplier.ContentHash(documentKeys.Sql);
+    }
+    return content;
   }
 
   /// <summary>
@@ -1136,7 +1301,7 @@ public static class __DBCONTEXT_CLASS__SchemaExtensions {
     }
 
     var deployed = new global::System.Collections.Generic.Dictionary<string, global::System.Collections.Generic.IReadOnlyList<string>>(StringComparer.Ordinal);
-    await using (var cmd = connection.CreateCommand()) {
+    await using (var cmd = Whizbang.Data.Postgres.WhizbangCommand.CreateWhizbangCommand(connection)) {
       cmd.CommandText = @"
         SELECT p.proname, p.prosrc FROM pg_proc p
         JOIN pg_namespace n ON p.pronamespace = n.oid
@@ -1144,7 +1309,7 @@ public static class __DBCONTEXT_CLASS__SchemaExtensions {
       var schemaName = "__SCHEMA__";
       cmd.Parameters.AddWithValue("schema", string.IsNullOrEmpty(schemaName) ? "public" : schemaName);
       cmd.Parameters.AddWithValue("names", lastWords.Keys.ToArray());
-      cmd.CommandTimeout = 30;
+      cmd.CommandTimeout = _schemaCommandTimeoutSeconds;
       await using var reader = await cmd.ExecuteReaderAsync(ct);
       while (await reader.ReadAsync(ct)) {
         var proname = reader.GetString(0);
@@ -1169,14 +1334,14 @@ public static class __DBCONTEXT_CLASS__SchemaExtensions {
   /// </summary>
   private static async Task<global::System.Collections.Generic.List<(string FileName, string Hash, string Owner, string? AppliedBy, short Status)>> _bulkGetHashesAsync(
       Npgsql.NpgsqlConnection connection, CancellationToken ct) {
-    await using var cmd = connection.CreateCommand();
+    await using var cmd = Whizbang.Data.Postgres.WhizbangCommand.CreateWhizbangCommand(connection);
     // The joined library_version is what lets the applier tell an upgrade from a downgrade —
     // the content hash alone only says "different", never which side is newer.
     cmd.CommandText = @"
       SELECT m.file_name, m.content_hash, m.owner, v.library_version, m.status
       FROM __QUOTED_SCHEMA__.wh_schema_migrations m
       LEFT JOIN __QUOTED_SCHEMA__.wh_schema_versions v ON v.id = m.version_id";
-    cmd.CommandTimeout = 30;
+    cmd.CommandTimeout = _schemaCommandTimeoutSeconds;
     var results = new global::System.Collections.Generic.List<(string, string, string, string?, short)>();
     await using var reader = await cmd.ExecuteReaderAsync(ct);
     while (await reader.ReadAsync(ct)) {
@@ -1229,6 +1394,11 @@ public static class __DBCONTEXT_CLASS__SchemaExtensions {
         infraChanged = true;
         break;
       }
+    }
+
+    // #2553: a start that holds the application's schema owes it nothing: only the W! migrations are compared.
+    if (_applicationHeld.Value) {
+      return (infraChanged, false, false);
     }
 
     // Compare perspective entries
@@ -1356,11 +1526,12 @@ END $$;
     if (perspectiveEntries.Length == 0) {
       // Backward compat: the whole perspective script as one step, recorded like the core tables.
       await _runRecordedStepAsync(steps, connection, pass, _perspectiveTablesStep, async ct => {
-        const string PerspectiveTablesSchema = __PERSPECTIVE_TABLES_SCHEMA__;
-        if (!string.IsNullOrWhiteSpace(PerspectiveTablesSchema)) {
+        // Decoded from a UTF-8 literal by the generator, so the script stays out of the capped user-string heap.
+        string perspectiveTablesSchema = __PERSPECTIVE_TABLES_SCHEMA__;
+        if (!string.IsNullOrWhiteSpace(perspectiveTablesSchema)) {
           // __ENSURE_REQUIRED_EXTENSIONS__
           await _underSavepointAsync(connection, "whizbang_perspective_tables",
-            () => _applySchemaSqlAsync(dbContext, segmentConnectionFactory, PerspectiveTablesSchema, logger, ct),
+            () => _applySchemaSqlAsync(dbContext, segmentConnectionFactory, perspectiveTablesSchema, logger, ct),
             ex => {
               if (ex is Npgsql.PostgresException { SqlState: "42P07" } existing) {
                 logger?.LogDebug("Perspective tables already exist (expected): {Table}", existing.TableName ?? "unknown");
@@ -1509,6 +1680,18 @@ END $$;
   /// <docs>fundamentals/perspectives/vector-fields#pgvector-extension</docs>
   public static global::System.Collections.Generic.IReadOnlyList<global::Whizbang.Core.Capabilities.ActiveCapabilityRequirement> GetCapabilityRequirements() =>
     global::Whizbang.Data.Postgres.PostgresSchemaRequirements.From(__VECTOR_COLUMNS__, GetPerspectiveEntries());
+
+  /// <summary>
+  /// Each perspective's read model with the table its schema SQL is recorded under (#2774), embedded by the source
+  /// generator.
+  /// </summary>
+  private static (Type Model, string Table)[] GetReadModelTables() {
+    return new (Type Model, string Table)[] {
+      #region READ_MODEL_TABLES
+      // Read models and their tables will be embedded here by the source generator
+      #endregion
+    };
+  }
 
   /// <summary>
   /// Returns per-perspective (name, sql) entries for individual hash tracking.
@@ -1755,7 +1938,7 @@ CREATE INDEX IF NOT EXISTS idx_perspective_cursors_failed
   private static async Task _recordFailureAsync(
       Npgsql.NpgsqlConnection connection, string fileName, string hash, int versionId, int executionOrder, string owner,
       Exception failure, CancellationToken ct) {
-    await using var cmd = connection.CreateCommand();
+    await using var cmd = Whizbang.Data.Postgres.WhizbangCommand.CreateWhizbangCommand(connection);
     cmd.CommandText = @"
       INSERT INTO __QUOTED_SCHEMA__.wh_schema_migrations AS m (file_name, content_hash, version_id, status, status_description, execution_order, owner)
       VALUES (@name, @pending, @versionId, -1, @desc, @execOrder, @owner)
@@ -1769,7 +1952,7 @@ CREATE INDEX IF NOT EXISTS idx_perspective_cursors_failed
     cmd.Parameters.AddWithValue("desc", "Failed: " + Whizbang.Data.EFCore.Postgres.SchemaStepRunner.FailureText(failure));
     cmd.Parameters.AddWithValue("execOrder", executionOrder);
     cmd.Parameters.AddWithValue("owner", owner);
-    cmd.CommandTimeout = 30;
+    cmd.CommandTimeout = _schemaCommandTimeoutSeconds;
     await cmd.ExecuteNonQueryAsync(ct);
   }
 
@@ -1849,7 +2032,9 @@ CREATE INDEX IF NOT EXISTS idx_perspective_cursors_failed
       return untracked;
     }
 
-    // Before any hash is read: rows an earlier release recorded over the raw text move onto normalized hashes.
+    // Before any hash is read: rows an earlier release recorded over the raw text move onto normalized hashes, and rows
+    // of a renumbered migration move onto its new name (#3010), so neither is applied again.
+    await Whizbang.Data.Postgres.MigrationFileRenames.ApplyAsync(connection, "__SCHEMA__", logger, ct);
     await _rewriteLegacyMigrationHashesAsync(connection, logger, ct);
 
     var rows = await _bulkGetHashesAsync(connection, ct);
@@ -1859,7 +2044,7 @@ CREATE INDEX IF NOT EXISTS idx_perspective_cursors_failed
       return null;
     }
 
-    var pass = new SchemaPass { Tracked = true, Infra = infra, Persp = persp, RunPerspectives = infra || persp };
+    var pass = new SchemaPass { Tracked = true, Infra = infra, Persp = persp, RunPerspectives = (infra || persp) && !_applicationHeld.Value };
     var appliedBy = new global::System.Collections.Generic.Dictionary<string, string?>(StringComparer.Ordinal);
     foreach (var (fileName, hash, owner, version, status) in rows) {
       if (owner == Whizbang.Data.Postgres.SchemaPassLedger.STEP_OWNER) {
@@ -1882,8 +2067,11 @@ CREATE INDEX IF NOT EXISTS idx_perspective_cursors_failed
     if (pass.RunPerspectives && GetPerspectiveEntries().Length == 0) {
       pass.NeededSteps.Add(_perspectiveTablesStep);
     }
-    pass.NeededSteps.Add(_associationsStep);
-    pass.NeededSteps.Add(_registriesStep);
+    // #2553: the associations and the registries are the application's; a held application schema is left as it is.
+    if (!_applicationHeld.Value) {
+      pass.NeededSteps.Add(_associationsStep);
+      pass.NeededSteps.Add(_registriesStep);
+    }
 
     if (infra) {
       await _planMigrationsAsync(connection, pass, appliedBy, logger, ct);
@@ -2034,7 +2222,7 @@ CREATE INDEX IF NOT EXISTS idx_perspective_cursors_failed
   /// <summary>Marks a file whose hash is current to run again, by replacing its hash with the pending one.</summary>
   private static async Task _markPendingAsync(
       Npgsql.NpgsqlConnection connection, string fileName, int versionId, string reason, CancellationToken ct) {
-    await using var cmd = connection.CreateCommand();
+    await using var cmd = Whizbang.Data.Postgres.WhizbangCommand.CreateWhizbangCommand(connection);
     cmd.CommandText = @"
       UPDATE __QUOTED_SCHEMA__.wh_schema_migrations
       SET content_hash = @pending, status = 0, status_description = @desc, version_id = @versionId, updated_at = NOW()
@@ -2043,7 +2231,7 @@ CREATE INDEX IF NOT EXISTS idx_perspective_cursors_failed
     cmd.Parameters.AddWithValue("pending", Whizbang.Data.Postgres.SchemaPassLedger.PENDING_HASH);
     cmd.Parameters.AddWithValue("desc", $"Pending re-run ({reason})");
     cmd.Parameters.AddWithValue("versionId", versionId);
-    cmd.CommandTimeout = 30;
+    cmd.CommandTimeout = _schemaCommandTimeoutSeconds;
     await cmd.ExecuteNonQueryAsync(ct);
   }
 
@@ -2081,10 +2269,10 @@ CREATE INDEX IF NOT EXISTS idx_perspective_cursors_failed
   }
 
   private static async Task<bool> _isStepDoneAsync(Npgsql.NpgsqlConnection connection, string step, CancellationToken ct) {
-    await using var cmd = connection.CreateCommand();
+    await using var cmd = Whizbang.Data.Postgres.WhizbangCommand.CreateWhizbangCommand(connection);
     cmd.CommandText = @"SELECT status FROM __QUOTED_SCHEMA__.wh_schema_migrations WHERE file_name = @name";
     cmd.Parameters.AddWithValue("name", _stepKey(step));
-    cmd.CommandTimeout = 30;
+    cmd.CommandTimeout = _schemaCommandTimeoutSeconds;
     return await cmd.ExecuteScalarAsync(ct) is short status && !Whizbang.Data.Postgres.SchemaPassLedger.IsOutstanding(status);
   }
 
@@ -2096,14 +2284,14 @@ CREATE INDEX IF NOT EXISTS idx_perspective_cursors_failed
 
   /// <summary>A failed step's row, after its transaction rolled back: still owed, now with the error.</summary>
   private static async Task _recordStepFailureAsync(Npgsql.NpgsqlConnection connection, string step, Exception failure, CancellationToken ct) {
-    await using var cmd = connection.CreateCommand();
+    await using var cmd = Whizbang.Data.Postgres.WhizbangCommand.CreateWhizbangCommand(connection);
     cmd.CommandText = @"
       UPDATE __QUOTED_SCHEMA__.wh_schema_migrations
       SET status = -1, status_description = @desc, updated_at = NOW()
       WHERE file_name = @name AND status <= 0";
     cmd.Parameters.AddWithValue("name", _stepKey(step));
     cmd.Parameters.AddWithValue("desc", "Failed: " + Whizbang.Data.EFCore.Postgres.SchemaStepRunner.FailureText(failure));
-    cmd.CommandTimeout = 30;
+    cmd.CommandTimeout = _schemaCommandTimeoutSeconds;
     await cmd.ExecuteNonQueryAsync(ct);
   }
 
@@ -2129,7 +2317,7 @@ CREATE INDEX IF NOT EXISTS idx_perspective_cursors_failed
   private static async Task<bool> _ensureTrackingTablesAsync(Npgsql.NpgsqlConnection connection, ILogger? logger, CancellationToken ct) {
     var tracked = true;
     await _underSavepointAsync(connection, "whizbang_tracking", async () => {
-      await using var createCmd = connection.CreateCommand();
+      await using var createCmd = Whizbang.Data.Postgres.WhizbangCommand.CreateWhizbangCommand(connection);
       // The owner column is added only when missing: ADD COLUMN IF NOT EXISTS takes an exclusive lock on the table
       // even when the column is there.
       createCmd.CommandText = @"
@@ -2161,7 +2349,7 @@ CREATE INDEX IF NOT EXISTS idx_perspective_cursors_failed
             ALTER TABLE __QUOTED_SCHEMA__.wh_schema_migrations ADD COLUMN owner VARCHAR(20) NOT NULL DEFAULT 'whizbang';
           END IF;
         END $$;";
-      createCmd.CommandTimeout = 30;
+      createCmd.CommandTimeout = _schemaCommandTimeoutSeconds;
       await createCmd.ExecuteNonQueryAsync(ct);
     }, ex => {
       logger?.LogDebug(ex, "Migration tracking tables could not be initialized, running without tracking");
@@ -2188,8 +2376,9 @@ CREATE INDEX IF NOT EXISTS idx_perspective_cursors_failed
   }
 
   private static async Task _executeOnConnectionAsync(Npgsql.NpgsqlConnection connection, string sql, CancellationToken ct) {
-    await using var cmd = connection.CreateCommand();
+    await using var cmd = Whizbang.Data.Postgres.WhizbangCommand.CreateWhizbangCommand(connection);
     cmd.CommandText = sql;
+    cmd.CommandTimeout = _schemaCommandTimeoutSeconds;
     await cmd.ExecuteNonQueryAsync(ct);
   }
 
@@ -2232,7 +2421,7 @@ CREATE INDEX IF NOT EXISTS idx_perspective_cursors_failed
   }
 
   private static async Task<int> _upsertVersionAsync(Npgsql.NpgsqlConnection connection, CancellationToken ct) {
-    await using var cmd = connection.CreateCommand();
+    await using var cmd = Whizbang.Data.Postgres.WhizbangCommand.CreateWhizbangCommand(connection);
     cmd.CommandText = @"
       INSERT INTO __QUOTED_SCHEMA__.wh_schema_versions (library_version, application_version, notes)
       VALUES (@version, @appVersion, @notes)
@@ -2243,16 +2432,16 @@ CREATE INDEX IF NOT EXISTS idx_perspective_cursors_failed
     // compared with them; the assembly that applied the pass is kept as the note.
     cmd.Parameters.AddWithValue("appVersion", _ledgerApplicationVersion.Value ?? Whizbang.Data.Postgres.SchemaLedgerVersion.UNKNOWN);
     cmd.Parameters.AddWithValue("notes", "__APPLICATION_VERSION__");
-    cmd.CommandTimeout = 30;
+    cmd.CommandTimeout = _schemaCommandTimeoutSeconds;
     var result = await cmd.ExecuteScalarAsync(ct);
     return (int)result!;
   }
 
   private static async Task<string?> _getExistingHashAsync(Npgsql.NpgsqlConnection connection, string fileName, CancellationToken ct) {
-    await using var cmd = connection.CreateCommand();
+    await using var cmd = Whizbang.Data.Postgres.WhizbangCommand.CreateWhizbangCommand(connection);
     cmd.CommandText = @"SELECT content_hash FROM __QUOTED_SCHEMA__.wh_schema_migrations WHERE file_name = @name";
     cmd.Parameters.AddWithValue("name", fileName);
-    cmd.CommandTimeout = 30;
+    cmd.CommandTimeout = _schemaCommandTimeoutSeconds;
     var result = await cmd.ExecuteScalarAsync(ct);
     return result as string;
   }
@@ -2262,20 +2451,20 @@ CREATE INDEX IF NOT EXISTS idx_perspective_cursors_failed
   /// predates version tracking. Read only to decide whether this build may apply over it.
   /// </summary>
   private static async Task<string?> _getExistingVersionAsync(Npgsql.NpgsqlConnection connection, string fileName, CancellationToken ct) {
-    await using var cmd = connection.CreateCommand();
+    await using var cmd = Whizbang.Data.Postgres.WhizbangCommand.CreateWhizbangCommand(connection);
     cmd.CommandText = @"
       SELECT v.library_version
       FROM __QUOTED_SCHEMA__.wh_schema_migrations m
       LEFT JOIN __QUOTED_SCHEMA__.wh_schema_versions v ON v.id = m.version_id
       WHERE m.file_name = @name";
     cmd.Parameters.AddWithValue("name", fileName);
-    cmd.CommandTimeout = 30;
+    cmd.CommandTimeout = _schemaCommandTimeoutSeconds;
     var result = await cmd.ExecuteScalarAsync(ct);
     return result as string;
   }
 
   private static async Task _updateMigrationStatusAsync(Npgsql.NpgsqlConnection connection, string fileName, int versionId, int status, string desc, CancellationToken ct) {
-    await using var cmd = connection.CreateCommand();
+    await using var cmd = Whizbang.Data.Postgres.WhizbangCommand.CreateWhizbangCommand(connection);
     cmd.CommandText = @"
       UPDATE __QUOTED_SCHEMA__.wh_schema_migrations
       SET status = @status, status_description = @desc, version_id = @versionId, updated_at = NOW()
@@ -2284,14 +2473,14 @@ CREATE INDEX IF NOT EXISTS idx_perspective_cursors_failed
     cmd.Parameters.AddWithValue("status", (short)status);
     cmd.Parameters.AddWithValue("desc", desc);
     cmd.Parameters.AddWithValue("versionId", versionId);
-    cmd.CommandTimeout = 30;
+    cmd.CommandTimeout = _schemaCommandTimeoutSeconds;
     await cmd.ExecuteNonQueryAsync(ct);
   }
 
   private static async Task _upsertMigrationAsync(
       Npgsql.NpgsqlConnection connection, string fileName, string hash, int versionId,
       int status, string desc, int executionOrder, string owner, CancellationToken ct) {
-    await using var cmd = connection.CreateCommand();
+    await using var cmd = Whizbang.Data.Postgres.WhizbangCommand.CreateWhizbangCommand(connection);
     cmd.CommandText = @"
       INSERT INTO __QUOTED_SCHEMA__.wh_schema_migrations (file_name, content_hash, version_id, status, status_description, execution_order, owner)
       VALUES (@name, @hash, @versionId, @status, @desc, @execOrder, @owner)
@@ -2306,7 +2495,7 @@ CREATE INDEX IF NOT EXISTS idx_perspective_cursors_failed
     cmd.Parameters.AddWithValue("desc", desc);
     cmd.Parameters.AddWithValue("execOrder", executionOrder);
     cmd.Parameters.AddWithValue("owner", owner);
-    cmd.CommandTimeout = 30;
+    cmd.CommandTimeout = _schemaCommandTimeoutSeconds;
     await cmd.ExecuteNonQueryAsync(ct);
   }
 
@@ -2424,6 +2613,22 @@ CREATE INDEX IF NOT EXISTS idx_perspective_cursors_failed
   /// after them can no longer rename into a name the pass has just created. A model with a table under both names
   /// keeps both, with a warning naming the model and the two tables.
   /// </summary>
+  /// <summary>
+  /// Closes the read contract window once no live instance of an earlier release can still write through a contract
+  /// (#2773): every contract then reads its side tables and refuses writes. Until then the read-contract-window
+  /// maintenance step asks again each cycle.
+  /// </summary>
+  private static async Task CloseReadContractWindowAsync(
+    Npgsql.NpgsqlConnection connection,
+    ILogger? logger,
+    CancellationToken cancellationToken) {
+    await using var command = Whizbang.Data.Postgres.WhizbangCommand.CreateWhizbangCommand(connection);
+    command.CommandText = @"SELECT __QUOTED_SCHEMA__.wh_close_read_contract_window()";
+    command.CommandTimeout = _schemaCommandTimeoutSeconds;
+    var status = (string?)await command.ExecuteScalarAsync(cancellationToken);
+    logger?.LogDebug("Read contract window: {Status}", status);
+  }
+
   private static async Task FollowPerspectiveTableRenamesAsync(
     Npgsql.NpgsqlConnection connection,
     ILogger? logger,
@@ -2433,15 +2638,19 @@ CREATE INDEX IF NOT EXISTS idx_perspective_cursors_failed
       return;
     }
 
-    await using var command = connection.CreateCommand();
+    await using var command = Whizbang.Data.Postgres.WhizbangCommand.CreateWhizbangCommand(connection);
     command.CommandText = @"
       SELECT o_action, o_clr_type_name, o_old_table_name, o_new_table_name
       FROM __QUOTED_SCHEMA__.wh_follow_perspective_table_renames(@p_perspectives::JSONB, @p_service_name)";
     command.Parameters.AddWithValue("p_perspectives", PerspectiveRegistryJson);
     command.Parameters.AddWithValue("p_service_name", "__SERVICE_NAME__");
+    command.CommandTimeout = _schemaCommandTimeoutSeconds;
     await using var reader = await command.ExecuteReaderAsync(cancellationToken);
     while (await reader.ReadAsync(cancellationToken)) {
-      if (reader.GetString(0) == "renamed") {
+      if (reader.GetString(0) == "contract_opened") {
+        logger?.LogInformation("Opened the read contract of {ClrType}: its rows moved from {OldTable} to its store {NewTable}, and {OldTable} is now a view of them",
+          reader.GetString(1), reader.GetString(2), reader.GetString(3));
+      } else if (reader.GetString(0) == "renamed") {
         logger?.LogInformation("Renamed the perspective table of {ClrType} from {OldTable} to {NewTable}, keeping its rows",
           reader.GetString(1), reader.GetString(2), reader.GetString(3));
       } else {
@@ -2450,6 +2659,17 @@ CREATE INDEX IF NOT EXISTS idx_perspective_cursors_failed
           reader.GetString(1), reader.GetString(2), reader.GetString(3));
       }
     }
+  }
+
+  /// <summary>
+  /// This context's perspective registry, as every start checks it (#2561): the payload
+  /// <see cref="ReconcilePerspectiveRegistryAsync"/> reconciles, under this service's name; empty with no perspectives.
+  /// </summary>
+  private static global::System.Collections.Generic.IReadOnlyList<Whizbang.Core.Perspectives.PerspectiveRegistryPayload> _perspectiveRegistryPayloads() {
+    const string PerspectiveRegistryJson = __PERSPECTIVE_REGISTRY_JSON__;
+    return string.IsNullOrWhiteSpace(PerspectiveRegistryJson) || PerspectiveRegistryJson == "[]"
+      ? []
+      : [new Whizbang.Core.Perspectives.PerspectiveRegistryPayload("__SERVICE_NAME__", PerspectiveRegistryJson)];
   }
 
   /// <summary>
@@ -2481,8 +2701,9 @@ CREATE INDEX IF NOT EXISTS idx_perspective_cursors_failed
         )";
 
       // Parse and log results
-      using var command = dbContext.Database.GetDbConnection().CreateCommand();
+      using var command = Whizbang.Data.Postgres.WhizbangCommand.CreateWhizbangCommand(dbContext.Database.GetDbConnection());
       command.CommandText = sql;
+      command.CommandTimeout = _schemaCommandTimeoutSeconds;
 
       var perspectivesParam = command.CreateParameter();
       perspectivesParam.ParameterName = "@p_perspectives";
@@ -2596,8 +2817,9 @@ CREATE INDEX IF NOT EXISTS idx_perspective_cursors_failed
         await connection.OpenAsync(cancellationToken);
       }
 
-      using var command = connection.CreateCommand();
+      using var command = Whizbang.Data.Postgres.WhizbangCommand.CreateWhizbangCommand(connection);
       command.CommandText = sql;
+      command.CommandTimeout = _schemaCommandTimeoutSeconds;
       var entriesParam = command.CreateParameter();
       entriesParam.ParameterName = "@p_entries";
       entriesParam.Value = json;
@@ -2660,10 +2882,10 @@ CREATE INDEX IF NOT EXISTS idx_perspective_cursors_failed
   }
 
   /// <summary>
-  /// Analyzes each table the schema pass queued as it created an index on it, once, then forgets it.
-  /// A start that created no index finds the queue empty and analyzes nothing.
+  /// Asks the schema's strong-id document gate, which sets the form this process writes a strongly-typed id in (#2518).
+  /// Never fatal: a gate that cannot be asked leaves the object form, which every release reads.
   /// </summary>
-  private static async Task _analyzeNewlyIndexedTablesAsync(
+  private static async Task _checkStrongIdDocumentGateAsync(
     __DBCONTEXT_FQN__ dbContext,
     Func<Npgsql.NpgsqlConnection>? segmentConnectionFactory,
     ILogger? logger,
@@ -2672,17 +2894,52 @@ CREATE INDEX IF NOT EXISTS idx_perspective_cursors_failed
       if (segmentConnectionFactory is not null) {
         await using var connection = segmentConnectionFactory();
         await connection.OpenAsync(cancellationToken);
-        await Whizbang.Data.Postgres.IndexStatistics.AnalyzeQueuedAsync(
-          connection, @"__QUOTED_SCHEMA__", logger, cancellationToken);
+        await global::Whizbang.Data.Postgres.StrongIdDocumentGate.CheckAsync(connection, "__SCHEMA__", logger, cancellationToken);
         return;
       }
       await dbContext.Database.OpenConnectionAsync(cancellationToken);
       try {
-        await Whizbang.Data.Postgres.IndexStatistics.AnalyzeQueuedAsync(
-          (Npgsql.NpgsqlConnection)dbContext.Database.GetDbConnection(), @"__QUOTED_SCHEMA__", logger, cancellationToken);
+        await global::Whizbang.Data.Postgres.StrongIdDocumentGate.CheckAsync(
+          (Npgsql.NpgsqlConnection)dbContext.Database.GetDbConnection(), "__SCHEMA__", logger, cancellationToken);
       } finally {
         await dbContext.Database.CloseConnectionAsync();
       }
+    } catch (Exception ex) when (ex is not OperationCanceledException) {
+      global::Whizbang.Data.Postgres.StrongIdDocumentGate.HoldUnasked(dbContext.Database.GetDbConnection(), "__SCHEMA__");
+      logger?.LogWarning(ex,
+        "Could not ask the strong-id document gate for {Schema}; strongly-typed ids in documents are written in the "
+        + "object form every release reads until the maintenance cycle can", "__SCHEMA__");
+    }
+  }
+
+  /// <summary>
+  /// Analyzes each table the schema pass queued as it created an index on it, once, then forgets it.
+  /// A start that created no index finds the queue empty and analyzes nothing.
+  /// </summary>
+  private static async Task _analyzeNewlyIndexedTablesAsync(
+    __DBCONTEXT_FQN__ dbContext,
+    Func<Npgsql.NpgsqlConnection>? segmentConnectionFactory,
+    global::Whizbang.Core.Startup.StartupWorkSession startupWork,
+    ILogger? logger,
+    CancellationToken cancellationToken) {
+    try {
+      _ = await startupWork.RunAsync(global::Whizbang.Core.Startup.FrameworkStartupWork.ANALYZE_NEW_INDEXES, "", async ct => {
+        if (segmentConnectionFactory is not null) {
+          await using var connection = segmentConnectionFactory();
+          await connection.OpenAsync(ct);
+          await Whizbang.Data.Postgres.IndexStatistics.AnalyzeQueuedAsync(
+            connection, @"__QUOTED_SCHEMA__", logger, ct);
+          return true;
+        }
+        await dbContext.Database.OpenConnectionAsync(ct);
+        try {
+          await Whizbang.Data.Postgres.IndexStatistics.AnalyzeQueuedAsync(
+            (Npgsql.NpgsqlConnection)dbContext.Database.GetDbConnection(), @"__QUOTED_SCHEMA__", logger, ct);
+        } finally {
+          await dbContext.Database.CloseConnectionAsync();
+        }
+        return true;
+      }, cancellationToken);
     } catch (Exception ex) when (ex is not OperationCanceledException) {
       logger?.LogWarning(ex,
         "Could not analyze the tables the schema pass indexed for {Schema}; the index-statistics "
@@ -2691,9 +2948,9 @@ CREATE INDEX IF NOT EXISTS idx_perspective_cursors_failed
   }
 
   /// <summary>
-  /// Reconciles the managed-object ledger with what this context declares: records every object on its
-  /// perspective tables, drops the ones Whizbang built and no longer declares, and reports declared objects the
-  /// database lacks. Never fatal: a reconcile that fails leaves every object in place, and the next start
+  /// Reports what this instance declares, then, once per schema per build, reconciles the managed-object ledger with
+  /// what this context declares: records every object on its perspective tables, drops the ones Whizbang built and no
+  /// longer declares, and reports declared objects the database lacks (#2608). Never fatal: a reconcile that fails leaves every object in place, and the next start
   /// tries again.
   /// </summary>
   private static async Task _reconcileManagedObjectsAsync(
@@ -2701,14 +2958,26 @@ CREATE INDEX IF NOT EXISTS idx_perspective_cursors_failed
     global::Whizbang.Data.Postgres.Schema.ManagedSchemaSettings settings,
     Func<Npgsql.NpgsqlConnection>? segmentConnectionFactory,
     IServiceProvider? serviceProvider,
+    global::Whizbang.Core.Startup.StartupWorkSession startupWork,
     ILogger? logger,
     CancellationToken cancellationToken) {
     // The settings were read at the top of initialization, outside any catch: a setting that is not one fails the
     // start, rather than being ignored into a drop the operator meant to switch off.
+    if (settings.Mode == global::Whizbang.Data.Postgres.Schema.ReconcileMode.Off) {
+      return;
+    }
+    var manifest = new global::Whizbang.Data.Postgres.Schema.ManagedSchemaManifest(typeof(__DBCONTEXT_FQN__), "__SCHEMA__", GetManagedSchemaObjects);
     try {
-      await Whizbang.Data.EFCore.Postgres.ManagedSchemaReconcile.RunAsync(
-        dbContext, new global::Whizbang.Data.Postgres.Schema.ManagedSchemaManifest(typeof(__DBCONTEXT_FQN__), "__SCHEMA__", GetManagedSchemaObjects),
-        settings, segmentConnectionFactory, serviceProvider, logger, cancellationToken);
+      // #2608: every start reports what this instance declares, which the drop gate needs from each live instance; the
+      // reconcile itself runs once per schema per build. One that found the schema lock taken did nothing, so it is not
+      // recorded done, and the next start runs it.
+      _ = await Whizbang.Data.EFCore.Postgres.ManagedSchemaReconcile.ReportAsync(
+        dbContext, manifest, settings, segmentConnectionFactory, serviceProvider, logger, cancellationToken);
+      _ = await startupWork.RunAsync(global::Whizbang.Core.Startup.FrameworkStartupWork.MANAGED_OBJECT_RECONCILE,
+        Whizbang.Data.EFCore.Postgres.ManagedSchemaReconcile.Inputs(manifest, settings, serviceProvider), async ct =>
+          !(await Whizbang.Data.EFCore.Postgres.ManagedSchemaReconcile.RunAsync(
+            dbContext, manifest, settings, segmentConnectionFactory, serviceProvider, logger, ct)).Skipped,
+        cancellationToken);
     } catch (Exception ex) when (ex is not OperationCanceledException) {
       logger?.LogWarning(ex,
         "The managed-object reconcile for {Schema} failed; nothing was dropped that it did not report, and the "

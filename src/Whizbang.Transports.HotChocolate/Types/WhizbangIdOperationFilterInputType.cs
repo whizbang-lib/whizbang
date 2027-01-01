@@ -54,6 +54,6 @@ internal sealed class WhizbangIdOperationFilterInputType(Type idType, InputParse
       operation.MakeNullable();
     }
 
-    operation.Extend().Definition.Handler = new WhizbangIdFilterHandler(inputParser, canBeNull, compare);
+    operation.Extend().Configuration.Handler = new WhizbangIdFilterHandler(inputParser, canBeNull, compare);
   }
 }

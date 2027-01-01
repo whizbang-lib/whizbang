@@ -25,7 +25,7 @@ namespace Whizbang.Core.Tests.Dispatcher;
 /// outbox row's <c>scheduled_for</c> column was correctly stamped, but the dispatcher also
 /// invoked the local <c>SagaCompletionWatchdogTickEvent</c> receptor synchronously on the same
 /// call. That receptor immediately re-armed again, which fired again, which re-armed again —
-/// 5 ticks plus an <c>SagaCompletionAbandonedEvent</c> all landed in <c>wh_event_store</c>
+/// 5 ticks plus an <c>SagaCompletionStalledEvent</c> all landed in <c>wh_event_store</c>
 /// within 86 ms of saga initiation, abandoning the saga before any item could complete.</para>
 ///
 /// <para>The fix is that <c>ScheduledFor</c> must gate <b>both</b> the outbox row and the local

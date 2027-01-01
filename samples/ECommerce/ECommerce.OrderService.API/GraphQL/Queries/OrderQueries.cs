@@ -4,15 +4,16 @@
 namespace ECommerce.OrderService.API.GraphQL.Queries;
 
 /// <summary>
-/// GraphQL queries for order operations
+/// GraphQL queries for order operations. [QueryType] lets HotChocolate's source generator register them.
 /// </summary>
-public class OrderQueries {
+[QueryType]
+public static partial class OrderQueries {
   /// <summary>
   /// Gets an order by ID
   /// </summary>
   /// <param name="orderId">The order ID</param>
   /// <returns>The order or null if not found</returns>
-  public async Task<Order?> GetOrderAsync(string orderId) {
+  public static async Task<Order?> GetOrderAsync(string orderId) {
     // TODO: Implement actual order retrieval from data store
     // For now, return a sample order
     await Task.Delay(10); // Simulate async operation
@@ -29,7 +30,7 @@ public class OrderQueries {
   /// Lists all orders
   /// </summary>
   /// <returns>List of orders</returns>
-  public async Task<List<Order>> ListOrdersAsync() {
+  public static async Task<List<Order>> ListOrdersAsync() {
     // TODO: Implement actual order list retrieval from data store
     // For now, return sample orders
     await Task.Delay(10); // Simulate async operation

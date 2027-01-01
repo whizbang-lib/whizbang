@@ -3,6 +3,7 @@
 
 using System.Text.Json.Serialization;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Diagnostics;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
 using TUnit.Core;
@@ -42,9 +43,11 @@ public sealed record DeclaredHistoryStrokesDrawn([property: StreamId] Guid Id, L
 public class DeclaredKeyShapesTests {
   private const string POINT = "{\"x\"!,\"y\"!}";
 
+  // EF Core fails the 21st provider a process builds; ignore it so this result never depends on what shares the shard (#2748).
   private static DeclaredNamesDbContext _context() =>
     new(new DbContextOptionsBuilder<DeclaredNamesDbContext>()
       .UseNpgsql("Host=localhost;Database=probe;Username=u;Password=p")
+      .ConfigureWarnings(w => w.Ignore(CoreEventId.ManyServiceProvidersCreatedWarning))
       .Options);
 
   [Test]
@@ -52,14 +55,35 @@ public class DeclaredKeyShapesTests {
     await using var context = _context();
 
     var table = DeclaredKeyShapes.ForModel(context.Model, PerspectiveDocumentSerialization.Options)
-      .Single(t => t.Table == "wh_per_declared_picture");
+      .Single(t => t.Table == "wh_per_declared_picture__store");
 
     var data = table.Columns.Single(c => c.Column == "data").Shape.Describe();
     await Assert.That(data).Contains("\"title\"").And.Contains("\"Objects\":[{")
       .And.Contains("\"color\"").And.Contains($"\"Points\":[{POINT}]");
     await Assert.That(table.Columns.Select(c => c.Column)).Contains("scope")
       .Because("the framework's own documents are documents like any other");
-    await Assert.That(table.JournalName).StartsWith("declared-names:wh_per_declared_picture:");
+    await Assert.That(table.JournalName).StartsWith("declared-names:wh_per_declared_picture__store:");
+  }
+
+  /// <summary>
+  /// A mapped type the serializer's options do not describe still has every member the model maps, none of them
+  /// required: required comes only from the serializer's metadata, and without it nothing is asserted (#2565).
+  /// </summary>
+  [Test]
+  public async Task AMappedDocument_TheSerializerDoesNotDescribe_HasItsMembers_NoneRequiredAsync() {
+    await using var context = _context();
+    var describesNothing = new System.Text.Json.JsonSerializerOptions {
+      TypeInfoResolver = System.Text.Json.Serialization.Metadata.JsonTypeInfoResolver.Combine(),
+    };
+
+    var table = DeclaredKeyShapes.ForModel(context.Model, describesNothing)
+      .Single(t => t.Table == "wh_per_declared_picture__store");
+
+    var data = table.Columns.Single(c => c.Column == "data").Shape.Describe();
+    await Assert.That(data).Contains("\"title\"").And.Contains("\"Points\":[{\"x\",\"y\"}]")
+      .Because("the members come from the model, which maps them whatever the serializer knows");
+    await Assert.That(data).DoesNotContain("!")
+      .Because("required comes only from the serializer's metadata, which says nothing about these types");
   }
 
   [Test]
@@ -67,7 +91,7 @@ public class DeclaredKeyShapesTests {
     await using var context = _context();
 
     var table = DeclaredKeyShapes.ForModel(context.Model, PerspectiveDocumentSerialization.Options)
-      .Single(t => t.Table == "wh_per_declared_sketch");
+      .Single(t => t.Table == "wh_per_declared_sketch__store");
 
     await Assert.That(table.Columns.Single(c => c.Column == "data").Shape.Describe())
       .Contains("\"Points\":[{").And.Contains("\"x\"!").And.Contains("\"y\"!").And.Contains("\"title\"");
@@ -87,12 +111,14 @@ public class DeclaredKeyShapesTests {
 
   [Test]
   public async Task APromotedJsonbColumn_IsADocument_UnlessItIsADictionaryAsync() {
+    // EF Core fails the 21st provider a process builds; ignore it so this result never depends on what shares the shard (#2748).
     await using var context = new JsonbColumnsDbContext(new DbContextOptionsBuilder<JsonbColumnsDbContext>()
       .UseNpgsql("Host=localhost;Database=probe;Username=u;Password=p")
+      .ConfigureWarnings(w => w.Ignore(CoreEventId.ManyServiceProvidersCreatedWarning))
       .Options);
 
     var table = DeclaredKeyShapes.ForModel(context.Model, PerspectiveDocumentSerialization.Options)
-      .Single(t => t.Table == "wh_per_jsonb_extracted_item");
+      .Single(t => t.Table == "wh_per_jsonb_extracted_item__store");
 
     await Assert.That(table.Columns.Select(c => c.Column)).Contains("labels").And.Contains("place")
       .Because("a column holding objects is read by the serializer, so its keys are declared ones");
@@ -113,7 +139,7 @@ public class DeclaredKeyShapesTests {
   [Test]
   public async Task AModelNothingDescribes_HasNoTableAsync() {
     var tables = DeclaredKeyTable.ForSerializedModels(
-      [new PerspectiveDocumentModel("wh_per_unknown", typeof(DeclaredKeyShapesTests))], PerspectiveDocumentSerialization.Options);
+      [new PerspectiveDocumentModel("wh_per_unknown__store", typeof(DeclaredKeyShapesTests))], PerspectiveDocumentSerialization.Options);
 
     await Assert.That(tables.Single().Columns.Select(c => c.Column)).DoesNotContain("data")
       .Because("a type the serializer cannot describe contributes no document");
@@ -121,13 +147,35 @@ public class DeclaredKeyShapesTests {
 
   [Test]
   public async Task TheJournalName_ChangesWithTheShapeAsync() {
-    var a = new DeclaredKeyTable("wh_per_a", [new DeclaredKeyColumn("data", DeclaredKeyShape.ForObject(new DeclaredMember("x")))]);
-    var b = new DeclaredKeyTable("wh_per_a", [new DeclaredKeyColumn("data", DeclaredKeyShape.ForObject(new DeclaredMember("x", IsRequired: true)))]);
-    var c = new DeclaredKeyTable("wh_per_a", [new DeclaredKeyColumn("data", DeclaredKeyShape.ForObject(new DeclaredMember("x")))]);
+    var a = new DeclaredKeyTable("wh_per_a__store", [new DeclaredKeyColumn("data", DeclaredKeyShape.ForObject(new DeclaredMember("x")))]);
+    var b = new DeclaredKeyTable("wh_per_a__store", [new DeclaredKeyColumn("data", DeclaredKeyShape.ForObject(new DeclaredMember("x", IsRequired: true)))]);
+    var c = new DeclaredKeyTable("wh_per_a__store", [new DeclaredKeyColumn("data", DeclaredKeyShape.ForObject(new DeclaredMember("x")))]);
 
     await Assert.That(a.JournalName).IsNotEqualTo(b.JournalName)
       .Because("a model that declares something new is checked again, once");
     await Assert.That(a.JournalName).IsEqualTo(c.JournalName);
+  }
+
+  /// <summary>
+  /// #3360: the recorded name of a table's check covers what its metadata declared before the snapshot count was added,
+  /// so the release that adds the count does not scan every perspective table again at startup.
+  /// </summary>
+  [Test]
+  public async Task TheSnapshotCount_DoesNotChangeWhatATableIsRecordedUnderAsync() {
+    var table = DeclaredKeyTable.ForSerializedModels(
+      [new PerspectiveDocumentModel("wh_per_unknown__store", typeof(DeclaredKeyShapesTests))], PerspectiveDocumentSerialization.Options).Single();
+    var scope = table.Columns.Single(c => c.Column == "scope");
+    var before = new DeclaredKeyTable(table.Table, [
+      new DeclaredKeyColumn("metadata", DeclaredKeyShape.ForObject(
+        new DeclaredMember("EventType"), new DeclaredMember("EventId"), new DeclaredMember("Timestamp"), new DeclaredMember("CorrelationId"),
+        new DeclaredMember("CausationId"), new DeclaredMember("CommitSequence"), new DeclaredMember("LifeId"))),
+      scope,
+    ]);
+
+    await Assert.That(table.Columns.Single(c => c.Column == "metadata").Shape.Describe()).Contains("EventsSinceSnapshot")
+      .Because("the control: the metadata's reader declares the count");
+    await Assert.That(table.ContentHash).IsEqualTo(before.ContentHash);
+    await Assert.That(table.JournalName).IsEqualTo(before.JournalName);
   }
 
   [Test]

@@ -37,13 +37,17 @@ public static class WhizbangDefaultsServiceCollectionExtensions {
     services.TryAddSingleton<Messaging.IInboxChannelWriter, Messaging.InboxChannelWriter>();
     services.TryAddSingleton<Messaging.IDeferredOutboxChannel, Messaging.DeferredOutboxChannel>();
     services.TryAddSingleton<Observability.IEnvelopeRegistry, Observability.EnvelopeRegistry>();
-    // The receptor interceptors, composed once: every receptor invocation path reads this pipeline, and an empty one
-    // (no interceptor registered) is skipped without any per-message work.
-    services.TryAddSingleton(sp => new Security.ReceptorInterceptorPipeline(sp.GetServices<Security.IReceptorInterceptor>()));
+    // The receptor interceptors and the admission recorders (command audit, #2470), composed once: every receptor
+    // invocation path reads this pipeline, and an empty one (neither registered) is skipped without any per-message work.
+    services.TryAddSingleton(sp => new Security.ReceptorInterceptorPipeline(
+      sp.GetServices<Security.IReceptorInterceptor>(), sp.GetServices<Security.IReceptorAdmissionRecorder>()));
+    // #2850: the field cipher, the pipeline's key leases (none until a key store is registered) and the startup check
+    // that fails start for protected types with no key store.
+    DataProtection.DataProtectionServiceCollectionExtensions.AddProtectedPayloadDefaults(services);
     services.TryAddSingleton<Messaging.IEnvelopeSerializer>(sp =>
-      new Messaging.EnvelopeSerializer(sp.GetService<System.Text.Json.JsonSerializerOptions>()));
+      new Messaging.EnvelopeSerializer(sp.GetService<System.Text.Json.JsonSerializerOptions>(), sp.GetService<DataProtection.ProtectedPayloadLeases>()));
     services.TryAddSingleton<Messaging.ILifecycleMessageDeserializer>(sp =>
-      new Messaging.JsonLifecycleMessageDeserializer(sp.GetService<System.Text.Json.JsonSerializerOptions>()));
+      new Messaging.JsonLifecycleMessageDeserializer(sp.GetService<System.Text.Json.JsonSerializerOptions>(), sp.GetService<DataProtection.ProtectedPayloadLeases>()));
     // The perspective worker's completion default is the batched strategy sized from its retry
     // options, not the instant one: the instant strategy exists for tests and is never the default.
     services.TryAddSingleton<Workers.IPerspectiveCompletionStrategy>(sp => {
@@ -61,8 +65,13 @@ public static class WhizbangDefaultsServiceCollectionExtensions {
     // The consumer registry is the receptor registry query's predicate-and-list face (#2058): one registry, so the
     // receive boundary and every "what do I consume" reader see the same answer, a host's own query included.
     services.TryAddSingleton<Messaging.IConsumerRegistry>(sp => sp.GetRequiredService<Messaging.IReceptorRegistryQuery>());
+    // The author registry is the same registry's written face (#2900): the consumed and written answers share one scope.
+    services.TryAddSingleton<Messaging.IAuthorRegistry>(sp => sp.GetRequiredService<Messaging.IReceptorRegistryQuery>());
     services.TryAddScoped<Messaging.ILifecycleContextAccessor, Messaging.AsyncLocalLifecycleContextAccessor>();
     services.TryAddSingleton<IStreamIdExtractor>(_ => Registry.StreamIdExtractorRegistry.GetComposite());
+    // #2556: one ledger of partition tenures per process, which every work coordinator records claims and fetches into
+    // and reads back on every write, so each write names the epoch its work was claimed under.
+    services.TryAddSingleton(_ => new Messaging.PartitionTenures());
     services.TryAddSingleton<IMessageTypeCatalog>(NullMessageTypeCatalog.Instance);
     services.TryAddSingleton<Notifications.INotifySignalingGate>(Notifications.NullNotifySignalingGate.Instance);
     services.TryAddSingleton<Routing.IEventNamespaceRegistry, Routing.StaticEventNamespaceRegistry>();
@@ -89,7 +98,19 @@ public static class WhizbangDefaultsServiceCollectionExtensions {
     // ...and the host's stop-time flush that stops the producers registered on it and waits for that work, after every
     // hosted service has stopped and before the container is disposed.
     services.TryAddEnumerable(ServiceDescriptor.Singleton<Microsoft.Extensions.Hosting.IHostedService, Workers.BatchStrategyShutdownFlush>());
+    // The token every detached stage runs on: a stopping host lets the stages in flight finish for the grace period
+    // (Whizbang:DetachedStages:ShutdownGracePeriod) while the drains above wait, then cancels what is left (#2683).
+    services.AddOptions<Lifecycle.DetachedStageOptions>();
+    services.TryAddEnumerable(ServiceDescriptor.Singleton<IConfigureOptions<Lifecycle.DetachedStageOptions>, Lifecycle.ConfigureDetachedStageOptions>(
+      sp => new Lifecycle.ConfigureDetachedStageOptions(sp.GetRequiredService<IConfiguration>())));
+    services.TryAddSingleton(sp => new Lifecycle.DetachedStageShutdown(
+      sp.GetRequiredService<IOptions<Lifecycle.DetachedStageOptions>>(),
+      sp.GetService<Microsoft.Extensions.Hosting.IHostApplicationLifetime>(),
+      sp.GetService<TimeProvider>() ?? TimeProvider.System));
     services.TryAddSingleton<Messaging.IEventTypeProvider>(Messaging.NullEventTypeProvider.Instance);
+    // #2915: the instance's one shared database-unavailable state, bound from Whizbang:DatabaseAvailability, so every
+    // component that connects backs off together.
+    Configuration.ProcessWideOptionsBinding.AddDatabaseAvailability(services);
     // Concurrency governors are keyed per worker: each worker sizes its own from its own options,
     // and a host that wants a different strategy for one worker registers it under that key.
     services.TryAddKeyedSingleton<Execution.IConcurrencyGovernor>(Workers.OutboxDrainWorker.GOVERNOR_KEY, (sp, _) =>
@@ -100,8 +121,15 @@ public static class WhizbangDefaultsServiceCollectionExtensions {
     // that supplies the real one registers it with TryAddSingletonOverNullDefault, so it wins whether
     // it is added before or after this call while a host's own registration is still left alone.
     services.TryAddSingleton<Messaging.IDeadLetterStore>(Messaging.NullDeadLetterStore.Instance);
+    // #2724: the operations ledger a Postgres data layer supplies; until then no operation is known. Its retention binds
+    // here, so a host reads Whizbang:Operations whichever data layer it runs.
+    services.TryAddSingleton<Operations.IOperationLedger>(Operations.NullOperationLedger.Instance);
+    services.AddOptions<Operations.OperationLedgerOptions>();
+    services.TryAddEnumerable(ServiceDescriptor.Singleton<IConfigureOptions<Operations.OperationLedgerOptions>, Operations.ConfigureOperationLedgerOptions>(
+      sp => new Operations.ConfigureOperationLedgerOptions(sp.GetRequiredService<IConfiguration>())));
     services.TryAddSingleton<Perspectives.IPerspectiveSnapshotStore>(Perspectives.NullPerspectiveSnapshotStore.Instance);
     services.TryAddSingleton<Perspectives.IPerspectiveStreamLocker>(Perspectives.NullPerspectiveStreamLocker.Instance);
+    services.TryAddSingleton<Perspectives.IPerspectiveRebuildHolds>(Perspectives.NullPerspectiveRebuildHolds.Instance);
     services.TryAddSingleton<Startup.IStartupAssessor>(Startup.NullStartupAssessor.Instance);
     Startup.StartupAssessmentSourceServiceCollectionExtensions.TryAddStartupAssessmentSource(services);
     services.TryAddSingleton<Startup.IDutyElector>(Startup.NullDutyElector.Instance);
@@ -113,6 +141,8 @@ public static class WhizbangDefaultsServiceCollectionExtensions {
     services.TryAddSingleton<Minting.ICompositeFactory, Minting.CompositeFactory>();
     services.TryAddSingleton<Workers.IInstanceAliveLockSource>(Workers.NullInstanceAliveLockSource.Instance);
     services.TryAddSingleton<Workers.IInstanceConnectionModeSource>(Workers.NullInstanceConnectionModeSource.Instance);
+    // #2559: no assignment for a host with no storage driver; every Postgres driver registers the assigner's cache over it.
+    services.TryAddSingleton<Workers.IPartitionAssignmentSource>(Workers.NullPartitionAssignmentSource.Instance);
     services.TryAddSingleton<Workers.IOccurrencePublishGate, Workers.NoOpOccurrencePublishGate>();
     // The resolvers read the message-type catalog; over the null catalog they resolve nothing, which is
     // what "no resolver" meant before. Generated registrations supply the same types over a real catalog.
@@ -124,6 +154,9 @@ public static class WhizbangDefaultsServiceCollectionExtensions {
     services.TryAddSingleton<SystemEvents.AuditTypeResolver>();
     // The payload limit reads the options, the catalog and every registered hook once, at first use.
     services.TryAddSingleton(Messaging.MessagePayloadLimits.Create);
+    services.TryAddSingleton(Messaging.SequenceIntegrityPolicy.Create);
+    // #1627: the receive path's gap-wait decision for an order-critical event, from the options, catalog and consumers.
+    services.TryAddSingleton(Messaging.SequenceGapWaitPolicy.Create);
     services.AddMetrics();
     services.TryAddEmptyConfiguration();
     // Named circuit breakers read Whizbang:CircuitBreakers:<name> over their code values (#1012).

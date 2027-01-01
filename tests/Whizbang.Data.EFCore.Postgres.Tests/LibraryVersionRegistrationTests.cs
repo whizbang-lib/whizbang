@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.Extensions.DependencyInjection;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
@@ -34,7 +35,8 @@ public class LibraryVersionRegistrationTests {
   public async Task Postgres_WhenTheConsumerRegisteredItsOwnDbContext_StillRegistersTheLibraryVersionAsync() {
     var services = new ServiceCollection();
     // Bring-your-own DbContext: registered BEFORE the driver, so the turnkey callback is skipped.
-    services.AddDbContext<ConsumerOwnedDbContext>(o => o.UseInMemoryDatabase("byo-library-version"));
+    // EF Core fails the 21st provider a process builds; ignore it so this result never depends on what shares the shard (#2748).
+    services.AddDbContext<ConsumerOwnedDbContext>(o => o.UseInMemoryDatabase("byo-library-version").ConfigureWarnings(w => w.Ignore(CoreEventId.ManyServiceProvidersCreatedWarning)));
     var builder = new WhizbangPerspectiveBuilder(services);
     _ = builder.WithEFCore<ConsumerOwnedDbContext>().WithDriver.Postgres;
     await using var provider = services.BuildServiceProvider();
@@ -52,7 +54,8 @@ public class LibraryVersionRegistrationTests {
   public async Task Postgres_RegistersTheLibraryVersionAsTryAdd_SoAnExplicitRegistrationWinsAsync() {
     var services = new ServiceCollection();
     services.AddSingleton<ILibraryVersionProvider>(new LibraryVersionProvider("9.9.9-pinned"));
-    services.AddDbContext<ConsumerOwnedDbContext>(o => o.UseInMemoryDatabase("byo-library-version-pinned"));
+    // EF Core fails the 21st provider a process builds; ignore it so this result never depends on what shares the shard (#2748).
+    services.AddDbContext<ConsumerOwnedDbContext>(o => o.UseInMemoryDatabase("byo-library-version-pinned").ConfigureWarnings(w => w.Ignore(CoreEventId.ManyServiceProvidersCreatedWarning)));
     _ = new WhizbangPerspectiveBuilder(services).WithEFCore<ConsumerOwnedDbContext>().WithDriver.Postgres;
     await using var provider = services.BuildServiceProvider();
 

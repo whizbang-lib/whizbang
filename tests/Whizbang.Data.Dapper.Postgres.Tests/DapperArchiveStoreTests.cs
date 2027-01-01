@@ -107,6 +107,8 @@ public class DapperArchiveStoreTests : PostgresTestBase {
         .Because("a store that keeps state in the database reaches it through the same search path");
       await using var opened = await database.Open(CancellationToken.None);
       await Assert.That(opened.State).IsEqualTo(System.Data.ConnectionState.Open);
+      await Assert.That(provider.GetRequiredService<Whizbang.Core.Workers.IHeavyWorkAdmission>()).IsTypeOf<PostgresHeavyWorkAdmission>()
+        .Because("#2913: the server-wide admission of heavy work is turn-key on the Dapper driver");
     }
 
     entries.AddWhizbangWorkers();

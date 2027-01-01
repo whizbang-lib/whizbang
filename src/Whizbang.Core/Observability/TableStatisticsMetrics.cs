@@ -123,7 +123,7 @@ public sealed class TableStatisticsMetrics {
     _rewrites = meter.CreatePassiveCounter<long>(
       "whizbang.table.rewrites",
       unit: "{rewrite}",
-      description: "Attempted table rewrites, by table, tool, reason and outcome (rewritten, no_gain, failed)");
+      description: "Attempted table rewrites, by table, tool, reason and outcome (rewritten, no_gain, dead_rows_kept, failed)");
 
     _reclaimedBytes = meter.CreatePassiveCounter<long>(
       "whizbang.table.rewrite.reclaimed_bytes",
@@ -260,6 +260,7 @@ public sealed class TableStatisticsMetrics {
   private static string _outcomeTag(TableRewriteMetricOutcome outcome) => outcome switch {
     TableRewriteMetricOutcome.Rewritten => "rewritten",
     TableRewriteMetricOutcome.NoGain => "no_gain",
+    TableRewriteMetricOutcome.DeadRowsKept => "dead_rows_kept",
     _ => "failed",
   };
 

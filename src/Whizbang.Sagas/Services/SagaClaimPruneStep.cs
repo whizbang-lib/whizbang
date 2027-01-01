@@ -14,15 +14,20 @@ namespace Whizbang.Sagas.Services;
 /// </summary>
 /// <remarks>
 /// <para>
-/// A saga takes claims as it runs: one per stranded-saga sweep tick, one for its completion and one per
-/// continuation it asks for. Nothing removed them, so the claim table grew by several rows per saga for
-/// good (#1006). A sweep claim is dead once its interval has passed, and a completion or continuation
-/// claim is taken only once the saga has completed, so each is pruned once older than
-/// <see cref="SagaOptions.ClaimRetention"/>.
+/// A saga takes claims as it runs: one per stranded-saga sweep tick, one for its completion, one for its
+/// outcome signal, one for its abandon deadline and one per continuation it asks for. Nothing removed them, so the claim table grew by
+/// several rows per saga for good (#1006). A sweep claim is dead once its interval has passed, a deadline claim
+/// only keeps the deadline from being armed twice (a second one would be harmless), and a completion, outcome or
+/// continuation claim is taken only once the run has ended, so each is pruned once
+/// older than <see cref="SagaOptions.ClaimRetention"/>. Being owned here keeps each of them out of the
+/// general expiry prune, which would otherwise delete the outcome claim about a day after it is taken and
+/// let a re-driven, rolled-back run publish a commit (#2688).
 /// </para>
 /// <para>
-/// The abandonment claim is kept. It is the record that stops the sweep re-arming an abandoned saga,
-/// and it goes only when an operator re-drives the saga.
+/// The stall claim is kept. It is the record that stops the sweep re-arming a stalled run, and it goes
+/// only when an operator re-drives the run. The closed claim is kept for good: it is the
+/// run's durable closed marker, which recovery reads first and cleanup is gated on (#2690). So is the
+/// reclaim claim, which keeps the sweep from arming a closed run's reclaim a second time (#2744).
 /// </para>
 /// <para>
 /// Where role assignment manages the maintainer duty, only its holder prunes, so the fleet issues one
@@ -35,26 +40,46 @@ namespace Whizbang.Sagas.Services;
 public sealed partial class SagaClaimPruneStep(ILogger<SagaClaimPruneStep> logger) : IMaintenanceStep {
 
   /// <summary>
-  /// The key prefixes of the spent claims: the sweep's, and the completion and continuation keys of
-  /// <see cref="Helpers.SagaCompletionGuard"/> and <see cref="Helpers.SagaContinuationGuard"/>. Not the
-  /// abandonment key of <see cref="Helpers.SagaAbandonGuard"/>.
+  /// The key prefixes of the spent claims: the sweep's, the completion, continuation and outcome keys of
+  /// <see cref="Helpers.SagaCompletionGuard"/>, <see cref="Helpers.SagaContinuationGuard"/> and
+  /// <see cref="Helpers.SagaOutcomeGuard"/>, and the deadline key of <see cref="Helpers.SagaDeadlineGuard"/>. Not the
+  /// stall key of <see cref="Helpers.SagaStallGuard"/>.
   /// </summary>
-  internal static readonly string[] SpentClaimPrefixes = ["saga-watchdog-sweep:", "saga-completed:", "saga-continuation:"];
+  internal static readonly string[] SpentClaimPrefixes = ["saga-watchdog-sweep:", "saga-completed:", "saga-continuation:", "saga-outcome:", "saga-deadline:"];
 
-  /// <summary>The key prefix of <see cref="Helpers.SagaAbandonGuard"/>'s abandonment claims, which are never pruned.</summary>
-  internal const string ABANDONED_CLAIM_PREFIX = "saga-abandoned:";
+  /// <summary>The key prefix of <see cref="Helpers.SagaStallGuard"/>'s stall claims, which are never pruned.</summary>
+  internal const string STALLED_CLAIM_PREFIX = "saga-abandoned:";
+
+  /// <summary>
+  /// The key prefix of <see cref="Helpers.SagaClosedGuard"/>'s closed claims, a run's durable closed marker,
+  /// which are never pruned (#2690).
+  /// </summary>
+  internal const string CLOSED_CLAIM_PREFIX = "saga-closed:";
+
+  /// <summary>
+  /// The key prefix of <see cref="Helpers.SagaReclaimGuard"/>'s reclaim claims, which record that a closed run's reclaim
+  /// was armed and are never pruned (#2744): the stranded-saga sweep would give the run its reclaim again.
+  /// </summary>
+  internal const string RECLAIM_CLAIM_PREFIX = "saga-reclaim:";
 
   /// <summary>
   /// Every prefix the saga framework owns: kept out of the general expiry prune, because this step prunes
-  /// the spent ones on <see cref="SagaOptions.ClaimRetention"/> and the abandonment claims must never go.
+  /// the spent ones on <see cref="SagaOptions.ClaimRetention"/>, and the stall, closed and reclaim claims must
+  /// never go. Each call builds a new list.
   /// </summary>
-  internal static IEnumerable<string> OwnedClaimPrefixes => SpentClaimPrefixes.Append(ABANDONED_CLAIM_PREFIX);
+  /// <returns>Every saga-owned claim key prefix.</returns>
+  internal static IEnumerable<string> GetOwnedClaimPrefixes() => [.. SpentClaimPrefixes, STALLED_CLAIM_PREFIX, CLOSED_CLAIM_PREFIX, RECLAIM_CLAIM_PREFIX];
 
   /// <inheritdoc />
   public string Name => "saga-claim-prune";
 
   /// <inheritdoc />
-  public async Task RunAsync(IServiceProvider services, CancellationToken cancellationToken) {
+  public Task RunAsync(MaintenanceRunContext context) {
+    ArgumentNullException.ThrowIfNull(context);
+    return _runStepAsync(context.Services, context.CancellationToken);
+  }
+
+  private async Task _runStepAsync(IServiceProvider services, CancellationToken cancellationToken) {
     ArgumentNullException.ThrowIfNull(services);
     if (services.GetService<IClaimedEmissionStore>() is not { } claims || !_isThisInstancesTurn(services)) {
       return;

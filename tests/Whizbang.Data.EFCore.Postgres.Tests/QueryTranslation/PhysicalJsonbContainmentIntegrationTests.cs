@@ -30,8 +30,8 @@ namespace Whizbang.Data.EFCore.Postgres.Tests.QueryTranslation;
 [SuppressMessage("Readability", "RCS1118:Mark local variable as const",
   Justification = "Captured on purpose: a const local is inlined as a literal and the parameterized path would go untested.")]
 public class PhysicalJsonbContainmentIntegrationTests {
-  private const string EXTRACTED_TABLE = "wh_per_jsonb_extracted_item";
-  private const string SPLIT_TABLE = "wh_per_jsonb_split_item";
+  private const string EXTRACTED_TABLE = "wh_per_jsonb_extracted_item__store";
+  private const string SPLIT_TABLE = "wh_per_jsonb_split_item__store";
   private static readonly string[] _northEast = ["north", "east"];
   private static readonly string[] _west = ["west"];
 
@@ -307,7 +307,7 @@ public class PhysicalJsonbContainmentIntegrationTests {
       INSERT INTO {EXTRACTED_TABLE} (id, data, metadata, scope, created_at, updated_at, sys_created_at, sys_updated_at, version,
                                      grid_filter, labels, tags, place, stamp)
       SELECT gen_random_uuid(), jsonb_build_object('Title', 'bulk-' || g), jsonb_build_object(), jsonb_build_object(), now(), now(), now(), now(), 1,
-             jsonb_build_object('region', jsonb_build_array('r-' || g)),
+             jsonb_build_array(jsonb_build_object('Key', 'region', 'Value', jsonb_build_array('r-' || g))),
              jsonb_build_array(jsonb_build_object('Key', 'team', 'Value', 't-' || g)),
              jsonb_build_array('tag-' || g), NULL, now()
       FROM generate_series(1, 5000) g;

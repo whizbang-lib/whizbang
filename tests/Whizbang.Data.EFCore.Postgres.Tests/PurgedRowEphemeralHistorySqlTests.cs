@@ -171,6 +171,30 @@ public class PurgedRowEphemeralHistorySqlTests : EFCoreTestBase {
       .Because("the destruction hook is offered exactly what the reap deletes");
   }
 
+  /// <summary>
+  /// #2296: the target names the reap boundary, the last body (by version) the cycle is about to reap, so the bootstrap
+  /// is taken through it rather than at the cursor. A body still inside its grace window is not about to be reaped.
+  /// </summary>
+  [Test]
+  public async Task PairsNeedingSnapshot_NameTheReapBoundary_TheLastBodyAboutToBeReaped_NotTheCursorAsync() {
+    await using var conn = await _openAsync();
+    await using var dbContext = CreateDbContext();
+    var coordinator = new EFCoreWorkCoordinator<WorkCoordinationDbContext>(
+      dbContext, Whizbang.Core.Serialization.JsonContextRegistry.CreateCombinedOptions());
+    var (stream, _, _, cursorEvent) = await _resurrectedStreamWithAStaleMarkerAsync(conn);
+    await _executeAsync(conn, "DELETE FROM wh_stream_purge_markers WHERE stream_id = @s", ("s", stream));
+    var ids = await _idsByVersionAsync(conn, stream);
+    // The cursor's event is still inside its grace window (stamped in the future on the database's clock).
+    await _executeAsync(conn, "UPDATE wh_event_store SET created_at = NOW() + INTERVAL '1 hour' WHERE event_id = @id", ("id", cursorEvent));
+
+    var target = (await coordinator.GetEphemeralPairsNeedingSnapshotAsync())
+      .Single(t => t.StreamId == stream && t.PerspectiveName == PERSPECTIVE);
+
+    await Assert.That(target.LastEventId).IsEqualTo(cursorEvent);
+    await Assert.That(target.BoundaryEventId).IsEqualTo(ids[1])
+      .Because("the boundary is the last body past its grace, not the cursor's event");
+  }
+
   // ---------------------------------------------------------------------------------------------
   // The purge removes the row's cursor and snapshots
 
@@ -194,6 +218,33 @@ public class PurgedRowEphemeralHistorySqlTests : EFCoreTestBase {
       .Because("another perspective's state on the same stream is not the purge's to remove");
     await Assert.That(await _countAsync(conn, "wh_stream_purge_markers", stream, PERSPECTIVE)).IsEqualTo(1L)
       .Because("the marker stays: it is what keeps a purged row purged");
+  }
+
+  // #2463: a purged row's tip snapshot goes with its floors; nothing is left to restore a purged row from.
+  [Test]
+  public async Task Maintenance_APurgedRowsTipSnapshot_IsRemovedWithItsFloorsAsync() {
+    await using var conn = await _openAsync();
+    await _arrangeTableAsync(conn);
+    var stream = Guid.CreateVersion7();
+    await _companionsAsync(conn, stream, PERSPECTIVE);
+    await _executeAsync(conn,
+      "UPDATE wh_perspective_snapshots SET is_tip = TRUE WHERE stream_id = @s AND perspective_name = @p AND sequence_number = 2",
+      ("s", stream), ("p", PERSPECTIVE));
+    await Assert.That(await _tipCountAsync(conn, stream)).IsEqualTo(1L).Because("the control: the row has a tip");
+    await _markPurgedAsync(conn, stream, PERSPECTIVE, Guid.CreateVersion7());
+
+    await _maintainAsync(conn);
+
+    await Assert.That(await _countAsync(conn, "wh_perspective_snapshots", stream, PERSPECTIVE)).IsEqualTo(0L)
+      .Because("the tip describes the purged row as much as the floors do");
+  }
+
+  private static async Task<long> _tipCountAsync(NpgsqlConnection conn, Guid stream) {
+    await using var cmd = new NpgsqlCommand(
+      "SELECT COUNT(*) FROM wh_perspective_snapshots WHERE stream_id = @s AND perspective_name = @p AND is_tip", conn);
+    cmd.Parameters.AddWithValue("s", stream);
+    cmd.Parameters.AddWithValue("p", PERSPECTIVE);
+    return Convert.ToInt64(await cmd.ExecuteScalarAsync(), CultureInfo.InvariantCulture);
   }
 
   [Test]
@@ -383,6 +434,17 @@ public class PurgedRowEphemeralHistorySqlTests : EFCoreTestBase {
       ("s", stream), ("p", PERSPECTIVE), ("e", ids[2]));
     await _markPurgedAsync(conn, stream, PERSPECTIVE, ids[1]);
     return (stream, ids[0], ids[1], ids[2]);
+  }
+
+  private static async Task<List<Guid>> _idsByVersionAsync(NpgsqlConnection conn, Guid stream) {
+    await using var cmd = new NpgsqlCommand("SELECT event_id FROM wh_event_store WHERE stream_id = @s ORDER BY version", conn);
+    cmd.Parameters.AddWithValue("s", stream);
+    var ids = new List<Guid>();
+    await using var reader = await cmd.ExecuteReaderAsync();
+    while (await reader.ReadAsync()) {
+      ids.Add(reader.GetGuid(0));
+    }
+    return ids;
   }
 
   private static async Task _markPurgedAsync(NpgsqlConnection conn, Guid stream, string perspective, Guid? purgeEventId) {

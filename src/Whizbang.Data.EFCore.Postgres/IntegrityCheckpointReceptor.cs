@@ -41,6 +41,11 @@ public sealed partial class IntegrityCheckpointReceptor(
     using var span = IntegrityTracing.StartAudit(IntegrityTracing.KIND_CHECKPOINT, message.OriginServiceName, default);
     await using var scope = scopeFactory.CreateAsyncScope();
     var services = scope.ServiceProvider;
+    // #2847: the addressed-delivery drift net (C18) reads the origin's keep-set hash whatever integrity's own settings
+    // say; the fleet ignores this service's own checkpoint and a hash it already holds.
+    if (services.GetService<Whizbang.Core.Addressing.IAddressedDeliveryFleet>() is { } fleet) {
+      await fleet.ObservePeerHashAsync(message.OriginServiceName, message.DirectoryHash, cancellationToken).ConfigureAwait(false);
+    }
     var coordinator = services.GetService<IWorkCoordinator>();
     var tracker = services.GetService<IntegrityGapTracker>();
     var dispatcher = services.GetService<IDispatcher>();
@@ -84,7 +89,9 @@ public sealed partial class IntegrityCheckpointReceptor(
       ?? (IReadOnlyCollection<string>)[];
     // #2362: the origin stays known and its address and ownership are kept, but its counts are verified only while the
     // two apply the same rules to the types it counted. A halted pair keeps its pending gaps as they were.
-    if (!IntegrityPairGuard.Resolve(services).Admit(message.OriginServiceName, IntegrityPairSide.Consumer, message.RuleFingerprint).IsAgreed) {
+    if (!(await IntegrityPairGuard.Resolve(services)
+        .AdmitAsync(coordinator, message.OriginServiceName, IntegrityPairSide.Consumer, message.RuleFingerprint, cancellationToken)
+        .ConfigureAwait(false)).IsAgreed) {
       return;
     }
     var repairBudget = options.MaxAutoRepairRequestsPerCheckpoint;
@@ -150,6 +157,17 @@ public sealed partial class IntegrityCheckpointReceptor(
         actual += _heldCount(await _unsequencedAsync(coordinator, pending.OriginServiceId, [pending.EventType], cancellationToken)
           .ConfigureAwait(false), pending.TenantScope, pending.EventType);
       }
+      if (actual < pending.ExpectedCount) {
+        // #3045: and the held events the checkpoint counts that the held fold, a digest, leaves out (ephemeral events).
+        actual += await UnsequencedCountedOutsideDigests.CountAsync(services, pending.OriginServiceId, pending.TenantScope,
+          pending.EventType, pending.ExpectedCount - actual, cancellationToken).ConfigureAwait(false);
+      }
+      if (actual < pending.ExpectedCount) {
+        // #2588: the events this side excluded that the origin counts in the window are not missing.
+        actual += (await IntegrityExclusionAdjustment.CheckpointCountsAsync(services, pending.OriginServiceId,
+          pending.FromCommitSequence, pending.ToCommitSequence, cancellationToken).ConfigureAwait(false))
+          .GetValueOrDefault((pending.TenantScope, pending.EventType));
+      }
       var observation = new IntegrityRepairPolicy.GapObservation(
         pending.OriginServiceId, pending.EventType, pending.TenantScope,
         pending.FromCommitSequence, pending.ToCommitSequence,
@@ -208,6 +226,11 @@ public sealed partial class IntegrityCheckpointReceptor(
       metrics?.GapsDetected.Add(1,
         new KeyValuePair<string, object?>("origin", pending.OriginServiceName),
         new KeyValuePair<string, object?>("event_type", pending.EventType));
+      // #2658: granted only once it can leave. A grant whose send was then skipped spent an attempt on an ask that never
+      // left and recorded neither a wait nor a window for it.
+      if (autoRepair && !_canAddressRepair(services, tracker, options, pending)) {
+        autoRepair = false;
+      }
       if (autoRepair) {
         // Burns an attempt against this bucket, returning false once it has spent
         // MaxRepairAttemptsPerBucket or is still inside its backoff window. Consulted only after the
@@ -299,9 +322,21 @@ public sealed partial class IntegrityCheckpointReceptor(
     var held = shortTypes.Count == 0
       ? []
       : await _unsequencedAsync(coordinator, message.OriginServiceId, shortTypes, cancellationToken).ConfigureAwait(false);
+    // #2588: the events this side excluded that the origin counts in the window are not missing; read only when a bucket
+    // reads short.
+    var excluded = shortTypes.Count == 0
+      ? new Dictionary<(string?, string), int>()
+      : await IntegrityExclusionAdjustment.CheckpointCountsAsync(services, message.OriginServiceId, message.FromCommitSequence,
+          message.ToCommitSequence, cancellationToken).ConfigureAwait(false);
     foreach (var bucket in verified) {
       var actual = _bucketCount(actualBuckets, bucket.TenantScope, bucket.EventType)
-        + _heldCount(held, bucket.TenantScope, bucket.EventType);
+        + _heldCount(held, bucket.TenantScope, bucket.EventType)
+        + excluded.GetValueOrDefault((bucket.TenantScope, bucket.EventType));
+      if (actual < bucket.Count) {
+        // #3045: the held events the checkpoint counts that the held fold leaves out, read only for a bucket still short.
+        actual += await UnsequencedCountedOutsideDigests.CountAsync(services, message.OriginServiceId, bucket.TenantScope,
+          bucket.EventType, bucket.Count - actual, cancellationToken).ConfigureAwait(false);
+      }
       if (actual < bucket.Count) {
         tracker.AddPending(new IntegrityGapTracker.PendingGap {
           OriginServiceId = message.OriginServiceId,
@@ -339,64 +374,65 @@ public sealed partial class IntegrityCheckpointReceptor(
   // every checkpoint against an empty table and never exhaust anything.
   private static readonly IntegrityRepairPolicy _processFallbackPolicy = new(new IntegrityRepairPolicy.Settings());
 
-  private async Task _sendRepairRequestAsync(
+  // Whether a repair request for the gap can leave: this service's own transport, serializer, name and reply topic, and
+  // the origin's carried request address. Directed or not at all: without the origin-carried request address the ONLY
+  // other topic on hand is the requester's own, and publishing there fanned the request out to every service on the
+  // shared topic (and back to the requester itself). The origin's next checkpoint carries the address, and an unhealed
+  // deficit re-confirms then. Each missing piece is logged by name.
+  private bool _canAddressRepair(
+      IServiceProvider services, IntegrityGapTracker tracker, StreamIntegrityOptions options, IntegrityGapTracker.PendingGap pending) {
+    var transportMissing = services.GetService<ITransport>() is null;
+    var serializerMissing = services.GetService<IEnvelopeSerializer>() is null;
+    var requesterMissing = string.IsNullOrEmpty(services.GetService<IServiceInstanceProvider>()?.ServiceName);
+    var topicMissing = string.IsNullOrEmpty(IntegrityRepairSupport.ResolveRepairTopic(options, services));
+    if (transportMissing || serializerMissing || requesterMissing || topicMissing) {
+      LogRepairSkipped(logger, pending.OriginServiceName, transportMissing, serializerMissing, requesterMissing, topicMissing);
+      return false;
+    }
+    // The tracker that held this pending gap, so it is there; it is what recorded the origin's address.
+    if (string.IsNullOrEmpty(tracker.GetRequestTopic(pending.OriginServiceId))) {
+      LogRepairSkippedNoOriginTopic(logger, pending.OriginServiceName, pending.EventType);
+      return false;
+    }
+    return true;
+  }
+
+  // Sent only once _canAddressRepair said it can leave, so every piece it checked is there.
+  private static async Task _sendRepairRequestAsync(
       IServiceProvider services, IIntegrityRepairLedger ledger, IntegrityGapTracker tracker, StreamIntegrityOptions options,
       IntegrityGapTracker.PendingGap pending, DateTimeOffset now, CancellationToken cancellationToken) {
-    var transport = services.GetService<ITransport>();
-    var serializer = services.GetService<IEnvelopeSerializer>();
-    var requester = services.GetService<IServiceInstanceProvider>()?.ServiceName;
-    var topic = IntegrityRepairSupport.ResolveRepairTopic(options, services);
-    if (transport is null || serializer is null || string.IsNullOrEmpty(requester) || string.IsNullOrEmpty(topic)) {
-      LogRepairSkipped(logger, pending.OriginServiceName,
-        transport is null, serializer is null, string.IsNullOrEmpty(requester), string.IsNullOrEmpty(topic));
-      return;
-    }
+    var transport = services.GetRequiredService<ITransport>();
+    var serializer = services.GetRequiredService<IEnvelopeSerializer>();
+    var requester = services.GetRequiredService<IServiceInstanceProvider>().ServiceName;
+    var topic = IntegrityRepairSupport.ResolveRepairTopic(options, services)!;
 
     var requestId = (Guid)TrackedGuid.New();
     using var span = IntegrityTracing.StartRepairRequest(IntegrityTracing.KIND_INLINE, pending.OriginServiceName, requestId);
     var link = IntegrityTracing.LinkFrom(span, requestId);
-    var envelope = new MessageEnvelope<RequestRedeliveryCommand> {
-      Priority = Whizbang.Core.Priority.WorkPriority.BACKGROUND,
-      MessageId = new MessageId(TrackedGuid.New()),
-      Payload = new RequestRedeliveryCommand {
-        TenantScope = pending.TenantScope,
-        EventTypes = [pending.EventType],
-        FromCommitSequence = pending.FromCommitSequence,
-        ToCommitSequence = pending.ToCommitSequence,
-        RequesterService = requester,
-        Topic = topic,
-        AcceptsStreamSpanningBundles = true,
-        RuleFingerprint = IntegrityPairGuard.Resolve(services).Stamp([pending.EventType]),
-        RequestId = link.RequestId,
-        TraceParent = link.TraceParent,
-      },
-      Hops = [
-        Whizbang.Core.Messaging.ControlPlaneHop.Create(typeof(RequestRedeliveryCommand), services.GetService<IServiceInstanceProvider>(), DateTimeOffset.UtcNow)
-      ],
-      DispatchContext = new MessageDispatchContext { Mode = DispatchModes.Outbox, Source = MessageSource.Outbox },
-      Target = pending.OriginServiceName,
+    var command = new RequestRedeliveryCommand {
+      TenantScope = pending.TenantScope,
+      EventTypes = [pending.EventType],
+      FromCommitSequence = pending.FromCommitSequence,
+      ToCommitSequence = pending.ToCommitSequence,
+      RequesterService = requester,
+      Topic = topic,
+      AcceptsStreamSpanningBundles = true,
+      RuleFingerprint = IntegrityPairGuard.Resolve(services).StampFor(pending.OriginServiceName, IntegrityPairSide.Consumer, [pending.EventType]),
+      RequestId = link.RequestId,
+      TraceParent = link.TraceParent,
     };
-    // Directed or not at all: without the origin-carried request address the ONLY other topic on
-    // hand is the requester's own — publishing there fanned the request out to every service on
-    // the shared topic (and back to the requester itself). The origin's next checkpoint carries
-    // the address, and an unhealed deficit re-confirms then.
-    // The tracker that held this pending gap, so it is there; it is what recorded the origin's address.
-    var originRequestTopic = tracker.GetRequestTopic(pending.OriginServiceId);
-    if (string.IsNullOrEmpty(originRequestTopic)) {
-      LogRepairSkippedNoOriginTopic(logger, pending.OriginServiceName, pending.EventType);
-      return;
-    }
-    var serialized = serializer.SerializeEnvelope(envelope);
-    await transport.PublishAsync(serialized.JsonEnvelope,
-      Whizbang.Core.Transports.IntegrityControlDestination.For(originRequestTopic, envelope.MessageId.Value, typeof(RequestRedeliveryCommand), options), serialized.EnvelopeType,
-      cancellationToken: cancellationToken).ConfigureAwait(false);
+    var originRequestTopic = tracker.GetRequestTopic(pending.OriginServiceId)!;
     // #2034: the whole-window request answers the type lane and the per-stream drain rows of the type inside it. The
     // ledger's window is the request's range shifted by one (an exclusive floor and an inclusive ceiling), as the drain
-    // converts it the other way.
+    // converts it the other way. #2658: recorded before it is sent, as the drain records (#2223): an answer can outrun
+    // the publish, and a send that fails leaves the type lane its window and a wait that lapses.
     _ = await ledger.MarkAnswerPendingAsync(
       [new IntegrityRepairLedger.DivergenceKey(pending.OriginServiceId, pending.TenantScope, pending.EventType, Guid.Empty)],
       pending.FromCommitSequence + 1, pending.ToCommitSequence + 1, now,
       TimeSpan.FromMinutes(options.RepairAnswerTimeoutMinutes), cancellationToken).ConfigureAwait(false);
+    // #3215: bounded by the transport's message size limit, as every integrity message is.
+    await IntegrityWire.From(services, transport, serializer, options).PublishAsync(command,
+      new IntegrityWireAddress(pending.OriginServiceName, originRequestTopic, null), cancellationToken).ConfigureAwait(false);
   }
 
   /// <summary>

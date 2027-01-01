@@ -13,21 +13,17 @@ namespace Whizbang.Core.Tests;
 [WhizbangId]
 public readonly partial struct RoutedThingId;
 
-#pragma warning disable WHIZ015 // The generic base is never sent; only the messages that close it are
 /// <summary>A generic base command whose <c>[StreamId]</c> is a type parameter.</summary>
 public abstract class RoutedBaseCommand<TStreamId> : ICommand where TStreamId : struct {
   [StreamId]
   public TStreamId StreamId { get; set; }
 }
-#pragma warning restore WHIZ015
 
-#pragma warning disable WHIZ015 // The generic base is never sent; only the messages that close it are
 /// <summary>A generic base event whose <c>[StreamId]</c> is a type parameter.</summary>
 public abstract class RoutedBaseEvent<TStreamId> : IEvent where TStreamId : struct {
   [StreamId]
   public TStreamId StreamId { get; set; }
 }
-#pragma warning restore WHIZ015
 
 /// <summary>A command that closes the generic base with a strong id.</summary>
 public class CreateRoutedThing : RoutedBaseCommand<RoutedThingId> {
@@ -50,23 +46,19 @@ public class UnmarkedStrongIdEvent : IEvent {
   public RoutedThingId StreamId { get; set; }
 }
 
-#pragma warning disable WHIZ015 // The generic base is never sent; only the messages that close it are
 /// <summary>A generic base event whose strong-id property carries no <c>[StreamId]</c>.</summary>
 public abstract class UnmarkedBaseEvent<TId> : IEvent where TId : struct {
   public TId StreamId { get; set; }
 }
-#pragma warning restore WHIZ015
 
 /// <summary>An event that closes the unmarked generic base with a strong id.</summary>
 public class UnmarkedClosedEvent : UnmarkedBaseEvent<RoutedThingId>;
 #pragma warning restore WHIZ009
 
-#pragma warning disable WHIZ015 // The generic base is never sent; only the messages that close it are
 /// <summary>A generic base command whose strong-id property carries no <c>[StreamId]</c>.</summary>
 public abstract class UnmarkedBaseCommand<TId> : ICommand where TId : struct {
   public TId StreamId { get; set; }
 }
-#pragma warning restore WHIZ015
 
 /// <summary>A command that closes the unmarked generic base with a strong id.</summary>
 public class UnmarkedClosedCommand : UnmarkedBaseCommand<RoutedThingId>;

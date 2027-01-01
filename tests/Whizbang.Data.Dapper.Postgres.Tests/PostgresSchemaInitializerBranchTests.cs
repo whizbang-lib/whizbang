@@ -20,7 +20,7 @@ namespace Whizbang.Data.Dapper.Postgres.Tests;
 /// backup date suffixes, and custom-migration-provider shapes (empty, no bootstrap, null).
 /// Uses SharedPostgresContainer with per-test database isolation (same pattern as the sibling file).
 /// </summary>
-public class PostgresSchemaInitializerBranchTests : IAsyncDisposable {
+public class PostgresSchemaInitializerBranchTests {
   private string? _testDatabaseName;
   private string? _connectionString;
   private string _testConnectionString => _connectionString ?? throw new InvalidOperationException("Test not initialized");
@@ -29,11 +29,8 @@ public class PostgresSchemaInitializerBranchTests : IAsyncDisposable {
   public async Task SetupAsync() {
     await SharedPostgresContainer.InitializeAsync();
 
-    _testDatabaseName = $"test_{Guid.NewGuid():N}";
+    _testDatabaseName = (await PerTestDatabaseFactory.CreateAsync("dpschemainit")).Name;
 
-    await using var adminConnection = new NpgsqlConnection(SharedPostgresContainer.ConnectionString);
-    await adminConnection.OpenAsync();
-    await adminConnection.ExecuteAsync($"CREATE DATABASE {_testDatabaseName}");
 
     var builder = new NpgsqlConnectionStringBuilder(SharedPostgresContainer.ConnectionString) {
       Database = _testDatabaseName
@@ -43,30 +40,13 @@ public class PostgresSchemaInitializerBranchTests : IAsyncDisposable {
 
   [After(Test)]
   public async Task TeardownAsync() {
-    if (_testDatabaseName != null) {
-      try {
-        await using var adminConnection = new NpgsqlConnection(SharedPostgresContainer.ConnectionString);
-        await adminConnection.OpenAsync();
-
-        await adminConnection.ExecuteAsync($@"
-          SELECT pg_terminate_backend(pg_stat_activity.pid)
-          FROM pg_stat_activity
-          WHERE pg_stat_activity.datname = '{_testDatabaseName}'
-          AND pid <> pg_backend_pid()");
-
-        await adminConnection.ExecuteAsync($"DROP DATABASE IF EXISTS {_testDatabaseName} WITH (FORCE)");
-      } catch {
-        // Ignore cleanup errors
-      }
-
-      _testDatabaseName = null;
-      _connectionString = null;
+    if (_testDatabaseName is null) {
+      return;
     }
-  }
-
-  public async ValueTask DisposeAsync() {
-    await TeardownAsync();
-    GC.SuppressFinalize(this);
+    // Ends the test's sessions and drops its database under the setup guard, never failing the test for tidying up (#3174).
+    await PerTestDatabaseFactory.DropAsync(_testDatabaseName);
+    _testDatabaseName = null;
+    _connectionString = null;
   }
 
   /// <summary>Minimal provider so tests can control exactly which migration scripts run.</summary>

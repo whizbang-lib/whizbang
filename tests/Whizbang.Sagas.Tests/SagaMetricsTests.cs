@@ -46,7 +46,8 @@ public class SagaMetricsTests {
 
     foreach (var counter in new[] {
       "whizbang.sagas.initiated", "whizbang.sagas.completed", "whizbang.sagas.failed",
-      "whizbang.sagas.hooks_completed", "whizbang.sagas.hooks_failed", "whizbang.sagas.items_reset" }) {
+      "whizbang.sagas.hooks_completed", "whizbang.sagas.hooks_failed", "whizbang.sagas.items_reset",
+      "whizbang.sagas.items_after_final" }) {
       await Assert.That(seededAtZero).Contains(counter)
         .Because("a quiet saga subsystem must read as zero on a dashboard, not as a missing meter");
     }

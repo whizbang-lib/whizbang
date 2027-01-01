@@ -31,9 +31,11 @@ public class TwoServiceHistoryMovedReasonTests : EFCoreTestBase {
   private sealed class Rules : IRuleFingerprintSource {
     public TypeRules Shared { get; set; } = new(SHARED_NAME);
 
-    public RuleSet RulesFor(IEnumerable<string>? eventTypes) =>
-      new(RuleSemantics.VERSION, RuleSemantics.ELIGIBILITY_SQL_VERSION,
-        new Dictionary<string, string>(StringComparer.Ordinal) { [SHARED_NAME] = Shared.Hash() });
+    public RuleVersionSupport Supported => RuleVersionSupport.Current;
+
+    public RuleSet RulesFor(IEnumerable<string>? eventTypes, int semanticsVersion) =>
+      new(semanticsVersion, RuleSemantics.ELIGIBILITY_SQL_VERSION,
+        new Dictionary<string, string>(StringComparer.Ordinal) { [SHARED_NAME] = Shared.Hash(semanticsVersion) });
   }
 
   private static StreamIntegrityOptions _audit() => new() {

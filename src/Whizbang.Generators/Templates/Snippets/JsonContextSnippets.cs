@@ -23,7 +23,7 @@ internal class JsonContextSnippets {
   #endregion
 
   #region LAZY_FIELD_MESSAGE_ENVELOPE
-  private JsonTypeInfo<MessageEnvelope<__FULLY_QUALIFIED_NAME__>>? _MessageEnvelope___UNIQUE_IDENTIFIER__;
+  private JsonTypeInfo<global::Whizbang.Core.Observability.MessageEnvelope<__FULLY_QUALIFIED_NAME__>>? _MessageEnvelope___UNIQUE_IDENTIFIER__;
   #endregion
 
   #region GET_TYPE_INFO_VALUE_OBJECT
@@ -32,13 +32,13 @@ if (type == typeof(global::Whizbang.Core.ValueObjects.__TYPE_NAME__)) return Cre
 
   #region GET_TYPE_INFO_MESSAGE
 if (type == typeof(__FULLY_QUALIFIED_NAME__)) {
-  return Create___UNIQUE_IDENTIFIER__(options);
+  return Create___UNIQUE_IDENTIFIER__(context, options);
 }
   #endregion
 
   #region GET_TYPE_INFO_MESSAGE_ENVELOPE
-if (type == typeof(MessageEnvelope<__FULLY_QUALIFIED_NAME__>)) {
-  return CreateMessageEnvelope___UNIQUE_IDENTIFIER__(options);
+if (type == typeof(global::Whizbang.Core.Observability.MessageEnvelope<__FULLY_QUALIFIED_NAME__>)) {
+  return context.CreateMessageEnvelope<__FULLY_QUALIFIED_NAME__>(options);
 }
   #endregion
 
@@ -198,7 +198,10 @@ private JsonTypeInfo<global::System.Collections.Generic.Dictionary<__KEY_TYPE__,
 
 #region GET_TYPE_INFO_DICTIONARY
 if (type == typeof(global::System.Collections.Generic.Dictionary<__KEY_TYPE__, __VALUE_TYPE__>)) {
-  return CreateDictionary___UNIQUE_IDENTIFIER__(options);
+  // A converter registered on the options comes first: a perspective document stores a dictionary as key/value pairs
+  // through one on the persistence profile (#1911).
+  return _registered<global::System.Collections.Generic.Dictionary<__KEY_TYPE__, __VALUE_TYPE__>>(options)
+    ?? CreateDictionary___UNIQUE_IDENTIFIER__(options);
 }
 #endregion
 
@@ -329,7 +332,7 @@ if (type == typeof(global::System.Collections.Generic.List<__INTERFACE_TYPE__>))
 #endregion
 
 #region HELPER_CREATE_PROPERTY
-private JsonPropertyInfo CreateProperty<TProperty>(
+private static JsonPropertyInfo CreateProperty<TProperty>(
     JsonSerializerOptions options,
     string propertyName,
     string jsonPropertyName,
@@ -350,6 +353,19 @@ private JsonPropertyInfo CreateProperty<TProperty>(
 
   return JsonMetadataServices.CreatePropertyInfo(options, propertyInfo);
 }
+#endregion
+
+#region HELPER_SHOULD_SERIALIZE
+// The ShouldSerialize predicates, one method each for the whole context (#2840). Every property that omits a value
+// shares one of these as a method group, so a predicate costs one method, not one per property and message type.
+private static bool ShouldSerializeWhenNotNull(object _, object? value) => value is not null;
+
+private static bool ShouldSerializeWhenNonZero(object _, object? value) => value is int number && number != 0;
+
+private static bool ShouldSerializeNever(object _, object? value) => false;
+
+private static bool ShouldSerializeWhenNotDefault<TProperty>(object _, object? value) =>
+  !global::System.Collections.Generic.EqualityComparer<TProperty>.Default.Equals((TProperty)value!, default!);
 #endregion
 
 #region TYPES_BEING_CREATED_FIELD
@@ -672,7 +688,15 @@ properties[__INDEX__] = CreateProperty<__PROPERTY_TYPE__>(
     "__JSON_PROPERTY_NAME__",
     obj => ((__MESSAGE_TYPE__)obj).__PROPERTY_NAME__,
     __SETTER__,
-    GetOrCreateTypeInfo<__PROPERTY_TYPE__>(options));
+    __CONTEXT__.GetOrCreateTypeInfo<__PROPERTY_TYPE__>(options));
+#endregion
+
+#region STORED_VECTOR_CONVERTER
+properties[__INDEX__].CustomConverter = global::Whizbang.Core.Serialization.StoredVectorConverters.__VECTOR_FACTORY__("__JSON_PROPERTY_NAME__", context.GetOrCreateTypeInfo<__VECTOR_TYPE__>(options));
+#endregion
+
+#region STORED_VECTOR_PATHS_REGISTRATION
+global::Whizbang.Core.Serialization.StoredVectorPaths.Register(typeof(__MESSAGE_TYPE__), __VECTOR_PATHS__);
 #endregion
 
 #region PARAMETER_INFO_VALUES

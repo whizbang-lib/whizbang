@@ -54,6 +54,16 @@ public sealed record StreamPurgeRequest {
   /// <summary>Count what would be removed and change nothing.</summary>
   public bool DryRun { get; init; }
 
+  /// <summary>
+  /// Purge a collective's stream even while an apply of the collective still needs it (#3028 D8), recording a loss report
+  /// (<c>wh_collective_retention_losses</c>, and <c>payload_lost_at</c> on each apply) that names the applies. Default
+  /// <c>false</c>: such a purge is refused with <see cref="CollectiveStreamRetainedException"/> before any batch runs.
+  /// A replay of a record a lost apply reached then fails naming the collective, as for any collective it cannot read.
+  /// </summary>
+  /// <docs>fundamentals/messaging/collective-events#forcing-a-purge</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/Collective/CollectiveRetentionGateTests.cs:AForcedPurge_RecordsALossReport_AndPurgesAsync</tests>
+  public bool ForceCollectiveLoss { get; init; }
+
   /// <summary>Streams per transaction.</summary>
   public int BatchSize { get; init; } = DEFAULT_BATCH_SIZE;
 

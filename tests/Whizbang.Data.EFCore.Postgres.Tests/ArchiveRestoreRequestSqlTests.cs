@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Time.Testing;
@@ -14,6 +15,7 @@ using Whizbang.Core.Archival;
 using Whizbang.Core.Messaging;
 using Whizbang.Core.Perspectives;
 using Whizbang.Core.ValueObjects;
+using Whizbang.Core.Workers;
 using Whizbang.Data.Postgres;
 
 namespace Whizbang.Data.EFCore.Postgres.Tests;
@@ -277,7 +279,8 @@ public class ArchiveRestoreRequestSqlTests : EFCoreTestBase {
     _ = await _store().DeleteAsync(stream);
     var hostNow = _t0.AddDays(3);
     var services = new ServiceCollection();
-    services.AddDbContext<PostgresTestDbContext>(o => o.UseInMemoryDatabase("archive-restore-step-clock"));
+    // EF Core fails the 21st provider a process builds; ignore it so this result never depends on what shares the shard (#2748).
+    services.AddDbContext<PostgresTestDbContext>(o => o.UseInMemoryDatabase("archive-restore-step-clock").ConfigureWarnings(w => w.Ignore(CoreEventId.ManyServiceProvidersCreatedWarning)));
     services.AddSingleton<TimeProvider>(new FakeTimeProvider(hostNow));
     _ = new WhizbangPerspectiveBuilder(services).WithEFCore<PostgresTestDbContext>().WithDriver.Postgres;
     await using var registered = services.BuildServiceProvider();

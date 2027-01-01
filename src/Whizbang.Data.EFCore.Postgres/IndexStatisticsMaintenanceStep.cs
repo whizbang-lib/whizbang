@@ -59,7 +59,12 @@ public sealed partial class IndexStatisticsMaintenanceStep(
   public string Name => "index-statistics";
 
   /// <inheritdoc />
-  public async Task RunAsync(IServiceProvider services, CancellationToken cancellationToken) {
+  public Task RunAsync(MaintenanceRunContext context) {
+    ArgumentNullException.ThrowIfNull(context);
+    return _runStepAsync(context.Services, context.CancellationToken);
+  }
+
+  private async Task _runStepAsync(IServiceProvider services, CancellationToken cancellationToken) {
     ArgumentNullException.ThrowIfNull(services);
     var claims = services.GetService<IClaimedEmissionStore>();
     if (claims is null) {

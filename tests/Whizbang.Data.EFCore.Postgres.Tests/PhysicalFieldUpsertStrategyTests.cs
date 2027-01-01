@@ -3,6 +3,7 @@
 
 using System.Text.Json;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Diagnostics;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
 using TUnit.Core;
@@ -79,8 +80,10 @@ public class PhysicalFieldUpsertStrategyTests {
   }
 
   private PhysicalFieldTestDbContext _createInMemoryDbContext() {
+    // EF Core fails the 21st provider a process builds; ignore it so this result never depends on what shares the shard (#2748).
     var options = new DbContextOptionsBuilder<PhysicalFieldTestDbContext>()
         .UseInMemoryDatabase(databaseName: _idProvider.NewGuid().ToString())
+        .ConfigureWarnings(w => w.Ignore(CoreEventId.ManyServiceProvidersCreatedWarning))
         .Options;
 
     return new PhysicalFieldTestDbContext(options);
@@ -376,8 +379,10 @@ public class PhysicalFieldUpsertStrategyTests {
   }
 
   private VectorFieldTestDbContext _createVectorInMemoryDbContext() {
+    // EF Core fails the 21st provider a process builds; ignore it so this result never depends on what shares the shard (#2748).
     var options = new DbContextOptionsBuilder<VectorFieldTestDbContext>()
         .UseInMemoryDatabase(databaseName: _idProvider.NewGuid().ToString())
+        .ConfigureWarnings(w => w.Ignore(CoreEventId.ManyServiceProvidersCreatedWarning))
         .Options;
 
     return new VectorFieldTestDbContext(options);

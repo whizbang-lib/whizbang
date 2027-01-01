@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
@@ -63,10 +64,13 @@ public class RoleAssignmentRegistrationTests : EFCoreTestBase {
     services.AddSingleton<IServiceInstanceProvider>(pod);
     services.AddSingleton<IStartupStep>(new Step("Rewrite", StartupDuties.MAINTAINER));
     services.AddSingleton<IStartupStep>(new Step("Everywhere", StartupCapabilities.EVERY_INSTANCE));
+    // #2594: a host's own duty is declared once; the elector refuses one nothing declared.
+    services.AddWhizbangRole("host-duty", RoleKind.Episodic);
     if (roleAssignmentFirst) {
       services.AddWhizbangRoleAssignment(o => o.CooldownAfterLapse = TimeSpan.FromSeconds(15));
     }
-    services.AddDbContext<WorkCoordinationDbContext>(o => o.UseNpgsql(dataSource));
+    // EF Core fails the 21st provider a process builds; ignore it so this result never depends on what shares the shard (#2748).
+    services.AddDbContext<WorkCoordinationDbContext>(o => o.UseNpgsql(dataSource).ConfigureWarnings(w => w.Ignore(CoreEventId.ManyServiceProvidersCreatedWarning)));
     _ = new WhizbangPerspectiveBuilder(services).WithEFCore<WorkCoordinationDbContext>().WithDriver.Postgres;
     if (!roleAssignmentFirst) {
       services.AddWhizbangRoleAssignment(o => o.CooldownAfterLapse = TimeSpan.FromSeconds(15));
@@ -104,6 +108,9 @@ public class RoleAssignmentRegistrationTests : EFCoreTestBase {
     await Assert.That(assigner.Grant!.Epoch).IsEqualTo(1L).Because("the partition assigner is a role too (#1254)");
     var unmanaged = await elector.TryAcquireAsync("host-duty", cancellationToken);
     await Assert.That(unmanaged.Grant!.Epoch).IsEqualTo(1L).Because("#2044: every duty is a role assignment, a host's own too");
+    var undeclared = await elector.TryAcquireAsync("undeclared-duty", cancellationToken);
+    await Assert.That(undeclared.Refusal).IsEqualTo(DutyRefusal.Refused)
+      .Because("#2594: the registered elector votes from the one catalog, and nothing declared this duty");
     await unmanaged.Grant.DisposeAsync();
 
     await Assert.That(provider.GetServices<Whizbang.Core.RunControl.IReleasesHeldRoles>().Single()).IsSameReferenceAs(elector);
@@ -174,9 +181,60 @@ public class RoleAssignmentRegistrationTests : EFCoreTestBase {
     services.AddSingleton<IConfiguration>(new ConfigurationBuilder().AddInMemoryCollection(settings ?? new Dictionary<string, string?>()).Build());
     services.AddSingleton<IServiceInstanceProvider>(pod);
     before?.Invoke(services);
-    services.AddDbContext<WorkCoordinationDbContext>(o => o.UseNpgsql(dataSource));
+    // EF Core fails the 21st provider a process builds; ignore it so this result never depends on what shares the shard (#2748).
+    services.AddDbContext<WorkCoordinationDbContext>(o => o.UseNpgsql(dataSource).ConfigureWarnings(w => w.Ignore(CoreEventId.ManyServiceProvidersCreatedWarning)));
     _ = new WhizbangPerspectiveBuilder(services).WithEFCore<WorkCoordinationDbContext>().WithDriver.Postgres;
     return services;
+  }
+
+  /// <summary>
+  /// #2935: the registered <c>roles</c> health component keeps a read for the configured observe interval on the host's
+  /// clock, so a probe every few seconds does not read every role's assignment each time. Roles released right after a
+  /// read are reported once the interval has passed, not before.
+  /// </summary>
+  [Test]
+  [Timeout(120000)]
+  public async Task TheRegisteredRolesHealthComponent_KeepsARead_ForTheConfiguredObserveInterval_OnTheHostsClockAsync(
+      CancellationToken cancellationToken) {
+    var pod = new Pod();
+    var time = new Microsoft.Extensions.Time.Testing.FakeTimeProvider();
+    await using var dataSource = new NpgsqlDataSourceBuilder(ConnectionString).Build();
+    await using (var ctx = CreateDbContext()) {
+      var coordinator = new EFCoreWorkCoordinator<WorkCoordinationDbContext>(ctx, JsonContextRegistry.CreateCombinedOptions());
+      await coordinator.RecordHeartbeatAsync(new HeartbeatRequest(pod.InstanceId, pod.ServiceName, pod.HostName, 1), cancellationToken);
+    }
+    var settings = new Dictionary<string, string?> { ["Whizbang:Database:InstanceAssignment:ObserveInterval"] = "00:01:00" };
+    var services = _driverOnly(pod, dataSource, settings, before: s => s.AddSingleton<TimeProvider>(time));
+    await using var provider = services.BuildServiceProvider();
+    var elector = provider.GetRequiredService<IDutyElector>();
+    var options = provider.GetRequiredService<IOptions<RoleAssignmentOptions>>().Value;
+    var grants = new List<IDutyGrant>();
+    foreach (var role in options.Roles.Where(r => options.Manages(r) && !options.IsEpisodic(r))) {
+      var attempt = await elector.TryAcquireAsync(role, cancellationToken);
+      await Assert.That(attempt.Grant).IsNotNull().Because($"precondition: this instance takes '{role}' ({attempt.Detail})");
+      grants.Add(attempt.Grant!);
+    }
+    // The registered factory, invoked as the host would; resolving every health source would build ones this fixture does
+    // not wire up.
+    var health = (Whizbang.Core.Health.RoleAssignmentHealthSource)services
+      .Single(d => d.ServiceType == typeof(Whizbang.Core.Health.IWhizbangHealthSource)
+        && d.ImplementationFactory?.Method.ReturnType == typeof(Whizbang.Core.Health.RoleAssignmentHealthSource))
+      .ImplementationFactory!(provider);
+
+    var held = await health.ReportAsync(cancellationToken);
+    await provider.GetServices<Whizbang.Core.RunControl.IReleasesHeldRoles>().Single().ReleaseAllAsync(cancellationToken);
+    time.Advance(TimeSpan.FromSeconds(59));
+    var kept = await health.ReportAsync(cancellationToken);
+    time.Advance(TimeSpan.FromSeconds(1));
+    var reread = await health.ReportAsync(cancellationToken);
+
+    await Assert.That(held.State).IsEqualTo(Whizbang.Core.Health.ComponentState.Operational)
+      .Because($"precondition: this instance holds every standing role ({held.Detail})");
+    await Assert.That(kept.Detail).IsEqualTo(held.Detail)
+      .Because("inside the configured interval (one minute) the probe reports the kept read, not a new one");
+    await Assert.That(reread.State).IsEqualTo(Whizbang.Core.Health.ComponentState.Degraded)
+      .Because($"after the interval the probe reads again and sees the released roles ({reread.Detail})");
+    GC.KeepAlive(grants);
   }
 
   [Test]

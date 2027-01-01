@@ -1,81 +1,43 @@
 // Copyright (c) whizbang-lib contributors.
 // SPDX-License-Identifier: MIT
 
-using System.Runtime.CompilerServices;
 using Whizbang.Core;
-using Whizbang.Core.Serialization;
+
+[assembly: WhizbangTurnkeyPackage(typeof(Whizbang.Sagas.Generated.SagasJsonContextInitializer))]
 
 namespace Whizbang.Sagas.Generated;
 
 /// <summary>
-/// Auto-registration coordinator for Whizbang.Sagas's <see cref="SagasJsonContext"/>.
-/// Mirrors the per-event registration pattern that
-/// <c>Whizbang.Generators.MessageJsonContextGenerator</c> emits on the consumer
-/// side — each event gets bare-type JsonTypeInfo (via <see cref="SagasJsonContext"/>),
-/// envelope-wrapper JsonTypeInfo (via <see cref="SagasJsonContext"/>), wire-name
-/// lookup (via <see cref="JsonContextRegistry.RegisterTypeName"/>), and polymorphic
-/// dispatch registrations (via <see cref="JsonContextRegistry.RegisterDerivedType"/>).
-/// Without all four layers a framework-published event can't round-trip through
-/// the publish ↔ outbox ↔ transport ↔ consumer ↔ receptor pipeline.
+/// The turnkey registrar of Whizbang.Sagas: loads the assembly, so the message registration the build generated for it
+/// is in place before a host that only references the package receives its first saga message.
 /// </summary>
 /// <remarks>
-/// Any new framework-published runtime event added to
-/// <see cref="SagasJsonContext"/> MUST also be added to the wire-name lookup and
-/// polymorphic dispatch registrations here.
+/// <para>
+/// Whizbang.Sagas is compiled with the framework-package build of the generators (#3248), so every message it declares is
+/// registered by generated module initializers, the same code a consumer's own messages get: the JSON metadata
+/// (<see cref="MessageJsonContext"/>), the bare and enveloped wire names and the former names its committed pinned-type
+/// ledger records, the polymorphic routes (<see cref="MessageJsonContextInitializer"/>), and the message-type catalog
+/// (<see cref="GeneratedMessageTypeCatalog"/>). Adding a message to the package needs no hand edit.
+/// </para>
+/// <para>
+/// A module initializer runs only when its assembly is loaded, and an assembly no code touches is never loaded. Every
+/// assembly compiled with <c>Whizbang.Generators</c> calls <see cref="Register"/> from its own module initializer through
+/// <see cref="WhizbangTurnkeyPackageAttribute"/>, which loads this one and so runs its registration.
+/// </para>
 /// </remarks>
+/// <docs>fundamentals/sagas/closing-the-books#the-closing-event</docs>
+/// <tests>tests/Whizbang.Sagas.Tests/Generated/SagasJsonContextTests.cs:SagasAssembly_DeclaresTurnkeyRegistrar_AndRegisterIsIdempotentAsync</tests>
+/// <tests>tests/Whizbang.Sagas.Tests/Generated/SagasJsonContextTests.cs:Initialize_TheEarlierName_LeavesTheRegistrationInPlace_AndAddsNothingWhenRepeatedAsync</tests>
+/// <tests>tests/Whizbang.Sagas.Tests/Generated/SagasMessageTypeCatalogTests.cs</tests>
 public static class SagasJsonContextInitializer {
-  // CA2255: Intentional use of ModuleInitializer in library code for AOT-compatible JSON context registration.
-#pragma warning disable CA2255
-  [ModuleInitializer]
-#pragma warning restore CA2255
-  public static void Initialize() {
-    // Register the JsonContext itself (carries bare + envelope JsonTypeInfo via the
-    // [JsonSerializable] attributes on SagasJsonContext).
-    JsonContextRegistry.RegisterContext(SagasJsonContext.Default);
-
-    _registerEventRoutes<SagaCompletionWatchdogTickEvent>("Whizbang.Sagas.SagaCompletionWatchdogTickEvent");
-    _registerEventRoutes<SagaCompletionAbandonedEvent>("Whizbang.Sagas.SagaCompletionAbandonedEvent");
-    // Published when a finished saga declared a continuation; it crosses the outbox, the transport and
-    // the inbox like the tick, so an unregistered name left the continuation unresolvable on arrival.
-    _registerEventRoutes<SagaContinuationRequestedEvent>("Whizbang.Sagas.SagaContinuationRequestedEvent");
-    // The outcome signals cross the same boundaries; a rollback that does not resolve on arrival is a
-    // rollback nobody receives.
-    _registerEventRoutes<SagaCommittedEvent>("Whizbang.Sagas.SagaCommittedEvent");
-    _registerEventRoutes<SagaRolledBackEvent>("Whizbang.Sagas.SagaRolledBackEvent");
-  }
-
   /// <summary>
-  /// Wire-name lookup + polymorphic dispatch registration for a single framework-published
-  /// event type. Mirrors the per-event block <c>MessageJsonContextGenerator</c> emits for
-  /// consumer events.
+  /// Ensures the generated message registration of Whizbang.Sagas is in place. Safe to call any number of times; invoked
+  /// automatically by consumer assemblies compiled with <c>Whizbang.Generators</c> via
+  /// <see cref="WhizbangTurnkeyPackageAttribute"/>.
   /// </summary>
-  /// <remarks>
-  /// <para>
-  /// Wire-name lookup: every <c>GetTypeInfoByName</c> call site
-  /// (<c>Dispatcher._serializeToJsonEnvelope</c>, <c>TransportConsumerWorker.PublishBulk</c>,
-  /// <c>ServiceBusConsumerWorker</c>, <c>JsonLifecycleMessageDeserializer</c>,
-  /// <c>EnvelopeSerializer</c>, <c>BodyClaimRehydrator</c>) passes an
-  /// assembly-qualified type name; the registry strips Version/Culture/PublicKeyToken via
-  /// <c>EventTypeMatchingHelper.NormalizeTypeName</c>, so the short "Full.Name, Asm" form
-  /// matches every variant.
-  /// </para>
-  /// <para>
-  /// Polymorphic dispatch: <c>GetPolymorphicTypeInfo&lt;TBase&gt;</c> builds a
-  /// <c>JsonTypeInfo&lt;TBase&gt;</c> that knows about each registered derived type as a
-  /// polymorphic alternative — required for reads of <c>MessageEnvelope&lt;IEvent&gt;</c>
-  /// or <c>MessageEnvelope&lt;IMessage&gt;</c> (event-store polymorphic reads, certain
-  /// lifecycle paths). Discriminator matches the consumer-side generator convention
-  /// (full namespace-qualified type name, no assembly).
-  /// </para>
-  /// </remarks>
-  private static void _registerEventRoutes<TEvent>(string fullName) where TEvent : class, IEvent {
-    JsonContextRegistry.RegisterTypeName(
-      // Shared formatter derives "FullName, AssemblyName" from the type itself rather than
-      // hardcoding the assembly — canonical '+'-nested form, consistent with every other wire key.
-      TypeNameFormatter.Format(typeof(TEvent)),
-      typeof(TEvent),
-      SagasJsonContext.Default);
-    JsonContextRegistry.RegisterDerivedType<IEvent, TEvent>(fullName);
-    JsonContextRegistry.RegisterDerivedType<IMessage, TEvent>(fullName);
-  }
+  /// <remarks>Reading the generated context runs this module's initializers first, which register everything once.</remarks>
+  public static void Register() => _ = MessageJsonContext.Default;
+
+  /// <summary>The same as <see cref="Register"/>, kept under the name earlier releases exposed.</summary>
+  public static void Initialize() => Register();
 }

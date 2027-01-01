@@ -59,12 +59,12 @@ public class ColumnStorageSqlTests {
     var result = await GeneratorTestHelpers.RunServiceRegistrationGeneratorAsync(MODEL);
     var sql = result.GeneratedSources.First(s => s.HintName.Contains("SchemaExtensions", StringComparison.Ordinal)).SourceText.ToString();
 
-    await Assert.That(sql).Contains("ALTER COLUMN data SET COMPRESSION lz4;");
+    await Assert.That(sql).Contains("ALTER COLUMN \"\"data\"\" SET COMPRESSION lz4;");
     await Assert.That(sql).Contains("SET (toast_tuple_target = 512);");
-    await Assert.That(sql).Contains("ALTER COLUMN filters SET STORAGE MAIN;");
-    await Assert.That(sql).Contains("ALTER COLUMN filters SET COMPRESSION pglz;");
-    await Assert.That(sql).Contains("CHECK (pg_column_size(filters) <= 1024) NOT VALID;");
-    await Assert.That(sql).DoesNotContain("ALTER COLUMN plain SET")
+    await Assert.That(sql).Contains("ALTER COLUMN \"\"filters\"\" SET STORAGE MAIN;");
+    await Assert.That(sql).Contains("ALTER COLUMN \"\"filters\"\" SET COMPRESSION pglz;");
+    await Assert.That(sql).Contains("CHECK (pg_column_size(\"\"filters\"\") <= 1024) NOT VALID;");
+    await Assert.That(sql).DoesNotContain("ALTER COLUMN \"\"plain\"\" SET")
       .Because("a field that declares nothing keeps the server's defaults.");
   }
 
@@ -77,7 +77,7 @@ public class ColumnStorageSqlTests {
     var sql = result.GeneratedSources.First(s => s.HintName.Contains("SchemaExtensions", StringComparison.Ordinal)).SourceText.ToString();
 
     await Assert.That(sql).DoesNotContain("toast_tuple_target");
-    await Assert.That(sql).DoesNotContain("ALTER COLUMN data SET");
+    await Assert.That(sql).DoesNotContain("ALTER COLUMN \"\"data\"\" SET");
   }
 
   [Test]
@@ -86,9 +86,9 @@ public class ColumnStorageSqlTests {
     var result = GeneratorTestHelper.RunGenerator<PerspectiveSchemaGenerator>(MODEL);
     var schema = GeneratorTestHelper.GetGeneratedSource(result, "PerspectiveSchemas.g.sql.cs") ?? "";
 
-    await Assert.That(schema).Contains("ALTER COLUMN data SET COMPRESSION lz4;");
-    await Assert.That(schema).Contains("ALTER COLUMN filters SET STORAGE MAIN;");
-    await Assert.That(schema).Contains("CHECK (pg_column_size(filters) <= 1024) NOT VALID;");
+    await Assert.That(schema).Contains("ALTER COLUMN \"\"data\"\" SET COMPRESSION lz4;");
+    await Assert.That(schema).Contains("ALTER COLUMN \"\"filters\"\" SET STORAGE MAIN;");
+    await Assert.That(schema).Contains("CHECK (pg_column_size(\"\"filters\"\") <= 1024) NOT VALID;");
   }
 
   [Test]
@@ -128,7 +128,7 @@ public class ColumnStorageSqlTests {
 
     await Assert.That(sql).Contains("NOT LIKE '%<= 2048)%'");
     await Assert.That(sql).Contains("DROP CONSTRAINT ck_t_c_size;");
-    await Assert.That(sql).Contains("ADD CONSTRAINT ck_t_c_size CHECK (pg_column_size(c) <= 2048) NOT VALID;");
+    await Assert.That(sql).Contains("ADD CONSTRAINT ck_t_c_size CHECK (pg_column_size(\"c\") <= 2048) NOT VALID;");
   }
 
   private const string AUTOVACUUM = """
@@ -164,7 +164,7 @@ public class ColumnStorageSqlTests {
     var (efSql, schema) = await _bothAsync(AUTOVACUUM);
 
     foreach (var sql in new[] { efSql, schema }) {
-      await Assert.That(sql).Contains(MARKER + "wh_per_filter autovacuum_vacuum_threshold=500 autovacuum_vacuum_scale_factor=0 "
+      await Assert.That(sql).Contains(MARKER + "wh_per_filter__store autovacuum_vacuum_threshold=500 autovacuum_vacuum_scale_factor=0 "
         + "autovacuum_vacuum_insert_threshold=2000 autovacuum_vacuum_insert_scale_factor=0.05 "
         + "toast.autovacuum_vacuum_threshold=300 toast.autovacuum_vacuum_scale_factor=0.01");
       await Assert.That(sql).DoesNotContain("wh_per_filter SET (autovacuum_")
@@ -179,7 +179,7 @@ public class ColumnStorageSqlTests {
       + "AutovacuumInsertScaleFactor = -0.5, ToastAutovacuumVacuumThreshold = -5, ToastAutovacuumVacuumScaleFactor = -1)]");
 
     await Assert.That(efSql).Contains(MARKER + "wh_per_filter");
-    await Assert.That(efSql).DoesNotContain(MARKER + "wh_per_filter ")
+    await Assert.That(efSql).DoesNotContain(MARKER + "wh_per_filter__store ")
       .Because("a negative value means the server's, so nothing is declared and the reconcile resets what the table holds.");
   }
 
@@ -209,7 +209,7 @@ public class ColumnStorageSqlTests {
     var (efSql, schema) = await _bothAsync("[PerspectiveTableStorage(FillFactor = 90)]");
 
     foreach (var sql in new[] { efSql, schema }) {
-      await Assert.That(sql).Contains(MARKER + "wh_per_filter fillfactor=90");
+      await Assert.That(sql).Contains(MARKER + "wh_per_filter__store fillfactor=90");
       await Assert.That(sql).DoesNotContain("wh_per_filter SET (fillfactor");
     }
   }
@@ -222,8 +222,8 @@ public class ColumnStorageSqlTests {
     var (efSql, schema) = await _bothAsync("[PerspectiveTableStorage(FillFactor = -1, AutovacuumVacuumThreshold = 500)]");
 
     foreach (var sql in new[] { efSql, schema }) {
-      await Assert.That(sql).Contains(MARKER + "wh_per_filter autovacuum_vacuum_threshold=500");
-      await Assert.That(sql).DoesNotContain(MARKER + "wh_per_filter fillfactor");
+      await Assert.That(sql).Contains(MARKER + "wh_per_filter__store autovacuum_vacuum_threshold=500");
+      await Assert.That(sql).DoesNotContain(MARKER + "wh_per_filter__store fillfactor");
     }
   }
 

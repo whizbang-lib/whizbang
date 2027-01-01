@@ -445,7 +445,7 @@ if (Test-Path $constantsPath) {
 }
 $ruleTwelve = [System.Collections.Generic.List[string]]::new()
 foreach ($f in Get-ChildItem -Path $MigrationsPath -Filter '*.sql' | Sort-Object Name) {
-  if ($f.Name -notmatch '^(\d{3})_' -or [int]$Matches[1] -lt 148) { continue }
+  if ($f.Name -notmatch '^(\d{3,})_' -or [int]$Matches[1] -lt 148) { continue }
   $lineNo = 0
   foreach ($line in Get-Content -Path $f.FullName) {
     $lineNo++

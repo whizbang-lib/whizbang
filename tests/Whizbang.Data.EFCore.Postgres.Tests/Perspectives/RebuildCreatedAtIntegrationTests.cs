@@ -28,13 +28,13 @@ namespace Whizbang.Data.EFCore.Postgres.Tests.Perspectives;
 /// <docs>fundamentals/events/superseding-events#what-a-rebuild-keeps</docs>
 /// <code-under-test>src/Whizbang.Core/Perspectives/PerspectiveRowStart.cs</code-under-test>
 /// <code-under-test>src/Whizbang.Data.EFCore.Postgres/BaseUpsertStrategy.cs</code-under-test>
-/// <code-under-test>src/Whizbang.Generators/Templates/PerspectiveRunnerTemplate.cs</code-under-test>
+/// <code-under-test>src/Whizbang.Core/Perspectives/PerspectiveRunnerBase.cs</code-under-test>
 [Category("Integration")]
 [Category("Shard2")]
 public class RebuildCreatedAtIntegrationTests : EFCoreTestBase {
   private const string PERSPECTIVE = "Whizbang.Data.EFCore.Postgres.Tests.Perspectives.RebuildBalancePerspective";
   private const string MODEL = "Whizbang.Data.EFCore.Postgres.Tests.Perspectives.RebuildBalanceModel";
-  private const string TABLE = "wh_per_rebuild_balance";
+  private const string TABLE = "wh_per_rebuild_balance__store";
   private static readonly DateTimeOffset _mar1 = new(2020, 3, 1, 9, 0, 0, TimeSpan.Zero);
   private static readonly DateTimeOffset _jun5 = new(2020, 6, 5, 9, 0, 0, TimeSpan.Zero);
   private static readonly DateTimeOffset _sep9 = new(2020, 9, 9, 9, 0, 0, TimeSpan.Zero);

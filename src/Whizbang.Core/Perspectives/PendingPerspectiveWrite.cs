@@ -48,7 +48,11 @@ public readonly record struct PerspectivePhysicalValue(string Column, object? Va
 /// <param name="Metadata">The row metadata, as JSON text; the ordering guard reads it.</param>
 /// <param name="Scope">The row scope, as JSON text.</param>
 /// <param name="ForceUpdateScope">Whether an update replaces the stored scope (a scope event) or keeps it.</param>
-/// <param name="OrdersOnEventId">Whether the ordering guard orders on the event id rather than the commit sequence.</param>
+/// <param name="OrdersOnEventId">
+/// Whether the write takes the versioned ordering guard (a <see cref="IVersionedApplyTarget"/> outside a rebuild) rather
+/// than the commit-sequence guard. The name is historical: the versioned guard orders by stream position, never by the
+/// event id (#3153).
+/// </param>
 /// <param name="CreatedAt">The business time an inserted row is created at.</param>
 /// <param name="UpdatedAt">The business time the write stamps, unless <paramref name="SuppressActivity"/>.</param>
 /// <param name="SuppressActivity">Whether an update keeps the stored business time (a non-activity event).</param>
@@ -114,13 +118,61 @@ public sealed class PendingPerspectiveWrite {
   /// <docs>fundamentals/perspectives/write-modes#the-batch</docs>
   public object? SinkKey { get; private init; }
 
+  /// <summary>
+  /// The cursor fence the write carries (#2788): the one in scope (<see cref="PerspectiveCursorFences"/>) for its row
+  /// when it was prepared, or null. A fenced write lands only while the cursor is at the generation the worker read.
+  /// </summary>
+  /// <docs>fundamentals/perspectives/rewind#order-guarantee</docs>
+  /// <tests>tests/Whizbang.Core.Unit.Perspectives.Tests/Perspectives/PerspectiveOrderGuaranteeTests.cs</tests>
+  public PerspectiveCursorFence? CursorFence { get; private init; }
+
   /// <summary>The same write, for the sink registered under <paramref name="sinkKey"/>.</summary>
   /// <param name="sinkKey">The key of the sink of the row's DbContext.</param>
   /// <returns>The write, keyed to that sink.</returns>
   /// <tests>tests/Whizbang.Core.Unit.Perspectives.Tests/Perspectives/PendingPerspectiveWriteTests.cs:ForSink_KeysTheSameWriteToTheContextsSinkAsync</tests>
   public PendingPerspectiveWrite ForSink(object sinkKey) {
     ArgumentNullException.ThrowIfNull(sinkKey);
-    return new PendingPerspectiveWrite(Table, StreamId, Operation, ExpectedVersion, Row) { SinkKey = sinkKey };
+    return new PendingPerspectiveWrite(Table, StreamId, Operation, ExpectedVersion, Row) { SinkKey = sinkKey, CursorFence = CursorFence };
+  }
+
+  /// <summary>
+  /// The one write that has the effect of this write followed by <paramref name="later"/>, which was prepared on the
+  /// model this write holds: the write-behind mode (#2247) writes a model that several batches folded with one write.
+  /// </summary>
+  /// <remarks>
+  /// The result keeps this write's operation and expected version (the row as it is in the database), its sink and,
+  /// for an insert, its creation time; it writes <paramref name="later"/>'s document, metadata, scope, physical values
+  /// and expiry. The scope is replaced when either write replaced it, the version column moves when either moved it, and
+  /// the business time is the last one a write stamped.
+  /// </remarks>
+  /// <param name="later">The write prepared after this one, on the model this one writes.</param>
+  /// <returns>The merged write.</returns>
+  /// <exception cref="ArgumentException">Either write is a purge, or the two are for different rows.</exception>
+  /// <tests>tests/Whizbang.Core.Unit.Perspectives.Tests/Perspectives/PendingPerspectiveWriteTests.cs:FollowedBy_WritesTheLaterValuesOnTheEarlierRowAsync</tests>
+  /// <tests>tests/Whizbang.Core.Unit.Perspectives.Tests/Perspectives/PendingPerspectiveWriteTests.cs:FollowedBy_KeepsTheLastStampedActivity_AndAnyScopeOrVersionMoveAsync</tests>
+  /// <tests>tests/Whizbang.Core.Unit.Perspectives.Tests/Perspectives/PendingPerspectiveWriteTests.cs:FollowedBy_RefusesAPurgeOrAnotherRowAsync</tests>
+  public PendingPerspectiveWrite FollowedBy(PendingPerspectiveWrite later) {
+    ArgumentNullException.ThrowIfNull(later);
+    if (Row is null || later.Row is null) {
+      throw new ArgumentException("A purge is never merged with another write.", nameof(later));
+    }
+    if (later.StreamId != StreamId || !string.Equals(later.Table, Table, StringComparison.Ordinal)) {
+      throw new ArgumentException("Only two writes of the same row are merged.", nameof(later));
+    }
+    var earlier = Row;
+    var next = later.Row;
+    var merged = next with {
+      CreatedAt = earlier.CreatedAt,
+      ForceUpdateScope = earlier.ForceUpdateScope || next.ForceUpdateScope,
+      BumpVersion = earlier.BumpVersion || next.BumpVersion,
+      UpdatedAt = next.SuppressActivity ? earlier.UpdatedAt : next.UpdatedAt,
+      SuppressActivity = next.SuppressActivity && earlier.SuppressActivity,
+    };
+    // #2788: the later write's fence applies; it was prepared from the generation read last.
+    return new PendingPerspectiveWrite(Table, StreamId, Operation, ExpectedVersion, merged) {
+      SinkKey = SinkKey,
+      CursorFence = later.CursorFence ?? CursorFence,
+    };
   }
 
   /// <summary>An upsert, insert or update of a row, decided by the version the apply read.</summary>
@@ -138,7 +190,10 @@ public sealed class PendingPerspectiveWrite {
       PerspectiveRowVersionState.Present => PerspectiveWriteOperation.Update,
       _ => PerspectiveWriteOperation.Upsert,
     };
-    return new PendingPerspectiveWrite(table, streamId, operation, expectedVersion, row);
+    // #2788: a strict pair's write carries the fence in scope for its row, wherever it is prepared.
+    return new PendingPerspectiveWrite(table, streamId, operation, expectedVersion, row) {
+      CursorFence = PerspectiveCursorFences.For(streamId),
+    };
   }
 
   /// <summary>A delete of the row, whatever its version.</summary>
@@ -147,6 +202,8 @@ public sealed class PendingPerspectiveWrite {
   /// <returns>The pending purge.</returns>
   public static PendingPerspectiveWrite Purge(string table, Guid streamId) {
     ArgumentException.ThrowIfNullOrWhiteSpace(table);
-    return new PendingPerspectiveWrite(table, streamId, PerspectiveWriteOperation.Purge, PerspectiveRowVersion.Unchecked, null);
+    return new PendingPerspectiveWrite(table, streamId, PerspectiveWriteOperation.Purge, PerspectiveRowVersion.Unchecked, null) {
+      CursorFence = PerspectiveCursorFences.For(streamId),
+    };
   }
 }

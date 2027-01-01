@@ -24,7 +24,6 @@ namespace Whizbang.Data.Dapper.Postgres.Tests;
 /// <docs>operations/infrastructure/partitioned-ledgers</docs>
 /// <code-under-test>src/Whizbang.Data.Dapper.Postgres/DapperPartitionMaintenanceStep.cs</code-under-test>
 /// <code-under-test>src/Whizbang.Data.Postgres/PartitionMaintenance.cs</code-under-test>
-[NotInParallel("PostgreSQL")]
 [Category("Integration")]
 public class DapperPartitionMaintenanceStepTests : PostgresTestBase {
   private static readonly DateTimeOffset _now = new(2026, 10, 21, 12, 0, 0, TimeSpan.Zero);

@@ -64,9 +64,15 @@ public partial class ConcurrentIndexBuildTests {
     await Assert.That(await _validityAsync(conn, HELD_LANES)).IsNull();
     await Assert.That(await _scalarAsync(conn, $"SELECT pg_get_indexdef('public.{HELD_LANES_COVERING}'::regclass)") as string)
       .Contains("chain_emitted_at");
-    await Assert.That(await _inboxStateIndexCountAsync(conn)).IsEqualTo(before)
-      .Because("every index on wh_inbox_state is paid on every claim and settle; the rebuild replaces one, it adds none");
+    // #2958: each of the three event intake lanes is split in two partial indexes (an intake owner, and none), one of
+    // which replaces the lane's old index; every row is in exactly one of a pair, so a write still adds one entry per lane.
+    await Assert.That(await _inboxStateIndexCountAsync(conn)).IsEqualTo(before + INTAKE_LANES_SPLIT)
+      .Because("every index on wh_inbox_state is paid on every claim and settle; a rebuild replaces one and adds none, "
+        + "and only the intake lanes' split adds one index per lane");
   }
+
+  /// <summary>The intake lanes (standard, background, idle events) each split in two by intake owner (#2958).</summary>
+  private const long INTAKE_LANES_SPLIT = 3;
 
   private static async Task<long> _inboxStateIndexCountAsync(NpgsqlConnection conn) =>
     (long)(await _scalarAsync(conn, "SELECT COUNT(*) FROM pg_indexes WHERE schemaname = 'public' AND tablename = 'wh_inbox_state'"))!;

@@ -142,6 +142,64 @@ public class BatchedPerspectiveStateSourceTests {
   }
 
   [Test]
+  public async Task DeletedRecords_AreAskedOnce_ForTheRowsFoundMissingAsync() {
+    // #3063: a stream with no live record may hold deleted ones, and every missing row of the batch is asked with one query.
+    var present = Guid.NewGuid();
+    var deleted = Guid.NewGuid();
+    var absent = Guid.NewGuid();
+    var store = new BatchStore { Rows = { [present] = _row("present") }, DeletedStreams = { deleted } };
+    var batch = new BatchedPerspectiveStateSource().BeginBatch([
+      new(present, PERSPECTIVE, Guid.NewGuid(), false),
+      new(deleted, PERSPECTIVE, Guid.NewGuid(), false),
+      new(absent, PERSPECTIVE, Guid.NewGuid(), false),
+    ]);
+    foreach (var stream in new[] { present, deleted, absent }) {
+      await batch.ReadRowAsync(store, stream, PERSPECTIVE);
+    }
+
+    await Assert.That(await batch.HasDeletedLifeAsync(store, deleted, PERSPECTIVE)).IsTrue();
+    await Assert.That(await batch.HasDeletedLifeAsync(store, absent, PERSPECTIVE)).IsFalse();
+    await Assert.That(await batch.HasDeletedLifeAsync(store, present, PERSPECTIVE)).IsNull()
+      .Because("a row the read found is live, and is never probed");
+
+    await Assert.That(store.DeletedQueries).Count().IsEqualTo(1);
+    await Assert.That(store.DeletedQueries[0]).IsEquivalentTo([deleted, absent]);
+  }
+
+  [Test]
+  public async Task ADeletedRecordQueryThatFails_IsLogged_AndLeavesTheProbeToEachStreamAsync() {
+    var stream = Guid.NewGuid();
+    var logger = new RecordingLogger();
+    var store = new BatchStore { DeletedFails = true };
+    var batch = new BatchedPerspectiveStateSource(logger).BeginBatch([new(stream, PERSPECTIVE, Guid.NewGuid(), false)]);
+    await batch.ReadRowAsync(store, stream, PERSPECTIVE);
+
+    await Assert.That(await batch.HasDeletedLifeAsync(store, stream, PERSPECTIVE)).IsNull();
+    await Assert.That(logger.Warnings).Count().IsEqualTo(1);
+    await Assert.That(logger.Warnings[0]).Contains("deleted-record read");
+  }
+
+  [Test]
+  public async Task AStoreThatCannotAnswerForDeletedRecords_LeavesTheProbeToEachStreamAsync() {
+    var stream = Guid.NewGuid();
+    var store = new BatchStore { DeletedDeclines = true };
+    var batch = new BatchedPerspectiveStateSource().BeginBatch([new(stream, PERSPECTIVE, Guid.NewGuid(), false)]);
+    await batch.ReadRowAsync(store, stream, PERSPECTIVE);
+
+    await Assert.That(await batch.HasDeletedLifeAsync(store, stream, PERSPECTIVE)).IsNull();
+    await Assert.That(await batch.HasDeletedLifeAsync(store, Guid.NewGuid(), OTHER)).IsNull()
+      .Because("a perspective the batch did not plan is left to its own query");
+  }
+
+  [Test]
+  public async Task DeletedAmongAsync_Default_CannotAnswerAsync() {
+    // A store that keeps no deleted records, or cannot ask for many streams at once, leaves each stream to its own read.
+    IPerspectiveStore<OtherModel> store = new OtherStore();
+
+    await Assert.That(await store.DeletedAmongAsync([Guid.NewGuid()])).IsNull();
+  }
+
+  [Test]
   public async Task TheHistoryProbe_IsAskedOnce_BeforeEachStreamsFirstEventAsync() {
     var woken = Guid.NewGuid();
     var fresh = Guid.NewGuid();
@@ -277,6 +335,7 @@ public class BatchedPerspectiveStateSourceTests {
     await Assert.That(() => PerspectiveStateRequest.IsKnownNew(null, null!)).Throws<ArgumentNullException>();
     await Assert.That(async () => await batch.ReadRowAsync<Model>(null!, Guid.NewGuid(), PERSPECTIVE)).Throws<ArgumentNullException>();
     await Assert.That(async () => await batch.IsPurgedAsync(null!, Guid.NewGuid(), PERSPECTIVE)).Throws<ArgumentNullException>();
+    await Assert.That(async () => await batch.HasDeletedLifeAsync<Model>(null!, Guid.NewGuid(), PERSPECTIVE)).Throws<ArgumentNullException>();
     await Assert.That(async () => await batch.HasHistoryBeforeAsync(null!, Guid.NewGuid(), PERSPECTIVE, Guid.NewGuid(), [])).Throws<ArgumentNullException>();
     await Assert.That(async () => await batch.HasHistoryBeforeAsync(new HistoryStore(), Guid.NewGuid(), PERSPECTIVE, Guid.NewGuid(), null!)).Throws<ArgumentNullException>();
     IPerspectivePurgeMarkerStore markers = new SingleMarkers(Guid.Empty);
@@ -311,6 +370,19 @@ public class BatchedPerspectiveStateSourceTests {
     public List<Guid[]> Reads { get; } = [];
     public bool Declines { get; init; }
     public bool Fails { get; init; }
+    public HashSet<Guid> DeletedStreams { get; } = [];
+    public List<Guid[]> DeletedQueries { get; } = [];
+    public bool DeletedDeclines { get; init; }
+    public bool DeletedFails { get; init; }
+
+    public Task<IReadOnlySet<Guid>?> DeletedAmongAsync(IReadOnlyCollection<Guid> streamIds, CancellationToken cancellationToken = default) {
+      DeletedQueries.Add([.. streamIds]);
+      if (DeletedFails) {
+        throw new InvalidOperationException("the deleted-record read failed");
+      }
+      IReadOnlySet<Guid>? deleted = DeletedDeclines ? null : streamIds.Where(DeletedStreams.Contains).ToHashSet();
+      return Task.FromResult(deleted);
+    }
 
     public Task<IReadOnlyDictionary<Guid, PerspectiveStoredRow<Model>>?> ReadForApplyManyAsync(
         IReadOnlyCollection<Guid> streamIds, CancellationToken cancellationToken = default) {

@@ -91,7 +91,8 @@ public class MigrationScriptsEmittedOnceGenerationTests {
       var text = result.GeneratedSources.Single(s => s.HintName == $"{context}_SchemaExtensions.g.cs").SourceText.ToString();
       await Assert.That(text).Contains("global::TestApp.Orders.Generated.WhizbangMigrationScripts.GetMigrationScripts()", StringComparison.Ordinal);
       await Assert.That(text).Contains("global::TestApp.Orders.Generated.WhizbangMigrationScripts.GetBootstrapMigrationScripts()", StringComparison.Ordinal);
-      await Assert.That(text).DoesNotContain("u8)", StringComparison.Ordinal)
+      // #3238: the context's own perspective DDL is a UTF-8 literal too; a migration's is named by its .sql file.
+      await Assert.That(text).DoesNotContain(".sql\", global::System.Text.Encoding.UTF8.GetString(", StringComparison.Ordinal)
         .Because($"{context} must carry no migration text of its own");
     }
   }

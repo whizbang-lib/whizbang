@@ -105,4 +105,11 @@ public sealed class EventStoreRecord {
   /// </summary>
   /// <docs>fundamentals/work-coordinator/commit-sequence</docs>
   public long? OriginCommitSequence { get; set; }
+
+  /// <summary>
+  /// #2800: for a received event, the version its origin appended it at in its stream; null for a local event (its own
+  /// <see cref="Version"/> is the origin's) and for one received from an origin that sent none.
+  /// </summary>
+  /// <docs>fundamentals/event-store/version-ordering#the-precedence</docs>
+  public long? OriginStreamVersion { get; set; }
 }

@@ -47,10 +47,16 @@ public class StreamIntegrityMetricsTests {
     await Assert.That(observed).Contains("whizbang.stream_integrity.coverage_gaps_detected");
     await Assert.That(observed).Contains("whizbang.stream_integrity.repairs_requested");
     await Assert.That(observed).Contains("whizbang.stream_integrity.rebuilds_requested");
+    await Assert.That(observed).Contains("whizbang.stream_integrity.coverage_catch_ups_requested");
+    await Assert.That(observed).Contains("whizbang.stream_integrity.coverage_catch_up_streams");
+    await Assert.That(observed).Contains("whizbang.stream_integrity.coverage_walk_queries");
+    await Assert.That(observed).Contains("whizbang.stream_integrity.coverage_laps_completed");
+    await Assert.That(observed).Contains("whizbang.stream_integrity.coverage_lap_duration");
     await Assert.That(observed).Contains("whizbang.stream_integrity.manifests_requested");
     await Assert.That(observed).Contains("whizbang.stream_integrity.manifest_chunks_sent");
     await Assert.That(observed).Contains("whizbang.stream_integrity.drill_downs_requested");
     await Assert.That(observed).Contains("whizbang.stream_integrity.unplaced_buckets");
+    await Assert.That(observed).Contains("whizbang.stream_integrity.placement_explained_buckets");
     await Assert.That(observed).Contains("whizbang.stream_integrity.stream_digest_drift_corrected");
     await Assert.That(observed).Contains("whizbang.stream_integrity.backfills_requested");
     await Assert.That(observed).Contains("whizbang.stream_integrity.digest_buckets_verified");
@@ -72,6 +78,7 @@ public class StreamIntegrityMetricsTests {
     await Assert.That(metrics.ManifestChunksSent).IsNotNull();
     await Assert.That(metrics.DrillDownsRequested).IsNotNull();
     await Assert.That(metrics.UnplacedBuckets).IsNotNull();
+    await Assert.That(metrics.PlacementExplainedBuckets).IsNotNull();
     await Assert.That(metrics.StreamDigestDriftCorrected).IsNotNull();
     await Assert.That(metrics.BackfillsRequested).IsNotNull();
     await Assert.That(metrics.DigestBucketsVerified).IsNotNull();
@@ -79,6 +86,8 @@ public class StreamIntegrityMetricsTests {
     await Assert.That(metrics.RedeliveryRequestsReceived).IsNotNull();
     await Assert.That(metrics.RedeliveredChildrenReattributed).IsNotNull();
     await Assert.That(metrics.MisattributedOriginsCorrected).IsNotNull();
+    await Assert.That(metrics.WrittenHereOriginsRestored).IsNotNull();
+    await Assert.That(metrics.WrittenHereRestorationAmbiguous).IsNotNull();
   }
 
   [Test]
@@ -135,6 +144,9 @@ public class StreamIntegrityMetricsTests {
     // #2116: events recorded under an origin that does not own their type, on receipt and in stored history.
     await Assert.That(observed).Contains("whizbang.stream_integrity.redelivered_children_reattributed");
     await Assert.That(observed).Contains("whizbang.stream_integrity.misattributed_origins_corrected");
+    // #2573: events written here returned to the local lane by the one-off restoration, and the rows it could not prove.
+    await Assert.That(observed).Contains("whizbang.stream_integrity.written_here_origins_restored");
+    await Assert.That(observed).Contains("whizbang.stream_integrity.written_here_restoration_ambiguous");
     // Certification progress: the per-origin verified watermark.
     await Assert.That(observed).Contains("whizbang.stream_integrity.sealed_through");
   }

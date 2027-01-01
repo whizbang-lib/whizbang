@@ -15,6 +15,8 @@ using Whizbang.Core.Notifications;
 using Whizbang.Core.Observability;
 using Whizbang.Core.Perspectives;
 using Whizbang.Core.Perspectives.Sync;
+using Whizbang.Core.Security;
+using Whizbang.Core.Tags;
 using Whizbang.Core.Tracing;
 using Whizbang.Core.ValueObjects;
 using Whizbang.Core.Workers;
@@ -250,6 +252,107 @@ public class PerspectiveWorkerDeepPathReplayTests {
     await Assert.That(invoker.EventIdsAtStage(LifecycleStage.PostPerspectiveInline).Count).IsEqualTo(0);
   }
 
+  [Test]
+  [Timeout(30000)]
+  public async Task Worker_RewindWithReplayReader_AlreadyProcessedEventInProcessedSet_SuppressesTagsAndMarksNotNewAsync(
+      CancellationToken cancellationToken) {
+    // Arrange: stream holds an already-processed tagged event (historicalEventId) alongside a
+    // newly arrived rewind trigger (triggerEventId). Even though both appear in processedEvents
+    // loaded from the store, ClaimedGroups + PostPerspective lifecycle must preserve IsNew=false
+    // for historicalEventId and skip tag processing for it while firing once for triggerEventId (#3129).
+    var streamId = Guid.CreateVersion7();
+    var historicalEventId = Guid.CreateVersion7();
+    var triggerEventId = Guid.CreateVersion7();
+
+    var coordinator = new ReplayWorkCoordinator();
+    coordinator.CursorOverrides[(PERSPECTIVE, streamId)] = new PerspectiveCursorInfo {
+      StreamId = streamId,
+      PerspectiveName = PERSPECTIVE,
+      LastEventId = null,
+      Status = PerspectiveProcessingStatus.RewindRequired,
+      RewindTriggerEventId = triggerEventId
+    };
+
+    var historicalEnvelope = _envelope(historicalEventId, new ReplayDeepEvent("historical"));
+    var triggerEnvelope = _envelope(triggerEventId, new ReplayDeepEvent("trigger"));
+    var eventStore = new ReplayEventStore();
+    eventStore.EnqueueResponse([historicalEnvelope, triggerEnvelope]); // upcoming-events load
+    eventStore.EnqueueResponse([historicalEnvelope, triggerEnvelope]); // processed-events load
+
+    var replayReader = new FakeReplayReader([
+      new ReplayEventEnvelope(historicalEnvelope, IsNew: false),
+      new ReplayEventEnvelope(triggerEnvelope, IsNew: true)
+    ]);
+
+    var runner = new ReplayRunner();
+    var registry = new ReplayRegistry(PERSPECTIVE, runner, [typeof(ReplayDeepEvent)]);
+    var invoker = new EventIdRecordingInvoker();
+    var tagProcessor = new RecordingMessageTagProcessor();
+    var (worker, harness) = _createWorker(
+      coordinator, eventStore, registry, invoker, replayReader, tagProcessor: tagProcessor);
+
+    var processedSignal = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+    worker.OnPerspectiveEventProcessed += _ => processedSignal.TrySetResult();
+
+    // Act
+    using var cts = new CancellationTokenSource();
+    await worker.StartAsync(cts.Token);
+    await harness.EnqueueWorkAsync(_rewindWork(streamId), cts.Token);
+    await coordinator.FirstCompletion.WaitAsync(cancellationToken);
+    await processedSignal.Task.WaitAsync(cancellationToken);
+    await cts.CancelAsync();
+    try { await worker.StopAsync(CancellationToken.None); } catch (OperationCanceledException) { /* stopping is teardown */ }
+
+    // Assert: direct PostPerspectiveInline tag processing runs ONLY for the new trigger event,
+    // and both events propagate the expected IsNewEvent + ProcessingMode context.
+    await Assert.That(tagProcessor.Calls.Count(c => c.Data == "historical")).IsEqualTo(0)
+      .Because("already-processed historical events must not re-fire tag hooks during rewind");
+    await Assert.That(tagProcessor.Calls.Count(c => c.Data == "trigger" && c.Stage == LifecycleStage.PostPerspectiveInline)).IsEqualTo(1)
+      .Because("brand-new trigger events run their tag hook once");
+
+    var historicalContext = invoker.ContextFor(historicalEventId, LifecycleStage.PostPerspectiveInline);
+    await Assert.That(historicalContext).IsNotNull();
+    await Assert.That(historicalContext!.IsNewEvent).IsFalse()
+      .Because("ClaimedGroups must preserve IsNew=false from IPerspectiveReplayReader");
+    await Assert.That(historicalContext.ProcessingMode).IsEqualTo(ProcessingMode.Replay);
+
+    var triggerContext = invoker.ContextFor(triggerEventId, LifecycleStage.PostPerspectiveInline);
+    await Assert.That(triggerContext).IsNotNull();
+    await Assert.That(triggerContext!.IsNewEvent).IsTrue();
+    await Assert.That(triggerContext.ProcessingMode).IsEqualTo(ProcessingMode.Replay);
+  }
+
+  [Test]
+  [Arguments(ProcessingMode.Replay, false, true)]
+  [Arguments(ProcessingMode.Rebuild, false, true)]
+  [Arguments(ProcessingMode.Replay, true, false)]
+  [Arguments(null, false, false)]
+  public async Task ShouldSkipPostPerspectiveTags_RespectsProcessingModeAndIsNewAsync(
+      ProcessingMode? mode, bool isNew, bool expectedSkip) {
+    var eventId = Guid.CreateVersion7();
+    var isNewMap = new Dictionary<Guid, bool> { [eventId] = isNew };
+
+    var skip = PerspectiveWorker.ShouldSkipPostPerspectiveTags(mode, isNewMap, eventId);
+
+    await Assert.That(skip).IsEqualTo(expectedSkip);
+  }
+
+  [Test]
+  [Arguments(false, false, false)]
+  [Arguments(false, true, true)]
+  [Arguments(true, false, true)]
+  [Arguments(true, true, true)]
+  public async Task RecordBatchIsNew_PreservesTrueAcrossPerspectivesAndFalseWhenAllReplayedAsync(
+      bool firstIsNew, bool secondIsNew, bool expectedFinal) {
+    var map = new ConcurrentDictionary<Guid, bool>();
+    var eventId = Guid.CreateVersion7();
+
+    PerspectiveWorker.RecordBatchIsNew(map, eventId, firstIsNew);
+    PerspectiveWorker.RecordBatchIsNew(map, eventId, secondIsNew);
+
+    await Assert.That(map[eventId]).IsEqualTo(expectedFinal);
+  }
+
   #region Test event + helpers
 
   private sealed record ReplayDeepEvent(string Data) : IEvent;
@@ -289,7 +392,8 @@ public class PerspectiveWorkerDeepPathReplayTests {
       ReplayRegistry registry,
       IReceptorInvoker invoker,
       IPerspectiveReplayReader? replayReader,
-      IEventTypeProvider? eventTypeProvider = null) {
+      IEventTypeProvider? eventTypeProvider = null,
+      IMessageTagProcessor? tagProcessor = null) {
     var instanceProvider = new FakeInstanceProvider();
     var harness = new PerspectiveWorkerTestHarness();
 
@@ -302,6 +406,9 @@ public class PerspectiveWorkerDeepPathReplayTests {
     services.AddSingleton(invoker);
     if (replayReader is not null) {
       services.AddSingleton(replayReader);
+    }
+    if (tagProcessor is not null) {
+      services.AddSingleton(tagProcessor);
     }
     services.AddLogging();
     var provider = services.BuildServiceProvider();
@@ -469,9 +576,36 @@ public class PerspectiveWorkerDeepPathReplayTests {
     }
   }
 
+  private sealed class RecordingMessageTagProcessor : IMessageTagProcessor {
+    private readonly Lock _lock = new();
+    private readonly List<(string Data, LifecycleStage Stage)> _calls = [];
+
+    public List<(string Data, LifecycleStage Stage)> Calls {
+      get {
+        lock (_lock) {
+          return [.. _calls];
+        }
+      }
+    }
+
+    public ValueTask ProcessTagsAsync(
+        object message,
+        Type messageType,
+        LifecycleStage stage,
+        IScopeContext? scope = null,
+        CancellationToken ct = default) {
+      if (message is ReplayDeepEvent evt) {
+        lock (_lock) {
+          _calls.Add((evt.Data, stage));
+        }
+      }
+      return ValueTask.CompletedTask;
+    }
+  }
+
   private sealed class EventIdRecordingInvoker : IReceptorInvoker {
     private readonly Lock _lock = new();
-    private readonly List<(LifecycleStage Stage, Guid EventId)> _invocations = [];
+    private readonly List<(LifecycleStage Stage, Guid EventId, ILifecycleContext? Context)> _invocations = [];
 
     public List<Guid> EventIdsAtStage(LifecycleStage stage) {
       lock (_lock) {
@@ -479,9 +613,15 @@ public class PerspectiveWorkerDeepPathReplayTests {
       }
     }
 
+    public ILifecycleContext? ContextFor(Guid eventId, LifecycleStage stage) {
+      lock (_lock) {
+        return _invocations.FirstOrDefault(i => i.EventId == eventId && i.Stage == stage).Context;
+      }
+    }
+
     public ValueTask InvokeAsync(IMessageEnvelope envelope, LifecycleStage stage, ILifecycleContext? context = null, CancellationToken cancellationToken = default) {
       lock (_lock) {
-        _invocations.Add((stage, envelope.MessageId.Value));
+        _invocations.Add((stage, envelope.MessageId.Value, context));
       }
       return ValueTask.CompletedTask;
     }

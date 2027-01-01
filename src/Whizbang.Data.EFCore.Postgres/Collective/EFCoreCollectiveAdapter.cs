@@ -79,10 +79,78 @@ public static partial class EFCoreCollectiveAdapter<TModel> where TModel : class
   private const string JSONB_CAST = "::jsonb";
 
   /// <summary>
+  /// The fingerprints of the predicate and the <c>SET</c> list <see cref="ExecuteAsync"/> would record for this apply
+  /// (#3028 addendum A.5), rendered exactly as it renders them, without running anything.
+  /// </summary>
+  /// <param name="dbContext">The context whose model names the table.</param>
+  /// <param name="spec">The handler's spec.</param>
+  /// <param name="scopeFilter">The composed cohort filter.</param>
+  /// <param name="hookPlan">The apply-hook plan.</param>
+  /// <param name="cancellationToken">Cancellation token.</param>
+  /// <returns>The fingerprints.</returns>
+  /// <docs>fundamentals/messaging/collective-events#when-the-code-or-the-defaults-change</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/Collective/CollectiveFingerprintTests.cs:TheRenderedFingerprints_EqualTheOnesTheApplyRecordedAsync</tests>
+  public static async Task<CollectiveSpecFingerprints> FingerprintsAsync(
+      DbContext dbContext, ICollectiveSpec<TModel> spec, Expression<Func<PerspectiveRow<TModel>, bool>> scopeFilter,
+      CollectiveApplyHookPlan<TModel> hookPlan, CancellationToken cancellationToken = default) {
+    ArgumentNullException.ThrowIfNull(dbContext);
+    ArgumentNullException.ThrowIfNull(spec);
+    ArgumentNullException.ThrowIfNull(scopeFilter);
+    ArgumentNullException.ThrowIfNull(hookPlan);
+    var (_, _, _, setParameters, where, fullSetList) =
+      await _renderAsync(dbContext, spec, scopeFilter, hookPlan, cancellationToken).ConfigureAwait(false);
+    return _fingerprints(where, fullSetList, setParameters);
+  }
+
+  // The fingerprints of a rendered apply: the WHERE with its values, and the full SET list with the setters' values.
+  private static CollectiveSpecFingerprints _fingerprints(
+      CollectivePredicateSqlCompiler<TModel>.CompiledWhereClause where, string fullSetList, List<KeyValuePair<string, object>> setParameters) =>
+    new(
+      CollectiveFingerprint.Of(where.SqlFragment, where.Parameters.Select(p => new KeyValuePair<string, object?>(p.Key, p.Value))),
+      CollectiveFingerprint.Of(fullSetList, setParameters.Select(p => new KeyValuePair<string, object?>(p.Key, p.Value))));
+
+  /// <summary>
+  /// Renders an apply's statement parts: the table, its qualified name, the SET list with its values and the hooks'
+  /// store columns, and the compiled predicate. One rendering, shared by the apply and its fingerprints.
+  /// </summary>
+  private static async Task<(string Table, string? Schema, string QualifiedTable, List<KeyValuePair<string, object>> SetParameters,
+      CollectivePredicateSqlCompiler<TModel>.CompiledWhereClause Where, string FullSetList)> _renderAsync(
+      DbContext dbContext, ICollectiveSpec<TModel> spec, Expression<Func<PerspectiveRow<TModel>, bool>> scopeFilter,
+      CollectiveApplyHookPlan<TModel> hookPlan, CancellationToken cancellationToken) {
+    var (table, schema) = PerspectiveRowTable.Resolve(
+      dbContext.Model, typeof(PerspectiveRow<TModel>), TypeNameFormatter.SimpleName(typeof(TModel)),
+      "the collective event's perspective is not registered in this DbContext.");
+
+    // Model-field (jsonb) setters = the spec's setters plus any the hooks added, minus any a hook removed. A strongly-typed
+    // id among them is serialized in the form this schema's gate allows (#2518).
+    List<CollectiveSettersRewriter.CollectiveSetterAssignment> assignments;
+    await Perspectives.StrongIdDocumentTarget.ResolveAsync(dbContext, cancellationToken);
+    using (Perspectives.StrongIdDocumentTarget.Of(dbContext, schema)) {
+      assignments = [.. CollectiveSettersRewriter.CollectAssignments(spec.Setters)
+        .Concat(CollectiveSettersRewriter.FromHookSetters(hookPlan.ModelFieldSetters))
+        .Where(a => !hookPlan.RemovedModelFields.Contains(a.PathName))];
+    }
+    var qualifiedTable = schema is null
+      ? PgIdentifier.Quote(table)
+      : PgIdentifier.Quote(schema) + "." + PgIdentifier.Quote(table);
+
+    var (setList, setParameters) = CompileSetList(assignments);
+
+    // Compile the predicate straight to SQL (no SELECT-id seq scan). The bare table name qualifies the outer
+    // row inside any correlated EXISTS; the sibling table resolves via ICollectiveSiblingTableSource on the
+    // EFCoreCollectiveQuery embedded in the predicate.
+    var where = CollectivePredicateSqlCompiler<TModel>.Compile(
+      scopeFilter, parameterPrefix: "where", outerTableName: table);
+
+    var fullSetList = setList + hookPlan.RenderStoreColumnSetTail(CollectiveApplyProgress.APPLIED_AT_SQL);
+    return (table, schema, qualifiedTable, setParameters, where, fullSetList);
+  }
+
+  /// <summary>
   /// Execute the collective-event mutation as a keyset-batched set-based UPDATE, bounded by the apply
   /// <paramref name="options"/>. One raw <c>jsonb_set</c> path serves every mapping (complex-JSON, scalar/
   /// polymorphic, null setters) — the predicate is compiled straight to SQL (no id materialization), and the
-  /// cohort is chunked by <see cref="CollectiveApplyOptions.BatchSize"/> so each batch is a short transaction:
+  /// cohort is chunked by <see cref="CollectiveDefaults.BatchSize"/> so each batch is a short transaction:
   /// brief lock hold, and a per-batch <c>statement_timeout</c> (when configured) that Postgres enforces
   /// server-side (surviving PgBouncer pooling). Returns the number of rows this call updated.
   /// </summary>
@@ -101,10 +169,11 @@ public static partial class EFCoreCollectiveAdapter<TModel> where TModel : class
       ICollectiveSpec<TModel> spec,
       Expression<Func<PerspectiveRow<TModel>, bool>> scopeFilter,
       CollectiveApplyHookPlan<TModel> hookPlan,
-      CollectiveApplyOptions options,
+      CollectiveDefaults options,
       string scopeKey,
       Guid collectiveEventId,
       string entryKey,
+      CollectiveApplyRecording? recording = null,
       Func<CancellationToken, ValueTask>? onBatchApplied = null,
       CancellationToken cancellationToken = default) {
 #pragma warning restore S107
@@ -119,26 +188,8 @@ public static partial class EFCoreCollectiveAdapter<TModel> where TModel : class
 
     var logger = dbContext.GetService<ILoggerFactory>().CreateLogger("Whizbang.Collective.Apply");
 
-    // Model-field (jsonb) setters = the spec's setters plus any the hooks added, minus any a hook removed.
-    var assignments = CollectiveSettersRewriter.CollectAssignments(spec.Setters)
-      .Concat(CollectiveSettersRewriter.FromHookSetters(hookPlan.ModelFieldSetters))
-      .Where(a => !hookPlan.RemovedModelFields.Contains(a.PathName))
-      .ToList();
-
-    var (table, schema) = PerspectiveRowTable.Resolve(
-      dbContext.Model, typeof(PerspectiveRow<TModel>), TypeNameFormatter.SimpleName(typeof(TModel)),
-      "the collective event's perspective is not registered in this DbContext.");
-    var qualifiedTable = schema is null
-      ? PgIdentifier.Quote(table)
-      : PgIdentifier.Quote(schema) + "." + PgIdentifier.Quote(table);
-
-    var (setList, setParameters) = _compileSetList(assignments);
-
-    // Compile the predicate straight to SQL (no SELECT-id seq scan). The bare table name qualifies the outer
-    // row inside any correlated EXISTS; the sibling table resolves via ICollectiveSiblingTableSource on the
-    // EFCoreCollectiveQuery embedded in the predicate.
-    var where = CollectivePredicateSqlCompiler<TModel>.Compile(
-      scopeFilter, parameterPrefix: "where", outerTableName: table);
+    var (table, schema, qualifiedTable, setParameters, where, fullSetList) =
+      await _renderAsync(dbContext, spec, scopeFilter, hookPlan, cancellationToken).ConfigureAwait(false);
 
     // §7: the btree expression index the WHERE needs — the universal `((scope->>'t'))` tenant envelope
     // ANDed onto every apply — is created at SERVICE STARTUP by the schema generator (see
@@ -148,7 +199,7 @@ public static partial class EFCoreCollectiveAdapter<TModel> where TModel : class
     // compiler still records `where.ReferencedJsonPaths` as the compile-time basis for any future
     // per-property startup index, but nothing creates indexes at apply time anymore.
 
-    var batchSize = options.BatchSize > 0 ? options.BatchSize : CollectiveApplyOptions.Default.BatchSize;
+    var batchSize = options.BatchSize > 0 ? options.BatchSize : CollectiveDefaults.BuiltIn().BatchSize;
 
     // Per-(table,scope) exclusive advisory lock so collective applies to the same table+scope serialize
     // (across pods) instead of convoying; disjoint scopes hash to different keys and run concurrently.
@@ -164,18 +215,40 @@ public static partial class EFCoreCollectiveAdapter<TModel> where TModel : class
     // and a version bump — a collective UPDATE that writes only `data` would leave those stale and break
     // change-detection (delta sync, downstream mirrors, "recently changed" reads) — and a consumer can override
     // or extend that stamping via hooks. A resumed apply stamps the apply's first timestamp, the one its record holds.
+    var parameters = _statementParameters(where, setParameters, hookPlan.StoreColumns);
+    // #3028: an apply that records itself stamps every record it reaches, in this statement, and records its model, tenant,
+    // resolved options and the fingerprints of the predicate and SET list it runs, with their values.
+    if (recording is not null) {
+      var fingerprints = _fingerprints(where, fullSetList, setParameters);
+      parameters.AddRange(CollectiveApplyProgress.Parameters(new CollectiveApplyRecord(
+        TypeNameFormatter.FormatClrTypeName(typeof(TModel)),
+        recording.Tenant,
+        recording.Options,
+        fingerprints.Predicate,
+        fingerprints.Setters)));
+    }
+    // #3028 A.1: under Defer or Skip a soft-deleted record is left alone, in the selection and the update alike.
+    var keepsLives = EFCorePerspectiveLives.Maps<TModel>(dbContext);
+    var liveOnly = recording is null
+      ? string.Empty
+      : CollectiveApplyStamping.LiveRecordFilter(recording.Options.SoftDeletedRows, keepsLives, PgIdentifier.Quote(table));
+    // Escape braces because EF's SqlQueryRaw parses the SQL as a composite format string even when every parameter is
+    // a named NpgsqlParameter (e.g. a strong-id predicate's LIKE '{%').
     var batch = new BatchPlan(
       CollectiveApplyProgress.Render(new CollectiveApplyBatch {
         Table = table,
         UpdateTarget = qualifiedTable,
         ProgressTable = PgIdentifier.Qualify(schema, CollectiveApplyProgress.TABLE),
-        Where = where.SqlFragment,
-        SetList = setList + hookPlan.RenderStoreColumnSetTail(CollectiveApplyProgress.APPLIED_AT_SQL),
+        Where = liveOnly.Length == 0 ? where.SqlFragment : "(" + where.SqlFragment + ")" + liveOnly,
+        SetList = fullSetList,
         BatchSize = batchSize,
         SerializedByTheApplyLock = lockKey is not null,
-      }),
+        Stamping = recording is null
+          ? null
+          : CollectiveApplyStamping.For(schema, keepsLives, PgIdentifier.Quote(table)),
+      }).Replace("{", "{{").Replace("}", "}}"),
       table,
-      _statementParameters(where, setParameters, hookPlan.StoreColumns));
+      parameters);
     var eventId = collectiveEventId == Guid.Empty ? (Guid)TrackedGuid.New() : collectiveEventId;
     var appliedAt = hookPlan.AppliedAt;
 
@@ -249,7 +322,7 @@ public static partial class EFCoreCollectiveAdapter<TModel> where TModel : class
   /// keyed array in a jsonb column, through the same upsert expression. A comparison over a physical field reads the
   /// column null-safely, and when no document path changes <c>data</c> is not assigned at all.
   /// </summary>
-  private static (string SetList, List<KeyValuePair<string, object>> Parameters) _compileSetList(
+  internal static (string SetList, List<KeyValuePair<string, object>> Parameters) CompileSetList(
       List<CollectiveSettersRewriter.CollectiveSetterAssignment> assignments) {
     var setExpr = new StringBuilder("data");
     var documentWrites = 0;
@@ -278,6 +351,11 @@ public static partial class EFCoreCollectiveAdapter<TModel> where TModel : class
         var columnSql = _columnValueSql(a, physical, idx, columnComparison, assignedColumns, parameters);
         assignedColumns[physical.ColumnName] = columnSql;
         columns.Add((physical.ColumnName, columnSql));
+        if (physical.IsSharedVector) {
+          // A shared vector's reference is set to null beside it (#2629): the trigger writes the new vector's hash, and a
+          // null vector leaves the reference cleared.
+          columns.Add((physical.ColumnName + "_hash", "NULL"));
+        }
       }
     }
     var setList = CollectivePhysicalColumns.RenderSetList(documentWrites > 0 ? setExpr.ToString() : null, columns);
@@ -353,9 +431,19 @@ public static partial class EFCoreCollectiveAdapter<TModel> where TModel : class
       return (column, "to_jsonb(" + column + ")");
     }
     parameters["p" + idx] = a.JsonValue;
-    var comparison = "(data->'" + cmp.ComparedProperty + "')" + JSONB_CAST + " " + cmp.SqlOperator + " @p" + idx + JSONB_CAST;
+    var (stored, value) = ("(data->'" + cmp.ComparedProperty + "')" + JSONB_CAST, "@p" + idx + JSONB_CAST);
+    if (cmp.ComparesStrongIds) {
+      (stored, value) = (_strongIdScalar(stored), _strongIdScalar(value));
+    }
+    var comparison = stored + " " + cmp.SqlOperator + " " + value;
     return ("(" + comparison + ")", "to_jsonb(" + comparison + ")");
   }
+
+  // A strongly-typed id's UUID string, from the object {"Value": ...} an earlier release stored or the string itself
+  // (#2518), so a comparison matches a row in either form. Inline rather than the schema's _wh_strong_id_scalar: the
+  // statement does not name the schema.
+  private static string _strongIdScalar(string json) =>
+    "(CASE WHEN jsonb_typeof(" + json + ") = 'object' THEN " + json + " -> 'Value' ELSE " + json + " END)";
 
   [LoggerMessage(EventId = 1, Level = LogLevel.Information,
     Message = "Collective apply {CollectiveEventId} on {Table} updated {AffectedRows} rows in {Batches} batch(es)")]
@@ -371,7 +459,7 @@ public static partial class EFCoreCollectiveAdapter<TModel> where TModel : class
   /// </summary>
   private static async Task<CollectiveApplyBatchResult> _executeOneBatchAsync(
       DbContext dbContext, BatchPlan batch, CollectiveApplyCursor cursor,
-      CollectiveApplyOptions options, long? lockKey, CancellationToken cancellationToken) {
+      CollectiveDefaults options, long? lockKey, CancellationToken cancellationToken) {
 
     await using var tx = await dbContext.Database.BeginTransactionAsync(cancellationToken).ConfigureAwait(false);
 

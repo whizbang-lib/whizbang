@@ -1,0 +1,182 @@
+-- Copyright (c) whizbang-lib contributors.
+-- SPDX-License-Identifier: MIT
+
+-- Down migration for 996_AnAnswerNeverComparedIsAskedAgain.sql (#2903): restores 980's re-check claim, whose answered
+-- lane takes a row only until its first ask after the answer, and 404's partial index over that lane, and drops 996's
+-- index over answered rows.
+-- Objects: wh_integrity_claim_ledger_recheck_rearming, idx_integrity_ledger_answered, idx_integrity_ledger_answered_unrechecked
+-- Constants: the double-underscore tokens in this file (for example __EMPTY_UUID__) are substituted from
+--            Migrations/constants.txt at apply time (README rule 12).
+
+CREATE INDEX IF NOT EXISTS idx_integrity_ledger_answered_unrechecked
+  ON __SCHEMA__.wh_integrity_ledger (origin_service_id, answered_at)
+  WHERE answered_at IS NOT NULL
+    AND (rechecked_at IS NULL OR rechecked_at < answered_at)
+    AND stream_id <> __EMPTY_UUID__::uuid;
+
+DROP INDEX IF EXISTS __SCHEMA__.idx_integrity_ledger_answered;
+
+-- wh_integrity_claim_ledger_recheck_rearming: 980's definition, restored verbatim.
+SELECT __SCHEMA__.drop_all_overloads('wh_integrity_claim_ledger_recheck_rearming');
+
+-- Claims up to p_limit per-stream ledger rows for the idle re-check exactly as 404's wh_integrity_claim_ledger_recheck
+-- does (first the rows answered and not re-checked since the answer, oldest answer first; then rows last reported before
+-- p_reported_before and not re-checked since, oldest report first; never the type lane; SKIP LOCKED), stamping each as
+-- 404 does. Then, for each claimed row repair gave up on (_wh_integrity_gave_up): when
+-- _wh_integrity_archived_stream_heals holds, the row is removed as healed (healed true; was_open says it was not marked
+-- unhealable, one close); otherwise, when _wh_integrity_rearm_due says so, it takes a fresh ladder (attempts, last
+-- repair, both marks, a pending or recorded answer, a whole-history walk; window and missing event kept) and one more
+-- given_up_rearms (rearmed true; reopened says an unhealable mark was lifted). Every other claimed row is only stamped.
+-- <docs>resilience/stream-integrity#idle-ledger-recheck</docs>
+-- <docs>resilience/stream-integrity#a-repair-given-up-on-is-asked-again-on-a-back-off</docs>
+-- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/IntegrityGivenUpRearmSqlTests.cs:ClaimLedgerRecheck_AnExhaustedRowPastItsBackOff_IsReArmed_AndRepairAsksAgainAsync</tests>
+-- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/IntegrityGivenUpRearmSqlTests.cs:ClaimLedgerRecheck_AnUnhealableRowPastItsBackOff_IsReArmed_AndCountedReopenedAsync</tests>
+-- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/IntegrityGivenUpRearmSqlTests.cs:ClaimLedgerRecheck_ARowReArmedBefore_WaitsTwiceAsLongPerReArm_UpToTheCapAsync</tests>
+-- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/IntegrityGivenUpRearmSqlTests.cs:ClaimLedgerRecheck_LeavesARowStillBeingRepaired_ARowAwaitingItsAnswer_AndOneInItsBackOffAloneAsync</tests>
+-- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/IntegrityGivenUpRearmSqlTests.cs:ClaimLedgerRecheck_AnAnsweredRowRepairGaveUpOn_IsReArmedFromTheAnsweredLaneAsync</tests>
+-- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/IntegrityGivenUpRearmSqlTests.cs:ClaimLedgerRecheck_AGivenUpRowOnAStreamArchivedHere_WhoseStoredDigestMatches_IsHealed_WindowOrNotAsync</tests>
+-- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/IntegrityGivenUpRearmSqlTests.cs:ClaimLedgerRecheck_AnUnhealableRowOnAStreamArchivedHere_IsHealed_WithoutClosingItAgainAsync</tests>
+-- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/IntegrityAnsweredRecheckSqlTests.cs:Claim_ARecentlyReportedRowWhoseRepairWasAnswered_IsClaimedBeforeOlderStaleRowsAsync</tests>
+-- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/IntegrityAnsweredRecheckSqlTests.cs:Claim_ARowReCheckedBeforeItsAnswer_IsClaimedAgainOnTheNextPassAsync</tests>
+-- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/IntegrityAnsweredRecheckSqlTests.cs:Claim_AnAnsweredRowReCheckedSinceItsAnswer_WaitsLikeAnyOtherRowAsync</tests>
+-- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/IntegrityAnsweredRecheckSqlTests.cs:Claim_AnsweredRows_ComeOldestAnswerFirst_AndOnlyForTheOriginsAskedAsync</tests>
+-- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/IntegrityLedgerRecheckSqlTests.cs:Claim_TakesTheStalestRowsFirst_BoundedAsync</tests>
+-- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/IntegrityLedgerRecheckSqlTests.cs:Claim_ARowItClaimed_IsNotClaimedAgainUntilTheThresholdPassesAsync</tests>
+-- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/IntegrityLedgerRecheckSqlTests.cs:Claim_SkipsRowsItCannotAsk_AndSpendsNothingAsync</tests>
+-- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/IntegrityLedgerRecheckSqlTests.cs:Claim_ARowWithNoWindow_IsClaimed_AndComesBackWithoutOneAsync</tests>
+-- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/IntegrityLedgerWindowUnionSqlTests.Windows.cs:ClaimLedgerRecheck_ReArmingAGivenUpRow_ClearsEveryWindowsMarkAsync</tests>
+CREATE OR REPLACE FUNCTION __SCHEMA__.wh_integrity_claim_ledger_recheck_rearming(
+  p_origin_ids      UUID[],
+  p_reported_before TIMESTAMPTZ,
+  p_now             TIMESTAMPTZ,
+  p_limit           INTEGER,
+  p_max_attempts    INTEGER,
+  p_rearm_first     INTERVAL,
+  p_rearm_max       INTERVAL
+) RETURNS TABLE (
+  origin_service_id UUID,
+  tenant_scope      TEXT,
+  event_type        TEXT,
+  stream_id         UUID,
+  window_from       BIGINT,
+  window_until      BIGINT,
+  healed            BOOLEAN,
+  was_open          BOOLEAN,
+  rearmed           BOOLEAN,
+  reopened          BOOLEAN
+)
+LANGUAGE plpgsql
+AS $$
+#variable_conflict use_column
+DECLARE
+  v_origins UUID[];
+  v_tenants TEXT[];
+  v_types   TEXT[];
+  v_streams UUID[];
+  v_claimed INTEGER;
+BEGIN
+  -- 404 (#2259): the answered lane first. Its predicate is idx_integrity_ledger_answered_unrechecked's.
+  SELECT array_agg(a.origin_service_id), array_agg(a.tenant_scope), array_agg(a.event_type), array_agg(a.stream_id)
+  INTO v_origins, v_tenants, v_types, v_streams
+  FROM (
+    SELECT l.origin_service_id, l.tenant_scope, l.event_type, l.stream_id
+    FROM __SCHEMA__.wh_integrity_ledger l
+    WHERE l.origin_service_id = ANY(p_origin_ids)
+      AND l.stream_id <> __EMPTY_UUID__::uuid
+      AND l.answered_at IS NOT NULL
+      AND (l.rechecked_at IS NULL OR l.rechecked_at < l.answered_at)
+    ORDER BY l.answered_at ASC, l.first_seen_at ASC
+    LIMIT p_limit
+    FOR UPDATE SKIP LOCKED
+  ) a;
+  v_claimed := COALESCE(cardinality(v_streams), 0);
+
+  -- The rest of the bound: the stale rows, as 375 claims them. SKIP LOCKED does not skip the rows this call just locked,
+  -- so the answered lane's rows are left out by its predicate: with room left, that lane took every row it could.
+  IF v_claimed < p_limit THEN
+    SELECT v_origins || COALESCE(array_agg(s.origin_service_id), ARRAY[]::uuid[]),
+           v_tenants || COALESCE(array_agg(s.tenant_scope), ARRAY[]::text[]),
+           v_types || COALESCE(array_agg(s.event_type), ARRAY[]::text[]),
+           v_streams || COALESCE(array_agg(s.stream_id), ARRAY[]::uuid[])
+    INTO v_origins, v_tenants, v_types, v_streams
+    FROM (
+      SELECT l.origin_service_id, l.tenant_scope, l.event_type, l.stream_id
+      FROM __SCHEMA__.wh_integrity_ledger l
+      WHERE l.origin_service_id = ANY(p_origin_ids)
+        AND l.stream_id <> __EMPTY_UUID__::uuid
+        AND COALESCE(l.last_reported_at, l.first_seen_at) < p_reported_before
+        AND (l.rechecked_at IS NULL OR l.rechecked_at < p_reported_before)
+        AND NOT (l.answered_at IS NOT NULL AND (l.rechecked_at IS NULL OR l.rechecked_at < l.answered_at))
+      ORDER BY COALESCE(l.last_reported_at, l.first_seen_at) ASC, l.first_seen_at ASC
+      LIMIT p_limit - v_claimed
+      FOR UPDATE SKIP LOCKED
+    ) s;
+  END IF;
+
+  IF COALESCE(cardinality(v_streams), 0) = 0 THEN
+    RETURN;
+  END IF;
+
+  -- 881 (#2742): one statement judges and writes every claimed row, by primary key: a row repair gave up on is healed
+  -- by its stored digest on a stream archived here, or re-armed when its back-off has passed.
+  RETURN QUERY
+  WITH judged AS MATERIALIZED (
+    SELECT l.origin_service_id, l.tenant_scope, l.event_type, l.stream_id,
+           l.unhealable_at IS NOT NULL AS was_unhealable,
+           -- A stamp as 404's: an answered row at the answer's time when that is later than the clock.
+           CASE WHEN l.answered_at IS NOT NULL AND (l.rechecked_at IS NULL OR l.rechecked_at < l.answered_at)
+                THEN GREATEST(p_now, l.answered_at) ELSE p_now END AS stamp,
+           CASE WHEN __SCHEMA__._wh_integrity_gave_up(l.unhealable_at, l.exhausted_at, l.repair_attempts, p_max_attempts)
+                THEN __SCHEMA__._wh_integrity_archived_stream_heals(
+                       l.origin_service_id, l.tenant_scope, l.event_type, l.stream_id, l.origin_lo, l.origin_hi)
+                ELSE false END AS heals,
+           __SCHEMA__._wh_integrity_rearm_due(
+             l.unhealable_at, l.exhausted_at, l.repair_attempts, l.last_repair_at, l.answer_pending_until, l.first_seen_at,
+             l.given_up_rearms, p_max_attempts, p_rearm_first, p_rearm_max, p_now) AS due
+    FROM unnest(v_origins, v_tenants, v_types, v_streams) AS k(origin, tenant, etype, sid)
+    JOIN __SCHEMA__.wh_integrity_ledger l
+      ON l.origin_service_id = k.origin AND l.tenant_scope = k.tenant AND l.event_type = k.etype AND l.stream_id = k.sid
+  ),
+  cured AS (
+    DELETE FROM __SCHEMA__.wh_integrity_ledger l
+    USING judged j
+    WHERE j.heals
+      AND l.origin_service_id = j.origin_service_id AND l.tenant_scope = j.tenant_scope
+      AND l.event_type = j.event_type AND l.stream_id = j.stream_id
+    RETURNING l.origin_service_id, l.tenant_scope, l.event_type, l.stream_id, l.window_from, l.window_until,
+              true AS healed, NOT j.was_unhealable AS was_open, false AS rearmed, false AS reopened
+  ),
+  stamped AS (
+    UPDATE __SCHEMA__.wh_integrity_ledger l
+    SET rechecked_at         = j.stamp,
+        repair_attempts      = CASE WHEN j.due THEN 0 ELSE l.repair_attempts END,
+        last_repair_at       = CASE WHEN j.due THEN NULL ELSE l.last_repair_at END,
+        unhealable_at        = CASE WHEN j.due THEN NULL ELSE l.unhealable_at END,
+        exhausted_at         = CASE WHEN j.due THEN NULL ELSE l.exhausted_at END,
+        answer_pending_until = CASE WHEN j.due THEN NULL ELSE l.answer_pending_until END,
+        answered_at          = CASE WHEN j.due THEN NULL ELSE l.answered_at END,
+        walk_after           = CASE WHEN j.due THEN NULL ELSE l.walk_after END,
+        walk_request_id      = CASE WHEN j.due THEN NULL ELSE l.walk_request_id END,
+        given_up_rearms      = l.given_up_rearms + CASE WHEN j.due THEN 1 ELSE 0 END,
+        -- 980 (#2861): a fresh ladder for every window the row holds.
+        window_parts_unhealable_at = CASE WHEN j.due THEN NULL ELSE l.window_parts_unhealable_at END,
+        last_touched         = CASE WHEN j.due THEN p_now ELSE l.last_touched END
+    FROM judged j
+    WHERE NOT j.heals
+      AND l.origin_service_id = j.origin_service_id AND l.tenant_scope = j.tenant_scope
+      AND l.event_type = j.event_type AND l.stream_id = j.stream_id
+    RETURNING l.origin_service_id, l.tenant_scope, l.event_type, l.stream_id, l.window_from, l.window_until,
+              false AS healed, false AS was_open, j.due AS rearmed, j.due AND j.was_unhealable AS reopened
+  )
+  SELECT c.origin_service_id, c.tenant_scope, c.event_type, c.stream_id, c.window_from, c.window_until,
+         c.healed, c.was_open, c.rearmed, c.reopened
+  FROM cured c
+  UNION ALL
+  SELECT s.origin_service_id, s.tenant_scope, s.event_type, s.stream_id, s.window_from, s.window_until,
+         s.healed, s.was_open, s.rearmed, s.reopened
+  FROM stamped s;
+END;
+$$;
+
+COMMENT ON FUNCTION __SCHEMA__.wh_integrity_claim_ledger_recheck_rearming(UUID[], TIMESTAMPTZ, TIMESTAMPTZ, INTEGER, INTEGER, INTERVAL, INTERVAL) IS
+'980 (#2861): a re-armed row also clears every window''s given-up mark. 881 (#2742): claims per-stream ledger rows for the idle re-check exactly as 404''s wh_integrity_claim_ledger_recheck does, then removes as healed each claimed row repair gave up on that is on a stream archived here with a stored whole-stream digest equal to the origin digest it recorded (healed, was_open), and gives each other one whose back-off has passed a fresh ladder (rearmed, reopened when an unhealable mark was lifted). Rows still being repaired or in their back-off are only stamped.';

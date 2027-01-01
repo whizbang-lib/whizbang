@@ -119,7 +119,7 @@ public partial class PerspectiveTableNameGoldenTests {
 
     var generated = GeneratorTestHelper.GetGeneratedSource(result, "WhizbangModelBuilderExtensions.g.cs") ?? "";
 
-    await Assert.That(_golden(_toTable(), generated)).IsEqualTo(string.Join(Environment.NewLine, _goldenNames));
+    await Assert.That(_golden(_toTable(), generated)).IsEqualTo(_goldenStores());
     await Assert.That(result.Diagnostics.Select(d => d.Id)).DoesNotContain("WHIZ820")
       .Because("an unset WhizbangMaxIdentifierLength keeps PostgreSQL's 63-byte limit, which the longest name meets exactly");
   }
@@ -131,7 +131,7 @@ public partial class PerspectiveTableNameGoldenTests {
 
     var generated = GeneratorTestHelper.GetGeneratedSource(result, "PerspectiveSchemas.g.sql.cs") ?? "";
 
-    await Assert.That(_golden(_createTable(), generated)).IsEqualTo(string.Join(Environment.NewLine, _goldenNames));
+    await Assert.That(_golden(_createTable(), generated)).IsEqualTo(_goldenStores());
   }
 
   [Test]
@@ -193,6 +193,12 @@ public partial class PerspectiveTableNameGoldenTests {
   }
 
   // One name per line, sorted, so a failure prints the whole list it found next to the golden one.
+  // #2773: each read model's rows are in its store, which both drivers create and map; the golden names are the
+  // read models' names, which the store is named after.
+  private static string _goldenStores() =>
+    string.Join(Environment.NewLine, _goldenNames.Select(Whizbang.Generators.Shared.Utilities.PerspectiveTableNaming.StoreName)
+      .Order(StringComparer.Ordinal));
+
   private static string _golden(Regex pattern, string generated) =>
     string.Join(Environment.NewLine, pattern.Matches(generated)
       .Select(match => match.Groups["name"].Value).Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal));

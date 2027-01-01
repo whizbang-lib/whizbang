@@ -78,9 +78,30 @@ public class MisattributedOriginTests {
     var lookup = MisattributedOrigin.ForBundle(_relay, _ownership(("app.contracts.orders", _orders), ("app.contracts.relay", _relay)), []);
 
     await Assert.That(lookup).IsNotNull();
-    await Assert.That(lookup!(ORDER_PLACED)).IsEqualTo(_orders);
-    await Assert.That(lookup("App.Contracts.Relay.Forwarded, App.Contracts")).IsNull()
+    await Assert.That(lookup!(Guid.NewGuid(), ORDER_PLACED)).IsEqualTo(_orders);
+    await Assert.That(lookup(Guid.NewGuid(), "App.Contracts.Relay.Forwarded, App.Contracts")).IsNull()
       .Because("the bundle's origin owns this type, so its origin stands");
+  }
+
+  /// <summary>
+  /// #2867: a child this receiver already holds under a first hop that names a known origin keeps that origin; the
+  /// namespace's owner decides only for a child with no such first hop.
+  /// </summary>
+  [Test]
+  public async Task ForBundle_AHeldChildsFirstHopOrigin_WinsOverTheNamespacesOwnerAsync() {
+    var namesTheBundle = Guid.Parse("0d000000-0000-0000-0000-000000000004");
+    var namesAnother = Guid.Parse("0d000000-0000-0000-0000-000000000005");
+    var noEvidence = Guid.Parse("0d000000-0000-0000-0000-000000000006");
+    var firstHops = new Dictionary<Guid, Guid> { [namesTheBundle] = _relay, [namesAnother] = _billing };
+
+    var lookup = MisattributedOrigin.ForBundle(_relay, _ownership(("app.contracts.orders", _orders)), [], firstHops);
+
+    await Assert.That(lookup!(namesTheBundle, ORDER_PLACED)).IsNull()
+      .Because("its first hop names the bundle's own origin, the service that wrote it, so the bundle's origin stands");
+    await Assert.That(lookup(namesAnother, ORDER_PLACED)).IsEqualTo(_billing)
+      .Because("its first hop names another known origin, which wins over the namespace's owner");
+    await Assert.That(lookup(noEvidence, ORDER_PLACED)).IsEqualTo(_orders)
+      .Because("with no first-hop evidence the namespace's owner is the fallback");
   }
 
   [Test]

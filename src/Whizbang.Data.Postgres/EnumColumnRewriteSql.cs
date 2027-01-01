@@ -84,9 +84,11 @@ public static class EnumColumnRewriteSql {
     }
 
     var qualified = $"\"{schema}\".\"{table}\"";
+    // Quoted wherever it is SQL, so a column named by a reserved word converts (#2670); bare in the literals.
+    var col = PgIdentifier.QuoteFolded(column);
     var (unreadable, conversion, expected) = flags
-      ? _flagsForm(column, columnType, members)
-      : _namesForm(column, columnType, members);
+      ? _flagsForm(col, columnType, members)
+      : _namesForm(col, columnType, members);
 
     return $"""
       DO $wh_enum$
@@ -96,21 +98,28 @@ public static class EnumColumnRewriteSql {
                    WHERE table_schema = '{schema}' AND table_name = '{table}' AND column_name = '{column}'
                      AND data_type IN ('text', 'character varying')) THEN
           SELECT string_agg(v, ', ') INTO wh_bad FROM (
-            SELECT DISTINCT {column} AS v FROM {qualified}
-            WHERE {column} IS NOT NULL AND {column} !~ '^-?[0-9]+$' AND {unreadable}
+            SELECT DISTINCT {col} AS v FROM {qualified}
+            WHERE {col} IS NOT NULL AND {col} !~ '^-?[0-9]+$' AND {unreadable}
             ORDER BY 1 LIMIT 10) wh_sample;
           IF wh_bad IS NOT NULL THEN
             RAISE EXCEPTION USING ERRCODE = '{BLOCKED_SQL_STATE}', MESSAGE = format(
               'Column %s of %s holds values that are neither {expected} of %s nor a number, so it cannot be converted to the number the enumeration is now stored as: %s. Correct or clear those values, then restart.',
               '{column}', '{schema}.{table}', '{enumName}', wh_bad);
           END IF;
+          -- The views over the store (its read contract, #2773) depend on the column; they go and are defined again.
+          IF to_regprocedure('{SqlText.Identifier(schema)}.wh_drop_shared_vector_view(text)') IS NOT NULL THEN
+            PERFORM {SqlText.Identifier(schema)}.wh_drop_shared_vector_view('{table}');
+          END IF;
           BEGIN
-            ALTER TABLE {qualified} ALTER COLUMN {column} TYPE {columnType}
+            ALTER TABLE {qualified} ALTER COLUMN {col} TYPE {columnType}
               USING ({conversion});
           EXCEPTION WHEN OTHERS THEN
             RAISE EXCEPTION USING ERRCODE = '{BLOCKED_SQL_STATE}', MESSAGE = format(
               'Column %s of %s could not be converted to %s: %s', '{column}', '{schema}.{table}', '{columnType}', SQLERRM);
           END;
+          IF to_regprocedure('{SqlText.Identifier(schema)}.wh_define_shared_vector_view(text)') IS NOT NULL THEN
+            PERFORM {SqlText.Identifier(schema)}.wh_define_shared_vector_view('{table}');
+          END IF;
           {IndexStatistics.MarkRewrittenSql($"'{schema}'", $"'{table}'")}
           RAISE NOTICE '%: column % converted from enumeration names to numbers', '{table}', '{column}';
         END IF;

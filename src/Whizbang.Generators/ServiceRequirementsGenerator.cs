@@ -510,7 +510,7 @@ public class ServiceRequirementsGenerator : IIncrementalGenerator {
     // fine: ILensQuery<PrivateTestModel> names a type the generated file cannot see, and emitting
     // it turns this guard into a build break for everyone.
     foreach (var argument in type.TypeArguments) {
-      if (argument is INamedTypeSymbol named && !IsReferenceable(named)) {
+      if (argument is ITypeParameterSymbol || (argument is INamedTypeSymbol named && !IsReferenceable(named))) {
         return false;
       }
     }

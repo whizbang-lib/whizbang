@@ -90,6 +90,11 @@ public class DapperTableStatisticsTests {
     // #2289: the pending-reclamation sampler reaches the maintenance meter on a Dapper host as on an EF Core one.
     var services = new ServiceCollection();
     services.AddLogging();
+    // #2911: a start waits for the database's next window; a one-tick window starts at once, with nothing drawn into it.
+    services.Configure<Whizbang.Core.Observability.TableStatisticsOptions>(o => {
+      o.PendingReclamationSampleInterval = TimeSpan.FromTicks(1);
+      o.SampleJitter = 0;
+    });
     services.Configure<SchemaInitializationOptions>(o => o.NonBlockingSchemaInit = false);
     services.AddWhizbangPostgres(
       _database.ConnectionString, JsonContextRegistry.CreateCombinedOptions(), initializeSchema: true, _entries,

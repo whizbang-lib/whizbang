@@ -1781,6 +1781,99 @@ public class EFCoreEventStoreTests : EFCoreTestBase {
       .Because("the row's origin_commit_sequence is the event's true position in its stream");
   }
 
+  /// <summary>
+  /// #2800: the version the origin appended a received event at rides the replay read beside its origin sequence, so a
+  /// rewind places an event received before its origin stamped it by that version.
+  /// </summary>
+  [Test]
+  public async Task ReadPolymorphicAsync_CarriesTheOriginStreamVersionFromTheRowAsync() {
+    await using var context = CreateDbContext();
+    var eventStore = new EFCoreEventStore<WorkCoordinationDbContext>(context);
+    var streamId = Guid.NewGuid();
+    var versioned = new MessageEnvelope<OrderCreatedEvent> {
+      MessageId = MessageId.New(),
+      Payload = new OrderCreatedEvent { OrderId = streamId, CustomerName = "Versioned" },
+      Hops = [CreateTestHop()],
+      DispatchContext = new MessageDispatchContext { Mode = DispatchModes.Local, Source = MessageSource.Local },
+    };
+    await eventStore.AppendAsync(streamId, versioned);
+    await context.Database.ExecuteSqlRawAsync(
+      "UPDATE wh_event_store SET origin_service_id = {0}, origin_stream_version = 17 WHERE event_id = {1}",
+      Guid.NewGuid(), versioned.MessageId.Value);
+
+    await using var readContext = CreateDbContext();
+    var envelopes = new List<MessageEnvelope<IEvent>>();
+    await foreach (var env in new EFCoreEventStore<WorkCoordinationDbContext>(readContext)
+        .ReadPolymorphicAsync(streamId, null, [typeof(OrderCreatedEvent)])) {
+      envelopes.Add(env);
+    }
+
+    await Assert.That(envelopes.Single().SourceStreamVersion).IsEqualTo(17L)
+      .Because("the replay places an event that arrived before its origin's stamp by this version");
+  }
+
+  /// <summary>
+  /// #2801: the typed read after an event reads the stream in the order it was written and starts after that event's
+  /// place in it, never after its id; here every id sorts against the order the events were appended in.
+  /// </summary>
+  [Test]
+  public async Task ReadAsync_ByEventId_ReadsTheStreamInTheOrderItWasWritten_WhateverTheIdsAsync() {
+    await using var context = CreateDbContext();
+    var eventStore = new EFCoreEventStore<WorkCoordinationDbContext>(context);
+    var streamId = Guid.NewGuid();
+    var ids = Enumerable.Range(0, 3).Select(_ => Guid.CreateVersion7()).OrderDescending().ToArray();
+    foreach (var id in ids) {
+      await eventStore.AppendAsync(streamId, new MessageEnvelope<OrderCreatedEvent> {
+        MessageId = MessageId.From(id),
+        Payload = new OrderCreatedEvent { OrderId = streamId, CustomerName = "Ordered" },
+        Hops = [CreateTestHop()],
+        DispatchContext = new MessageDispatchContext { Mode = DispatchModes.Local, Source = MessageSource.Local },
+      });
+    }
+
+    var all = new List<Guid>();
+    await foreach (var env in eventStore.ReadAsync<OrderCreatedEvent>(streamId, fromEventId: null)) {
+      all.Add(env.MessageId.Value);
+    }
+    var afterFirst = new List<Guid>();
+    await foreach (var env in eventStore.ReadAsync<OrderCreatedEvent>(streamId, fromEventId: ids[0])) {
+      afterFirst.Add(env.MessageId.Value);
+    }
+    var afterSecond = new List<Guid>();
+    await foreach (var env in eventStore.ReadAsync<OrderCreatedEvent>(streamId, fromEventId: ids[1])) {
+      afterSecond.Add(env.MessageId.Value);
+    }
+
+    await Assert.That(all).IsEquivalentTo(ids, TUnit.Assertions.Enums.CollectionOrdering.Matching);
+    await Assert.That(afterFirst).IsEquivalentTo(ids[1..], TUnit.Assertions.Enums.CollectionOrdering.Matching)
+      .Because("after the first event is the two written after it, though both ids sort below its own");
+    await Assert.That(afterSecond).IsEquivalentTo([ids[2]], TUnit.Assertions.Enums.CollectionOrdering.Matching);
+  }
+
+  /// <summary>#2801: an anchor the stream does not hold has no place in it, so the read keeps its id rule for it.</summary>
+  [Test]
+  public async Task ReadAsync_ByEventId_AfterAnEventTheStreamDoesNotHold_ReadsAfterItsIdAsync() {
+    await using var context = CreateDbContext();
+    var eventStore = new EFCoreEventStore<WorkCoordinationDbContext>(context);
+    var streamId = Guid.NewGuid();
+    // Guid.CreateVersion7 orders only by millisecond, so the anchor is minted at a fixed earlier instant: its id sorts first.
+    var before = Guid.CreateVersion7(new DateTimeOffset(2026, 1, 1, 0, 0, 0, TimeSpan.Zero));
+    var stored = Guid.CreateVersion7();
+    await eventStore.AppendAsync(streamId, new MessageEnvelope<OrderCreatedEvent> {
+      MessageId = MessageId.From(stored),
+      Payload = new OrderCreatedEvent { OrderId = streamId, CustomerName = "Stored" },
+      Hops = [CreateTestHop()],
+      DispatchContext = new MessageDispatchContext { Mode = DispatchModes.Local, Source = MessageSource.Local },
+    });
+
+    var read = new List<Guid>();
+    await foreach (var env in eventStore.ReadAsync<OrderCreatedEvent>(streamId, fromEventId: before)) {
+      read.Add(env.MessageId.Value);
+    }
+
+    await Assert.That(read).IsEquivalentTo([stored]);
+  }
+
   // === Raw-message append: the hop carries the ambient trace ===
 
   [Test]

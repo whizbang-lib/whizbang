@@ -24,15 +24,15 @@ public class CollectiveApplyForAttributeCoverageTests {
 
   [Test]
   public async Task BatchSizeAndStatementTimeoutSeconds_Default_AreZeroSentinelsAsync() {
-    // 0 is the documented "inherit the global CollectiveApplyOptions default" sentinel (attribute
+    // 0 is the documented "inherit the global CollectiveDefaults default" sentinel (attribute
     // arguments can't be nullable). If either defaulted to something else, every handler that
     // never sets these would silently pick up a batch size / timeout the operator never configured.
     var attr = new CollectiveApplyForAttribute();
 
     await Assert.That(attr.BatchSize).IsEqualTo(0)
-      .Because("0 inherits CollectiveApplyOptions.BatchSize rather than forcing a per-handler override");
+      .Because("0 inherits CollectiveDefaults.BatchSize rather than forcing a per-handler override");
     await Assert.That(attr.StatementTimeoutSeconds).IsEqualTo(0)
-      .Because("0 inherits CollectiveApplyOptions.StatementTimeoutSeconds rather than forcing a per-handler override");
+      .Because("0 inherits CollectiveDefaults.StatementTimeoutSeconds rather than forcing a per-handler override");
   }
 
   [Test]

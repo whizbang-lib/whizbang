@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Diagnostics;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
 using TUnit.Core;
@@ -79,9 +80,11 @@ public class JsonbContainmentTypeSetTests {
   /// <summary>Diagnostic: what the model walk sees for an enumeration inside a JSON complex property.</summary>
   [Test]
   public async Task EnumPropertyMetadata_IsRecordedAsync() {
+    // EF Core fails the 21st provider a process builds; ignore it so this result never depends on what shares the shard (#2748).
     await using var db = new MatrixProbeContext(
       new Microsoft.EntityFrameworkCore.DbContextOptionsBuilder<MatrixProbeContext>()
         .UseNpgsql("Host=localhost;Database=meta;Username=u;Password=p")
+        .ConfigureWarnings(w => w.Ignore(CoreEventId.ManyServiceProvidersCreatedWarning))
         .Options);
 
     var row = db.Model.FindEntityType(typeof(Whizbang.Core.Lenses.PerspectiveRow<MetaModel>));

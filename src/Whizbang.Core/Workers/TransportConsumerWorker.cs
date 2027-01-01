@@ -50,7 +50,7 @@ namespace Whizbang.Core.Workers;
 /// <tests>tests/Whizbang.Core.Component.Tests/Workers/TransportConsumerWorkerDropGateTests.cs:BatchHandler_CompositeWireType_NotDroppedByNoConsumerGateAsync</tests>
 /// <tests>tests/Whizbang.Core.Component.Tests/Workers/TransportConsumerWorkerUnstorableMessageTests.cs</tests>
 public partial class TransportConsumerWorker : BackgroundService, Whizbang.Core.Startup.IStartupReadinessContributor,
-  Whizbang.Core.Startup.IStartAbandonedObserver, Whizbang.Core.RunControl.IObeysRunPermit {
+  Whizbang.Core.Startup.IStartAbandonedObserver, Whizbang.Core.RunControl.IObeysRunPermit, Whizbang.Core.OperatingMode.IOperatingModeGate {
   /// <summary>
   /// The active body cleanups this worker started and that are still running. Its stop waits for them, so they finish
   /// while the services they resolve are still alive (#1721). Replaces a bag nothing ever added to.
@@ -96,7 +96,7 @@ public partial class TransportConsumerWorker : BackgroundService, Whizbang.Core.
   /// health.</para>
   /// <para>The task completes exactly once per worker lifetime.</para>
   /// </remarks>
-  /// <docs>messaging/transports/transport-consumer-readiness</docs>
+  /// <docs>messaging/transports/transport-consumer#subscriptions-ready</docs>
   public Task SubscriptionsReady => _subscriptionsReadyTcs.Task;
 
   /// <summary>
@@ -125,6 +125,9 @@ public partial class TransportConsumerWorker : BackgroundService, Whizbang.Core.
   // Lazily-built set of event type names this service handles (has perspectives or receptors for).
   // Built from IEventTypeProvider on first use, immutable after. Used to pre-filter irrelevant inbox events.
   private HashSet<string>? _knownEventTypeNames;
+
+  // #3246: this service's own id, read once an owned event arrives under an origin, and kept once known.
+  private readonly ReceivedOwnEventLocalId _localServiceId = new();
   private readonly TransportBatchOptions _transportBatchOptions;
   private readonly IWorkChannelWriter _workChannelWriter;
   private readonly Dictionary<TransportDestination, SubscriptionState> _states = [];
@@ -133,6 +136,8 @@ public partial class TransportConsumerWorker : BackgroundService, Whizbang.Core.
   // ClaimWorkerOptions so all three call sites (this consumer, ClaimWorker, and the
   // startup partition recompute) agree by construction.
   private readonly int _partitionCount;
+  // #2958: the receiving instance, whose claimable work an inbox store counts; the claim loop wakes only for that.
+  private readonly Guid _instanceId;
   // Control class (topology arc phase 9): non-durable receive is a migration step consulted LIVE
   // off the shared options instance, so a rollback is a configuration edit, not a redeploy.
   private readonly Routing.ControlClassOptions _controlClass;
@@ -224,6 +229,7 @@ public partial class TransportConsumerWorker : BackgroundService, Whizbang.Core.
     _transportBatchOptions = transportBatchOptions ?? new TransportBatchOptions();
     _workChannelWriter = workChannelWriter;
     _partitionCount = claimWorkerOptions.Value.PartitionCount;
+    _instanceId = serviceInstanceProvider.InstanceId;
     _controlClass = controlClass.Value;
     _controlClassResolver = controlClassResolver;
 
@@ -241,6 +247,26 @@ public partial class TransportConsumerWorker : BackgroundService, Whizbang.Core.
     _obedience = RunPermit.Obey((_, _) => _obeyRunPermitAsync());
   }
 
+  /// <summary>
+  /// The operating state this consumer obeys (#2712): it neither provisions nor subscribes until
+  /// whizbang.messaging.consume is allowed, and pauses its subscriptions while it is held. The registration sets it; a
+  /// consumer built without one is under no operating state.
+  /// </summary>
+  /// <tests>tests/Whizbang.Core.Component.Tests/Workers/TransportConsumerWorkerProvisioningTests.cs:Consumer_UnderHold_NeitherProvisionsNorSubscribes_FakeTransportSeesZeroCallsAsync</tests>
+  public Whizbang.Core.OperatingMode.IOperatingState? OperatingState { get; init; }
+
+  /// <summary>
+  /// Whether this consumer may receive now: the run permit is open and the operating state allows consuming (#2045,
+  /// #2712). One answer for both, so a pause and a held capability close the same gate.
+  /// </summary>
+  private bool _mayReceive =>
+    RunPermit.IsRunning && (OperatingState?.Can(Whizbang.Core.OperatingMode.OperatingCapabilities.MESSAGING_CONSUME) ?? true);
+
+  /// <inheritdoc />
+  /// <remarks>A transition of the operating state brings every subscription in line, as a run-permit change does.</remarks>
+  public Task ApplyAsync(Whizbang.Core.OperatingMode.OperatingStateSnapshot state, CancellationToken cancellationToken) =>
+    _obeyRunPermitAsync();
+
   /// <summary>The run permit this consumer obeys (#2045): nothing is received while it is closed.</summary>
   public Whizbang.Core.RunControl.WhizbangRunPermit RunPermit { get; }
 
@@ -255,7 +281,7 @@ public partial class TransportConsumerWorker : BackgroundService, Whizbang.Core.
   private async Task _obeyRunPermitAsync() {
     await _permitGate.WaitAsync(CancellationToken.None).ConfigureAwait(false);
     try {
-      if (RunPermit.IsRunning) {
+      if (_mayReceive) {
         await ResumeAllSubscriptionsAsync().ConfigureAwait(false);
       } else {
         await PauseAllSubscriptionsAsync().ConfigureAwait(false);
@@ -272,6 +298,15 @@ public partial class TransportConsumerWorker : BackgroundService, Whizbang.Core.
       LogPauseUnderClosedPermitFailed(_logger, ex, address);
     }
   }
+
+  [LoggerMessage(Level = LogLevel.Information,
+    Message = "Transport consumer: waiting for whizbang.messaging.consume before provisioning or subscribing (operating mode {Mode})")]
+  private static partial void LogWaitingForConsume(ILogger logger, string mode);
+
+  [LoggerMessage(Level = LogLevel.Information,
+    Message = "Transport consumer: whizbang.provisioning is not allowed in operating mode {Mode}; nothing is provisioned, and "
+      + "the consumer subscribes to the entities that exist")]
+  private static partial void LogProvisioningNotAllowed(ILogger logger, string mode);
 
   [LoggerMessage(Level = LogLevel.Warning,
     Message = "A subscription to {Address} established while the run permit is closed could not be paused; it receives until "
@@ -327,7 +362,7 @@ public partial class TransportConsumerWorker : BackgroundService, Whizbang.Core.
   /// <tests>tests/Whizbang.Core.Component.Tests/Workers/TransportConsumerWorkerSubscriptionStatusChangedTests.cs:SubscriptionStatusChanged_NoHandlerAttached_StatusStillChangesAsync</tests>
   /// <tests>tests/Whizbang.Core.Component.Tests/Workers/TransportConsumerWorkerSubscriptionStatusChangedTests.cs:SubscriptionStatusChanged_HandlerDetached_NoLongerRaisedAsync</tests>
   /// <tests>tests/Whizbang.Core.Component.Tests/Workers/TransportConsumerWorkerSubscriptionStatusChangedTests.cs:SubscriptionStatusChanged_SubscriptionDisconnects_RaisedRecoveringWithTheDisconnectErrorThenHealthyAsync</tests>
-  /// <tests>tests/Whizbang.Core.Component.Tests/Workers/TransportConsumerWorkerSubscriptionStatusChangedTests.cs:SubscriptionStatusChanged_ConnectionRecovered_RaisedPendingWithAResetStateThenHealthyAsync</tests>
+  /// <tests>tests/Whizbang.Core.Component.Tests/Workers/TransportConsumerWorkerSubscriptionStatusChangedTests.cs:SubscriptionStatusChanged_ConnectionRecovered_RaisedPendingWithTheAttemptsKeptThenHealthyAsync</tests>
   /// <tests>tests/Whizbang.Core.Component.Tests/Workers/TransportConsumerWorkerSubscriptionStatusChangedTests.cs:SubscriptionStatusChanged_HealthMonitorRetriesAFailedSubscription_RaisedPendingWithAResetCounterThenHealthyAsync</tests>
   public event EventHandler<SubscriptionStatusChangedEventArgs>? SubscriptionStatusChanged;
 
@@ -338,7 +373,7 @@ public partial class TransportConsumerWorker : BackgroundService, Whizbang.Core.
   private void _raiseSubscriptionStatusChanged(SubscriptionState state, SubscriptionStatus previousStatus, SubscriptionStatus status) {
     // #2045: a subscription (re)established while the run permit is closed (a reconnect, a recovery, the health monitor)
     // is paused at once, so nothing is received until the permit reopens.
-    if (status == SubscriptionStatus.Healthy && !RunPermit.IsRunning && state.Subscription is { } established) {
+    if (status == SubscriptionStatus.Healthy && !_mayReceive && state.Subscription is { } established) {
       _ = _pauseEstablishedAsync(established, state.Destination.Address);
     }
     var handlers = SubscriptionStatusChanged;
@@ -395,6 +430,13 @@ public partial class TransportConsumerWorker : BackgroundService, Whizbang.Core.
 
     _linkedCts = CancellationTokenSource.CreateLinkedTokenSource(stoppingToken);
 
+    // #2712: nothing is provisioned or subscribed before the operating state allows consuming. A consumer that subscribed
+    // and then paused would receive in between, and on a shared broker a receive takes a message from someone else.
+    if (OperatingState is { } operatingState) {
+      LogWaitingForConsume(_logger, operatingState.Mode);
+      _ = await operatingState.WhenAllowedAsync(Whizbang.Core.OperatingMode.OperatingCapabilities.MESSAGING_CONSUME, stoppingToken);
+    }
+
     try {
       // Wait for transport readiness if readiness check is configured
       using (var scope = _scopeFactory.CreateScope()) {
@@ -415,6 +457,11 @@ public partial class TransportConsumerWorker : BackgroundService, Whizbang.Core.
         // Provision infrastructure for owned domains before creating subscriptions
         var provisioner = scope.ServiceProvider.GetService<IInfrastructureProvisioner>();
         var routingOptions = scope.ServiceProvider.GetOptionsValue<RoutingOptions>();
+        // #2712: provisioning is a capability of its own (denied in ReadOnly): without it the consumer subscribes to what exists.
+        if (provisioner != null && !(OperatingState?.Can(Whizbang.Core.OperatingMode.OperatingCapabilities.PROVISIONING) ?? true)) {
+          LogProvisioningNotAllowed(_logger, OperatingState.Mode);
+          provisioner = null;
+        }
         if (provisioner != null && routingOptions?.OwnedDomains.Count > 0) {
           if (_logger.IsEnabled(LogLevel.Debug)) {
             var ownedDomainsCount = routingOptions.OwnedDomains.Count;
@@ -492,8 +539,14 @@ public partial class TransportConsumerWorker : BackgroundService, Whizbang.Core.
   /// <summary>
   /// Subscribes to all destinations with retry logic.
   /// </summary>
-  private async Task _subscribeToAllDestinationsAsync(CancellationToken cancellationToken) {
-    var tasks = _states.Values.Select(state =>
+  private Task _subscribeToAllDestinationsAsync(CancellationToken cancellationToken) =>
+    _subscribeToAllDestinationsAsync(_states.Values, cancellationToken);
+
+  /// <summary>
+  /// Subscribes to the destinations of <paramref name="states"/> with retry logic.
+  /// </summary>
+  private async Task _subscribeToAllDestinationsAsync(IEnumerable<SubscriptionState> states, CancellationToken cancellationToken) {
+    var tasks = states.Select(state =>
       _subscribeWithRetryAsync(state, cancellationToken)
     );
 
@@ -541,25 +594,84 @@ public partial class TransportConsumerWorker : BackgroundService, Whizbang.Core.
     );
   }
 
-  /// <summary>
-  /// Handles connection recovery by re-establishing all subscriptions.
-  /// </summary>
-  private async Task _onConnectionRecoveredAsync(CancellationToken cancellationToken) {
-    _logger.LogInformation("Connection recovered, re-establishing subscriptions...");
+  private const string RECOVERY_SUPPRESSED_IN_FLIGHT = "in_flight";
+  private const string RECOVERY_SUPPRESSED_COOLDOWN = "cooldown";
 
-    // Reset all states to Pending
-    // The status is written last, so an observer of the change to Pending reads the reset state.
-    foreach (var state in _states.Values) {
-      // Taken atomically, so a reconnect racing this recovery for the same subscription cannot dispose it again (#1839).
-      state.ReleaseSubscription()?.Dispose();
-      state.ResetAttempts();
-      state.Status = SubscriptionStatus.Pending;
+  private readonly Lock _recoveryGate = new();
+  private bool _recoveryInFlight;
+  private DateTimeOffset? _lastRecoveryEnded;
+
+  [LoggerMessage(Level = LogLevel.Information,
+    Message = "Connection recovery skipped ({Reason}): one is running or finished less than {CooldownSeconds}s ago, and it re-established every subscription")]
+  private static partial void LogConnectionRecoverySuppressed(ILogger logger, string reason, double cooldownSeconds);
+
+  /// <summary>
+  /// Handles connection recovery by replacing every live subscription (#2826).
+  /// </summary>
+  /// <remarks>
+  /// <para>
+  /// A transport asks for it on every connection-level error, and a broker in trouble raises one on every processor, so
+  /// recovery is single-flight with a cooldown: a request while one runs, or within
+  /// <see cref="SubscriptionResilienceOptions.ConnectionRecoveryCooldown"/> after the last one finished, is skipped,
+  /// logged and counted. Rebuilding every subscription again would only add load to the broker.
+  /// </para>
+  /// <para>
+  /// A destination holding a live subscription is replaced, and one whose subscribe failed for good is tried again. One
+  /// without a subscription that has not failed is being subscribed by its own retry, whose backoff a second subscribe
+  /// loop would bypass, so it is left alone. Recovery keeps each subscription's retry attempts.
+  /// </para>
+  /// </remarks>
+  /// <docs>messaging/transports/transport-consumer#subscription-resilience</docs>
+  /// <tests>tests/Whizbang.Core.Component.Tests/Workers/TransportConsumerWorkerRecoveryStormTests.cs</tests>
+  private async Task _onConnectionRecoveredAsync(CancellationToken cancellationToken) {
+    if (_tryBeginRecovery() is { } suppressed) {
+      LogConnectionRecoverySuppressed(_logger, suppressed, _resilienceOptions.ConnectionRecoveryCooldown.TotalSeconds);
+      _metrics?.ConnectionRecoveriesSuppressed.Add(1, new KeyValuePair<string, object?>("reason", suppressed));
+      return;
     }
 
-    // Re-subscribe to all destinations
-    await _subscribeToAllDestinationsAsync(cancellationToken);
+    try {
+      _metrics?.ConnectionRecoveries.Add(1);
+      _logger.LogInformation("Connection recovered, re-establishing subscriptions...");
 
-    _logger.LogInformation("Subscription re-establishment completed");
+      // The status is written last, so an observer of the change to Pending reads the subscription already released.
+      List<SubscriptionState> replaced = [];
+      foreach (var state in _states.Values) {
+        // Taken atomically, so a reconnect racing this recovery for the same subscription cannot dispose it again (#1839).
+        if (state.ReleaseSubscription() is { } subscription) {
+          subscription.Dispose();
+        } else if (state.Status != SubscriptionStatus.Failed) {
+          // Being subscribed by its own retry: a second subscribe loop would bypass that loop's backoff.
+          continue;
+        }
+        state.Status = SubscriptionStatus.Pending;
+        replaced.Add(state);
+      }
+
+      await _subscribeToAllDestinationsAsync(replaced, cancellationToken);
+
+      _logger.LogInformation("Subscription re-establishment completed");
+    } finally {
+      lock (_recoveryGate) {
+        _recoveryInFlight = false;
+        _lastRecoveryEnded = _timeProvider.GetUtcNow();
+      }
+    }
+  }
+
+  /// <summary>Claims the single recovery, or names why it is skipped.</summary>
+  private string? _tryBeginRecovery() {
+    lock (_recoveryGate) {
+      if (_recoveryInFlight) {
+        return RECOVERY_SUPPRESSED_IN_FLIGHT;
+      }
+      if (_lastRecoveryEnded is { } ended
+          && _timeProvider.GetUtcNow() - ended < _resilienceOptions.ConnectionRecoveryCooldown) {
+        return RECOVERY_SUPPRESSED_COOLDOWN;
+      }
+      _recoveryInFlight = true;
+      return null;
+    }
   }
 
   /// <summary>
@@ -733,7 +845,16 @@ public partial class TransportConsumerWorker : BackgroundService, Whizbang.Core.
 
     _filterInboxMessagesByKnownEventTypes(inboxMessages, discardPolicy);
     if (inboxMessages.Count > 0) {
-      await _storeInboxBatchAsync(inboxMessages, pendingCleanupClaims, scope.ServiceProvider, workCoordinator, cancellationToken);
+      var refused = await _storeInboxBatchAsync(
+        inboxMessages, pendingCleanupClaims, scope.ServiceProvider, workCoordinator, cancellationToken);
+      // #2871: a message the store refused is given dead-letter custody, as an unstorable one is, so the rest of the
+      // delivery is not sent back to the transport for it.
+      foreach (var refusal in refused) {
+        if (!await _giveDeadLetterCustodyAsync(workCoordinator, _unstorable(refusal), destination, cancellationToken)) {
+          uncustodied ??= [];
+          uncustodied.Add(refusal.Message.MessageId);
+        }
+      }
     }
 
     if (uncustodied is not null) {
@@ -747,10 +868,14 @@ public partial class TransportConsumerWorker : BackgroundService, Whizbang.Core.
   }
 
   /// <summary>
-  /// Stores the batch's inbox rows in one insert, quarantines poison redeliveries, signals the
-  /// publisher and fires any active body-offload cleanup once the insert has committed.
+  /// Stores the batch's inbox rows in one insert, quarantines poison redeliveries, wakes the claim loop when the store
+  /// made work this instance could claim (#2958) and fires any active body-offload cleanup once the insert has committed.
   /// </summary>
-  private async Task _storeInboxBatchAsync(
+  /// <returns>
+  /// The messages the store refused because of what they hold (#2871), found only after the one insert failed; the
+  /// rest of the batch is stored. Empty when the insert stored the batch, which is the only path a healthy delivery takes.
+  /// </returns>
+  private async Task<IReadOnlyList<RefusedInboxMessage>> _storeInboxBatchAsync(
       List<InboxMessage> inboxMessages,
       List<Whizbang.Core.Offloads.MessageBodyClaim>? pendingCleanupClaims,
       IServiceProvider scopedProvider,
@@ -772,28 +897,47 @@ public partial class TransportConsumerWorker : BackgroundService, Whizbang.Core.
     // first-enqueue timestamp — on a session-enabled entity the broker's delivery counter never
     // rises under connection-death lock loss, so MaxDeliveryCount is structurally unreachable.
     // Without a detector nothing changes: same call, same shape, same behavior as before.
+    //
+    // #2871: the batch is still one call. Only when that call fails because of what a message holds is the batch split
+    // to find the message(s) the store refuses (InboxStoreIsolation); the rest is stored and the refused ones returned.
+    //
+    // #2958: each store call also says how many stored messages became work this instance could claim now (new rows,
+    // not settled on receive, not duplicates, and with ownership by map only in a partition it owns). Summed over the
+    // parts the store took; a part whose coordinator cannot say makes the sum unknown, which is treated as work.
     var poisonDetector = scopedProvider.GetService<Routing.IPoisonMessageDetector>();
-    if (poisonDetector is null) {
-      await workCoordinator.StoreInboxMessagesAsync(
-        [.. inboxMessages],
-        partitionCount: _partitionCount,
-        cancellationToken: cancellationToken);
-    } else {
-      var observations = await workCoordinator.StoreInboxMessagesWithObservationsAsync(
-        [.. inboxMessages],
-        partitionCount: _partitionCount,
-        cancellationToken: cancellationToken);
-      await _quarantinePoisonRedeliveriesAsync(
-        observations, inboxMessages, poisonDetector, scopedProvider, cancellationToken);
+    var partitionCount = _partitionCount;
+    var instanceId = _instanceId;
+    var readObservations = poisonDetector is not null;
+    int? workForInstance = 0;
+    async Task<IReadOnlyList<InboxRedeliveryObservation>> StorePartAsync(InboxMessage[] part, CancellationToken ct) {
+      var report = await workCoordinator.StoreInboxMessagesForInstanceAsync(part, partitionCount, instanceId, readObservations, ct);
+      workForInstance += report.WorkForInstance;
+      return report.Observations;
     }
-    _metrics?.InboxMessagesProcessed.Add(inboxMessages.Count);
+    var outcome = await InboxStoreIsolation.StoreAsync(StorePartAsync, [.. inboxMessages], cancellationToken);
+    var stored = inboxMessages;
+    if (outcome.Refused.Count > 0) {
+      _reportStoreRefusals(outcome.Refused, inboxMessages.Count);
+      var refusedIds = outcome.Refused.Select(static r => r.Message.MessageId).ToHashSet();
+      stored = [.. inboxMessages.Where(m => !refusedIds.Contains(m.MessageId))];
+    }
+    if (poisonDetector is not null) {
+      await _quarantinePoisonRedeliveriesAsync(
+        outcome.Observations, stored, poisonDetector, scopedProvider, cancellationToken);
+    }
+    _metrics?.InboxMessagesProcessed.Add(stored.Count);
 
     if (_logger.IsEnabled(LogLevel.Debug)) {
-      _logger.LogDebug("Batch of {BatchCount} messages inserted into inbox — ACKing transport", inboxMessages.Count);
+      _logger.LogDebug("Batch of {BatchCount} messages inserted into inbox; ACKing transport", stored.Count);
     }
 
-    // Signal the publisher worker to poll immediately so messages are claimed and processed promptly.
-    _workChannelWriter.SignalNewWorkAvailable();
+    // Wake the claim loop so the stored messages are claimed and processed promptly, but only when the store made work
+    // this instance could claim now (#2958). A delivery settled on receive, made of duplicates or, with ownership by map,
+    // stored in another instance's partitions made none: a claim would find nothing, and on a quiet service those wakes
+    // were most of its claims. The store rings a new stream's owner itself; the owner's pull source covers a lost ring.
+    if (workForInstance is not 0) {
+      _workChannelWriter.SignalNewWorkAvailable();
+    }
 
     // Active-cleanup body-offload claims (MessageBodyOffloadOptions.ActiveCleanup=true).
     // Runs AFTER the inbox commit succeeds — a failed insert never deletes a body that's
@@ -804,6 +948,27 @@ public partial class TransportConsumerWorker : BackgroundService, Whizbang.Core.
     if (pendingCleanupClaims is { Count: > 0 }) {
       DetachedWork.Track(_fireActiveCleanupAsync(pendingCleanupClaims, cancellationToken));
     }
+    return outcome.Refused;
+  }
+
+  // #2871: counts the refused messages and says once per delivery what the store refused, before each is dead-lettered.
+  private void _reportStoreRefusals(IReadOnlyList<RefusedInboxMessage> refused, int batchSize) {
+    _metrics?.InboxMessagesFailed.Add(refused.Count,
+      new KeyValuePair<string, object?>("reason", nameof(MessageFailureReason.InboxStoreFailed)));
+    var root = TransportBatchCollectorLog.RootCause(refused[0].Error);
+    LogStoreRefusedMessages(_logger, refused[0].Error, refused.Count, batchSize,
+      TypeNameFormatter.ForLog(root.GetType()), TransportBatchCollectorLog.SqlStateOf(root) ?? "none", root.Message);
+  }
+
+  // A refused message in the shape every unstorable message is given custody in: its body, and what the store said.
+  private static UnstorableMessage _unstorable(RefusedInboxMessage refusal) {
+    var root = TransportBatchCollectorLog.RootCause(refusal.Error);
+    var description = $"The inbox store refused the message: {TypeNameFormatter.ForLog(root.GetType())} "
+      + $"(SQLSTATE {TransportBatchCollectorLog.SqlStateOf(root) ?? "none"}): {root.Message}";
+    var message = refusal.Message;
+    return new UnstorableMessage(
+      message.MessageId, message.EnvelopeType, _custodyBody(message.Envelope, receivedPayload: null, message.EnvelopeType, description),
+      MessageFailureReason.InboxStoreFailed, description) { Cause = refusal.Error };
   }
 
   /// <summary>
@@ -861,9 +1026,10 @@ public partial class TransportConsumerWorker : BackgroundService, Whizbang.Core.
   /// cannot serialize it, a minimal descriptor keeps the record identifiable (id, type, reason).
   /// </summary>
   /// <tests>tests/Whizbang.Core.Component.Tests/Workers/TransportConsumerWorkerUnstorableMessageTests.cs:SerializationFails_PayloadNoContextKnows_DeadLetteredWithDescriptorAsync</tests>
-  private static string _custodyBody(IMessageEnvelope envelope, string? envelopeType, string? description) {
+  private static string _custodyBody(IMessageEnvelope envelope, JsonElement? receivedPayload, string? envelopeType, string? description) {
     try {
       var options = Whizbang.Core.Serialization.JsonContextRegistry.CreateCombinedOptions();
+      envelope = ReceivedInboxMessageBuilder.AsSent(envelope, receivedPayload) ?? envelope;
       return JsonSerializer.Serialize(envelope, options.GetTypeInfo(envelope.GetType()));
     } catch (Exception ex) when (Serialization.SerializationFailure.IsSerializationFailure(ex)) {
       using var buffer = new MemoryStream();
@@ -985,13 +1151,14 @@ public partial class TransportConsumerWorker : BackgroundService, Whizbang.Core.
   /// it dead-letter custody — never a silent skip (#915). Logs and the failure
   /// metric are recorded here either way.
   /// </summary>
-  /// <docs>docs/transport-routing-architecture.md#transport-echo-suppression</docs>
+  /// <docs>fundamentals/dispatcher/routing#transport-echo-suppression</docs>
   /// <tests>tests/Whizbang.Core.Component.Tests/Workers/TransportConsumerWorkerOwnedEventDiscardTests.cs</tests>
   private async Task<(InboxMessage? InboxMessage, Whizbang.Core.Offloads.MessageBodyClaim? PendingCleanupClaim, UnstorableMessage? Unstorable)>
       _tryBuildInboxMessageFromTransportAsync(
       TransportMessage msg, string? discardedOnReceive, IServiceProvider scopedProvider, CancellationToken cancellationToken) {
     var envelopeType = msg.EnvelopeType;
     var envelope = msg.Envelope;
+    var receivedPayload = msg.ReceivedPayload;
     var messageType = envelopeType is not null ? TypeNameFormatter.GetSimpleName(envelopeType) : "Unknown";
     var messageTypeTag = new KeyValuePair<string, object?>("message_type", messageType);
     _metrics?.InboxMessagesReceived.Add(1, messageTypeTag);
@@ -999,7 +1166,9 @@ public partial class TransportConsumerWorker : BackgroundService, Whizbang.Core.
     // #1720: a message for another service, or this service's own echo, is stored settled with the reason, never
     // dropped unstored. A message already skipped for having no consumer keeps that reason.
     if (discardedOnReceive is null) {
-      discardedOnReceive = _foreignTargetDiscard(envelope, messageType) ?? _ownedEchoDiscard(envelope, envelopeType, messageType);
+      discardedOnReceive = _foreignTargetDiscard(envelope, messageType)
+        ?? _ownedEchoDiscard(envelope, envelopeType, messageType,
+             await _localServiceId.ForAsync(envelope, envelopeType, _ownedDomains, scopedProvider, cancellationToken).ConfigureAwait(false));
       if (discardedOnReceive is not null) {
         _countDiscard(discardedOnReceive, messageType);
       }
@@ -1025,10 +1194,13 @@ public partial class TransportConsumerWorker : BackgroundService, Whizbang.Core.
         // which still locates the body in its store.
         return (null, null, new UnstorableMessage(
           envelope.MessageId.Value, envelopeType,
-          rehydrate.RawBody ?? _custodyBody(envelope, envelopeType, rehydrate.FailureDescription),
+          rehydrate.RawBody ?? _custodyBody(envelope, receivedPayload, envelopeType, rehydrate.FailureDescription),
           rehydrate.FailureReason, rehydrate.FailureDescription));
       }
       envelope = rehydrate.Envelope!;
+      if (rehydrate.WasRehydrated) {
+        receivedPayload = rehydrate.ReceivedPayload;
+      }
       envelopeType = rehydrate.EnvelopeType;
       cleanupClaim = rehydrate.PendingCleanupClaim;
       // Refresh the message-type tag now that we know the rehydrated identity.
@@ -1041,7 +1213,7 @@ public partial class TransportConsumerWorker : BackgroundService, Whizbang.Core.
     var inboxActivity = StartInboxActivity(envelope, messageType);
     try {
       _populateDeliveredAtTimestamp(envelope, envelopeType);
-      var inboxMessage = _serializeToNewInboxMessage(envelope, envelopeType, scopedProvider);
+      var inboxMessage = _serializeToNewInboxMessage(envelope, receivedPayload, envelopeType, scopedProvider);
       inboxActivity?.SetStatus(ActivityStatusCode.Ok);
       if (discardedOnReceive is not null) {
         LogStoredSettledOnReceive(_logger, envelope.MessageId.Value, messageType, discardedOnReceive);
@@ -1058,7 +1230,7 @@ public partial class TransportConsumerWorker : BackgroundService, Whizbang.Core.
       _metrics?.InboxMessagesFailed.Add(1, messageTypeTag);
       inboxActivity?.SetStatus(ActivityStatusCode.Error, ex.Message);
       return (null, null, new UnstorableMessage(
-        envelope.MessageId.Value, envelopeType, _custodyBody(envelope, envelopeType, description),
+        envelope.MessageId.Value, envelopeType, _custodyBody(envelope, receivedPayload, envelopeType, description),
         MessageFailureReason.SerializationError, description) { Cause = cause });
     } finally {
       inboxActivity?.Dispose();
@@ -1157,31 +1329,27 @@ public partial class TransportConsumerWorker : BackgroundService, Whizbang.Core.
       new KeyValuePair<string, object?>("message_type", messageType));
 
   /// <summary>
-  /// Owned events are ALWAYS echo (only the owning service publishes events in its namespace).
-  /// Owned commands may come from other services, so the last-hop service name distinguishes
-  /// echo from cross-service delivery.
+  /// The echo rules for a message of a namespace this service owns (<see cref="ReceiveConsumerGate.EchoOnReceipt"/>, shared
+  /// with <see cref="ServiceBusConsumerWorker"/>): an owned event is this service's own, refused as returned when another
+  /// service sent it back (#3246) and as an echo otherwise; an owned command is an echo only when its last hop is this
+  /// service. Each refusal is logged; a returned event at Warning.
   /// </summary>
-  /// <returns>The reason to store the message settled (<see cref="InboxReceiveDiscard.OWNED_ECHO"/> or
-  /// <see cref="InboxReceiveDiscard.SELF_ECHO"/>), or <see langword="null"/> when it is not an echo (#1720).</returns>
-  private string? _ownedEchoDiscard(IMessageEnvelope envelope, string? envelopeType, string messageType) {
-    // A copy whose local handling this service deferred to its delivery (a scheduled publish) comes back to be
-    // handled here, so it is not an echo (#1401)
-    if (_ownedDomains.Count == 0 || envelopeType is null || envelope.DispatchContext.LocalDeferred) {
-      return null;
+  /// <returns>The reason to store the message settled, or <see langword="null"/> when it is not an echo (#1720).</returns>
+  private string? _ownedEchoDiscard(IMessageEnvelope envelope, string? envelopeType, string messageType, Guid localServiceId) {
+    var reason = ReceiveConsumerGate.EchoOnReceipt(envelope, envelopeType, _ownedDomains, _serviceName, _isKnownEventType, localServiceId);
+    switch (reason) {
+      case InboxReceiveDiscard.RETURNED_OWN_EVENT:
+        LogReturnedOwnEventRefused(_logger, envelope.MessageId.Value, messageType, envelope.SourceServiceId,
+          envelope.Hops.Count > 0 ? envelope.Hops[^1].ServiceInstance.ServiceName : ServiceInstanceInfo.Unknown.ServiceName);
+        break;
+      case InboxReceiveDiscard.OWNED_ECHO:
+        LogOwnedEventEchoDiscarded(_logger, messageType);
+        break;
+      case InboxReceiveDiscard.SELF_ECHO:
+        LogSelfEchoDiscarded(_logger, messageType, _serviceName!);
+        break;
     }
-    var ns = TypeNameFormatter.GetPayloadNamespace(envelopeType);
-    if (!_isOwnedNamespace(ns)) {
-      return null;
-    }
-    if (_isKnownEventType(envelopeType)) {
-      LogOwnedEventEchoDiscarded(_logger, messageType);
-      return InboxReceiveDiscard.OWNED_ECHO;
-    }
-    if (_serviceName is not null && _isSelfEcho(envelope)) {
-      LogSelfEchoDiscarded(_logger, messageType, _serviceName);
-      return InboxReceiveDiscard.SELF_ECHO;
-    }
-    return null;
+    return reason;
   }
 
   /// <summary>
@@ -1198,13 +1366,11 @@ public partial class TransportConsumerWorker : BackgroundService, Whizbang.Core.
   /// <returns><see cref="InboxReceiveDiscard.FOREIGN_TARGET"/> when the message is directed at another service, so
   /// it is stored settled (#1720); otherwise <see langword="null"/>.</returns>
   private string? _foreignTargetDiscard(IMessageEnvelope envelope, string messageType) {
-    var target = envelope.Target;
-    if (target is null || _serviceName is null
-        || string.Equals(target, _serviceName, StringComparison.Ordinal)) {
+    if (ReceiveConsumerGate.ForeignTarget(envelope.Target, _serviceName) is not { } reason) {
       return null;
     }
-    LogForeignTargetDiscarded(_logger, messageType, target, _serviceName);
-    return InboxReceiveDiscard.FOREIGN_TARGET;
+    LogForeignTargetDiscarded(_logger, messageType, envelope.Target!, _serviceName!);
+    return reason;
   }
 
   /// <summary>
@@ -1310,17 +1476,26 @@ public partial class TransportConsumerWorker : BackgroundService, Whizbang.Core.
       IServiceScopeFactory scopeFactory, IMessageEnvelope envelope,
       LifecycleStage stage, LifecycleExecutionContext context) {
     return Task.Run(async () => {
+      var ct = CancellationToken.None;
       try {
         await using var scope = scopeFactory.CreateAsyncScope();
-        await SecurityContextHelper.EstablishFullContextAsync(envelope, scope.ServiceProvider, default);
+        ct = DetachedStageCancellation.HostStopping(scope.ServiceProvider);
+        await SecurityContextHelper.EstablishFullContextAsync(envelope, scope.ServiceProvider, ct);
         var invoker = scope.ServiceProvider.GetService<IReceptorInvoker>();
         if (invoker is null) {
           return;
         }
         var ctx = context with { CurrentStage = stage };
-        await invoker.InvokeAsync(envelope, stage, ctx, default);
-      } catch (OperationCanceledException) {
-        // Graceful shutdown
+        await invoker.InvokeAsync(envelope, stage, ctx, ct);
+      } catch (OperationCanceledException) when (ct.IsCancellationRequested) {
+        // The host's stop ran out the detached stages' grace period with this one still running (#2683)
+        using var logScope = scopeFactory.CreateScope();
+        ILogger stopLogger = logScope.ServiceProvider.GetLoggerOrNullLogger<TransportConsumerWorker>();
+        LogDetachedStageStopped(stopLogger, stage, envelope.MessageId.Value);
+      } catch (OperationCanceledException ex) {
+        // Its token was not canceled, so this cancellation is the receptor's own: the stage did not finish (#2661)
+        using var logScope = scopeFactory.CreateScope();
+        LogDetachedStageCanceled(logScope.ServiceProvider.GetLoggerOrNullLogger<TransportConsumerWorker>(), ex, stage, envelope.MessageId.Value);
       } catch (Exception ex) {
         // Errors normally surface via receptor telemetry, but a throw BEFORE telemetry (DI scope /
         // security-context failure) would fail the detached stage invisibly. Resolve a logger from a
@@ -1345,12 +1520,19 @@ public partial class TransportConsumerWorker : BackgroundService, Whizbang.Core.
   )]
   private static partial void LogDetachedStageError(ILogger logger, Exception ex, LifecycleStage stage, Guid? messageId);
 
+  [LoggerMessage(Level = LogLevel.Warning, Message = "Detached lifecycle stage {Stage} for message {MessageId} was canceled by its receptor before it finished")]
+  private static partial void LogDetachedStageCanceled(ILogger logger, Exception ex, LifecycleStage stage, Guid messageId);
+
+  [LoggerMessage(Level = LogLevel.Information, Message = "Detached lifecycle stage {Stage} for message {MessageId} did not finish: the host is stopping")]
+  private static partial void LogDetachedStageStopped(ILogger logger, LifecycleStage stage, Guid messageId);
+
   /// <summary>
   /// Creates InboxMessage for work coordinator pattern.
   /// Handles envelopes from transport which may be strongly-typed or JsonElement-typed.
   /// </summary>
   private InboxMessage _serializeToNewInboxMessage(
     IMessageEnvelope envelope,
+    JsonElement? receivedPayload,
     string? envelopeTypeFromTransport,
     IServiceProvider scopeServiceProvider
   ) {
@@ -1373,16 +1555,17 @@ public partial class TransportConsumerWorker : BackgroundService, Whizbang.Core.
     } else if (payloadType == typeof(JsonElement)) {
       throw new InvalidOperationException(
         $"Envelope has JsonElement payload but envelope type is {TypeNameFormatter.ForLog(envelope.GetType())}. MessageId: {envelope.MessageId}");
+    } else if (ReceivedInboxMessageBuilder.AsSent(envelope, receivedPayload) is { } asSent) {
+      // #3389: the payload its sender wrote, not this build's reading of it.
+      jsonEnvelope = asSent;
     } else {
-      // Strongly-typed envelope - serialize it
+      // Strongly-typed envelope with no sent payload to keep - serialize it
       // Required: an unregistered serializer throws InvalidOperationException naming the type.
       var serializer = scopeServiceProvider.GetRequiredService<IEnvelopeSerializer>();
 
-      // Call generic SerializeEnvelope method via reflection
-      var genericMethod = typeof(IEnvelopeSerializer).GetMethod(nameof(IEnvelopeSerializer.SerializeEnvelope));
-      var boundMethod = genericMethod!.MakeGenericMethod(payloadType);
-      var serialized = (SerializedEnvelope)boundMethod.Invoke(serializer, [envelope])!;
-      jsonEnvelope = serialized.JsonEnvelope;
+      // The payload's type is known only at run time: the untyped member writes it under that type, with no
+      // SerializeEnvelope<T> built for it by reflection, which native AOT cannot guarantee (#3137).
+      jsonEnvelope = serializer.SerializeEnvelope(envelope).JsonEnvelope;
     }
 
     // The event catalog decides by name (reliable for a JsonElement payload); the payload's marker is the
@@ -1407,7 +1590,8 @@ public partial class TransportConsumerWorker : BackgroundService, Whizbang.Core.
       ReceivedInboxMessageBuilder.Classify(scopeServiceProvider, envelope, messageTypeName),
       "TransportConsumer.Inbox", _eventMarkerResolver, _ephemeralModeResolver,
       scopeServiceProvider.GetService<ReceivedOriginStampMonitor>(),
-      scopeServiceProvider.GetService<System.Text.Json.JsonSerializerOptions>());
+      scopeServiceProvider.GetService<System.Text.Json.JsonSerializerOptions>(),
+      scopeServiceProvider.GetService<SequenceGapWaitPolicy>());
   }
 
   /// <summary>
@@ -1521,7 +1705,7 @@ public partial class TransportConsumerWorker : BackgroundService, Whizbang.Core.
   private static partial void LogSubscriptionStatusHandlerFailed(ILogger logger, Exception exception, string address, SubscriptionStatus status);
 
   /// <summary>Logs that an owned event was discarded (owned events arriving from transport are always echo).</summary>
-  /// <docs>docs/transport-routing-architecture.md#transport-echo-suppression</docs>
+  /// <docs>fundamentals/dispatcher/routing#transport-echo-suppression</docs>
   /// <tests>tests/Whizbang.Core.Component.Tests/Workers/TransportConsumerWorkerOwnedEventDiscardTests.cs</tests>
   [LoggerMessage(
     Level = LogLevel.Debug,
@@ -1530,8 +1714,19 @@ public partial class TransportConsumerWorker : BackgroundService, Whizbang.Core.
   private static partial void LogOwnedEventEchoDiscarded(ILogger logger, string messageType);
 
   /// <summary>Logs that a self-echo command was discarded (owned command from this service arriving back via transport).</summary>
-  /// <docs>docs/transport-routing-architecture.md#transport-echo-suppression</docs>
+  /// <docs>fundamentals/dispatcher/routing#transport-echo-suppression</docs>
   /// <tests>tests/Whizbang.Core.Component.Tests/Workers/TransportConsumerWorkerOwnedEventDiscardTests.cs</tests>
+  /// <docs>resilience/stream-integrity#an-event-this-service-wrote-comes-back</docs>
+  /// <tests>tests/Whizbang.Core.Component.Tests/Workers/TransportConsumerWorkerStoresBeforeSkippingTests.cs:AnOwnEventAttributedToAnotherService_IsStoredSettled_AsReturned_AndLoggedNamingTheSenderAsync</tests>
+  [LoggerMessage(
+    Level = LogLevel.Warning,
+    Message = "Received message {MessageId} ({MessageType}) is this service's own event attributed to origin {Origin}, sent by " +
+              "{SenderService}, which only received it; it was refused and stored settled, never handled or copied into the " +
+              "event store: this service's own events are never stored as another service's (#3246)"
+  )]
+  private static partial void LogReturnedOwnEventRefused(
+    ILogger logger, Guid messageId, string messageType, Guid origin, string senderService);
+
   [LoggerMessage(
     Level = LogLevel.Debug,
     Message = "Self-echo stored settled without processing: {MessageType} from {ServiceName}"
@@ -1574,31 +1769,20 @@ public partial class TransportConsumerWorker : BackgroundService, Whizbang.Core.
   /// <docs>operations/dead-letter-queue/transport-recovery</docs>
   /// <tests>tests/Whizbang.Core.Component.Tests/Workers/TransportConsumerWorkerUnstorableMessageTests.cs:CustodyUnavailable_BatchFailsAfterStoringNeighborsAsync</tests>
   [LoggerMessage(
+    Level = LogLevel.Warning,
+    Message = "The inbox store refused {RefusedCount} of {BatchSize} message(s) in a delivery because of what they hold "
+            + "({ErrorType}, SQLSTATE {SqlState}: {ErrorMessage}). The rest were stored; each refused message is given "
+            + "dead-letter custody with its body (reason InboxStoreFailed), where recovery stores it again once the cause is fixed."
+  )]
+  private static partial void LogStoreRefusedMessages(
+    ILogger logger, Exception exception, int refusedCount, int batchSize, string errorType, string sqlState, string errorMessage);
+
+  [LoggerMessage(
     Level = LogLevel.Critical,
     Message = "Message {MessageId} ({EnvelopeType}) could not be stored in the inbox ({Reason}: {Description}) and dead-letter custody failed too; its batch is failed so the message is not reported handled."
   )]
   private static partial void LogUnstorableCustodyFailed(
     ILogger logger, Exception exception, Guid messageId, string? envelopeType, MessageFailureReason reason, string? description);
-
-  /// <summary>
-  /// Checks if the message originated from this service (self-echo).
-  /// The last hop is the most recent — it identifies the service that dispatched the message.
-  /// </summary>
-  private bool _isSelfEcho(IMessageEnvelope envelope) {
-    if (_serviceName is null || envelope.Hops.Count == 0) {
-      return false;
-    }
-    var lastHop = envelope.Hops[^1];
-    return string.Equals(lastHop.ServiceInstance.ServiceName, _serviceName, StringComparison.OrdinalIgnoreCase);
-  }
-
-  /// <summary>
-  /// Checks if the given namespace is owned by this service.
-  /// Supports hierarchical matching: "A.B" owns "A.B.C.D".
-  /// </summary>
-  private bool _isOwnedNamespace(string? ns) =>
-    // The one hierarchical ownership rule, shared with event-subscription discovery and the integrity local lane.
-    Whizbang.Core.Routing.OwnedNamespaceMatcher.IsOwned(ns, _ownedDomains);
 
   /// <summary>
   /// Lazily initializes <see cref="_knownEventTypeNames"/> from <see cref="IEventTypeProvider"/>.
@@ -1611,14 +1795,7 @@ public partial class TransportConsumerWorker : BackgroundService, Whizbang.Core.
     // #2064: the events this service consumes (the consumer registry) are known as well as the ones its perspectives
     // fold. Receive now classifies a receptor-only event as an event, so a perspective-only set would settle every
     // such event as unknown. Empty = no filtering (allow all through).
-    var known = new HashSet<string>(
-      _receptorRegistry.GetConsumedEventTypes().Select(EventTypeMatchingHelper.NormalizeTypeName), StringComparer.Ordinal);
-    var eventTypeProvider = serviceProvider.GetRequiredService<IEventTypeProvider>();
-    if (eventTypeProvider.IsAvailable) {
-      known.UnionWith(eventTypeProvider.GetEventTypes().Select(t => EventTypeMatchingHelper.NormalizeTypeName(
-        TypeNameFormatter.Format(t))));
-    }
-    _knownEventTypeNames = known;
+    _knownEventTypeNames = ReceiveConsumerGate.KnownEventTypeNames(_receptorRegistry, serviceProvider.GetRequiredService<IEventTypeProvider>());
   }
 
   /// <summary>
@@ -1632,7 +1809,7 @@ public partial class TransportConsumerWorker : BackgroundService, Whizbang.Core.
   /// The batch builds the set before it checks any message for an echo, and this is reached only from that check, so
   /// the set is never null here.
   /// </remarks>
-  /// <docs>docs/transport-routing-architecture.md#transport-echo-suppression</docs>
+  /// <docs>fundamentals/dispatcher/routing#transport-echo-suppression</docs>
   /// <tests>tests/Whizbang.Core.Component.Tests/Workers/TransportConsumerWorkerOwnedEventDiscardTests.cs</tests>
   private bool _isKnownEventType(string envelopeType) =>
     _knownEventTypeNames!.Contains(EventTypeMatchingHelper.NormalizeTypeName(envelopeType));

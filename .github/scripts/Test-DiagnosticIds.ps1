@@ -14,7 +14,7 @@
     and three digits, listed once in diagnostic-ids.txt at the repository root with the project that
     defines it and what it means. The next free number is taken from that file.
 
-    The check reads every DiagnosticDescriptor construction under src/ and tools/ (fields and
+    The check reads every DiagnosticDescriptor and WhizbangRuntimeDiagnostic construction under src/ and tools/ (fields and
     descriptors built inline in a generator, named or positional arguments) and every MSBuild
     <Error Code> or <Warning Code> in Directory.Build.targets and Directory.Build.props. It fails on:
 
@@ -47,7 +47,9 @@ $script:AllowedSharedIds = @{
   WHIZ070 = 'Both generator packages report a vector field whose project lacks Pgvector.EntityFrameworkCore; the titles differ only in wording.'
 }
 
-$script:ConstructionPattern = 'DiagnosticDescriptor\s+\w+\s*=\s*new\s*\(|new\s+DiagnosticDescriptor\s*\('
+# A runtime diagnostic (Whizbang.Core.Diagnostics.WhizbangRuntimeDiagnostic, reported in a log line) takes its ID from
+# the same registry and is read the same way, so a runtime ID cannot collide with a build one.
+$script:ConstructionPattern = '(?:DiagnosticDescriptor|WhizbangRuntimeDiagnostic)\s+\w+\s*=\s*new\s*\(|new\s+(?:DiagnosticDescriptor|WhizbangRuntimeDiagnostic)\s*\('
 # The title is a string literal or a named constant (several generators share one error title).
 $script:IdPattern = '^WHIZ\d{3}$'
 $script:Statuses = @('active', 'retired', 'legacy')

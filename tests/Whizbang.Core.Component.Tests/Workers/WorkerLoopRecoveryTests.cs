@@ -49,7 +49,9 @@ public class WorkerLoopRecoveryTests {
   [Test]
   public async Task RecoverAsync_WaitsTheBackoffOnTheLoopsOwnClockAsync() {
     var time = new FakeTimeProvider();
-    var recovery = new WorkerLoopRecovery(time);
+    // A fixed draw: the wait is drawn at random under its bound, and a draw near zero waits nothing, so a random one
+    // decides on its own whether the loop pauses at all.
+    var recovery = new WorkerLoopRecovery(time, WorkerLoopRecovery.DEFAULT_FLOOR, WorkerLoopRecovery.DEFAULT_CEILING, () => 0.5);
     await Assert.That(recovery.NextBackoff).IsEqualTo(WorkerLoopRecovery.DEFAULT_FLOOR);
 
     var recovering = recovery.RecoverAsync(
@@ -104,7 +106,8 @@ public class WorkerLoopRecoveryTests {
   [Test]
   public async Task RecoverAsync_Shutdown_EndsTheWaitByCancellationAsync() {
     var time = new FakeTimeProvider();
-    var recovery = new WorkerLoopRecovery(time);
+    // A fixed draw, so there is a wait to cancel: a random draw near zero completes the wait before the cancellation.
+    var recovery = new WorkerLoopRecovery(time, WorkerLoopRecovery.DEFAULT_FLOOR, WorkerLoopRecovery.DEFAULT_CEILING, () => 0.5);
     using var cts = new CancellationTokenSource();
 
     var recovering = recovery.RecoverAsync(

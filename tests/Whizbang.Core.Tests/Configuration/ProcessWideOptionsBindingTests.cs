@@ -50,6 +50,22 @@ public sealed class ProcessWideOptionsBindingTests {
   }
 
   /// <summary>
+  /// #2782: a receptor handling that holds its writes past 5 s warns by default, and an operator can move the threshold or
+  /// turn the warning off. Fails if the default flips.
+  /// </summary>
+  [Test]
+  public async Task HeldWritesWarningThreshold_Unconfigured_IsFiveSeconds_AndTheKeyMovesItAsync() {
+    await using var unconfigured = _workers([]);
+    await using var configured = _workers(new() { ["Whizbang:Guardrails:HeldWritesWarningThreshold"] = "00:00:30" });
+
+    await Assert.That(unconfigured.GetRequiredService<IOptions<WhizbangOptions>>().Value.Guardrails.HeldWritesWarningThreshold)
+      .IsEqualTo(TimeSpan.FromSeconds(5));
+    await Assert.That(new WhizbangGuardrailsOptions().HeldWritesWarningThreshold).IsEqualTo(TimeSpan.FromSeconds(5));
+    await Assert.That(configured.GetRequiredService<IOptions<WhizbangOptions>>().Value.Guardrails.HeldWritesWarningThreshold)
+      .IsEqualTo(TimeSpan.FromSeconds(30));
+  }
+
+  /// <summary>
   /// #2110 (owner decision, 2026-11-06): the history of a type that becomes [Superseding] is reconciled by default, and an
   /// operator can turn it off. Fails if the default flips.
   /// </summary>
@@ -80,6 +96,23 @@ public sealed class ProcessWideOptionsBindingTests {
     await Assert.That(options.FullFor).IsEquivalentTo(["MyApp.Payments", "MyApp.Orders.OrderPlaced"]);
     await Assert.That(options.StagingDays).IsEqualTo(5);
     await Assert.That(options.ConvertHistory).IsFalse();
+  }
+
+  [Test]
+  public async Task RetiredEventTypes_BindFromTheirSection_AndValidateAtStartupAsync() {
+    await using var provider = _workers(new() {
+      ["Whizbang:EventStore:RetiredTypes:Names:0"] = "MyApp.Orders.CouponIssued",
+      ["Whizbang:EventStore:RetiredTypes:BatchStreams"] = "50",
+      ["Whizbang:EventStore:RetiredTypes:MaxBatchesPerCycle"] = "3",
+    });
+
+    var options = provider.GetRequiredService<IOptions<RetiredEventTypesOptions>>().Value;
+
+    await Assert.That(options.Names).IsEquivalentTo(["MyApp.Orders.CouponIssued"]);
+    await Assert.That(options.BatchStreams).IsEqualTo(50);
+    await Assert.That(options.MaxBatchesPerCycle).IsEqualTo(3);
+    await Assert.That(provider.GetServices<IValidateOptions<RetiredEventTypesOptions>>().Count()).IsEqualTo(1)
+      .Because("#2329: a name this service still declares stops the host at startup");
   }
 
   [Test]
@@ -129,6 +162,11 @@ public sealed class ProcessWideOptionsBindingTests {
       ["Whizbang:Redelivery:SelectPageSize"] = "44",
       ["Whizbang:Redelivery:PublishRetryAttempts"] = "7",
       ["Whizbang:Redelivery:PublishRetryBaseDelayMs"] = "55",
+      ["Whizbang:Redelivery:TransportHeadroomBytes"] = "66",
+      ["Whizbang:Redelivery:MaxArchiveObjectsPerAnswer"] = "77",
+      ["Whizbang:Redelivery:MaxArchiveBytesPerAnswer"] = "88",
+      ["Whizbang:Redelivery:ArchiveBudgetsPerBackfillAnswer"] = "3",
+      ["Whizbang:Redelivery:MaxArchiveBytesPerBackfillAnswer"] = "99",
     });
 
     var options = provider.GetRequiredService<IOptions<RedeliveryPumpOptions>>().Value;
@@ -139,6 +177,11 @@ public sealed class ProcessWideOptionsBindingTests {
     await Assert.That(options.SelectPageSize).IsEqualTo(44);
     await Assert.That(options.PublishRetryAttempts).IsEqualTo(7);
     await Assert.That(options.PublishRetryBaseDelayMs).IsEqualTo(55);
+    await Assert.That(options.TransportHeadroomBytes).IsEqualTo(66);
+    await Assert.That(options.MaxArchiveObjectsPerAnswer).IsEqualTo(77);
+    await Assert.That(options.MaxArchiveBytesPerAnswer).IsEqualTo(88L);
+    await Assert.That(options.ArchiveBudgetsPerBackfillAnswer).IsEqualTo(3);
+    await Assert.That(options.MaxArchiveBytesPerBackfillAnswer).IsEqualTo(99L);
     await Assert.That(provider.GetRequiredService<RedeliveryPumpOptions>()).IsSameReferenceAs(options)
       .Because("the re-delivery receptor resolves the plain instance, so it must be the bound one");
   }
@@ -256,6 +299,7 @@ public sealed class ProcessWideOptionsBindingTests {
       ["Whizbang:Perspectives:Rewind:StartupScanEnabled"] = "false",
       ["Whizbang:Perspectives:Rewind:StartupRewindMode"] = "Background",
       ["Whizbang:Perspectives:Rewind:MaxConcurrentRewinds"] = "9",
+      ["Whizbang:Perspectives:Rewind:MaxConcurrentRepairRewinds"] = "4",
       ["Whizbang:Perspectives:Rewind:DebounceWindow"] = "00:00:01",
       ["Whizbang:Perspectives:Rewind:MaxDebounceWindow"] = "00:00:09",
     });
@@ -266,8 +310,39 @@ public sealed class ProcessWideOptionsBindingTests {
     await Assert.That(options.StartupScanEnabled).IsFalse();
     await Assert.That(options.StartupRewindMode).IsEqualTo(RewindStartupMode.Background);
     await Assert.That(options.MaxConcurrentRewinds).IsEqualTo(9);
+    await Assert.That(options.MaxConcurrentRepairRewinds).IsEqualTo(4).Because("#3256: the repair rewind budget binds from the same section");
     await Assert.That(options.DebounceWindow).IsEqualTo(TimeSpan.FromSeconds(1));
     await Assert.That(options.MaxDebounceWindow).IsEqualTo(TimeSpan.FromSeconds(9));
+  }
+
+  [Test]
+  public async Task PerspectiveSoftDeleteOptions_EveryKeyBinds_AndUnconfiguredKeepsDeletedRecordsWithTheStreamAsync() {
+    await using var unconfigured = _workers(new());
+    await using var provider = _workers(new() {
+      ["Whizbang:Perspectives:SoftDelete:DeletedLives"] = "ArchiveSeparately",
+      ["Whizbang:Perspectives:SoftDelete:ArchiveDeletedLivesAfter"] = "7.00:00:00",
+    });
+
+    var defaults = unconfigured.GetRequiredService<IOptions<PerspectiveSoftDeleteOptions>>().Value;
+    var options = provider.GetRequiredService<IOptions<PerspectiveSoftDeleteOptions>>().Value;
+
+    await Assert.That(defaults.DeletedLives).IsEqualTo(DeletedLivesRetention.KeepUntilStreamArchived);
+    await Assert.That(defaults.ArchiveDeletedLivesAfter).IsEqualTo(TimeSpan.FromDays(30));
+    await Assert.That(options.DeletedLives).IsEqualTo(DeletedLivesRetention.ArchiveSeparately);
+    await Assert.That(options.ArchiveDeletedLivesAfter).IsEqualTo(TimeSpan.FromDays(7));
+  }
+
+  [Test]
+  public async Task PerspectiveRebuildOptions_EveryKeyBindsAsync() {
+    await using var provider = _workers(new() {
+      ["Whizbang:Perspectives:Rebuild:StreamReadBatchSize"] = "250",
+      ["Whizbang:Perspectives:Rebuild:MaxFoldedEventsHeld"] = "500",
+    });
+
+    var options = provider.GetRequiredService<IOptions<PerspectiveRebuildOptions>>().Value;
+
+    await Assert.That(options.StreamReadBatchSize).IsEqualTo(250);
+    await Assert.That(options.MaxFoldedEventsHeld).IsEqualTo(500);
   }
 
   [Test]
@@ -409,6 +484,7 @@ public sealed class ProcessWideOptionsBindingTests {
     await using var provider = _withConfiguration(new() {
       ["Whizbang:Health:Default"] = "Strict",
       ["Whizbang:Health:SourceTimeout"] = "00:00:05",
+      ["Whizbang:Health:FaultAfter"] = "00:01:30",
       ["Whizbang:Health:Components:transport"] = "lenient",
     }, services => services.AddWhizbangManagedHealth());
 
@@ -416,6 +492,7 @@ public sealed class ProcessWideOptionsBindingTests {
 
     await Assert.That(options.Default).IsSameReferenceAs(HealthPolicy.Strict);
     await Assert.That(options.SourceTimeout).IsEqualTo(TimeSpan.FromSeconds(5));
+    await Assert.That(options.FaultAfter).IsEqualTo(TimeSpan.FromSeconds(90));
     await Assert.That(options.PolicyFor("transport")).IsSameReferenceAs(HealthPolicy.Lenient);
     await Assert.That(options.PolicyFor("anything-else")).IsSameReferenceAs(HealthPolicy.Strict);
   }
@@ -432,6 +509,7 @@ public sealed class ProcessWideOptionsBindingTests {
     await Assert.That(options.Default).IsSameReferenceAs(HealthPolicy.Strict);
     await Assert.That(options.PolicyFor("db")).IsSameReferenceAs(HealthPolicy.Lenient);
     await Assert.That(options.SourceTimeout).IsEqualTo(TimeSpan.FromSeconds(2));
+    await Assert.That(options.FaultAfter).IsEqualTo(TimeSpan.FromSeconds(30));
   }
 
   [Test]
@@ -450,9 +528,15 @@ public sealed class ProcessWideOptionsBindingTests {
     ["Whizbang:Core:EnableTagProcessing"] = "false",
     ["Whizbang:Core:TagProcessingMode"] = "AsLifecycleStage",
     ["Whizbang:Core:DefaultQueryScope"] = "Global",
+    ["Whizbang:Core:QueryEngine"] = "EFCore",
     ["Whizbang:Core:EmptyStreamIdPolicy"] = "DeadLetter",
     ["Whizbang:Core:MaxMessagePayloadBytes"] = "1024",
     ["Whizbang:Core:MessagePayloadWarningRatio"] = "0.5",
+    ["Whizbang:Core:SequenceIntegrity"] = "UntilStamped",
+    ["Whizbang:Core:SequenceHoldTime"] = "00:00:02.500",
+    ["Whizbang:Core:SequenceHoldWarningAge"] = "00:05:00",
+    ["Whizbang:Core:SequenceHoldSampleInterval"] = "00:00:30",
+    ["Whizbang:Core:SequenceGapWait"] = "00:00:12",
     ["Whizbang:ShowBanner"] = "false",
   };
 
@@ -461,9 +545,15 @@ public sealed class ProcessWideOptionsBindingTests {
     await Assert.That(options.EnableTagProcessing).IsFalse();
     await Assert.That(options.TagProcessingMode).IsEqualTo(TagProcessingMode.AsLifecycleStage);
     await Assert.That(options.DefaultQueryScope).IsEqualTo(QueryScope.Global);
+    await Assert.That(options.QueryEngine).IsEqualTo(Whizbang.Core.Querying.QueryEngine.EFCore);
     await Assert.That(options.EmptyStreamIdPolicy).IsEqualTo(EmptyStreamIdPolicy.DeadLetter);
     await Assert.That(options.MaxMessagePayloadBytes).IsEqualTo(1024L);
     await Assert.That(options.MessagePayloadWarningRatio).IsEqualTo(0.5);
+    await Assert.That(options.SequenceIntegrity).IsEqualTo(Whizbang.Core.Messaging.SequenceIntegrity.UntilStamped);
+    await Assert.That(options.SequenceHoldTime).IsEqualTo(TimeSpan.FromMilliseconds(2500));
+    await Assert.That(options.SequenceHoldWarningAge).IsEqualTo(TimeSpan.FromMinutes(5));
+    await Assert.That(options.SequenceHoldSampleInterval).IsEqualTo(TimeSpan.FromSeconds(30));
+    await Assert.That(options.SequenceGapWait).IsEqualTo(TimeSpan.FromSeconds(12));
     await Assert.That(options.ShowBanner).IsFalse();
   }
 
@@ -555,6 +645,7 @@ public sealed class ProcessWideOptionsBindingTests {
     await Assert.That(provider.GetRequiredService<IOptions<SystemEventOptions>>().Value.AuditShipSlideSeconds).IsEqualTo(15);
     await Assert.That(provider.GetRequiredService<MessageSecurityOptions>().Timeout).IsEqualTo(TimeSpan.FromSeconds(5));
     await Assert.That(provider.GetRequiredService<WhizbangHealthOptions>().SourceTimeout).IsEqualTo(TimeSpan.FromSeconds(2));
+    await Assert.That(provider.GetRequiredService<WhizbangHealthOptions>().FaultAfter).IsEqualTo(TimeSpan.FromSeconds(30));
     await Assert.That(provider.GetRequiredService<WhizbangLifecycleOptions>().TransitionAckTimeout).IsEqualTo(TimeSpan.FromSeconds(30));
     await Assert.That(provider.GetRequiredService<WhizbangCoreOptions>().ShowBanner).IsTrue();
     await Assert.That(provider.GetRequiredService<IOptions<WhizbangCoreOptions>>().Value.DefaultQueryScope).IsEqualTo(QueryScope.Tenant);

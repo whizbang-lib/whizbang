@@ -28,6 +28,21 @@ public class AsbThrottleBackoffPolicyTests {
   private static AsbThrottleBackoffPolicy _policy() => new(_base, _max, _quiet);
 
   [Test]
+  public async Task IsPauseInFlight_TracksTheSingleFlightPauseAsync() {
+    var policy = _policy();
+
+    var before = policy.IsPauseInFlight;
+    _ = policy.TryBeginPause();
+    var during = policy.IsPauseInFlight;
+    policy.EndPause();
+
+    await Assert.That(before).IsFalse();
+    await Assert.That(during).IsTrue()
+      .Because("the acceptor recycle waits while a throttle pause holds the processor stopped (#2654)");
+    await Assert.That(policy.IsPauseInFlight).IsFalse();
+  }
+
+  [Test]
   public async Task FirstThrottle_PausesForTheBaseDelayAsync() {
     var policy = _policy();
     var now = DateTimeOffset.UtcNow;

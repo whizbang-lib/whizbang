@@ -4,7 +4,6 @@
 using System.Collections.Concurrent;
 using System.Diagnostics;
 using Microsoft.Extensions.DependencyInjection;
-using Microsoft.Extensions.Logging;
 using Whizbang.Core.Lifecycle;
 using Whizbang.Core.Messaging;
 using Whizbang.Core.Observability;
@@ -35,8 +34,8 @@ public partial class PerspectiveWorker {
   /// its stream's events after it, of every event type, in the stream's order.
   /// </summary>
   private sealed record ClaimedPrefetch(PerspectiveCursorInfo? Checkpoint, IReadOnlyList<MessageEnvelope<IEvent>> StreamEvents) {
-    /// <summary>The events in the order the per-pair path loads them (by id), for the lifecycle stages and the trace.</summary>
-    public List<MessageEnvelope<IEvent>> Upcoming { get; } = [.. StreamEvents.OrderByMessageId()];
+    /// <summary>The events in the order the per-pair path loads them (stream order, #2551), for the lifecycle stages and the trace.</summary>
+    public List<MessageEnvelope<IEvent>> Upcoming { get; } = StreamOrder.InStreamOrder(StreamEvents);
   }
 
   /// <summary>One claimed group between its phases: its scope, what it resolved, and its span.</summary>
@@ -91,6 +90,7 @@ public partial class PerspectiveWorker {
     await using (group.ConfigureAwait(false)) {
       try {
         _markAffinityPhase(group.StreamId, group.PerspectiveName, APPLY_PHASE);
+        using var fence = PerspectiveCursorFences.Enter(_claimedFenceOf(group));
         var (result, processingMode, rewindLockSkipped) = await _executePerspectiveRunnerAsync(
           group.Work, group.Runner!, group.Checkpoint, group.StreamContext, group.EnablePerspectiveSpans, ct).ConfigureAwait(false);
         if (rewindLockSkipped) {
@@ -143,6 +143,11 @@ public partial class PerspectiveWorker {
           scope, groupWorkCoordinator, group.ReceptorInvoker, streamId, perspectiveName,
           batch.BatchActivity, batch.EffectiveParent, ct, prefetched).ConfigureAwait(false);
       if (runner is null) {
+        return null;
+      }
+      if (checkpoint?.HeldByRebuild == true) {
+        // #2788: a rebuild holds the cursor and is rewriting the stream; its rows are left for the next claim.
+        LogPairHeldByRebuild(_logger, perspectiveName, streamId);
         return null;
       }
       group.Checkpoint = checkpoint;
@@ -199,14 +204,16 @@ public partial class PerspectiveWorker {
     _markAffinityPhase(streamId, perspectiveName, "load-processed");
     var processedEvents = await _loadAndLogProcessedEventsAsync(group, result, ct).ConfigureAwait(false);
 
+    IReadOnlyDictionary<Guid, bool>? isNewByEventId = null;
     if (processingMode == ProcessingMode.Replay) {
-      await _addReplayedEventsAsync(group, processedEvents, ct).ConfigureAwait(false);
+      isNewByEventId = await _addReplayedEventsAsync(group, processedEvents, ct).ConfigureAwait(false);
     }
 
     foreach (var envelope in processedEvents) {
       var id = envelope.MessageId.Value;
+      var isNew = _isNewEvent(isNewByEventId, id);
       batch.ProcessedEvents.TryAdd(id, (envelope, streamId));
-      batch.IsNewByEventId.AddOrUpdate(id, true, (_, _) => true);
+      RecordBatchIsNew(batch.IsNewByEventId, id, isNew);
     }
 
     _markAffinityPhase(streamId, perspectiveName, "report");
@@ -215,7 +222,7 @@ public partial class PerspectiveWorker {
     _markAffinityPhase(streamId, perspectiveName, "post-lifecycle");
     await _invokePostPerspectiveLifecycleAsync(
       processedEvents, group.ReceptorInvoker, group.StreamContext, result,
-      new PostPerspectiveLifecycleOptions(group.EnableLifecycleSpans, processingMode), ct).ConfigureAwait(false);
+      new PostPerspectiveLifecycleOptions(group.EnableLifecycleSpans, processingMode, isNewByEventId), ct).ConfigureAwait(false);
     _bufferCompletionsAndUpdateCache(group.Work, processedEvents, group.LifecycleCoordinator, perspectiveName);
 
     if (processedEvents.Count > 0) {
@@ -233,12 +240,27 @@ public partial class PerspectiveWorker {
   }
 
   /// <summary>
+  /// Merges per-perspective <c>isNew</c> status into the batch-wide map: an event stays new if any
+  /// perspective in the batch newly processed it, and records <see langword="false"/> when every
+  /// perspective replayed it (#3129).
+  /// </summary>
+  /// <docs>fundamentals/perspectives/rewind</docs>
+  /// <tests>tests/Whizbang.Core.Component.Tests/Workers/PerspectiveWorkerDeepPathReplayTests.cs:RecordBatchIsNew_PreservesTrueAcrossPerspectivesAndFalseWhenAllReplayedAsync</tests>
+  internal static void RecordBatchIsNew(ConcurrentDictionary<Guid, bool> batchIsNewByEventId, Guid eventId, bool isNew) =>
+    batchIsNewByEventId.AddOrUpdate(
+      eventId,
+      static (_, incoming) => incoming,
+      static (_, existing, incoming) => existing || incoming,
+      isNew);
+
+  /// <summary>
   /// A rewound group's processed events also hold the events below the pre-rewind cursor. The range read covers only
   /// the events above it; the rewind trigger and any other late arrivals that accumulated during the rewind window live
   /// in the perspective work queue, and <see cref="IPerspectiveReplayReader"/> is the authoritative source for that
   /// "is_new" set. When none is registered, the narrow trigger-only lookup keeps existing deployments working.
   /// </summary>
-  private async Task _addReplayedEventsAsync(ClaimedGroup group, List<MessageEnvelope<IEvent>> processedEvents, CancellationToken ct) {
+  private async Task<IReadOnlyDictionary<Guid, bool>?> _addReplayedEventsAsync(
+      ClaimedGroup group, List<MessageEnvelope<IEvent>> processedEvents, CancellationToken ct) {
     var streamId = group.StreamId;
     var perspectiveName = group.PerspectiveName;
     // Replay is returned only for a checkpoint that carries a rewind trigger
@@ -248,15 +270,21 @@ public partial class PerspectiveWorker {
     if (replayReader is not null && _eventTypeProvider.IsAvailable) {
       var eventTypes = _eventTypeProvider.GetEventTypes();
       var seen = processedEvents.Select(e => e.MessageId.Value).ToHashSet();
+      var isNewByEventId = new Dictionary<Guid, bool>();
       await foreach (var annotated in replayReader.ReadReplayEventsAsync(
           streamId, perspectiveName, fromVersionExclusive: 0, eventTypes, ct).ConfigureAwait(false)) {
-        if (annotated.IsNew && seen.Add(annotated.Envelope.MessageId.Value)) {
+        var eventId = annotated.Envelope.MessageId.Value;
+        isNewByEventId[eventId] = annotated.IsNew;
+        if (annotated.IsNew && seen.Add(eventId)) {
           processedEvents.Insert(0, annotated.Envelope);
         }
       }
-    } else if (group.EventStore is not null
-               && _eventTypeProvider.IsAvailable
-               && !processedEvents.Any(e => e.MessageId.Value == triggerId)) {
+      return isNewByEventId;
+    }
+
+    if (group.EventStore is not null
+        && _eventTypeProvider.IsAvailable
+        && !processedEvents.Any(e => e.MessageId.Value == triggerId)) {
       var envelopesUpToTrigger = await group.EventStore.GetEventsBetweenPolymorphicAsync(
         streamId,
         afterEventId: null,
@@ -269,6 +297,7 @@ public partial class PerspectiveWorker {
         processedEvents.Insert(0, triggerEnvelope);
       }
     }
+    return null;
   }
 
   /// <summary>
@@ -279,6 +308,12 @@ public partial class PerspectiveWorker {
   private async Task _failClaimedGroupAsync(ClaimedGroup group, Exception ex, CancellationToken ct) {
     var streamId = group.StreamId;
     var perspectiveName = group.PerspectiveName;
+    if (ex is PerspectiveCursorMovedException) {
+      // #2788: the cursor moved on since the group read it; nothing was written, and the next claim reads it again and
+      // takes the rewind it now asks for. No failure is counted toward the dead-letter bound.
+      LogPairLeftForMovedCursor(_logger, perspectiveName, streamId);
+      return;
+    }
     var leasedRows = group.Work.Select(w => w.WorkId).Where(id => id != Guid.Empty).Distinct().ToList();
     var storedForm = await _tryRecordStoredFormFailureAsync(ex, streamId, perspectiveName, leasedRows, ct).ConfigureAwait(false);
     if (storedForm is null) {
@@ -316,9 +351,11 @@ public partial class PerspectiveWorker {
     var candidates = new ConcurrentQueue<ClaimedGroup>();
     try {
       try {
+        // #2247: a claimed pair meets its row current, so a model the drain holds for it is flushed first.
+        await _flushWriteBehindHeldAsync(groupedWork.Select(g => g.Key), takeApplyLocks: true, cancellationToken).ConfigureAwait(false);
         // Under the gates, as each pair's own reads would be: one cursor read and one event read for every set-based pair.
         var prefetched = await _prefetchClaimedAsync(
-          [.. groupedWork.Select(g => g.Key).Where(k => _writeModeOf(k.PerspectiveName) == PerspectiveWriteMode.SetBased)],
+          [.. groupedWork.Select(g => g.Key).Where(k => _isBatched(_writeModeOf(k.PerspectiveName)))],
           cancellationToken).ConfigureAwait(false);
         await Parallel.ForEachAsync(groupedWork, parallel, (work, ct) =>
           new ValueTask(_beginClaimedForBatchAsync(batch, work, prefetched?.GetValueOrDefault(work.Key), candidates, ct))).ConfigureAwait(false);
@@ -352,7 +389,7 @@ public partial class PerspectiveWorker {
       ClaimedPrefetch? prefetched,
       ConcurrentQueue<ClaimedGroup> candidates,
       CancellationToken ct) {
-    if (_writeModeOf(work.Key.PerspectiveName) != PerspectiveWriteMode.SetBased) {
+    if (!_isBatched(_writeModeOf(work.Key.PerspectiveName))) {
       await _runClaimedGroupAsync(batch, work, ct).ConfigureAwait(false);
       return;
     }
@@ -395,6 +432,8 @@ public partial class PerspectiveWorker {
   /// runs the per-pair normal path here.
   /// </summary>
   private async Task<bool> _beginClaimedApplyAsync(ClaimedBatchContext batch, ClaimedGroup group, CancellationToken ct) {
+    // #2788: a strict group's writes here carry the generation its cursor was read at.
+    using var fence = PerspectiveCursorFences.Enter(_claimedFenceOf(group));
     var checkpoint = group.Checkpoint;
     var cursorStatus = checkpoint?.Status ?? PerspectiveProcessingStatus.None;
     // A status that asks for a rewind comes only with a cursor.
@@ -423,9 +462,20 @@ public partial class PerspectiveWorker {
       return false;
     }
     group.BatchPair = new PerspectiveApplyBatch.Pair(
-      group.StreamId, group.PerspectiveName, group.Runner, group.StreamContext.LastProcessedEventId, events);
+      group.StreamId, group.PerspectiveName, group.Runner, group.StreamContext.LastProcessedEventId, events) {
+      CursorFence = _claimedFenceOf(group),
+    };
     return true;
   }
+
+  /// <summary>
+  /// #2788: the cursor fence a claimed group's row writes carry: the generation its cursor was read at (0 with none), when
+  /// its perspective never shows a stale order; none otherwise.
+  /// </summary>
+  private PerspectiveCursorFence? _claimedFenceOf(ClaimedGroup group) =>
+    PerspectiveOrderGuarantees.NeverShowsStaleOrder(group.PerspectiveName, _options.OrderGuarantee)
+      ? new PerspectiveCursorFence(group.StreamId, group.PerspectiveName, group.Checkpoint?.Generation ?? 0)
+      : null;
 
   /// <summary>
   /// Reads the cursors of a claimed batch's set-based pairs with one statement, and their streams' events after them with
@@ -458,9 +508,11 @@ public partial class PerspectiveWorker {
         var prefetched = new Dictionary<(Guid StreamId, string PerspectiveName), ClaimedPrefetch>();
         foreach (var pair in pairs) {
           var checkpoint = cursors.GetValueOrDefault(pair);
-          // The stream was read from its pairs' earliest cursor: each pair takes the events after its own.
-          prefetched[pair] = new ClaimedPrefetch(checkpoint, [.. read.GetValueOrDefault(pair.StreamId, [])
-            .Where(e => checkpoint?.LastEventId is not { } last || e.MessageId.Value.CompareTo(last) > 0)]);
+          // The stream was read from its pairs' earliest cursor: each pair takes the events after its own, in stream
+          // order (#2551), never an id range. The earliest cursor's own event is not in the read, so that pair takes all.
+          var stream = StreamOrder.InStreamOrder(read.GetValueOrDefault(pair.StreamId, []));
+          var after = stream.FindIndex(e => e.MessageId.Value == checkpoint?.LastEventId) + 1;
+          prefetched[pair] = new ClaimedPrefetch(checkpoint, stream.GetRange(after, stream.Count - after));
         }
         return prefetched;
       } catch (Exception ex) when (ex is not OperationCanceledException) {
@@ -469,10 +521,6 @@ public partial class PerspectiveWorker {
       }
     }
   }
-
-  [LoggerMessage(EventId = 82, Level = LogLevel.Warning,
-    Message = "The claimed batch's one read of its {PairCount} set-based pair(s) failed; each pair reads its own cursor and events")]
-  static partial void LogClaimedBatchReadFailed(ILogger logger, Exception exception, int pairCount);
 
   /// <summary>The services a set-based batch runs with, resolved for this batch.</summary>
   private PerspectiveApplyBatch.Services _batchServices() {
@@ -485,7 +533,8 @@ public partial class PerspectiveWorker {
         provider.GetService<IPerspectiveStateSource>(),
         provider.GetService<IApplyBatchStrategy>() ?? _defaultFlushPolicy,
         _effectiveWidth(),
-        _logger);
+        _logger,
+        PerspectiveApplyBatch.NoWriteBehind.Instance);
     } finally {
       root.Dispose();
     }
@@ -501,7 +550,7 @@ public partial class PerspectiveWorker {
   /// </summary>
   /// <remarks>Internal so a test can hold it to its release on cancellation.</remarks>
   /// <tests>tests/Whizbang.Core.Component.Tests/Workers/PerspectiveWorkerDrainModeTests.SetBased.cs:AffinityGates_TakenForABatch_AreReleased_WhenTakingOneIsCanceledAsync</tests>
-  internal async Task<IDisposable> AcquireAffinityGatesInOrderAsync(
+  internal async Task<HeldAffinityGates> AcquireAffinityGatesInOrderAsync(
       IEnumerable<(Guid StreamId, string PerspectiveName)> pairs, string path, CancellationToken ct) {
     _ensureCursorCacheEvictionSubscribed();
     var held = new HeldAffinityGates(this);
@@ -519,16 +568,48 @@ public partial class PerspectiveWorker {
     return held;
   }
 
-  /// <summary>Gates taken by <see cref="AcquireAffinityGatesInOrderAsync"/>, released in the reverse order.</summary>
-  private sealed class HeldAffinityGates(PerspectiveWorker worker) : IDisposable {
+  /// <summary>
+  /// Gates taken by <see cref="AcquireAffinityGatesInOrderAsync"/>: each released as its pair ends
+  /// (<see cref="Release"/>), and the rest in the reverse order when disposed.
+  /// </summary>
+  internal sealed class HeldAffinityGates(PerspectiveWorker worker) : IDisposable {
     private readonly List<(Guid StreamId, string PerspectiveName, StreamAffinityGateEntry Entry)> _held = [];
+    private readonly HashSet<(Guid StreamId, string PerspectiveName)> _released = [];
+    private readonly Lock _lock = new();
 
     public void Add(Guid streamId, string perspectiveName, StreamAffinityGateEntry entry) => _held.Add((streamId, perspectiveName, entry));
 
-    // Disposed once: by the batch that took the gates, or by a failed acquisition before it is handed out.
+    /// <summary>
+    /// #3008 (F2): releases one pair's gate as the pair ends, so a pair that finished does not wait on its batch's slowest
+    /// pair to let its stream go. A pair released already, or never held here, is left alone.
+    /// </summary>
+    /// <tests>tests/Whizbang.Core.Component.Tests/Workers/PerspectiveWorkerDrainModeTests.SetBased.cs:SetBasedDrain_ARewindRunsAfterTheBatch_WhoseFinishedPairsHaveLetTheirStreamsGo_AndHandedTheirRowsOverAsync</tests>
+    public void Release(Guid streamId, string perspectiveName) {
+      (Guid StreamId, string PerspectiveName, StreamAffinityGateEntry Entry)? found = null;
+      lock (_lock) {
+        foreach (var held in _held) {
+          if (held.StreamId == streamId && held.PerspectiveName == perspectiveName && _released.Add((streamId, perspectiveName))) {
+            found = held;
+            break;
+          }
+        }
+      }
+      if (found is { } gate) {
+        worker._releaseStreamAffinityGate(gate.StreamId, gate.PerspectiveName, gate.Entry, abandoned: false);
+      }
+    }
+
+    // Disposed once: by the batch that took the gates, or by a failed acquisition before it is handed out. A gate its
+    // pair released already is not released twice.
     public void Dispose() {
       for (var i = _held.Count - 1; i >= 0; i--) {
-        worker._releaseStreamAffinityGate(_held[i].StreamId, _held[i].PerspectiveName, _held[i].Entry, abandoned: false);
+        bool release;
+        lock (_lock) {
+          release = _released.Add((_held[i].StreamId, _held[i].PerspectiveName));
+        }
+        if (release) {
+          worker._releaseStreamAffinityGate(_held[i].StreamId, _held[i].PerspectiveName, _held[i].Entry, abandoned: false);
+        }
       }
     }
   }

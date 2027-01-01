@@ -335,7 +335,7 @@ public class StandbyWatcherTests {
     await h.Watcher.TickForTestsAsync(CancellationToken.None);
 
     await Assert.That(h.Lifecycle.Advanced).IsEmpty();
-    await Assert.That(h.Exit.Requests.Count).IsEqualTo(0);
+    await Assert.That(h.Exit.GetRequests().Count).IsEqualTo(0);
   }
 
   [Test]
@@ -363,7 +363,7 @@ public class StandbyWatcherTests {
     await h.Watcher.TickForTestsAsync(CancellationToken.None);
 
     await Assert.That(h.Lifecycle.Advanced).IsEmpty();
-    await Assert.That(h.Exit.Requests.Count).IsEqualTo(0);
+    await Assert.That(h.Exit.GetRequests().Count).IsEqualTo(0);
   }
 
   [Test]
@@ -379,11 +379,11 @@ public class StandbyWatcherTests {
     h.Coordinator!.Request = null;
     await h.Watcher.TickForTestsAsync(CancellationToken.None);
 
-    await Assert.That(h.Exit.Requests.Count).IsEqualTo(1)
+    await Assert.That(h.Exit.GetRequests().Count).IsEqualTo(1)
       .Because("the handshake promised to shut down once the migration committed");
     // #2126: through the one exit path, as an intended exit (code 0) that names the reason.
-    await Assert.That(h.Exit.Requests[0].Cause).IsEqualTo(ExitCause.UpgradeStandDown);
-    await Assert.That(h.Exit.Requests[0].Reason).EndsWith("schema is ahead of this binary");
+    await Assert.That(h.Exit.GetRequests()[0].Cause).IsEqualTo(ExitCause.UpgradeStandDown);
+    await Assert.That(h.Exit.GetRequests()[0].Reason).EndsWith("schema is ahead of this binary");
   }
 
   [Test]
@@ -398,7 +398,7 @@ public class StandbyWatcherTests {
     h.Coordinator!.Request = null;
     await h.Watcher.TickForTestsAsync(CancellationToken.None);
 
-    await Assert.That(h.Exit.Requests.Count).IsEqualTo(0);
+    await Assert.That(h.Exit.GetRequests().Count).IsEqualTo(0);
     await Assert.That(h.Lifecycle.Advanced).Contains(LifecyclePhase.Running)
       .Because("a rollback resumes the instance rather than costing the fleet its capacity");
     await Assert.That(h.Lifecycle.Advanced).IsEquivalentTo([LifecyclePhase.Resuming, LifecyclePhase.Running],
@@ -672,11 +672,11 @@ public class StandbyWatcherTests {
   /// its restart runs startup and rolls the schema back before anything serves over it.
   /// </summary>
   private static async Task _assertExitsForTheRollbackAsync(Harness h) {
-    await Assert.That(h.Exit.Requests.Count).IsEqualTo(1)
+    await Assert.That(h.Exit.GetRequests().Count).IsEqualTo(1)
       .Because("serving on would run this version over the newer version's schema with nothing rolled back");
-    await Assert.That(h.Exit.Requests[0].Cause).IsEqualTo(ExitCause.UpgradeStandDown)
+    await Assert.That(h.Exit.GetRequests()[0].Cause).IsEqualTo(ExitCause.UpgradeStandDown)
       .Because("an intended exit (code 0): the orchestrator restarts it, and the restart's migrator rolls the schema back");
-    await Assert.That(h.Exit.Requests[0].Reason).Contains(ROLLBACK_REASON);
+    await Assert.That(h.Exit.GetRequests()[0].Reason).Contains(ROLLBACK_REASON);
     await Assert.That(h.Lifecycle.Advanced).DoesNotContain(LifecyclePhase.Resuming);
     await Assert.That(h.Lifecycle.Advanced).DoesNotContain(LifecyclePhase.Running);
     await Assert.That(h.RunControl.Permit.IsRunning).IsFalse();
@@ -736,8 +736,8 @@ public class StandbyWatcherTests {
 
     await h.Watcher.TickForTestsAsync(CancellationToken.None);
 
-    await Assert.That(h.Exit.Requests.Count).IsEqualTo(1);
-    await Assert.That(h.Exit.Requests[0].Cause).IsEqualTo(ExitCause.UpgradeStandDown);
-    await Assert.That(h.Exit.Requests[0].Reason).Contains(ROLLBACK_REASON);
+    await Assert.That(h.Exit.GetRequests().Count).IsEqualTo(1);
+    await Assert.That(h.Exit.GetRequests()[0].Cause).IsEqualTo(ExitCause.UpgradeStandDown);
+    await Assert.That(h.Exit.GetRequests()[0].Reason).Contains(ROLLBACK_REASON);
   }
 }

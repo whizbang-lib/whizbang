@@ -90,6 +90,60 @@ public class DapperArchiveAppendPolicyTests : PostgresTestBase {
   }
 
   [Test]
+  public async Task AddWhizbangPostgres_RegistersTheIdentityUnresolvedSettlementAsync() {
+    var services = new ServiceCollection().AddWhizbangPostgres(ConnectionString, new JsonSerializerOptions(), false, (string?)null, null);
+    services.AddLogging();
+    await using var provider = services.BuildServiceProvider();
+
+    await Assert.That(provider.GetRequiredService<global::Whizbang.Core.Messaging.IIdentityUnresolvedSettlement>())
+      .IsTypeOf<PostgresIdentityUnresolvedSettlement>()
+      .Because("an operator settles an origin's identity-unresolved rows on either driver (#3070)");
+  }
+
+  [Test]
+  public async Task AddWhizbangPostgres_RegistersTheCompositeChildPositionLookupAsync() {
+    var services = new ServiceCollection().AddWhizbangPostgres(ConnectionString, new JsonSerializerOptions(), false, (string?)null, null);
+    services.AddLogging();
+    await using var provider = services.BuildServiceProvider();
+
+    await Assert.That(provider.GetRequiredService<global::Whizbang.Core.Messaging.ICompositeChildPositions>())
+      .IsTypeOf<PostgresCompositeChildPositions>()
+      .Because("the drain sends an ordinary composite's child positions on either driver (#3216)");
+  }
+
+  [Test]
+  public async Task AddWhizbangPostgres_RegistersTheLegacyChildren_AndTheStepThatStatesThemInTheHealthReportAsync() {
+    var services = new ServiceCollection().AddWhizbangPostgres(ConnectionString, new JsonSerializerOptions(), false, (string?)null, null);
+    services.AddLogging();
+    await using var provider = services.BuildServiceProvider();
+
+    var steps = provider.GetServices<IMaintenanceStep>().ToList();
+
+    await Assert.That(provider.GetRequiredService<ILegacyCompositeChildren>()).IsTypeOf<PostgresLegacyCompositeChildren>();
+    await Assert.That(steps.OfType<LegacyCompositeChildHealthStep>()).Count().IsEqualTo(1)
+      .Because("the integrity health report states the legacy composite children on either driver (#3184, #3164)");
+    await Assert.That(steps.FindIndex(s => s is LegacyCompositeChildHealthStep))
+      .IsGreaterThan(steps.FindIndex(s => s is IntegrityExclusionStep))
+      .Because("a cleanup the exclusion step applies in a cycle is counted in the same cycle");
+  }
+
+  [Test]
+  public async Task AddWhizbangPostgres_RegistersIntegrityExclusions_AndTheirMaintenanceStepAsync() {
+    var services = new ServiceCollection().AddWhizbangPostgres(ConnectionString, new JsonSerializerOptions(), false, (string?)null, null);
+    services.AddLogging();
+    await using var provider = services.BuildServiceProvider();
+
+    var steps = provider.GetServices<IMaintenanceStep>().ToList();
+    var exclusions = provider.GetRequiredService<global::Whizbang.Core.Messaging.IIntegrityExclusions>();
+    var summary = await exclusions.SummarizeAsync();
+
+    await Assert.That(steps.OfType<IntegrityExclusionStep>()).Count().IsEqualTo(1)
+      .Because("queued integrity exclusion requests are applied by the maintenance cycle on either driver (#2588)");
+    await Assert.That(exclusions).IsTypeOf<PostgresIntegrityExclusions>();
+    await Assert.That(summary.Origins).IsEmpty();
+  }
+
+  [Test]
   public async Task AddWhizbangPostgres_TheRestoreRequestStep_RunsOnTheHostsClock_InAHostWithoutLoggingAsync() {
     var stream = (Guid)TrackedGuid.New();
     await _eventStore().AppendAsync(stream, new DapperMixedStreamProbeNoted { StreamId = stream });
@@ -147,7 +201,6 @@ public class DapperArchiveAppendPolicyTests : PostgresTestBase {
     var jsonOptions = Whizbang.Data.Dapper.Postgres.Tests.Generated.WhizbangJsonContext.CreateOptions();
     return new DapperPostgresEventStore(
       ConnectionFactory,
-      Executor,
       jsonOptions,
       new EventEnvelopeJsonbAdapter(jsonOptions),
       new JsonbSizeValidator(NullLogger<JsonbSizeValidator>.Instance),

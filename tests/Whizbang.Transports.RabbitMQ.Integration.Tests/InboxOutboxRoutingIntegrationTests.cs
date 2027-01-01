@@ -30,7 +30,8 @@ namespace Whizbang.Transports.RabbitMQ.Integration.Tests;
 /// </summary>
 [Category("Integration")]
 [NotInParallel("RabbitMQ")]
-public sealed class InboxOutboxRoutingIntegrationTests : IAsyncDisposable {
+[System.Diagnostics.CodeAnalysis.SuppressMessage("Design", "CA1001:Types that own disposable fields should be disposable", Justification = "#2468: the [After(Test)] hook disposes them, the fixture's one teardown; a disposable fixture would be disposed by TUnit a second time.")]
+public sealed class InboxOutboxRoutingIntegrationTests {
   private IConnection? _connection;
   private RabbitMQChannelPool? _channelPool;
   private RabbitMQTransport? _transport;
@@ -136,7 +137,7 @@ public sealed class InboxOutboxRoutingIntegrationTests : IAsyncDisposable {
 
       // Assert - Message should arrive at "orders" exchange
       try {
-        var receivedMessageId = await awaiter.WaitAsync(TimeSpan.FromSeconds(5), cancellationToken);
+        var receivedMessageId = await awaiter.WaitAsync(BrokerWaits.Signal, cancellationToken);
         await Assert.That(receivedMessageId).IsEqualTo(envelope.MessageId.ToString());
       } catch (TimeoutException) {
         Assert.Fail($"Message should arrive at exchange '{destination.Address}' within timeout");
@@ -182,7 +183,7 @@ public sealed class InboxOutboxRoutingIntegrationTests : IAsyncDisposable {
       await _transport.PublishAsync(envelope, destination, cancellationToken: cancellationToken);
 
       try {
-        var receivedMessageId = await awaiter.WaitAsync(TimeSpan.FromSeconds(5), cancellationToken);
+        var receivedMessageId = await awaiter.WaitAsync(BrokerWaits.Signal, cancellationToken);
         await Assert.That(receivedMessageId).IsEqualTo(envelope.MessageId.ToString());
       } catch (TimeoutException) {
         Assert.Fail($"Message should arrive at custom exchange '{destination.Address}' within timeout");
@@ -234,7 +235,7 @@ public sealed class InboxOutboxRoutingIntegrationTests : IAsyncDisposable {
       await _transport.PublishAsync(envelope, destination, cancellationToken: cancellationToken);
 
       try {
-        var receivedMessageId = await awaiter.WaitAsync(TimeSpan.FromSeconds(5), cancellationToken);
+        var receivedMessageId = await awaiter.WaitAsync(BrokerWaits.Signal, cancellationToken);
         await Assert.That(receivedMessageId).IsEqualTo(envelope.MessageId.ToString());
       } catch (TimeoutException) {
         Assert.Fail($"Message should arrive at shared exchange '{destination.Address}' within timeout");
@@ -279,7 +280,7 @@ public sealed class InboxOutboxRoutingIntegrationTests : IAsyncDisposable {
       await _transport.PublishAsync(envelope, destination, cancellationToken: cancellationToken);
 
       try {
-        var receivedMessageId = await awaiter.WaitAsync(TimeSpan.FromSeconds(5), cancellationToken);
+        var receivedMessageId = await awaiter.WaitAsync(BrokerWaits.Signal, cancellationToken);
         await Assert.That(receivedMessageId).IsEqualTo(envelope.MessageId.ToString());
       } catch (TimeoutException) {
         Assert.Fail("Message should arrive at default shared exchange within timeout");
@@ -334,7 +335,7 @@ public sealed class InboxOutboxRoutingIntegrationTests : IAsyncDisposable {
       );
 
       try {
-        var receivedMessageId = await awaiter.WaitAsync(TimeSpan.FromSeconds(5), cancellationToken);
+        var receivedMessageId = await awaiter.WaitAsync(BrokerWaits.Signal, cancellationToken);
         await Assert.That(receivedMessageId).IsEqualTo(envelope.MessageId.ToString());
       } catch (TimeoutException) {
         Assert.Fail($"Message should arrive at domain inbox '{subscription.Topic}' within timeout");
@@ -382,7 +383,7 @@ public sealed class InboxOutboxRoutingIntegrationTests : IAsyncDisposable {
       );
 
       try {
-        var receivedMessageId = await awaiter.WaitAsync(TimeSpan.FromSeconds(5), cancellationToken);
+        var receivedMessageId = await awaiter.WaitAsync(BrokerWaits.Signal, cancellationToken);
         await Assert.That(receivedMessageId).IsEqualTo(envelope.MessageId.ToString());
       } catch (TimeoutException) {
         Assert.Fail($"Message should arrive at custom inbox '{subscription.Topic}' within timeout");
@@ -439,7 +440,7 @@ public sealed class InboxOutboxRoutingIntegrationTests : IAsyncDisposable {
       );
 
       try {
-        var receivedMessageId = await awaiter.WaitAsync(TimeSpan.FromSeconds(5), cancellationToken);
+        var receivedMessageId = await awaiter.WaitAsync(BrokerWaits.Signal, cancellationToken);
         await Assert.That(receivedMessageId).IsEqualTo(envelope.MessageId.ToString());
       } catch (TimeoutException) {
         Assert.Fail($"Message should arrive at shared inbox '{subscription.Topic}' within timeout");
@@ -488,7 +489,7 @@ public sealed class InboxOutboxRoutingIntegrationTests : IAsyncDisposable {
       );
 
       try {
-        var receivedMessageId = await awaiter.WaitAsync(TimeSpan.FromSeconds(5), cancellationToken);
+        var receivedMessageId = await awaiter.WaitAsync(BrokerWaits.Signal, cancellationToken);
         await Assert.That(receivedMessageId).IsEqualTo(envelope.MessageId.ToString());
       } catch (TimeoutException) {
         Assert.Fail("Message should arrive at default shared inbox within timeout");
@@ -537,7 +538,7 @@ public sealed class InboxOutboxRoutingIntegrationTests : IAsyncDisposable {
       await _transport.PublishAsync(envelope, destination, cancellationToken: cancellationToken);
 
       try {
-        var receivedMessageId = await awaiter.WaitAsync(TimeSpan.FromSeconds(5), cancellationToken);
+        var receivedMessageId = await awaiter.WaitAsync(BrokerWaits.Signal, cancellationToken);
         await Assert.That(receivedMessageId).IsEqualTo(envelope.MessageId.ToString());
       } catch (TimeoutException) {
         Assert.Fail("End-to-end domain routing should work within timeout");
@@ -592,7 +593,7 @@ public sealed class InboxOutboxRoutingIntegrationTests : IAsyncDisposable {
       await _transport.PublishAsync(envelope, destination, cancellationToken: cancellationToken);
 
       try {
-        var receivedMessageId = await awaiter.WaitAsync(TimeSpan.FromSeconds(5), cancellationToken);
+        var receivedMessageId = await awaiter.WaitAsync(BrokerWaits.Signal, cancellationToken);
         await Assert.That(receivedMessageId).IsEqualTo(envelope.MessageId.ToString());
       } catch (TimeoutException) {
         Assert.Fail("End-to-end shared topic routing should work within timeout");
@@ -631,34 +632,5 @@ public sealed class InboxOutboxRoutingIntegrationTests : IAsyncDisposable {
         }
       ]
     };
-  }
-
-  public ValueTask DisposeAsync() {
-    var transport = _transport;
-    var channelPool = _channelPool;
-    var connection = _connection;
-
-    _transport = null;
-    _channelPool = null;
-    _connection = null;
-
-    _ = Task.Run(async () => {
-      try {
-        if (transport != null) {
-          await transport.DisposeAsync();
-        }
-
-        channelPool?.Dispose();
-
-        if (connection != null) {
-          await connection.CloseAsync();
-          connection.Dispose();
-        }
-      } catch {
-        // Ignore cleanup errors
-      }
-    }, CancellationToken.None);
-
-    return ValueTask.CompletedTask;
   }
 }

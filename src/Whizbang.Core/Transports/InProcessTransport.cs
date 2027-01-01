@@ -36,6 +36,8 @@ namespace Whizbang.Core.Transports;
 public class InProcessTransport : ITransport {
   private readonly ConcurrentDictionary<string, List<(TransportBatchCollector<TransportMessage> collector, InProcessSubscription subscription)>> _batchSubscriptions = new();
   private readonly TimeProvider _timeProvider;
+  private readonly Microsoft.Extensions.Logging.ILogger<InProcessTransport> _logger;
+  private readonly TransportMetrics? _metrics;
   private bool _isInitialized;
 
   /// <summary>Creates an in-process transport whose batch subscriptions run on the system clock.</summary>
@@ -52,9 +54,27 @@ public class InProcessTransport : ITransport {
   /// <docs>messaging/transports/transports</docs>
   /// <tests>tests/Whizbang.Transports.Component.Tests/SubscribeBatchTests.cs:SubscribeBatchAsync_SlideWindowFlushesPartialBatchAsync</tests>
   /// <tests>tests/Whizbang.Transports.Component.Tests/SubscribeBatchTests.cs:SubscribeBatchAsync_BatchHandlerError_DoesNotLoseMessagesAsync</tests>
-  public InProcessTransport(TimeProvider timeProvider) {
+  public InProcessTransport(TimeProvider timeProvider) : this(timeProvider, logger: null, metrics: null) {
+  }
+
+  /// <summary>
+  /// Creates an in-process transport whose batch subscriptions report a failed flush: a subscription whose handler
+  /// throws keeps its batch and retries it with a bounded exponential backoff, logging each distinct failure (its
+  /// exception type, SQLSTATE and message) to <paramref name="logger"/> and counting it on <paramref name="metrics"/>.
+  /// </summary>
+  /// <param name="timeProvider">The clock every batch subscription's collector runs on.</param>
+  /// <param name="logger">Where a failed batch flush is reported. Null reports nothing, though the retry still backs off.</param>
+  /// <param name="metrics">Where a failed batch flush is counted. Null counts nothing.</param>
+  /// <docs>messaging/transports/transport-consumer#failed-flushes-back-off</docs>
+  /// <tests>tests/Whizbang.Core.Component.Tests/Workers/TransportBatchCollectorFailureTests.cs:InProcessTransport_HandlerThatKeepsFailing_IsLoggedAndBacksOffAsync</tests>
+  public InProcessTransport(
+      TimeProvider timeProvider,
+      Microsoft.Extensions.Logging.ILogger<InProcessTransport>? logger,
+      TransportMetrics? metrics) {
     ArgumentNullException.ThrowIfNull(timeProvider);
     _timeProvider = timeProvider;
+    _logger = logger ?? Microsoft.Extensions.Logging.Abstractions.NullLogger<InProcessTransport>.Instance;
+    _metrics = metrics;
   }
 
   /// <inheritdoc />
@@ -129,7 +149,9 @@ public class InProcessTransport : ITransport {
     var collector = new TransportBatchCollector<TransportMessage>(
       batchOptions,
       batch => batchHandler(batch, CancellationToken.None),
-      _timeProvider
+      _timeProvider,
+      _logger,
+      _metrics
     );
 
     InProcessSubscription? subscription = null;

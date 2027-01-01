@@ -49,6 +49,28 @@ public class TransportDeadLetterDrainWorkerTests {
     }
   }
 
+  [Test]
+  public async Task DeadLetterReplay_UnderHold_IsHeldNotSentAsync() {
+    // #2712: draining a broker dead-letter queue receives from the broker; held, a pass drains nothing.
+    var drainer = new FakeDrainer("asb") { ReturnValue = 3 };
+    var configuration = new Microsoft.Extensions.Configuration.ConfigurationManager { ["Whizbang:OperatingMode"] = "Isolated" };
+    var services = new ServiceCollection();
+    services.AddLogging();
+    services.AddSingleton<Microsoft.Extensions.Configuration.IConfiguration>(configuration);
+    services.AddSingleton<ITransportDeadLetterDrainer>(drainer);
+    Whizbang.Core.OperatingMode.OperatingModeServiceCollectionExtensions.AddWhizbangOperatingState(services);
+    await using var provider = services.BuildServiceProvider();
+    var worker = new TransportDeadLetterDrainWorker(
+      provider.GetRequiredService<IServiceScopeFactory>(), Options.Create(new TransportDeadLetterDrainWorkerOptions()),
+      new WhizbangMetrics(meterFactory: new ServiceCollection().AddMetrics().BuildServiceProvider().GetRequiredService<IMeterFactory>()),
+      NullLogger<TransportDeadLetterDrainWorker>.Instance);
+
+    await worker.DrainOnceAsync(CancellationToken.None);
+
+    await Assert.That(drainer.CallCount).IsEqualTo(0);
+    await Assert.That(worker.TotalDrained).IsEqualTo(0);
+  }
+
   private static TransportDeadLetterDrainWorker _buildWorker(
       TransportDeadLetterDrainWorkerOptions opts,
       params ITransportDeadLetterDrainer[] drainers) {

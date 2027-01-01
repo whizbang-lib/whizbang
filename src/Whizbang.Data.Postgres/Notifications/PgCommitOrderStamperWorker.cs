@@ -45,8 +45,11 @@ namespace Whizbang.Data.Postgres.Notifications;
 /// does not lead.
 /// </para>
 /// <para>
-/// The stamping connection is held for the tenure, but each stamp is one transaction, so a
-/// transaction-pooling front end serves it; no session state has to survive between statements.
+/// The stamping connection is held for the tenure on the stamper lane (#2910): one direct, unpooled connection named
+/// <c>whizbang-&lt;instance&gt;-stamper</c>, resolved for <see cref="Whizbang.Core.Configuration.ConnectionRole.Stamper"/>
+/// (<c>&lt;key&gt;-direct</c>, then <c>&lt;key&gt;</c>). Each stamp is one transaction and no session state survives
+/// between statements, so a transaction-pooling front end could serve it; it stays direct so no pooler queue delays the
+/// ordering of commits.
 /// </para>
 /// </summary>
 /// <docs>fundamentals/work-coordinator/commit-sequence</docs>
@@ -60,7 +63,7 @@ public sealed partial class PgCommitOrderStamperWorker(
   ILogger<PgCommitOrderStamperWorker> logger,
   IDutyElector? dutyElector = null,
   INotificationConnectionStringFallback? connectionStringFallback = null,
-  INotificationDataSource? notificationDataSource = null,
+  IStamperDataSource? stamperDataSource = null,
   INotifySignalingGate? notifySignalingGate = null,
   TimeProvider? timeProvider = null
 ) : BackgroundService {
@@ -77,13 +80,11 @@ public sealed partial class PgCommitOrderStamperWorker(
   private readonly CommitOrderStampSizer _sizer = new(stamperOptions.Value.BatchSize, stamperOptions.Value.DrainBatchSize);
   // Measures each stamp call, which the next call's size answers to (#1327).
   private readonly TimeProvider _time = timeProvider ?? TimeProvider.System;
-  // Opt-in: register an INotificationDataSource via DI when the DbContext is
-  // configured via UseNpgsql(NpgsqlDataSource) — that's the only path that
-  // works because Npgsql strips credentials from both NpgsqlConnection.
-  // ConnectionString and NpgsqlDataSource.ConnectionString. Marker-interface
-  // wrap so we don't accidentally grab EF Core's own NpgsqlDataSource and
-  // exhaust its small connection pool.
-  private readonly NpgsqlDataSource? _dataSource = notificationDataSource?.DataSource;
+  // The stamper lane (#2910): one direct, unpooled connection named whizbang-<instance>-stamper, opened only for a
+  // tenure. Direct, not through a pooler, so no pooler queue delays the ordering of commits. It also works when the
+  // DbContext is configured via UseNpgsql(NpgsqlDataSource), where Npgsql strips the credentials from every
+  // connection string surface and only a data source can open an authenticated connection.
+  private readonly NpgsqlDataSource? _dataSource = stamperDataSource?.DataSource;
 
   private const string FENCE_SQLSTATE = "WHF01";
   private readonly IDutyElector? _elector = dutyElector;
@@ -95,6 +96,8 @@ public sealed partial class PgCommitOrderStamperWorker(
   private readonly SemaphoreSlim _vacancy = new(initialCount: 0, maxCount: 1);
   private bool _isLeader;
   private int _totalStamped;
+  // #3314: a fenced drain still under way when a tenure ended; the next tenure on this instance carries it on.
+  private bool _fencedDrainUnfinished;
 
   /// <summary>True while this instance holds the stamper's role (i.e. is the active stamper).</summary>
   public bool IsLeader => _isLeader;
@@ -153,7 +156,8 @@ public sealed partial class PgCommitOrderStamperWorker(
     // The leader loop calls stamp_pending_commit_sequences — a function the migration defines.
     // The host starts this worker at Accept commands (#1636), after the migration.
 
-    var resolution = NotificationConnectionStringResolver.Resolve(_notificationOptions, _configuration, _connectionStringFallback).WithAppliedSearchPath();
+    var resolution = NotificationConnectionStringResolver.Resolve(
+      _notificationOptions, _configuration, _connectionStringFallback, Whizbang.Core.Configuration.ConnectionRole.Stamper).WithAppliedSearchPath();
     // Prefer a DI-registered NpgsqlDataSource: when the DbContext is configured
     // via UseNpgsql(NpgsqlDataSource), neither the connection string nor the
     // data source's public ConnectionString carry the password (Npgsql strips
@@ -220,8 +224,13 @@ public sealed partial class PgCommitOrderStamperWorker(
   /// verification is what renews the lease.
   /// </summary>
   private async Task _stampWhileLeaderAsync(NpgsqlConnection conn, IDutyGrant grant, CancellationToken stoppingToken) {
-    var skipWakeWait = false;
-    var fencedDrain = false;
+    // #3314: a tenure begins by looking for pending work instead of waiting for a wake. Only the first tenure has a wake
+    // waiting for it; a later one (the role was lost, or an iteration failed) would otherwise leave rows the last tenure
+    // found fenced unstamped until the next commit wake or the poll. Nothing pending costs one probe of the unstamped
+    // partial index. A fenced drain the last tenure left unfinished goes on: its rows' commit-time doorbells were spent
+    // before they were visible, so this tenure's stamps of them ring the owners as the last one's would have.
+    var skipWakeWait = true;
+    var fencedDrain = _fencedDrainUnfinished;
     while (!stoppingToken.IsCancellationRequested) {
       if (!await _stillLeadsAsync(grant, stoppingToken)) {
         return;
@@ -233,6 +242,7 @@ public sealed partial class PgCommitOrderStamperWorker(
         // Returning to wake-waiting ends any fenced-drain episode: subsequent stamps
         // are steady-state again and must not ring the make-up doorbell.
         fencedDrain = false;
+        _fencedDrainUnfinished = false;
         await _waitForWakeAsync(stoppingToken);
       }
       skipWakeWait = false;
@@ -276,6 +286,7 @@ public sealed partial class PgCommitOrderStamperWorker(
         // the owners' make-up doorbell (the commit-time doorbell was consumed by a
         // pre-visibility claim; nothing else re-wakes the appliers).
         fencedDrain = true;
+        _fencedDrainUnfinished = true;
         await Task.Delay(_stamperOptions.FencedRetryInterval, stoppingToken);
         skipWakeWait = true;
       }
@@ -453,7 +464,7 @@ public sealed partial class PgCommitOrderStamperWorker(
     // holder that lost the role cannot stamp (#966, requirement 1).
     await using (var tx = await conn.BeginTransactionAsync(ct)) {
       await PgRoleElector.AssertEpochAsync(conn, grant, ct);
-      await using var cmd = new NpgsqlCommand("SELECT stamp_pending_commit_sequences(@bs, @notify)", conn);
+      await using var cmd = new WhizbangNpgsqlCommand("SELECT stamp_pending_commit_sequences(@bs, @notify)", conn);
       cmd.Parameters.AddWithValue("bs", _sizer.Size);
       cmd.Parameters.AddWithValue("notify", notifyOwners);
       var result = await cmd.ExecuteScalarAsync(ct);
@@ -472,7 +483,7 @@ public sealed partial class PgCommitOrderStamperWorker(
   /// unqualified addressing as <see cref="_stampOnceAsync"/> (search_path-resolved).
   /// </summary>
   private static async Task<bool> _hasPendingUnstampedAsync(NpgsqlConnection conn, CancellationToken ct) {
-    await using var cmd = new NpgsqlCommand(
+    await using var cmd = new WhizbangNpgsqlCommand(
       "SELECT EXISTS(SELECT 1 FROM wh_event_store WHERE commit_sequence IS NULL)", conn);
     var result = await cmd.ExecuteScalarAsync(ct);
     return ScalarResult.IsTrue(result);

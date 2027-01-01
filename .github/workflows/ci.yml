@@ -87,16 +87,48 @@ jobs:
       pull-requests: read
     outputs:
       code: ${{ steps.filter.outputs.code }}
+      # Whether the change reaches the native AOT host (Test · Native AOT): .github/native-aot-paths.txt.
+      native-aot: ${{ steps.filter.outputs.native-aot }}
+      # Whether the change reaches the native AOT GraphQL host (Test · Native AOT GraphQL): .github/native-aot-graphql-paths.txt.
+      native-aot-graphql: ${{ steps.filter.outputs.native-aot-graphql }}
+      placeholder-version: ${{ steps.placeholder.outputs.version }}
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      # merge_group has no base ref to diff against, so the filter is skipped there and
-      # every code-gated job forces itself on instead. A queue run must never narrow its
-      # own matrix: the filter returning empty would skip the suites, CI Result would go
-      # green on nothing, and the queue would merge untested code.
+      # The version Compile and Pack stamp where GitVersion does not run (pull requests and the merge
+      # queue, see the version job). Packing compares every library's public API with the published
+      # baseline (Directory.Build.targets, #1439), and an assembly version below the baseline's is
+      # reported as an identity change (CP0003) in every library. The placeholder used to be
+      # 0.0.0-queue.N, so validation could never pass and its result was ignored (#2605). Taking the
+      # baseline's own version keeps the two in step when the baseline moves after a release; nothing
+      # is published at it. PackageValidation.Tests.ps1 (script-tests) runs this script.
+      - name: Placeholder version
+        id: placeholder
+        env:
+          EVENT: ${{ github.event_name }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          RUN_NUMBER: ${{ github.run_number }}
+        run: |
+          BASELINE=$(sed -n 's:.*<PackageValidationBaselineVersion[^>]*>\([0-9][0-9.]*\)</PackageValidationBaselineVersion>.*:\1:p' Directory.Build.targets)
+          if [ "$(printf '%s\n' "$BASELINE" | grep -c .)" -ne 1 ]; then
+            echo "::error::Directory.Build.targets must set exactly one PackageValidationBaselineVersion; found '${BASELINE}'."
+            exit 1
+          fi
+          case "$EVENT" in
+            merge_group)  LABEL="queue.$RUN_NUMBER" ;;
+            pull_request) LABEL="pr$PR_NUMBER.$RUN_NUMBER" ;;
+            *)            LABEL="ci.$RUN_NUMBER" ;;
+          esac
+          echo "Placeholder version: $BASELINE-$LABEL"
+          echo "version=$BASELINE-$LABEL" >> "$GITHUB_OUTPUT"
+
+      # Runs on every event, so every job reads one answer (#2602). merge_group has no base ref
+      # to diff against, so the script answers code there: a queue run must never narrow its own
+      # matrix. The filter used to be skipped on merge_group, leaving code empty, and each
+      # code-gated job had to remember to force itself on in the queue; Compile net10.0 did not,
+      # and never ran in the queue. CiChangeGating.Tests.ps1 (script-tests) locks both.
       - name: Detect changed paths
-        if: github.event_name != 'merge_group'
         id: filter
         env:
           GH_TOKEN: ${{ github.token }}
@@ -122,16 +154,31 @@ jobs:
           # promotes packages from and the release PR takes coverage from, so it must build and pack
           # even when the push changes nothing: an empty fix merged into the branch once left the
           # release PR's Quality with no coverage and the publish with no packages.
+          #
+          # native-aot and native-aot-graphql: whether the change reaches the native AOT host (#3121), from
+          # .github/native-aot-paths.txt, and the native AOT GraphQL host (#3142), from .github/native-aot-graphql-paths.txt.
+          # Only a code change is classified; wherever code is forced true, so are both, and an unreadable diff counts as
+          # reaching a host. When one is false, that host's job is skipped and the gate counts the skip as a pass.
           if [ "$EVENT" = push ] && [[ "$GITHUB_REF" == refs/heads/release/v* ]]; then
             echo "Release-branch push: always built and packed."
-            echo "code=true" >> "$GITHUB_OUTPUT"
+            { echo "code=true"; echo "native-aot=true"; echo "native-aot-graphql=true"; } >> "$GITHUB_OUTPUT"
           elif [ -z "$BASE" ] || [ "$BASE" = 0000000000000000000000000000000000000000 ]; then
             echo "No base to compare against ($EVENT): treating as code."
-            echo "code=true" >> "$GITHUB_OUTPUT"
+            { echo "code=true"; echo "native-aot=true"; echo "native-aot-graphql=true"; } >> "$GITHUB_OUTPUT"
           elif pwsh -NoProfile -File .github/scripts/Test-InertDiff.ps1 -Base "$BASE" -Head "$HEAD"; then
-            echo "code=false" >> "$GITHUB_OUTPUT"
+            { echo "code=false"; echo "native-aot=false"; echo "native-aot-graphql=false"; } >> "$GITHUB_OUTPUT"
           else
             echo "code=true" >> "$GITHUB_OUTPUT"
+            if pwsh -NoProfile -File .github/scripts/Test-DiffTouchesPathList.ps1 -Base "$BASE" -Head "$HEAD" -List .github/native-aot-paths.txt; then
+              echo "native-aot=true" >> "$GITHUB_OUTPUT"
+            else
+              echo "native-aot=false" >> "$GITHUB_OUTPUT"
+            fi
+            if pwsh -NoProfile -File .github/scripts/Test-DiffTouchesPathList.ps1 -Base "$BASE" -Head "$HEAD" -List .github/native-aot-graphql-paths.txt; then
+              echo "native-aot-graphql=true" >> "$GITHUB_OUTPUT"
+            else
+              echo "native-aot-graphql=false" >> "$GITHUB_OUTPUT"
+            fi
           fi
 
   # ============================================================================
@@ -144,8 +191,10 @@ jobs:
   # This job can never hold CI up or turn it red. Every step continues on error, the job does too, it is not
   # in ci-result's needs, and every output defaults to "ubuntu-latest" when the step wrote nothing. Each
   # consumer repeats that default (`|| '"ubuntu-latest"'`), so a picker that did not run at all still
-  # leaves every job on a GitHub-hosted runner. Without the app secrets and the variables, every class is
-  # GitHub-hosted, exactly as before the picker existed.
+  # leaves every job on a GitHub-hosted runner. Each consumer also takes the plan only in the attempt it
+  # was made for (the attempt output), so a job re-run without the picker runs on ubuntu-latest (#1880).
+  # Without the app secrets and the variables, every class is GitHub-hosted, exactly as before the picker
+  # existed.
   # ============================================================================
 
   pick-runner:
@@ -155,7 +204,7 @@ jobs:
     continue-on-error: true
     permissions:
       contents: read
-      actions: read   # this repository's queued jobs, counted against the pool
+      actions: read   # this repository's queued jobs, counted against the pool, and the runner self-checks (caches)
     env:
       HAS_POOL_APP: ${{ secrets.RUNNER_POOL_APP_ID != '' && secrets.RUNNER_POOL_APP_PRIVATE_KEY != '' }}
     outputs:
@@ -164,6 +213,13 @@ jobs:
       compile: ${{ steps.pick.outputs.compile || '"ubuntu-latest"' }}
       analyze: ${{ steps.pick.outputs.analyze || '"ubuntu-latest"' }}
       linux-docker: ${{ steps.pick.outputs.linux-docker || '"ubuntu-latest"' }}
+      # The attempt this plan is for. "Re-run failed jobs" does not re-run this job, so a re-run job would
+      # otherwise take labels picked for the first attempt, which may name machines that have left the pool;
+      # every consumer takes the plan only when this matches github.run_attempt, and ubuntu-latest otherwise.
+      # "Re-run all jobs" re-runs this job too, so its plan is fresh again (#1880).
+      attempt: ${{ github.run_attempt }}
+      # Whether any class went to the pool; the watcher (runner-watch) runs only then.
+      pool: ${{ steps.pick.outputs.pool || 'false' }}
     steps:
       - name: Checkout the pipeline scripts
         continue-on-error: true
@@ -180,7 +236,7 @@ jobs:
         if: env.HAS_POOL_APP == 'true'
         continue-on-error: true
         timeout-minutes: 1
-        uses: actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510 # v3.3.0
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
         with:
           client-id: ${{ secrets.RUNNER_POOL_APP_ID }}
           private-key: ${{ secrets.RUNNER_POOL_APP_PRIVATE_KEY }}
@@ -205,11 +261,76 @@ jobs:
           GROUP: ${{ vars.RUNNER_POOL_GROUP || 'Default' }}
           DISABLED: ${{ vars.RUNNER_POOL_DISABLED }}
           RUN_ID: ${{ github.run_id }}
+          # A machine takes jobs only with a passing self-check at most this many hours old, and the compile
+          # only when that check measured at least this upload speed (#1880; .github/WORKFLOWS.md).
+          MIN_UPLOAD_MBPS: ${{ vars.RUNNER_POOL_MIN_UPLOAD_MBPS || '10' }}
+          CHECK_MAX_AGE_HOURS: ${{ vars.RUNNER_POOL_CHECK_MAX_AGE_HOURS || '24' }}
         run: >-
           ./.github/scripts/Select-CiRunner.ps1 -EventName "$env:EVENT" -Repository "$env:REPOSITORY"
           -HeadRepository "$env:HEAD_REPOSITORY" -Actor "$env:ACTOR" -PrAuthor "$env:PR_AUTHOR"
           -RepositoryPrivate "$env:PRIVATE" -Organization "$env:ORGANIZATION" -GroupName "$env:GROUP"
           -RunId "$env:RUN_ID" -Disabled "$env:DISABLED"
+          -MinUploadMBps "$env:MIN_UPLOAD_MBPS" -CheckMaxAgeHours "$env:CHECK_MAX_AGE_HOURS"
+
+  # ============================================================================
+  # Watch self-hosted jobs (#1880)
+  #
+  # GitHub cannot move a queued job to another runner, so a pool job whose machine went away queues for up to a
+  # day. This watches the run's pool jobs and, once one has been queued 10 minutes with no online machine carrying
+  # its labels (or 45 minutes whatever the machines say) AND no other job is still running, starts
+  # ci-runner-fallback.yml and cancels the run; the re-runner then re-runs the failed jobs, which take
+  # ubuntu-latest (the attempt guard). It never touches a running job: a slow but alive machine is left to the
+  # job's own timeout, and waiting for the running jobs first means the cancel throws away no finished work.
+  # A machine lost mid-job fails its job; ci-runner-fallback.yml re-runs that once the run has finished.
+  # Off the gate's needs and continue-on-error: the watcher can never turn CI red. Rules:
+  # .github/scripts/Invoke-CiRunnerFallback.ps1; runbook: .github/WORKFLOWS.md, "Runner selection".
+  # ============================================================================
+
+  runner-watch:
+    name: Plan · Watch self-hosted jobs
+    needs: [pick-runner]
+    if: ${{ needs.pick-runner.outputs.pool == 'true' && needs.pick-runner.outputs.attempt == github.run_attempt }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    continue-on-error: true
+    permissions:
+      contents: read
+      actions: write   # cancel this run, and start the re-runner
+    env:
+      HAS_POOL_APP: ${{ secrets.RUNNER_POOL_APP_ID != '' && secrets.RUNNER_POOL_APP_PRIVATE_KEY != '' }}
+    steps:
+      - name: Checkout the pipeline scripts
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          sparse-checkout: .github
+          persist-credentials: false
+
+      # Which machines are online, to tell a job waiting its turn from one no machine will take.
+      - name: Create the runner-pool app token
+        id: app-token
+        if: env.HAS_POOL_APP == 'true'
+        continue-on-error: true
+        timeout-minutes: 1
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
+        with:
+          client-id: ${{ secrets.RUNNER_POOL_APP_ID }}
+          private-key: ${{ secrets.RUNNER_POOL_APP_PRIVATE_KEY }}
+          owner: ${{ github.repository_owner }}
+          permission-organization-self-hosted-runners: read
+
+      - name: Watch the pool jobs
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUNNER_POOL_TOKEN: ${{ steps.app-token.outputs.token }}
+          REPOSITORY: ${{ github.repository }}
+          RUN_ID: ${{ github.run_id }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch || 'develop' }}
+          ORGANIZATION: ${{ github.repository_owner }}
+          GROUP: ${{ vars.RUNNER_POOL_GROUP || 'Default' }}
+        run: >-
+          ./.github/scripts/Invoke-CiRunnerFallback.ps1 -Mode Watch -Repository "$env:REPOSITORY" -RunId "$env:RUN_ID"
+          -DefaultBranch "$env:DEFAULT_BRANCH" -Organization "$env:ORGANIZATION" -GroupName "$env:GROUP"
 
   # ============================================================================
   # Queue-validated push optimization
@@ -381,6 +502,14 @@ jobs:
             echo "skip=false" >> "$GITHUB_OUTPUT"
           fi
 
+      # Only the main push (post-merge) reads through the helper; the PR step is not a gate.
+      - name: Checkout the GitHub API helper
+        if: github.event_name == 'push'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          sparse-checkout: .github/scripts
+          persist-credentials: false
+
       - name: Did the release branch already test this exact tree?
         id: main
         if: github.event_name == 'push'
@@ -389,22 +518,25 @@ jobs:
           REPO: ${{ github.repository }}
         run: |
           set -euo pipefail
+          # Every GitHub API read retries a transient failure (5xx, reset, timeout) and fails at once on
+          # a 4xx (#2684).
+          ghapi() { pwsh -NoProfile -File .github/scripts/Invoke-GhApi.ps1 "$@"; }
           # Fails SAFE: any doubt keeps the full matrix (skip=false), and this step never fails the run.
           keep() { echo "Keeping the full matrix on main: $1"; echo "Main push duplicate: **false** -- $1" >> "$GITHUB_STEP_SUMMARY"; echo "skip=false" >> "$GITHUB_OUTPUT"; exit 0; }
           # Every fallible command falls back to keep(): a FAILED guard would make !failure() false
           # for every job downstream of it and skip the whole matrix, the opposite of failing safe.
-          # The commits API, not git: this job has no checkout, so the git fetch it used to run here
+          # The commits API, not git: this job checks out only the helper, so the git fetch it used to run here
           # always failed ("could not fetch", run 41247029910) and every main push ran the full matrix
           # (#2068). The API gives the same two facts: the merge's second parent and both trees.
-          COMMIT=$(gh api "repos/$REPO/commits/$GITHUB_SHA" 2>/dev/null) || keep "could not read commit $GITHUB_SHA"
+          COMMIT=$(ghapi "repos/$REPO/commits/$GITHUB_SHA" 2>/dev/null) || keep "could not read commit $GITHUB_SHA"
           SRC=$(jq -r '.parents[1].sha // ""' <<< "$COMMIT" 2>/dev/null || true)
           [ -n "$SRC" ] || keep "HEAD is not a merge"
           TREE=$(jq -r '.commit.tree.sha // ""' <<< "$COMMIT" 2>/dev/null || true)
-          SRC_TREE=$(gh api "repos/$REPO/commits/$SRC" --jq '.commit.tree.sha // ""' 2>/dev/null) || keep "could not read commit $SRC"
+          SRC_TREE=$(ghapi "repos/$REPO/commits/$SRC" --jq '.commit.tree.sha // ""' 2>/dev/null) || keep "could not read commit $SRC"
           [ -n "$TREE" ] && [ "$TREE" = "$SRC_TREE" ] \
             || keep "the merge changed the tree relative to its release-branch parent $SRC"
           # Addressed by workflow PATH, not by name (this workflow sets a run-name).
-          RUN_ID=$(gh api "repos/$REPO/actions/workflows/ci.yml/runs?head_sha=$SRC&event=push&status=success&per_page=10" \
+          RUN_ID=$(ghapi "repos/$REPO/actions/workflows/ci.yml/runs?head_sha=$SRC&event=push&status=success&per_page=10" \
             --jq '[.workflow_runs[] | select(.head_branch | startswith("release/v"))] | first | .id // ""' || true)
           [ -n "$RUN_ID" ] || keep "no green release-branch push run for $SRC"
           echo "Release-branch run $RUN_ID tested this exact tree ($SRC) — main yields its matrix to it."
@@ -435,6 +567,12 @@ jobs:
       contents: read
       actions: read
     steps:
+      - name: Checkout the GitHub API helper
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          sparse-checkout: .github/scripts
+          persist-credentials: false
+
       - name: Download the determinism manifest of the run that built this tree
         env:
           GH_TOKEN: ${{ github.token }}
@@ -444,13 +582,16 @@ jobs:
           MANIFEST_RUN_ID: ${{ needs.queue-validated.outputs.manifest-run-id }}
         run: |
           set -euo pipefail
-          ART_ID=$(gh api "repos/$REPO/actions/runs/$MANIFEST_RUN_ID/artifacts?per_page=100" \
+          # Every GitHub API read retries a transient failure (5xx, reset, timeout) and fails at once on
+          # a 4xx (#2684).
+          ghapi() { pwsh -NoProfile -File .github/scripts/Invoke-GhApi.ps1 "$@"; }
+          ART_ID=$(ghapi "repos/$REPO/actions/runs/$MANIFEST_RUN_ID/artifacts?per_page=100" \
             --jq '[.artifacts[] | select((.name | startswith("determinism-manifest-")) and (.expired | not))][0].id // ""')
           if [ -z "$ART_ID" ]; then
             echo "::error::Run $MANIFEST_RUN_ID no longer holds a determinism manifest (it expired after the reuse decision). Set repo variable PUSH_RUN_FULL_MATRIX=true and re-run all jobs."
             exit 1
           fi
-          gh api "repos/$REPO/actions/artifacts/$ART_ID/zip" > manifest.zip
+          ghapi "repos/$REPO/actions/artifacts/$ART_ID/zip" > manifest.zip
           mkdir -p queue-manifest && unzip -o -q manifest.zip -d queue-manifest
           echo "Verifying against the manifest from run $MANIFEST_RUN_ID."
           echo "manifest: built version '$(cat queue-manifest/version.txt)' on SDK $(cat queue-manifest/sdk.txt): $(wc -l < queue-manifest/assemblies.sha256) assemblies"
@@ -459,6 +600,18 @@ jobs:
       # (the change detector found no code), so there is nothing to publish and nothing to compare.
       - name: Download this run's determinism manifest
         if: needs.build.result == 'success'
+        id: download-manifest
+        timeout-minutes: 2
+        # A stalled transfer fails here and the retry below runs (#2784).
+        continue-on-error: true
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: determinism-manifest-${{ github.run_id }}
+          path: this-manifest
+
+      - name: Download this run's determinism manifest (retry)
+        if: steps.download-manifest.outcome == 'failure'
+        timeout-minutes: 2
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: determinism-manifest-${{ github.run_id }}
@@ -518,6 +671,12 @@ jobs:
       contents: read
       actions: read
     steps:
+      - name: Checkout the GitHub API helper
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          sparse-checkout: .github/scripts
+          persist-credentials: false
+
       - name: Download the tested run's coverage and TRX artifacts
         env:
           GH_TOKEN: ${{ github.token }}
@@ -525,7 +684,10 @@ jobs:
           REPORTS_RUN_ID: ${{ needs.queue-validated.outputs.reports-run-id }}
         run: |
           set -euo pipefail
-          gh api "repos/$REPO/actions/runs/$REPORTS_RUN_ID/artifacts?per_page=100" \
+          # Every GitHub API read retries a transient failure (5xx, reset, timeout) and fails at once on
+          # a 4xx (#2684).
+          ghapi() { pwsh -NoProfile -File .github/scripts/Invoke-GhApi.ps1 "$@"; }
+          ghapi "repos/$REPO/actions/runs/$REPORTS_RUN_ID/artifacts?per_page=100" \
             --jq '.artifacts[] | select(.expired | not) | select((.name | startswith("coverage-")) or (.name | startswith("trx-"))) | "\(.id) \(.name)"' > artifacts.list
           if ! grep -q " coverage-" artifacts.list; then
             echo "::error::Run $REPORTS_RUN_ID no longer holds coverage (it expired after the reuse decision). Set PUSH_RUN_FULL_MATRIX=true and re-run all jobs."
@@ -533,7 +695,7 @@ jobs:
           fi
           mkdir -p coverage trx
           while read -r ID NAME; do
-            gh api "repos/$REPO/actions/artifacts/$ID/zip" > art.zip
+            ghapi "repos/$REPO/actions/artifacts/$ID/zip" > art.zip
             case "$NAME" in
               coverage-*) mkdir -p "coverage/$NAME" && unzip -o -q art.zip -d "coverage/$NAME" ;;
               trx-*)      mkdir -p "trx/$NAME"      && unzip -o -q art.zip -d "trx/$NAME" ;;
@@ -619,6 +781,9 @@ jobs:
           # NOTE: no `set -e`. Every exit path emits skip and returns 0, so the guard can
           # never fail the run — the worst case is skip=false (the full queue matrix).
           set -uo pipefail
+          # Every GitHub API read retries a transient failure (5xx, reset, timeout) and fails at once on
+          # a 4xx (#2684).
+          ghapi() { pwsh -NoProfile -File .github/scripts/Invoke-GhApi.ps1 "$@"; }
           # Also written to the run summary. The verdict decides whether the whole matrix runs
           # again, so "why did the queue re-run everything" has to be answerable at a glance
           # rather than by reading this job's log.
@@ -667,18 +832,18 @@ jobs:
           # Addressed by path rather than by name: see the note in queue-validated. Filtering on
           # .name matched nothing here too, so this gate answered "full matrix" for every queue
           # entry and the suites the pull request had just passed ran again on the same tree.
-          PR_RUN=$(gh api "repos/$REPO/actions/workflows/ci.yml/runs?head_sha=$PR_HEAD&event=pull_request&per_page=30" \
+          PR_RUN=$(ghapi "repos/$REPO/actions/workflows/ci.yml/runs?head_sha=$PR_HEAD&event=pull_request&per_page=30" \
             --jq '[.workflow_runs[] | select(.status == "completed")]
                   | sort_by(.run_started_at) | last | .id // ""' 2>/dev/null) \
             || emit false "could not query the PR run — full matrix"
           if [ -z "$PR_RUN" ]; then emit false "no completed PR run for $PR_HEAD — full matrix"; fi
-          CONCL=$(gh api "repos/$REPO/actions/runs/$PR_RUN" --jq '.conclusion // ""' 2>/dev/null || echo "")
+          CONCL=$(ghapi "repos/$REPO/actions/runs/$PR_RUN" --jq '.conclusion // ""' 2>/dev/null || echo "")
           if [ "$CONCL" != "success" ]; then
             emit false "PR run $PR_RUN for $PR_HEAD is '$CONCL', not success — full matrix"
           fi
           # The job that ends the scan and enforces the coverage gate, by its exact name (the one
           # require-pr-gate reads): Quality's first half alone succeeding proves nothing.
-          QUALITY_OK=$(gh api "repos/$REPO/actions/runs/$PR_RUN/jobs?per_page=100" \
+          QUALITY_OK=$(ghapi "repos/$REPO/actions/runs/$PR_RUN/jobs?per_page=100" \
             --jq '[.jobs[] | select(.name == "Analyze · Quality / Sonar and coverage") | select(.conclusion == "success")] | length' \
             2>/dev/null || echo 0)
           if [ "${QUALITY_OK:-0}" -lt 1 ]; then
@@ -686,7 +851,7 @@ jobs:
           fi
           # A skip also skips this run's Build, so the develop push's verify-rebuild will read the
           # PR run's determinism manifest instead. Only skip while that manifest is still live.
-          MANIFEST=$(gh api "repos/$REPO/actions/runs/$PR_RUN/artifacts?per_page=100" \
+          MANIFEST=$(ghapi "repos/$REPO/actions/runs/$PR_RUN/artifacts?per_page=100" \
             --jq '[.artifacts[] | select((.name | startswith("determinism-manifest-")) and (.expired | not))] | length' \
             2>/dev/null || echo 0)
           if [ "${MANIFEST:-0}" -lt 1 ]; then
@@ -738,7 +903,8 @@ jobs:
   # its prerelease label from the branch name — for a queue ref that is
   # gh-readonly-queue/develop/pr-544-<40 hex>, yielding an 85-character version. Package file
   # names built from it trip NU5123 (path too long), which is warning-as-error here, so pack
-  # fails on every queue run. Both events fall through to the placeholder below instead.
+  # fails on every queue run. Both events fall through to the placeholder from Plan · Detect changes
+  # instead: the package validation baseline's own version with a queue or pr label (#2605).
   version:
     name: Plan · Version
     if: github.event_name != 'pull_request' && github.event_name != 'merge_group'
@@ -764,7 +930,7 @@ jobs:
     if: >-
       ${{ !failure() && !cancelled() && needs.ff-validated.outputs.skip != 'true' &&
       needs.release-pr.outputs.skip != 'true' }}
-    runs-on: ${{ fromJSON(needs.pick-runner.outputs.any-os || '"ubuntu-latest"') }}
+    runs-on: ${{ fromJSON(needs.pick-runner.outputs.attempt == github.run_attempt && needs.pick-runner.outputs.any-os || '"ubuntu-latest"') }}
     permissions:
       contents: read
     steps:
@@ -819,7 +985,7 @@ jobs:
       ${{ !failure() && !cancelled() && needs.ff-validated.outputs.skip != 'true' &&
       needs.release-pr.outputs.skip != 'true' &&
       (github.event_name != 'pull_request' || github.base_ref != 'develop' || vars.PR_RUN_FULL_MATRIX == 'true') }}
-    runs-on: ${{ fromJSON(needs.pick-runner.outputs.any-os || '"ubuntu-latest"') }}
+    runs-on: ${{ fromJSON(needs.pick-runner.outputs.attempt == github.run_attempt && needs.pick-runner.outputs.any-os || '"ubuntu-latest"') }}
     timeout-minutes: 30
     permissions:
       contents: read
@@ -875,7 +1041,8 @@ jobs:
     uses: ./.github/workflows/reusable-build.yml
     with:
       runs-on: ${{ needs.pick-runner.outputs.compile }}
-      version: ${{ needs.version.outputs.semver || (github.event_name == 'merge_group' && format('0.0.0-queue.{0}', github.run_number) || format('0.0.0-pr{0}.{1}', github.event.pull_request.number, github.run_number)) }}
+      runner-plan-attempt: ${{ needs.pick-runner.outputs.attempt }}
+      version: ${{ needs.version.outputs.semver || needs.changes.outputs.placeholder-version }}
       # The suites skip when this push reuses an already-tested run, so their slices would be read by nothing.
       upload-slices: ${{ needs.queue-validated.outputs.validated != 'true' }}
       # Analyzers run once per run, in the analyzers job below, not on the suites' critical path (#2068).
@@ -897,7 +1064,7 @@ jobs:
       ${{ !failure() && !cancelled() && needs.release-pr.outputs.skip != 'true' &&
       needs.ff-validated.outputs.skip != 'true' && needs.queue-validated.outputs.validated != 'true' &&
       (needs.changes.outputs.code == 'true' || github.event_name == 'workflow_dispatch' || github.event_name == 'merge_group') }}
-    runs-on: ${{ fromJSON(needs.pick-runner.outputs.compile || '"ubuntu-latest"') }}
+    runs-on: ${{ fromJSON(needs.pick-runner.outputs.attempt == github.run_attempt && needs.pick-runner.outputs.compile || '"ubuntu-latest"') }}
     timeout-minutes: 45
     permissions:
       contents: read
@@ -946,12 +1113,14 @@ jobs:
   # tests both frameworks itself and skips this. In ci-result's needs: a failure blocks the merge.
   compile-net10:
     name: Build · Compile net10.0
-    needs: [changes, pick-runner]
+    # Stands down on a fast-forward queue run, as Compile and Analyzers do: the pull request run compiled this exact
+    # tree for net10.0, and ff-validated requires that run's gate (which needs this job) to be green.
+    needs: [changes, ff-validated, pick-runner]
     if: >-
-      ${{ !failure() && !cancelled() &&
+      ${{ !failure() && !cancelled() && needs.ff-validated.outputs.skip != 'true' &&
       ((github.event_name == 'pull_request' && github.base_ref == 'develop') || github.event_name == 'merge_group') &&
       needs.changes.outputs.code == 'true' }}
-    runs-on: ${{ fromJSON(needs.pick-runner.outputs.compile || '"ubuntu-latest"') }}
+    runs-on: ${{ fromJSON(needs.pick-runner.outputs.attempt == github.run_attempt && needs.pick-runner.outputs.compile || '"ubuntu-latest"') }}
     timeout-minutes: 45
     permissions:
       contents: read
@@ -989,6 +1158,196 @@ jobs:
           printf '%s\n' dotnet build --no-restore --configuration Release -p:WhizbangReleaseBuild=true -p:WhizbangReleaseTargetFrameworks=net10.0 -p:RunAnalyzers=false -mt:false -maxcpucount:1 -nodeReuse:false > "$BUILD_COMMAND"
           pwsh -NoProfile -File .github/scripts/Invoke-BuildWithinMemory.ps1 -BudgetMb 13312 -CommandFile "$BUILD_COMMAND"
 
+  # The native AOT host (#3121): tests/Whizbang.NativeAot.Integration.Tests published with PublishAot and run as a native
+  # executable against a real PostgreSQL. Every other suite runs on the JIT, where a path that needs reflection still
+  # works, so an AOT defect passed all of them and was found only by publishing a consumer service (#3101, #3115). Here
+  # the library's main paths run the way such a service runs them: dispatch and receptors, message and tag payload
+  # JSON, schema initialization, the event store, the work coordinator and a perspective.
+  #
+  # Path-filtered: it runs only when the change reaches a path its build or run reads (Plan · Detect changes answers
+  # native-aot from .github/native-aot-paths.txt), and otherwise is skipped, which Gate · CI result counts as a pass so
+  # an unrelated change is not held up (Test-CiResult.ps1). Affected, it is required. Like Build · Compile net10.0 it
+  # is its own build, off the suites' critical path, and runs on pull requests into develop as well as in the merge
+  # queue, so an AOT break is reported on the pull request that makes it. It stands down where another run already
+  # covered the tree (a reused develop push, a fast-forward queue run, a release PR or main push that yields).
+  #
+  # The project sets PublishAot itself: passing -p:PublishAot on the command line would reach the netstandard2.0
+  # source generators too and fail them with NETSDK1207. PostgreSQL runs in a container the job starts itself, after
+  # the CI image mirror is chosen, so its image comes from the mirror like every other test job's
+  # (ai-docs/ci-image-mirror.md); a service container would be pulled before any step runs, from Docker Hub.
+  # GitHub-hosted: the job installs clang with sudo and runs Docker, which a pool machine may not allow.
+  native-aot:
+    name: Test · Native AOT
+    needs: [changes, queue-validated, ff-validated, release-pr]
+    if: >-
+      ${{ !failure() && !cancelled() && needs.changes.outputs.native-aot == 'true' &&
+      needs.queue-validated.outputs.validated != 'true' && needs.ff-validated.outputs.skip != 'true' &&
+      needs.release-pr.outputs.skip != 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    permissions:
+      contents: read
+      packages: read   # pull the Docker Hub images CI mirrors to GHCR (.github/ci-images.txt)
+    env:
+      DOTNET_NOLOGO: true
+      DOTNET_CLI_TELEMETRY_OPTOUT: true
+      OUTPUT: ${{ github.workspace }}/artifacts/native-aot
+      # The image .github/ci-images.txt lists for the shared PostgreSQL fixture.
+      POSTGRES_IMAGE: pgvector/pgvector:pg17
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Setup .NET
+        uses: ./.github/actions/setup-dotnet-retry
+        with:
+          dotnet-version: '11.0.x'
+
+      # ILC links the native executable with clang, and the runtime it links needs zlib's headers.
+      - name: Install the native toolchain
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes --no-install-recommends clang zlib1g-dev
+          clang --version
+
+      - name: Use the CI image mirror
+        uses: ./.github/actions/use-ci-image-mirror
+
+      - name: Start PostgreSQL
+        run: |
+          image="$POSTGRES_IMAGE"
+          if [ -n "${TESTCONTAINERS_HUB_IMAGE_NAME_PREFIX:-}" ]; then image="${TESTCONTAINERS_HUB_IMAGE_NAME_PREFIX%/}/$POSTGRES_IMAGE"; fi
+          docker run --detach --name native-aot-postgres \
+            -e POSTGRES_USER=whizbang -e POSTGRES_PASSWORD=whizbang -e POSTGRES_DB=whizbang \
+            --publish 5432:5432 "$image" \
+            -c max_connections=300 -c fsync=off -c synchronous_commit=off -c full_page_writes=off
+          # Ready means the server accepts a query, not that the container started. Bounded: a server that never
+          # comes up fails the step with its log.
+          for _ in $(seq 1 60); do
+            if docker exec native-aot-postgres psql -U whizbang -d whizbang -c 'SELECT 1' > /dev/null 2>&1; then
+              exit 0
+            fi
+            sleep 1
+          done
+          docker logs native-aot-postgres
+          echo '::error::PostgreSQL did not accept a query within 60 seconds.'
+          exit 1
+
+      # Restores, builds with the AOT and trim analyzers (IL3050 an error in this project) and compiles the executable
+      # with ILC, whose trim and AOT warnings fail the publish. The project keeps no lock file (see its project file).
+      - name: Publish with native AOT
+        run: >-
+          dotnet publish tests/Whizbang.NativeAot.Integration.Tests -c Release -f net11.0 -r linux-x64
+          -o "$OUTPUT"
+
+      # The executable is the TUnit test host. --minimum-expected-tests fails a run that collected too few tests, so
+      # a run that found nothing cannot pass.
+      - name: Run the native tests
+        env:
+          WHIZBANG_NATIVEAOT_POSTGRES: Host=localhost;Port=5432;Database=whizbang;Username=whizbang;Password=whizbang
+          RESULTS: ${{ github.workspace }}/TestResults
+        run: >-
+          "$OUTPUT/Whizbang.NativeAot.Integration.Tests" --minimum-expected-tests 19
+          --report-trx --results-directory "$RESULTS"
+
+      # The drift guard: a Docker Hub image the manifest does not list was pulled unmirrored.
+      - name: Check pulled images against the CI image manifest
+        if: ${{ !cancelled() }}
+        shell: pwsh
+        run: ./.github/scripts/Test-CiImagePulls.ps1
+
+      - name: Upload TRX results
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: trx-native-aot-${{ github.run_attempt }}
+          path: TestResults/*.trx
+          if-no-files-found: warn
+          retention-days: 7
+
+  # The native AOT GraphQL host (#3142): tests/Whizbang.NativeAot.GraphQL.Tests published with PublishAot and run as a
+  # native executable. Whizbang.Transports.HotChocolate runs on HotChocolate 16, which is not yet clean under native AOT,
+  # so this host proves what a consumer's native binary gets: schema creation with the transport's own fields (held up
+  # by the HotChocolate trimming roots the package ships in buildTransitive, imported by the project as NuGet imports
+  # them), a query, a Whizbang-generated mutation, string filters and sorts, a [WhizbangId] equality filter and a
+  # DataLoader, and, as expected-failure tests that fail once HotChocolate fixes them, the value-type filters it cannot
+  # run natively yet.
+  #
+  # HotChocolate's assemblies produce trim and AOT warnings, so the publish cannot fail on them: the step after it
+  # compares the publish log's warnings with the host's baseline (Test-NativeAotWarningBaseline.ps1), failing on a
+  # warning the baseline does not list and on an entry no longer reported. Whizbang's and the host's own code report
+  # each warning at its call site and must have none.
+  #
+  # Gated exactly like Test · Native AOT, from its own path list (.github/native-aot-graphql-paths.txt, answered as
+  # native-aot-graphql), and required by the gate when the change reaches it. No database: everything runs in memory.
+  native-aot-graphql:
+    name: Test · Native AOT GraphQL
+    needs: [changes, queue-validated, ff-validated, release-pr]
+    if: >-
+      ${{ !failure() && !cancelled() && needs.changes.outputs.native-aot-graphql == 'true' &&
+      needs.queue-validated.outputs.validated != 'true' && needs.ff-validated.outputs.skip != 'true' &&
+      needs.release-pr.outputs.skip != 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    env:
+      DOTNET_NOLOGO: true
+      DOTNET_CLI_TELEMETRY_OPTOUT: true
+      OUTPUT: ${{ github.workspace }}/artifacts/native-aot-graphql
+      PUBLISH_LOG: ${{ github.workspace }}/artifacts/native-aot-graphql-publish.log
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Setup .NET
+        uses: ./.github/actions/setup-dotnet-retry
+        with:
+          dotnet-version: '11.0.x'
+
+      # ILC links the native executable with clang, and the runtime it links needs zlib's headers.
+      - name: Install the native toolchain
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes --no-install-recommends clang zlib1g-dev
+          clang --version
+
+      # Restores, builds with the AOT and trim analyzers and compiles the executable with ILC. IL2026, IL2046, IL2075
+      # and IL3050 from Whizbang or the host fail it; every trim and AOT warning goes to the log the next step reads.
+      - name: Publish with native AOT
+        run: |
+          mkdir -p "$(dirname "$PUBLISH_LOG")"
+          dotnet publish tests/Whizbang.NativeAot.GraphQL.Tests -c Release -f net11.0 -r linux-x64 \
+            -o "$OUTPUT" -fileLoggerParameters:"Verbosity=minimal;LogFile=$PUBLISH_LOG"
+
+      # Runs after a failed publish too, so every warning it reported is listed with the error.
+      - name: Check the trim and AOT warnings against the baseline
+        if: ${{ !cancelled() }}
+        shell: pwsh
+        run: ./.github/scripts/Test-NativeAotWarningBaseline.ps1 -Log "$env:PUBLISH_LOG" -Baseline tests/Whizbang.NativeAot.GraphQL.Tests/native-aot-warnings.txt
+
+      # The executable is the TUnit test host. --minimum-expected-tests is the number of tests the host ships, so a run
+      # that collected fewer fails (CiChangeGating.Tests.ps1 keeps the two equal).
+      - name: Run the native tests
+        env:
+          RESULTS: ${{ github.workspace }}/TestResults
+        run: >-
+          "$OUTPUT/Whizbang.NativeAot.GraphQL.Tests" --minimum-expected-tests 12
+          --report-trx --results-directory "$RESULTS"
+
+      - name: Upload TRX results
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: trx-native-aot-graphql-${{ github.run_attempt }}
+          path: TestResults/*.trx
+          if-no-files-found: warn
+          retention-days: 7
+
   # NOTE on the suites' `if`: a SKIPPED ancestor anywhere in the needs chain (version is
   # skipped on PRs) poisons the default success() status check transitively — without an
   # explicit if, every suite is skipped even though build succeeded.
@@ -1015,7 +1374,9 @@ jobs:
     with:
       artifact-name: build-unit-${{ github.run_id }}
       frameworks: ${{ needs.build.outputs.test-frameworks }}  # one leg per framework (#2427)
+      coverage-framework: ${{ needs.build.outputs.coverage-framework }}  # coverage on one framework only (#2135)
       runs-on: ${{ needs.pick-runner.outputs.any-os }}
+      runner-plan-attempt: ${{ needs.pick-runner.outputs.attempt }}
 
   postgres-integration:
     name: Test · PostgreSQL
@@ -1026,8 +1387,11 @@ jobs:
       contents: read
       packages: read   # the CI image mirror (reusable workflow needs it)
     # The three Postgres-tagged projects run sequentially inside one job (shared containers),
-    # and EFCore alone is ~87% of it — so EFCore is sliced five ways by shard category while
-    # Dapper and Soak ride their own runners. Every tagged project appears in exactly one shard;
+    # and EFCore alone is ~87% of it, so EFCore is sliced by shard category (efcore-6 to efcore-13 are the convergence
+    # matrix, one capability each, and efcore-14 and 15 the rest of the convergence harness, #3010: its runs hold the
+    # manifest receptors' per-process gates, so they run one at a time in a process) while
+    # Dapper and Soak ride their own runners, as do the protected-event drain project (#2918) and the central service's
+    # (#2852) and the GraphQL lens baseline (#3166), whose names keep them out of the EFCore and Dapper filters. Every tagged project appears in exactly one shard;
     # ShardCoverageGuardTests fails the build if a class carries no shard category, which would
     # otherwise mean it silently runs in no shard at all. Classes are placed by measured cost, not
     # test count: scripts/Measure-TestShards.ps1 (ai-docs/test-sharding.md) proposes the moves, and
@@ -1054,14 +1418,57 @@ jobs:
           - shard: efcore-5
             projectFilter: 'EFCore\.Postgres'
             testFilter: '[Category=Shard5]'
+          - shard: efcore-6
+            projectFilter: 'EFCore\.Postgres'
+            testFilter: '[Category=Shard6]'
+          - shard: efcore-7
+            projectFilter: 'EFCore\.Postgres'
+            testFilter: '[Category=Shard7]'
+          - shard: efcore-8
+            projectFilter: 'EFCore\.Postgres'
+            testFilter: '[Category=Shard8]'
+          - shard: efcore-9
+            projectFilter: 'EFCore\.Postgres'
+            testFilter: '[Category=Shard9]'
+          - shard: efcore-10
+            projectFilter: 'EFCore\.Postgres'
+            testFilter: '[Category=Shard10]'
+          - shard: efcore-11
+            projectFilter: 'EFCore\.Postgres'
+            testFilter: '[Category=Shard11]'
+          - shard: efcore-12
+            projectFilter: 'EFCore\.Postgres'
+            testFilter: '[Category=Shard12]'
+          - shard: efcore-13
+            projectFilter: 'EFCore\.Postgres'
+            testFilter: '[Category=Shard13]'
+          - shard: efcore-14
+            projectFilter: 'EFCore\.Postgres'
+            testFilter: '[Category=Shard14]'
+          - shard: efcore-15
+            projectFilter: 'EFCore\.Postgres'
+            testFilter: '[Category=Shard15]'
           - shard: dapper
             projectFilter: 'Dapper\.Postgres'
+            testFilter: ''
+          - shard: data-protection
+            projectFilter: 'Postgres\.DataProtection'
+            testFilter: ''
+          - shard: central
+            projectFilter: 'Central\.Integration'
+            testFilter: ''
+          - shard: graphql
+            projectFilter: 'HotChocolate\.Postgres'
             testFilter: ''
     uses: ./.github/workflows/reusable-test-postgres.yml
     with:
       artifact-name: build-postgres-${{ github.run_id }}  # this suite's slice (Get-TestSlice.ps1)
-      frameworks: ${{ needs.build.outputs.test-frameworks }}  # one leg per framework (#2427)
+      # One leg per framework (#2427). The EF Core suite targets every release framework on every branch, one EF Core
+      # line each (#3167), so its shards run net10.0 and net11.0 on a development build too.
+      frameworks: ${{ startsWith(matrix.shard, 'efcore-') && needs.build.outputs.release-test-frameworks || needs.build.outputs.test-frameworks }}
+      coverage-framework: ${{ needs.build.outputs.coverage-framework }}  # coverage on one framework only (#2135)
       runs-on: ${{ needs.pick-runner.outputs.linux-docker }}
+      runner-plan-attempt: ${{ needs.pick-runner.outputs.attempt }}
       project-filter: ${{ matrix.projectFilter }}
       test-filter: ${{ matrix.testFilter }}
       shard-name: ${{ matrix.shard }}
@@ -1079,7 +1486,9 @@ jobs:
       artifact-name: build-inmemory-${{ github.run_id }}  # this suite's slice (Get-TestSlice.ps1)
       # Its only project is a sample's, which targets the samples' frameworks alone (TestSuiteFrameworkLegs.Tests.ps1).
       frameworks: ${{ needs.build.outputs.sample-test-frameworks }}
+      coverage-framework: ${{ needs.build.outputs.coverage-framework }}  # coverage on one framework only (#2135)
       runs-on: ${{ needs.pick-runner.outputs.linux-docker }}
+      runner-plan-attempt: ${{ needs.pick-runner.outputs.attempt }}
 
   rabbitmq-integration:
     name: Test · RabbitMQ
@@ -1093,7 +1502,9 @@ jobs:
     with:
       artifact-name: build-rabbitmq-${{ github.run_id }}  # this suite's slice (Get-TestSlice.ps1)
       frameworks: ${{ needs.build.outputs.test-frameworks }}  # one leg per framework (#2427)
+      coverage-framework: ${{ needs.build.outputs.coverage-framework }}  # coverage on one framework only (#2135)
       runs-on: ${{ needs.pick-runner.outputs.linux-docker }}
+      runner-plan-attempt: ${{ needs.pick-runner.outputs.attempt }}
 
   servicebus-integration:
     # Single-dimension matrix so GitHub renders the leg names itself ("Service Bus
@@ -1117,7 +1528,9 @@ jobs:
       artifact-name: build-servicebus-${{ github.run_id }}  # this suite's slice (Get-TestSlice.ps1)
       # One leg per framework (#2427); the ecommerce shard runs a sample, which targets the samples' frameworks alone.
       frameworks: ${{ matrix.shard == 'ecommerce' && needs.build.outputs.sample-test-frameworks || needs.build.outputs.test-frameworks }}
+      coverage-framework: ${{ needs.build.outputs.coverage-framework }}  # coverage on one framework only (#2135)
       runs-on: ${{ needs.pick-runner.outputs.linux-docker }}
+      runner-plan-attempt: ${{ needs.pick-runner.outputs.attempt }}
       project-filter: ${{ matrix.shard == 'whizbang' && 'Whizbang\.Transports\.AzureServiceBus' || 'ECommerce\.AzureServiceBus' }}
       shard-name: ${{ matrix.shard }}
 
@@ -1133,7 +1546,9 @@ jobs:
     with:
       artifact-name: build-azureblob-${{ github.run_id }}  # this suite's slice (Get-TestSlice.ps1)
       frameworks: ${{ needs.build.outputs.test-frameworks }}  # one leg per framework (#2427)
+      coverage-framework: ${{ needs.build.outputs.coverage-framework }}  # coverage on one framework only (#2135)
       runs-on: ${{ needs.pick-runner.outputs.linux-docker }}
+      runner-plan-attempt: ${{ needs.pick-runner.outputs.attempt }}
   general-integration:
     name: Test · Integration (general)
     needs: [build, queue-validated, ff-validated, release-pr, pick-runner]
@@ -1146,7 +1561,9 @@ jobs:
     with:
       artifact-name: build-integration-${{ github.run_id }}  # this suite's slice (Get-TestSlice.ps1)
       frameworks: ${{ needs.build.outputs.test-frameworks }}  # one leg per framework (#2427)
+      coverage-framework: ${{ needs.build.outputs.coverage-framework }}  # coverage on one framework only (#2135)
       runs-on: ${{ needs.pick-runner.outputs.linux-docker }}
+      runner-plan-attempt: ${{ needs.pick-runner.outputs.attempt }}
 
   component-tests:
     name: Test · Component
@@ -1162,7 +1579,9 @@ jobs:
     with:
       artifact-name: build-component-${{ github.run_id }}  # this suite's slice (Get-TestSlice.ps1)
       frameworks: ${{ needs.build.outputs.test-frameworks }}  # one leg per framework (#2427)
+      coverage-framework: ${{ needs.build.outputs.coverage-framework }}  # coverage on one framework only (#2135)
       runs-on: ${{ needs.pick-runner.outputs.any-os }}
+      runner-plan-attempt: ${{ needs.pick-runner.outputs.attempt }}
 
   quality-build:
     name: Analyze · Quality build
@@ -1187,6 +1606,7 @@ jobs:
     uses: ./.github/workflows/reusable-quality-build.yml
     with:
       runs-on: ${{ needs.pick-runner.outputs.analyze }}
+      runner-plan-attempt: ${{ needs.pick-runner.outputs.attempt }}
       # Empty on main: the main-line analysis. The merge queue runs only for develop (its ruleset).
       pull-request: ${{ github.event.pull_request.number || needs.queue-prs.outputs.first }}
       pull-request-head: ${{ github.head_ref || needs.queue-prs.outputs.first-head }}
@@ -1246,6 +1666,7 @@ jobs:
     with:
       # The same runner class as quality-build, so the scan ends at the checkout path it began at.
       runs-on: ${{ needs.pick-runner.outputs.analyze }}
+      runner-plan-attempt: ${{ needs.pick-runner.outputs.attempt }}
       # Set when the suites yielded to another run over the same tree (a release PR's push run, or
       # the release-branch run behind a main push): the coverage to analyze lives there.
       coverage-run-id: ${{ needs.release-pr.outputs.coverage-run-id }}
@@ -1284,6 +1705,7 @@ jobs:
     uses: ./.github/workflows/reusable-quality.yml
     with:
       runs-on: ${{ needs.pick-runner.outputs.analyze }}
+      runner-plan-attempt: ${{ needs.pick-runner.outputs.attempt }}
       sonar: true
       queue-group: true
       pull-request: ${{ format('{0}', matrix.pr) }}
@@ -1341,6 +1763,18 @@ jobs:
           dotnet-version: '10.0.x'
 
       - name: Download TRX artifacts
+        id: download-trx
+        timeout-minutes: 3
+        # A stalled transfer fails here and the retry below runs (#2784).
+        continue-on-error: true
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: trx-*
+          path: trx
+
+      - name: Download TRX artifacts (retry)
+        if: steps.download-trx.outcome == 'failure'
+        timeout-minutes: 3
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           pattern: trx-*
@@ -1402,8 +1836,10 @@ jobs:
     # !cancelled(): the picker never decides whether this runs, only where. any-os: every step is pwsh
     # or an action; the few tests that drive a POSIX shell skip themselves on Windows.
     if: ${{ !cancelled() }}
-    runs-on: ${{ fromJSON(needs.pick-runner.outputs.any-os || '"ubuntu-latest"') }}
-    timeout-minutes: 10
+    runs-on: ${{ fromJSON(needs.pick-runner.outputs.attempt == github.run_attempt && needs.pick-runner.outputs.any-os || '"ubuntu-latest"') }}
+    # 20, not 10: the suite (about 2,400 tests) takes 8 to 10 minutes on a hosted runner, and a 10-minute limit
+    # canceled runs whose tests had all passed (four on 2026-12-12).
+    timeout-minutes: 20
     permissions:
       contents: read
     steps:
@@ -1438,6 +1874,14 @@ jobs:
           $c.Run.Exit = $true
           $c.Output.Verbosity = 'Detailed'
           Invoke-Pester -Configuration $c
+      # Every <docs> tag must name a page, and an anchor on it, that exists on the docs site's develop
+      # branch (#2495). The script clones that public repository shallowly; when the clone fails it exits
+      # 2, so an unreachable docs repository fails this job instead of passing it unchecked. Targets that
+      # already dangled are in .github/scripts/docs-tag-target-baseline.txt, which only shrinks.
+      - name: Check <docs> tag targets against the docs site
+        if: ${{ !cancelled() }}
+        shell: pwsh
+        run: ./.github/scripts/Test-DocsTagTarget.ps1
 
   dco:
     name: Gate · DCO sign-off
@@ -1600,7 +2044,7 @@ jobs:
         with:
           sparse-checkout: .github
       - name: Review the dependencies this pull request adds
-        uses: actions/dependency-review-action@a1d282b36b6f3519aa1f3fc636f609c47dddb294 # v5.0.0
+        uses: actions/dependency-review-action@bbc44d14a204704ccc493733616cd1e93a0321ec # v5.0.1
         with:
           config-file: ./.github/dependency-review-config.yml
 
@@ -1610,18 +2054,30 @@ jobs:
     # source code in its own header, everything else through REUSE.toml, which has no catch-all, so a new
     # source file without the header fails here. `reuse lint` checks the whole tree against REUSE 3.3. It
     # runs from the project's container image pinned by digest rather than a third-party action, which
-    # would need an allowed-actions change. Cheap (seconds, no build) and run on every event.
+    # would need an allowed-actions change. Cheap (seconds, no build) and run on every event. The image
+    # comes from the GHCR mirror when it holds it (.github/ci-images.txt): pulled straight from Docker Hub,
+    # this gate failed every run for a while when Docker Hub refused anonymous pulls from some runners.
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
       contents: read
+      packages: read   # read the CI image mirror on GHCR
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - name: Use the CI image mirror
+        uses: ./.github/actions/use-ci-image-mirror
       - name: Check every file's copyright and license (reuse lint)
-        run: docker run --rm -v "$PWD":/data:ro fsfe/reuse:6.2.0@sha256:85462a75c0f8efda09ddd190b92816b70e7662577c8427429e11e1b9f25a992e lint
+        # Pulled by digest (from the mirror when it holds it) and tagged locally, so the run names the image
+        # literally (Test-PipelineToolLicenses.ps1 reads it from this line) and never pulls on its own.
+        run: |
+          ref="fsfe/reuse:6.2.0@sha256:85462a75c0f8efda09ddd190b92816b70e7662577c8427429e11e1b9f25a992e"
+          if [ -n "${TESTCONTAINERS_HUB_IMAGE_NAME_PREFIX:-}" ]; then ref="${TESTCONTAINERS_HUB_IMAGE_NAME_PREFIX%/}/$ref"; fi
+          docker pull "$ref"
+          docker tag "$ref" fsfe/reuse:6.2.0
+          docker run --rm --pull never -v "$PWD":/data:ro fsfe/reuse:6.2.0 lint
 
   review-checks:
     name: Gate · Review checks
@@ -1706,7 +2162,9 @@ jobs:
     # no such proof fails, which is what a release PR once got through with no suite results (#905).
     # The rules live in .github/scripts/Test-CiResult.ps1, tested by script-tests.
     # Requiring only this check also means suites can be renamed or sharded without a ruleset change.
-    needs: [changes, queue-prs, version, pr-version, format, build, compile-net10, analyzers, unit-tests, component-tests, postgres-integration, inmemory-integration, rabbitmq-integration, servicebus-integration, azureblob-integration, general-integration, quality-build, quality, queue-quality, pack, queue-validated, verify-rebuild, reupload-reports, ff-validated, release-pr, alpha-floor, script-tests, dco, linked-issue, pipeline-owner, pr-type, dependency-review, license-headers, review-checks]
+    # noop-rebuild is in the needs so its failure fails the gate (#3302); skipped on a pull request into develop, it
+    # runs in the merge queue.
+    needs: [changes, queue-prs, version, pr-version, format, build, compile-net10, native-aot, native-aot-graphql, analyzers, unit-tests, component-tests, postgres-integration, inmemory-integration, rabbitmq-integration, servicebus-integration, azureblob-integration, general-integration, quality-build, quality, queue-quality, pack, queue-validated, verify-rebuild, reupload-reports, ff-validated, release-pr, alpha-floor, script-tests, dco, linked-issue, pipeline-owner, pr-type, dependency-review, license-headers, review-checks, noop-rebuild]
     if: always()
     runs-on: ubuntu-latest
     # Covers the wait for a yielded-to run's gate (90 minutes at most, usually minutes: Quality has
@@ -1737,22 +2195,38 @@ jobs:
 
   pack:
     name: Build · Pack
-    needs: [version, build]
+    needs: [version, changes, build]
     # version is skipped (not failed) on PRs. Packability is validated in the merge queue for a change into
     # develop (#2070), and on its own PR run for a change into main or a release branch.
+    # It packs this run's build and nothing else, so it runs only after that build succeeded: a fast-forward
+    # queue run skips Compile and Pack with it (CiChangeGating.Tests.ps1, #2602).
     if: ${{ !failure() && !cancelled() && needs.build.result == 'success' && (github.event_name != 'pull_request' || github.base_ref != 'develop' || vars.PR_RUN_FULL_MATRIX == 'true') }}
     permissions:
       contents: read
       actions: read
     uses: ./.github/workflows/reusable-pack.yml
     with:
-      version: ${{ needs.version.outputs.semver || (github.event_name == 'merge_group' && format('0.0.0-queue.{0}', github.run_number) || format('0.0.0-pr{0}.{1}', github.event.pull_request.number, github.run_number)) }}
+      version: ${{ needs.version.outputs.semver || needs.changes.outputs.placeholder-version }}
       # On PRs and queue runs pack is a packability gate only: nothing consumes the artifact,
       # because the publish jobs are gated on push.
       artifact-name: ${{ (github.event_name != 'pull_request' && github.event_name != 'merge_group') && format('nuget-packages-{0}', github.run_id) || '' }}
       # A release-branch run's packages are what release.yml promotes on merge (it fails closed
       # rather than rebuild), so they live long enough to cover a release PR held over a weekend.
       retention-days: ${{ startsWith(github.ref, 'refs/heads/release/v') && 7 || 3 }}
+
+  # Two more independent builds of the release-branch commit, at the release's own version, compared byte for
+  # byte (#2484). Not in the gate's needs: a failure fails this run, and a beta, rc or stable publishes only
+  # from a release-branch run that ended green (release-prerelease.yml, Find-TestedPackages.ps1). Release
+  # pushes only; develop gets a weekly run (reproducible-build.yml), since the check costs two full builds.
+  reproducible:
+    name: Build · Reproducible build
+    needs: [version]
+    if: ${{ !failure() && !cancelled() && github.event_name == 'push' && startsWith(github.ref, 'refs/heads/release/v') && needs.version.outputs.semver != '' }}
+    permissions:
+      contents: read
+    uses: ./.github/workflows/reusable-reproducible-build.yml
+    with:
+      version: ${{ needs.version.outputs.semver }}
 
   version-comment:
     name: Report · Version comment on PR
@@ -1826,12 +2300,14 @@ jobs:
 
   prerelease-publish:
     name: Publish · Alpha (develop)
-    needs: [version, pack, format, analyzers, unit-tests, component-tests, postgres-integration, inmemory-integration, rabbitmq-integration, servicebus-integration, azureblob-integration, general-integration, queue-validated, verify-rebuild, alpha-floor]
+    needs: [version, pack, format, analyzers, unit-tests, component-tests, postgres-integration, inmemory-integration, rabbitmq-integration, servicebus-integration, azureblob-integration, general-integration, native-aot, native-aot-graphql, queue-validated, verify-rebuild, alpha-floor]
     # The explicit per-suite results replace the old implicit success() (which a
     # skipped suite would poison). Publish requires pack + format green AND either
     # the full same-run matrix (the analyzers included) or the queue-validated + verified-rebuild
     # pair, AND a version that
-    # does not sort below anything already on nuget.org (alpha-floor).
+    # does not sort below anything already on nuget.org (alpha-floor). native-aot and native-aot-graphql are
+    # path-filtered, so either may be skipped here; they are in the needs so that a failed native AOT run makes
+    # failure() true and stops the publish.
     if: >-
       !failure() && !cancelled() &&
       github.event_name == 'push' && github.ref == 'refs/heads/develop' &&
@@ -1895,11 +2371,18 @@ jobs:
       # and never reports its required checks.
       - name: Mint the release app token
         id: app-token
-        uses: actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510 # v3.3.0
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
         with:
           client-id: ${{ secrets.RELEASE_APP_ID }}
           private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
           permission-pull-requests: write
+
+      # The GitHub API helper the classification reads through, and the gate action after it.
+      - name: Checkout the GitHub API helper and the gate action
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          sparse-checkout: .github
+          persist-credentials: false
 
       - name: Classify the release branch and route its publish
         id: check
@@ -1910,6 +2393,9 @@ jobs:
           BRANCH: ${{ github.ref_name }}
           VERSION: ${{ needs.version.outputs.semver }}
         run: |
+          # Every GitHub API read retries a transient failure (5xx, reset, timeout) and fails at once on
+          # a 4xx (#2684).
+          ghapi() { pwsh -NoProfile -File .github/scripts/Invoke-GhApi.ps1 "$@"; }
           # If this release branch has an OPEN PR into main, the canonical publish happens on
           # merge (release.yml); publishing here too would compete for the nuget-publish approval
           # gate and attempt a duplicate version+tag.
@@ -1925,7 +2411,7 @@ jobs:
           # which is the recovery when the merge's publish found no packages. The merge's release.yml
           # promotes this run's packages, so there is nothing to route: opening a PR would fail ("No
           # commits between main and ...") and turn the run that must be green red.
-          AHEAD=$(gh api "repos/$REPO/compare/main...$GITHUB_SHA" --jq '.ahead_by')
+          AHEAD=$(ghapi "repos/$REPO/compare/main...$GITHUB_SHA" --jq '.ahead_by')
           if [ "$AHEAD" = 0 ]; then
             echo "$GITHUB_SHA is already in main: its release PR merged, and release.yml publishes from this run."
             { echo "should_publish=false"; echo "line=current"; } >> "$GITHUB_OUTPUT"
@@ -1935,7 +2421,7 @@ jobs:
           # Highest STABLE tag in the repo. A prerelease never counts: a line is only "older" once
           # something above it has actually shipped stable.
           # Captured separately so a failed lookup aborts (-e) instead of reading as "no tags".
-          TAG_REFS=$(gh api --paginate "repos/$REPO/git/matching-refs/tags/v" --jq '.[].ref')
+          TAG_REFS=$(ghapi --paginate "repos/$REPO/git/matching-refs/tags/v" --jq '.[].ref')
           HIGHEST=$(sed -n 's#^refs/tags/v\([0-9]*\.[0-9]*\.[0-9]*\)$#\1#p' <<< "$TAG_REFS" | sort -V | tail -1)
           if [ -z "$HIGHEST" ]; then
             echo "::error::No stable vX.Y.Z tag found — cannot tell a current-line hotfix from an older-line patch."
@@ -1966,7 +2452,7 @@ jobs:
             # An older-line fix publishes straight from this push, with no release PR to gate it, so it
             # must arrive through a PR into this branch: that PR's run is where 100% coverage of new
             # lines and zero Sonar findings are enforced. A direct push is refused, loudly.
-            FIX_PR=$(gh api "repos/$REPO/commits/$GITHUB_SHA/pulls" \
+            FIX_PR=$(ghapi "repos/$REPO/commits/$GITHUB_SHA/pulls" \
               | jq -r '[.[] | select(.merged_at != null and .base.ref == env.BRANCH)][0] | if . == null then "" else "\(.number) \(.head.sha)" end')
             if [ -z "$FIX_PR" ]; then
               echo "::error::$GITHUB_SHA was pushed to $BRANCH directly. An older-line hotfix publishes only a fix merged through a PR into $BRANCH (fix/* -> $BRANCH), so its coverage and Sonar gate runs. Open that PR."
@@ -1975,12 +2461,6 @@ jobs:
             echo "Older line; fix PR #${FIX_PR%% *} merged. Publishing once its gate is confirmed; develop gets a back-merge PR."
             { echo "should_publish=true"; echo "gate_sha=${FIX_PR##* }"; } >> "$GITHUB_OUTPUT"
           fi
-
-      - name: Checkout the gate action
-        if: steps.check.outputs.should_publish == 'true'
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          sparse-checkout: .github
 
       # 100% coverage of new lines and zero Sonar findings, on the fix PR that brought this commit.
       - name: Require the fix PR's gate
@@ -1992,13 +2472,15 @@ jobs:
 
   release-publish:
     name: Publish · Hotfix (older line)
-    needs: [version, pack, format, analyzers, unit-tests, component-tests, postgres-integration, inmemory-integration, rabbitmq-integration, servicebus-integration, azureblob-integration, general-integration, release-guard]
+    needs: [version, pack, format, analyzers, unit-tests, component-tests, postgres-integration, inmemory-integration, rabbitmq-integration, servicebus-integration, azureblob-integration, general-integration, native-aot, native-aot-graphql, release-guard]
     # EXPLICIT gate, mirroring prerelease-publish. GitHub applies success() implicitly only while an
     # `if` contains no status-check function, so the old plain `if` gated on every need implicitly
     # — and adding the `!failure() && !cancelled()` every other job opens with would have silently
     # deleted the whole test gate on the path that publishes STABLE releases. Naming each result
     # makes the gate survive that edit. Every suite runs on a release/v push (the queue-validated
-    # and release-pr skips never apply to one), so every suite must be green.
+    # and release-pr skips never apply to one), so every suite must be green. The native AOT hosts too: the
+    # change detector always answers native-aot=true and native-aot-graphql=true on a release-branch push, so both
+    # always run there.
     if: >-
       !failure() && !cancelled() &&
       github.event_name == 'push' && startsWith(github.ref, 'refs/heads/release/v') && !github.event.created &&
@@ -2006,7 +2488,8 @@ jobs:
       needs.version.result == 'success' && needs.pack.result == 'success' && needs.format.result == 'success' &&
       needs.analyzers.result == 'success' && needs.unit-tests.result == 'success' && needs.component-tests.result == 'success' && needs.postgres-integration.result == 'success' &&
       needs.inmemory-integration.result == 'success' && needs.rabbitmq-integration.result == 'success' &&
-      needs.servicebus-integration.result == 'success' && needs.azureblob-integration.result == 'success' && needs.general-integration.result == 'success'
+      needs.servicebus-integration.result == 'success' && needs.azureblob-integration.result == 'success' && needs.general-integration.result == 'success' &&
+      needs.native-aot.result == 'success' && needs.native-aot-graphql.result == 'success'
     permissions:
       contents: write       # nuget-publish creates the tag + GitHub release
       id-token: write       # NuGet OIDC trusted publishing
@@ -2039,7 +2522,7 @@ jobs:
       # a release that changed .github/workflows carries those files onto the sync branch.
       - name: Mint the release app token
         id: app-token
-        uses: actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510 # v3.3.0
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
         with:
           client-id: ${{ secrets.RELEASE_APP_ID }}
           private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
@@ -2117,7 +2600,7 @@ jobs:
 
   notify-cancelled:
     name: Notify · Canceled
-    needs: [build, analyzers, format, unit-tests, component-tests, postgres-integration, inmemory-integration, rabbitmq-integration, servicebus-integration, azureblob-integration, general-integration, quality-build, quality, queue-quality]
+    needs: [build, analyzers, format, unit-tests, component-tests, postgres-integration, inmemory-integration, rabbitmq-integration, servicebus-integration, azureblob-integration, general-integration, native-aot, native-aot-graphql, quality-build, quality, queue-quality]
     permissions:
       contents: read
     # merge_group is excluded for a different reason than success: the queue cancels its own runs
@@ -2163,6 +2646,18 @@ jobs:
 
       - name: Download TRX artifacts
         if: steps.token.outputs.have == 'true'
+        id: download-trx
+        timeout-minutes: 3
+        # A stalled transfer fails here and the retry below runs (#2784).
+        continue-on-error: true
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: trx-*
+          path: trx
+
+      - name: Download TRX artifacts (retry)
+        if: steps.download-trx.outcome == 'failure'
+        timeout-minutes: 3
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           pattern: trx-*
@@ -2183,7 +2678,7 @@ jobs:
       - name: Mint the release app token
         id: app-token
         if: steps.trx.outputs.have == 'true'
-        uses: actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510 # v3.3.0
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
         with:
           client-id: ${{ secrets.RELEASE_APP_ID }}
           private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}

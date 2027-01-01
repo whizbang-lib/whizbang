@@ -217,6 +217,95 @@ queue table's statistics are part of the claim's correctness, and the claim keep
 autovacuum cannot. Any test that asserts a plan bound states which statistics it ran on; the fixtures
 above analyze after every fill on purpose, and that is why none of them could see this.
 
+### The refresh must never wait (#2611)
+
+A lock timeout bounded each wait, but nothing bounded how many claims waited. The turn was a blocking advisory
+lock, so while one claimant sat in ANALYZE behind a lock, every other claimant queued behind the turn and then
+waited out its own five seconds. Measured on a deployed service: a maintenance `REINDEX INDEX CONCURRENTLY`
+waited three hours on an idle application transaction while holding `ShareUpdateExclusiveLock` on
+`wh_inbox_state`; the table stayed stale, and `claim_work` averaged 8.2 s, nearly all of it in the refresh and its
+advisory lock, against 20 to 40 ms for every other service on the server.
+
+Migration 661 makes the refresh free when it cannot run: the turn is `pg_try_advisory_xact_lock` (a claimant that
+finds it taken moves on), the analyze is `ANALYZE (SKIP_LOCKED)` (a conflicting lock skips it; `pg_locks` says
+whether it ran), and an analyze, a skip or a failure backs the table off for 60 seconds in
+`wh_queue_statistics_backoff`, read by key and written only by the turn's holder. The analyze backs off too because,
+with the lock gone, the same service's inbox state table (a few dozen live rows, thousands of changes a minute) read
+as stale again right after every analyze: the refresh ran ANALYZE about 90 times a minute and was most of each
+claim's time (387 ms a claim). The staleness rule compares changes since the last analyze to the live rows, which a
+churning queue always fails; the interval, not the rule, is what bounds the cost. The one wait kept is the one that ends a stuck autovacuum: when only
+autovacuum workers hold a conflicting lock, the turn's holder runs the plain ANALYZE under a lock timeout of
+`deadlock_timeout` plus one second. The healthy path is unchanged; the stale path adds a key probe per stale table.
+
+**Rule:** a statement on the claim path may wait only for something it ends, and work the claim path repeats is
+bounded per interval across the fleet, never per claim. Waiting for a peer, or for a lock
+whose holder is itself waiting on someone else, turns one stuck session into a stuck fleet.
+
+## Finding 1, round five: the drain's calls read the queue and the history, not their batch (#2286)
+
+A fan-out to 100,000 new streams applied at about 80 rows a second against 389 at 10,000, and the time per 1,000
+streams claimed grew from 2.6 s to 11.9 s with the backlog, in both perspective write modes. With every row still
+under the lease it was stored with, the claim's re-offer was not the cause (2,002 index entries for 1,000 held streams
+at 10,000 and at 40,000 pending rows). The calls around it were. Two things grow during a fan-out: the backlog still
+pending, and the history already applied (a cursor and an applied-ledger row per stream). A fan-out that outlasts the
+lease its rows were stored under (five minutes) also leaves most of them orphaned, so the claim acquires them again.
+`PerspectiveWorkQueueBacklogCostSqlTests` measures each call in rows read over 10,000 pending and 10,000 applied
+streams and over four times both, for a batch of 1,000 streams with lapsed leases, each planned for its arguments:
+
+| Call (batch of 1,000 streams) | Before, at 10,000 | at 40,000 | What read the backlog |
+|---|---|---|---|
+| `claim_orphaned_perspective_events` | 61,011 | 212,011 | the window's two ledger EXISTS, hashed over the whole ledger; its earlier-event NOT EXISTS, an anti join over every pending row; the lease UPDATE ... FROM the locked rows, a pass over the queue |
+| `wh_lease_claimed_streams` | 20,005 | 41,005 | the claimed streams joined to the whole ledger, twice |
+| `get_stream_events` | 26,022 | 87,022 | the event store scanned whole and hashed against the batch, and the lease tested as a range over a lease index (every row the instance holds, or every lapsed row) |
+| `complete_perspective` | 65,016 | 89,017 | the doorbell's search for unowned streams, a hash of the whole ledger; the rewind-flag settle, a pass over every cursor (no index answers `status & 32`) |
+| `cleanup_completed_streams` | 10,004 | 39,004 | the eviction's perspective NOT EXISTS, a hash of every pending row |
+
+Nothing in the SQL told the planner to do that, and nothing stopped it: a batch that is a few percent of a table
+makes a full scan and a hash look as cheap as a probe per key, so a join, an anti join, an EXISTS or an
+`UPDATE ... FROM` written over a batch is a plan choice that grows with the table. The generic plan a long-lived
+connection may settle on probed some of them instead, so which ran depended on the connection's history. Migration 536
+takes the choice away, with three constructions:
+
+- a `LATERAL` subquery with `LIMIT 1`, which the planner cannot flatten into a join, so it runs as one index probe per
+  row of the batch;
+- a scalar subquery with `LIMIT 1` in a `WHERE` (never turned into a join, and never hashed: only `EXISTS` and `IN`
+  sublinks get a hashed alternative, and a `LIMIT 1` inside `EXISTS` is simply removed);
+- the batch as an index condition, `key = ANY(ARRAY(SELECT ... FROM <cte>))`, which the planner estimates at a handful
+  of keys whatever the batch holds, for the rows an `UPDATE` or a lock must reach.
+
+A test on a lease that must not drive the plan is written `(...) IS TRUE`, which keeps it out of every index
+condition. After, at 10,000 and at 40,000: 21,001 and 22,001 rows to acquire (the window is eight rows per stream by design), 1,000 and 1,000 for the ledger write, 8,000 and 8,000 to fetch, 47,012 and 10,013 to complete (see the crossover below), 2,001 and 2,001 to evict.
+
+Left as found, and why:
+
+- `process_perspective_event_completions` deletes the completed work rows `USING` the batch's ids, which a JSON array
+  gives the planner as 100 rows whatever the batch; on a table of 10,000 rows a scan is the cheaper plan and from
+  somewhere under 40,000 rows the primary key is. `update_perspective_cursors` behaves the same over the cursor table
+  (two passes over 10,000 cursors at the smaller depth, its key at the larger). Neither grows past the crossover.
+  `update_perspective_cursors` is also redefined by another change in flight (migration 531), so it is left to that
+  change rather than copied here.
+- The claim's re-offer walk (`claim_work`) read `idx_perspective_lease_expiry` instead of `idx_perspective_held_lanes`
+  when the statistics said every lease had lapsed, which a fan-out that outlasted its leases leaves behind: right after
+  re-acquiring 1,000 streams, one claim read 1,001,001 index entries, a scan of the instance's holdings per step of the
+  walk, bounded by the batch squared. The inbox walk took `idx_inbox_state_lease_order` the same way (1,003,000).
+  Migration 545 (#2474) writes both walks' lease test `(lease_expiry > v_now) IS TRUE`, a filter on the held-lanes
+  entry that carries the lease: 63,011 and 1,002,011 rows read for a claim re-offering 250 and 1,000 held perspective
+  streams before, a few per stream after (`ClaimReofferWalkCostSqlTests`).
+- `commit_handler_result`, the store, slowed sharply with the backlog on one long-lived session (seeding 40,000 streams
+  500 at a time took minutes on the default plan cache and 11 s with custom plans forced): another plan that outlived
+  the table it was made for. Not a work-queue call; a follow-up.
+
+**Rule:** a statement given a batch of keys reaches every other table through a construction the planner cannot turn
+into a scan of that table, and a test measures it at a backlog and at four times it, with the history grown alongside,
+planned both for its arguments and generically. `PerspectiveWorkQueueBacklogCostSqlTests` does that for the five calls.
+
+**Measure rows read, not buffers (#2462).** A comparison or ceiling over shared buffers moves with the server: a cache
+another session invalidated is reloaded from the catalogs, a btree metapage is read again after a relation cache reset,
+and a rolled-back statement leaves dead rows the next one walks. `PartitionAssignmentClaimCostScenarioTests` failed
+under load and passed alone for exactly that. `Performance/RowsRead` counts index entries and sequentially scanned rows
+the backend read from the test's own schema (`pg_stat_get_xact_tuples_returned`, before and after, inside the
+statement's transaction); vacuum before each measurement that follows a rolled-back one.
+
 ## Finding 2: maintenance ran at the peak
 
 `close_digest_epochs` occupied about two backends on the consumer and one on the producer for a
@@ -554,9 +643,56 @@ order, and a statement that need not wait does not:
    `SELECT ... ORDER BY <order> FOR UPDATE OF <alias>`, joined into the `UPDATE`/`DELETE`; a bare
    multi-row `UPDATE ... WHERE id = ANY(...)` or `UPDATE ... FROM` locks in whatever order the plan
    chooses, which is primary-key order, heap order or join order depending on the day.
+   `wh_inbox_state` by `message_id` (#3002) and `wh_perspective_events` by `(stream_id,
+   perspective_name, event_id)` (#3003), the primary key and the unique key, since 1710 to 1712; a
+   pair's work rows come before its cursor. A row loop sorts its input. Where the statement names its
+   rows, lock them in a materialized CTE and write them by key (`= ANY(ARRAY(SELECT ... FROM locked))`),
+   with the other tests written `(...) IS TRUE`: joined to the queue, or read through a lease index, the
+   write was planned over every leased row. A bulk writer (1713, #3004) does the same in batches, each a
+   transaction of its own, and one that runs with later tables' rows already held (a flip's intake
+   rewrite) skips what is locked and finishes afterwards rather than wait. A release over several holders
+   goes table by table, never holder by holder (1714, #3108). `WorkTableLockOrder` in the EF Core
+   Postgres tests asserts the order, from the executed plan or from the rows a waiting writer holds.
 3. A write that is not load-bearing (an activity timestamp, a run that can stop early) locks with
    `SKIP LOCKED` and treats a locked row as absent. Only a write that must happen waits, and then
-   only in the order above. A statement that waits for nothing cannot be part of a cycle.
+   only in the order above. **`SKIP LOCKED` is not a promise never to wait, so a skipping statement
+   follows the order too.** In PostgreSQL 17, when a row's updater commits between the lock's
+   visibility check and its conditional wait, `heap_lock_updated_tuple_rec` follows the update chain
+   and waits on the newer version's locker unconditionally (#2845). The window is a few instructions
+   wide and cannot be forced from SQL, but it closed a cycle about once in 600 stress rounds: the
+   claim locked its heads in arrival order and then its runs in plan order, so it held a head while it
+   waited on an earlier row a completion held. Migration 1340 makes every outbox lock of the claim and of
+   both continuations one canonical sequence: the streams driven in `(stream_id, created_at, message_id)`
+   order, each stream's first row locked, and the rest of it, sorted the same way, only once the first is
+   held. A wait the engine imposes is then on a row that sorts after everything the statement holds, which
+   cannot close a cycle; and a stream whose first row another session holds is skipped whole, so no row
+   of it is left locked to commit without being leased. Claimers whose windows overlap settle a stream
+   first by a transaction-scoped advisory try-lock on it (a token: never waited on, nothing written),
+   oldest candidate first over an overfetch of the heads (`OutboxHeadOverfetch`, default 3), so one that
+   finds a stream taken moves on to the next instead of coming back short. Map mode takes no token (only
+   a partition's owner claims it, and a thousand-head claim would fill the lock table). Two traps met on
+   the way: a volatile filter in a subquery is pushed below its `ORDER BY` and evaluated for every row
+   unless the subquery has `OFFSET 0`; and PostgreSQL 17 carries a materialized CTE's sort to its readers,
+   so a driver's own `ORDER BY` can vanish from the plan while its order holds.
+   `OutboxStreamRunDeadlockSqlTests.OnePass` reads the executed plans (auto_explain, nested statements):
+   every lock step over `wh_outbox` is fed by a sort on that order, or locks one row by its key inside a
+   loop driven in that order; the race itself cannot be forced, so the order is what is asserted.
+   What the claim leases of a stream is a prefix of its pending rows, whichever of them were heads
+   (1690, #2995), and the drain's fetch returns a stream only up to its first pending row the instance
+   does not hold (1691, #3001). A head is a reading that chooses a stream; leased on its own, it went out
+   ahead of an earlier row in someone else's hands. Any new way to lease or fetch outbox rows keeps the
+   prefix. The inbox and perspective claims keep it too (1711, 1712, #3325): the inbox's lanes choose the
+   streams, and the stream is then walked from its first pending row, commands and events apart. A
+   stream whose first row cannot be taken must also be left out of the lanes' budgets, or streams that
+   wait for a retry fill every batch and starve the ones behind them. Two planner traps came with it: a `LIMIT` the planner cannot read (a subquery) is taken for a
+   tenth of the stream, which on a deep backlog priced the claim into JIT compilation (576 ms against 32),
+   so the walk carries an outer bound it can read as well; and an `unnest` of an array parameter is taken
+   for ten rows on a generic plan, which joined every fetched row to every stream's gate by a loop.
+   Two more came with the inbox and perspective claims. Name the rows of a lock step by an index condition,
+   `= ANY(ARRAY(SELECT ...))`, and join nothing to it: the ids unnested and joined to the queue were hashed
+   against a sequential scan, and a CTE that holds the batch as an array, joined in, is copied beside every
+   row `FOR UPDATE` locks (1.4 GB of sort for 5,000 rows). And two CTEs joined to each other before the
+   queue has statistics are a nested loop, the batch squared: match them by `GROUP BY` or a hashed `IN`.
 4. A lock re-asserts the predicate that chose the row. The rows a CTE read are the snapshot's; a
    lock whose `WHERE` tests only the id also locks a row that has since changed hands, and holds it
    to the end of the transaction without writing it.
@@ -604,6 +740,52 @@ instead of ranking the registrations, not as well as ranking them. A primary-key
 more than the ranking it replaced; reading the table's one page without its index made the two equal.
 `PartitionAssignmentClaimCostScenarioTests` gates it: the assigned claim costs no more than the
 self-ranked one, at 20 and at 400 registered instances.
+
+## Finding 9: a drain batch waited on its slowest pair, and a catch-up flooded it with rewinds (#3008)
+
+After a bulk import a consumer's perspective backlog looped: thousands of rows with attempts 5 to 9 and failures 0, each
+re-claim reading its streams whole. The batches were slow, not stuck, and four mechanisms compounded:
+
+- **The origin-position fill's catch-up created the work.** Each fill that reorders a stream flags a full-replay rewind
+  for every perspective on it; at the catch-up pace a large unpositioned history flagged about 40,000 in a few hours. The
+  fill runs on the idle-gated integrity drain, but its rewinds land on the perspective drain, which was not throttled
+  against it. **Rule:** a producer of perspective work budgets itself against the backlog it creates
+  (`OriginPositionFill:CatchUpMaxPendingRewinds`, one bounded read of `idx_perspective_cursors_rewind_required`).
+- **A lap ran its rewinds inline**, so the batch's apply, and every pair's lease and affinity gate, waited for the
+  slowest replay. **Rule:** nothing slow runs while a batch holds other pairs; rewinds run after the batch.
+- **A pair held its gate and its completions until its batch ended**, and completions were handed over only at the
+  consumer's next batch, so finished rows outlived their lease. **Rule:** a pair releases its gate and hands its
+  completions over as it ends.
+- **A re-take of the instance's own lapsed row charged an attempt**, and a lease-expiry failure named `Guid.Empty`,
+  which matched no row. **Rule:** a lapse is the holder's, not the row's (migration 1231); a failure names the rows it
+  is about (their work ids).
+
+The `held its affinity gate for N s in phase report` warning named the wrong pair: a pair in `report` had finished and
+was waiting on its batch. Read it as "this batch's slowest pair is elsewhere".
+
+## Sequence integrity: the hold adds no read to the drain (#2542)
+
+Migration 558 lets the outbox hold an event until the commit-order stamper has given it a commit
+sequence. The hold had to be decided inside `fetch_outbox_batch` and `wh_continue_outbox_streams`,
+the two statements the drain runs per offered stream, so it was built to read nothing they did not
+already read:
+
+- The test is `sequence_hold_until > NOW() AND es.commit_sequence IS NULL`. The row's own column, and
+  the event store row both functions already join by primary key to put the commit sequence on the
+  wire. No index was added to the outbox, and no new join or scan.
+- The cut is one more window (`bool_or ... ROWS UNBOUNDED PRECEDING`) over the rows the fetch already
+  ranks and sorts, partitioned by stream; it costs the batch, never the backlog.
+- The stamper's outbox ring probes `idx_outbox_stream_run` once per stamped stream, with the index's
+  own key as the `ORDER BY` (the 161 rule), and only rings when the stream has a pending row.
+- The held-age reading walks one instance's pending rows through `idx_outbox_held_arrival` and stops
+  at 1,000 rows, every 15 seconds.
+
+**What to watch:** held streams stay leased and are re-offered by every claim poll until their stamp
+lands, so under a stamp backlog with `UntilStamped` events, each poll re-fetches them and finds
+nothing to publish. The cost per poll is still bounded by the re-offer batch, but it is spent on
+streams that cannot move. `whizbang.outbox.sequence_hold.oldest_age_seconds` rising is the sign. A
+re-offer that skips a stream whose head is held (as 349 does for the inbox) is the next step if it
+shows up in a measurement.
 
 ## Two consumer-side findings, recorded because the framework cannot detect them
 

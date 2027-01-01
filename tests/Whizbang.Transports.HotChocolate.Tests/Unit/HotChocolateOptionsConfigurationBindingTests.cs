@@ -156,7 +156,7 @@ public class HotChocolateOptionsConfigurationBindingTests {
 
   private static WhizbangStartupStatusGraphOptions _startupStatus(Dictionary<string, string?> settings, bool includeReasons) {
     var services = _services(settings);
-    services.AddGraphQL().AddWhizbangStartupStatus(includeReasons);
+    services.AddGraphQL().WithoutRequestTimeLimit().AddWhizbangStartupStatus(includeReasons);
     return services.BuildServiceProvider().GetRequiredService<WhizbangStartupStatusGraphOptions>();
   }
 
@@ -177,7 +177,7 @@ public class HotChocolateOptionsConfigurationBindingTests {
   [Test]
   public async Task StartupStatusGraph_NoConfigurationRegistered_KeepsTheCodeValueAsync() {
     var services = new ServiceCollection();
-    services.AddGraphQL().AddWhizbangStartupStatus(includeReasons: true);
+    services.AddGraphQL().WithoutRequestTimeLimit().AddWhizbangStartupStatus(includeReasons: true);
 
     await Assert.That(services.BuildServiceProvider().GetRequiredService<WhizbangStartupStatusGraphOptions>().IncludeReasons).IsTrue();
   }

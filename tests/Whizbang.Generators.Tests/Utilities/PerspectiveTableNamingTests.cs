@@ -86,4 +86,13 @@ public class PerspectiveTableNamingTests {
     await Assert.That(diagnostics[0].GetMessage(System.Globalization.CultureInfo.InvariantCulture))
       .Contains("'wh_per_order' is the table of more than one model (Shop.OrderDto, Shop.OrderModel)");
   }
+
+  [Test]
+  public async Task StoreName_IsTheContractNameWithTheStoreSuffix_WithinTheLimitAsync() {
+    var longName = "wh_per_" + new string('x', 56);
+
+    await Assert.That(PerspectiveTableNaming.StoreName("wh_per_order")).IsEqualTo("wh_per_order__store");
+    await Assert.That(PerspectiveTableNaming.StoreName(longName)).IsEqualTo(PostgresIdentifiers.WithinLimit(longName + "__store"));
+    await Assert.That(PerspectiveTableNaming.StoreName(longName).Length).IsEqualTo(PostgresIdentifiers.LIMIT);
+  }
 }

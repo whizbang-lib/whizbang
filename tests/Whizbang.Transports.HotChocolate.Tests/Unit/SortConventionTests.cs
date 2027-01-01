@@ -30,7 +30,7 @@ public class SortConventionTests {
   public async Task SortConvention_ShouldBeRegistrableWithHotChocolateAsync() {
     // Arrange & Act
     var schema = await new ServiceCollection()
-        .AddGraphQL()
+        .AddGraphQL().WithoutRequestTimeLimit()
         .AddQueryType(d => d
             .Name("Query")
             .Field("test")
@@ -83,7 +83,7 @@ public class SortConventionTests {
   public async Task SortConvention_WithWhizbangLenses_ShouldRegisterAsync() {
     // Arrange & Act
     var schema = await new ServiceCollection()
-        .AddGraphQL()
+        .AddGraphQL().WithoutRequestTimeLimit()
         .AddQueryType(d => d
             .Name("Query")
             .Field("test")
@@ -100,7 +100,7 @@ public class SortConventionTests {
   public async Task SortConvention_ShouldBeChainableWithOtherExtensionsAsync() {
     // Arrange & Act
     var schema = await new ServiceCollection()
-        .AddGraphQL()
+        .AddGraphQL().WithoutRequestTimeLimit()
         .AddSorting<WhizbangSortConvention>()
         .AddFiltering()
         .AddQueryType(d => d
@@ -127,7 +127,7 @@ public class SortConventionTests {
   public async Task SortConvention_InheritedFromSortConvention_ShouldAddDefaultsAsync() {
     // Arrange & Act - The convention inherits AddDefaults behavior
     var schema = await new ServiceCollection()
-        .AddGraphQL()
+        .AddGraphQL().WithoutRequestTimeLimit()
         .AddQueryType(d => d
             .Name("Query")
             .Field("test")

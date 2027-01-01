@@ -253,6 +253,33 @@ public sealed class NamespaceInboxFlipE2ELockTests(ServiceBusEmulatorFixtureSour
       .Because("legitimate multi-handler fan-out is preserved: every handling service receives");
   }
 
+  /// <summary>
+  /// The publish's failure as the outbox sees it. The emulator sometimes never answers a send link's attach, and the
+  /// transport reports that as a <see cref="TimeoutException"/>, the transient answer the outbox retries (#1976); so a
+  /// timeout is tried again, as the outbox would, and anything else is the publish's answer. A publish that succeeds
+  /// fails the test: the command must never be accepted for an entity no subscriber provisioned.
+  /// </summary>
+  private static async Task<UnroutableDestinationException> _publishAsTheOutboxRetriesItAsync(
+      AzureServiceBusTransport transport, MessageEnvelope<TestMessage> envelope, TransportDestination destination,
+      CancellationToken ct) {
+    const int ATTEMPTS = 5;
+    var timeouts = new List<TimeoutException>();
+    for (var attempt = 0; attempt < ATTEMPTS; attempt++) {
+      try {
+        await transport.PublishAsync(envelope, destination, cancellationToken: ct);
+      } catch (UnroutableDestinationException unroutable) {
+        return unroutable;
+      } catch (TimeoutException timedOut) {
+        timeouts.Add(timedOut);
+        continue;
+      }
+      throw new InvalidOperationException(
+        $"the publish to {destination.Address} succeeded on attempt {attempt + 1}; an unprovisioned entity must fail it");
+    }
+    throw new AggregateException(
+      $"every one of {ATTEMPTS} publishes to {destination.Address} timed out; the emulator never answered", timeouts);
+  }
+
   [Test]
   public async Task UnroutableFlippedCommand_NoEntityProvisioned_LoudTypedFailureAtPublishAsync(CancellationToken ct) {
     // WbTopo.Unrouted.Commands has NO entity in Config.json — no subscriber ever
@@ -275,10 +302,9 @@ public sealed class NamespaceInboxFlipE2ELockTests(ServiceBusEmulatorFixtureSour
       Hops = []
     };
 
-    var exception = await Assert.ThrowsAsync<UnroutableDestinationException>(() =>
-      transport.PublishAsync(envelope, marked, cancellationToken: ct));
+    var exception = await _publishAsTheOutboxRetriesItAsync(transport, envelope, marked, ct);
 
-    await Assert.That(exception!.EntityName).IsEqualTo(unroutedEntity)
+    await Assert.That(exception.EntityName).IsEqualTo(unroutedEntity)
       .Because("the typed failure carries the entity name — the operator's provision-or-rollback pointer");
   }
 

@@ -24,6 +24,25 @@ public class PerspectivePhysicalFieldRegistryTests {
   private sealed class ReRegisteredModel;
 
   private sealed class ColumnLookupModel;
+  private sealed class SharedVectorModel;
+
+  [Test]
+  public async Task MarkSharedVector_MarksARegisteredField_AndIgnoresOneThatIsNotAsync() {
+    PerspectivePhysicalFieldRegistry.Register(typeof(SharedVectorModel), "Embedding", "embedding", FieldStorageMode.Split, isVector: true);
+    PerspectivePhysicalFieldRegistry.Register(typeof(SharedVectorModel), "Inline", "inline", FieldStorageMode.Split, isVector: true);
+
+    PerspectivePhysicalFieldRegistry.MarkSharedVector(typeof(SharedVectorModel), "Embedding");
+    PerspectivePhysicalFieldRegistry.MarkSharedVector(typeof(SharedVectorModel), "NotRegistered");
+
+    await Assert.That(PerspectivePhysicalFieldRegistry.TryResolve(typeof(SharedVectorModel), "Embedding", out var shared)).IsTrue();
+    await Assert.That(shared.IsSharedVector).IsTrue();
+    await Assert.That(shared.IsVector).IsTrue();
+    await Assert.That(PerspectivePhysicalFieldRegistry.TryResolve(typeof(SharedVectorModel), "Inline", out var inline)).IsTrue();
+    await Assert.That(inline.IsSharedVector).IsFalse();
+    await Assert.That(PerspectivePhysicalFieldRegistry.TryResolve(typeof(SharedVectorModel), "NotRegistered", out _)).IsFalse()
+      .Because("marking a field nobody registered registers nothing");
+    await Assert.That(() => PerspectivePhysicalFieldRegistry.MarkSharedVector(null!, "Embedding")).Throws<ArgumentNullException>();
+  }
 
   [Test]
   public async Task TryResolveColumn_FindsTheFieldByItsColumnAsync() {

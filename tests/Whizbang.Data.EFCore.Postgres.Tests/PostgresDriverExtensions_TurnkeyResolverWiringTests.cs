@@ -51,7 +51,8 @@ public class PostgresDriverExtensions_TurnkeyResolverWiringTests {
 
     var options = new WhizbangNotificationOptions();
     var resolution = NotificationConnectionStringResolver.Resolve(
-      options, config, fallback: null);
+      options, config, fallback: null,
+      Whizbang.Core.Configuration.ConnectionRole.Signal);
 
     // Without ConnectionStringKey set and no fallback, the resolver has
     // nothing to work with — this is the consumer SCRAM failure mode.
@@ -80,7 +81,8 @@ public class PostgresDriverExtensions_TurnkeyResolverWiringTests {
     var options = new WhizbangNotificationOptions { ConnectionStringKey = derivedKey };
 
     var resolution = NotificationConnectionStringResolver.Resolve(
-      options, config, fallback: null);
+      options, config, fallback: null,
+      Whizbang.Core.Configuration.ConnectionRole.Signal);
 
     // The resolver prefers <key>-direct over <key> — exactly what notification
     // workers want (port-5432 direct connection, not the pgbouncer transaction-
@@ -124,7 +126,8 @@ public class PostgresDriverExtensions_TurnkeyResolverWiringTests {
     // is ignored.
     await Assert.That(resolved.ConnectionStringKey).IsEqualTo("custom-override");
 
-    var resolution = NotificationConnectionStringResolver.Resolve(resolved, config, fallback: null);
+    var resolution = NotificationConnectionStringResolver.Resolve(resolved, config, fallback: null,
+      Whizbang.Core.Configuration.ConnectionRole.Signal);
     await Assert.That(resolution.ConnectionString).IsEqualTo("Host=other.example.com;Username=u;Password=p;");
   }
 
@@ -157,7 +160,8 @@ public class PostgresDriverExtensions_TurnkeyResolverWiringTests {
 
     await Assert.That(resolved.ConnectionStringKey).IsEqualTo("db");
 
-    var resolution = NotificationConnectionStringResolver.Resolve(resolved, config, fallback: null);
+    var resolution = NotificationConnectionStringResolver.Resolve(resolved, config, fallback: null,
+      Whizbang.Core.Configuration.ConnectionRole.Signal);
     await Assert.That(resolution.ConnectionString).IsEqualTo(PRODUCTION_LIKE_DIRECT_STRING);
   }
 
@@ -180,7 +184,8 @@ public class PostgresDriverExtensions_TurnkeyResolverWiringTests {
     var resolved = sp.GetRequiredService<IOptions<WhizbangNotificationOptions>>().Value;
 
     await Assert.That(resolved.ConnectionStringKey).IsEqualTo("db");
-    var resolution = NotificationConnectionStringResolver.Resolve(resolved, config, fallback: null);
+    var resolution = NotificationConnectionStringResolver.Resolve(resolved, config, fallback: null,
+      Whizbang.Core.Configuration.ConnectionRole.Signal);
     await Assert.That(resolution.ConnectionString).IsEqualTo(PRODUCTION_LIKE_DIRECT_STRING);
   }
 
@@ -204,7 +209,8 @@ public class PostgresDriverExtensions_TurnkeyResolverWiringTests {
     var resolved = sp.GetRequiredService<IOptions<WhizbangNotificationOptions>>().Value;
 
     await Assert.That(resolved.ConnectionStringKey).IsEqualTo("workcoordination-db");
-    var resolution = NotificationConnectionStringResolver.Resolve(resolved, config, fallback: null);
+    var resolution = NotificationConnectionStringResolver.Resolve(resolved, config, fallback: null,
+      Whizbang.Core.Configuration.ConnectionRole.Signal);
     await Assert.That(resolution.ConnectionString).IsEqualTo(PRODUCTION_LIKE_DIRECT_STRING);
   }
 
@@ -228,7 +234,8 @@ public class PostgresDriverExtensions_TurnkeyResolverWiringTests {
     var resolved = sp.GetRequiredService<IOptions<WhizbangNotificationOptions>>().Value;
 
     await Assert.That(resolved.ConnectionStringKey).IsEqualTo("reporting");
-    var resolution = NotificationConnectionStringResolver.Resolve(resolved, config, fallback: null);
+    var resolution = NotificationConnectionStringResolver.Resolve(resolved, config, fallback: null,
+      Whizbang.Core.Configuration.ConnectionRole.Signal);
     await Assert.That(resolution.ConnectionString).IsEqualTo(PRODUCTION_LIKE_DIRECT_STRING);
   }
 }

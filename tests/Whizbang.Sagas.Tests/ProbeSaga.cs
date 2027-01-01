@@ -14,7 +14,7 @@ namespace Whizbang.Sagas.Tests;
 /// real <see cref="BaseSagaService{TInit,TItemsDispatched,TItemStarted,TItemCompleted,TItemFailed,TCompleted,TReset,THookStarted,THookCompleted}"/>
 /// through a real dispatcher and choose what its projection reads return.
 /// </summary>
-[Saga("StreamProbe", GenerateService = false)]
+[Saga("StreamProbe", GenerateService = false, AbandonAfter = "00:30:00")]
 public partial class ProbeSaga;
 
 /// <summary>The hand-written service over <see cref="ProbeSaga"/>'s generated events.</summary>
@@ -27,7 +27,7 @@ internal sealed class ProbeSagaService(
   : BaseSagaService<ProbeSaga.InitiatedEvent, ProbeSaga.ItemsDispatchedEvent, ProbeSaga.ItemStartedEvent,
                     ProbeSaga.ItemCompletedEvent, ProbeSaga.ItemFailedEvent, ProbeSaga.CompletedEvent,
                     ProbeSaga.ResetEvent, ProbeSaga.HookStartedEvent, ProbeSaga.HookCompletedEvent>(
-      ProbeSaga.SagaName, emitter, itemRepository, terminalReader, options, NullLogger<ProbeSagaService>.Instance) {
+      ProbeSaga.SagaName, emitter, itemRepository, terminalReader, options ?? new SagaOptions(), NullLogger<ProbeSagaService>.Instance) {
 
   protected override Task<IReadOnlyList<IncompleteSaga>> LoadIncompleteSagasAsync(CancellationToken cancellationToken)
     => Task.FromResult(incomplete);

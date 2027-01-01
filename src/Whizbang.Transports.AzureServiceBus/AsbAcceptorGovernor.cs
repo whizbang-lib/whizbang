@@ -15,12 +15,19 @@ namespace Whizbang.Transports.AzureServiceBus;
 /// <para>
 /// Policy: GROW (double, capped at the ceiling) at once when active sessions have FILLED the
 /// current pool (the next session is already queueing behind the cap), or when they have held at
-/// or above 80% of current concurrency for one full evaluation window; DECAY (halve, floored)
-/// after a full window with active sessions below 25% of current, applied at the first
-/// evaluation with no session held (a scale-down cancels acceptors the SDK picks, and a held
-/// session may be draining its receive link after an idle timeout). Between those bands the pool
-/// holds. A growth or decay step restarts both windows so the next decision is measured against
-/// the new pool size.
+/// or above 80% of current concurrency for one full evaluation window; DECAY (a quarter of the
+/// pool per step, floored) once active sessions have stayed below 25% of current for the shrink
+/// hold time, applied at the first evaluation with no session held (a scale-down cancels
+/// acceptors the SDK picks, and a held session may be draining its receive link after an idle
+/// timeout), and at most one step per evaluation window. Between those bands the pool holds. A
+/// growth step restarts both windows; a decay step restarts the pressure window only, so a quiet
+/// pool keeps stepping down without waiting out the hold time again.
+/// </para>
+/// <para>
+/// Only <see cref="Evaluate"/> decays; <see cref="EvaluateGrowth"/>, which the transport calls from
+/// session events, never does (issue #2654). Every decrease applied to a running processor leaves
+/// the SDK holding the surplus receivers until the processor closes, so shrinks are kept to the
+/// periodic sweep, behind a hold time, in small steps.
 /// </para>
 /// <para>
 /// The governor is deterministic and owns no threads: time flows through the injected
@@ -42,16 +49,23 @@ public sealed class AsbAcceptorGovernor : Whizbang.Core.Execution.IConcurrencyGo
   // Decay fires when active sessions fall below 25% of the current pool — most slots are pure
   // idle accept churn.
   private const double DECAY_IDLE_RATIO = 0.25;
-  // Doubling/halving reaches any ceiling in O(log n) windows without per-step tuning knobs.
+  // Doubling reaches any ceiling in O(log n) windows without per-step tuning knobs.
   private const int SCALE_FACTOR = 2;
+  // Decay steps a quarter of the pool (issue #2654). After a step, the same sessions occupy at
+  // most a third of the smaller pool, well clear of the 80% growth band, and a burst that comes
+  // back finds most of the pool still there instead of regrowing it (and orphaning the next
+  // shrink's receivers) from half.
+  private const int SHRINK_STEP_DIVISOR = 4;
 
   private readonly TimeProvider _timeProvider;
   private readonly TimeSpan _evaluationWindow;
+  private readonly TimeSpan _shrinkHoldTime;
   private readonly Lock _sync = new();
   private int _activeSessions;
   private int _currentConcurrency;
   private DateTimeOffset? _pressureSince;
   private DateTimeOffset? _quietSince;
+  private DateTimeOffset? _lastShrinkAt;
 
   /// <summary>
   /// Creates a governor scaling between <paramref name="floor"/> and <paramref name="ceiling"/>.
@@ -61,7 +75,23 @@ public sealed class AsbAcceptorGovernor : Whizbang.Core.Execution.IConcurrencyGo
   /// <param name="ceiling">Maximum acceptor slots (<see cref="AzureServiceBusOptions.MaxConcurrentSessions"/>).</param>
   /// <param name="evaluationWindow">How long a pressure/quiet condition must hold before the pool scales.</param>
   /// <param name="timeProvider">Time source — injected so tests control the clock.</param>
-  public AsbAcceptorGovernor(int floor, int ceiling, TimeSpan evaluationWindow, TimeProvider timeProvider) {
+  public AsbAcceptorGovernor(int floor, int ceiling, TimeSpan evaluationWindow, TimeProvider timeProvider)
+    : this(floor, ceiling, evaluationWindow, evaluationWindow, timeProvider) {
+  }
+
+  /// <summary>
+  /// Creates a governor scaling between <paramref name="floor"/> and <paramref name="ceiling"/> whose
+  /// first decay waits for quiet held for <paramref name="shrinkHoldTime"/>.
+  /// </summary>
+  /// <param name="floor">Minimum acceptor slots (<see cref="AzureServiceBusOptions.AcceptorFloor"/>).</param>
+  /// <param name="ceiling">Maximum acceptor slots (<see cref="AzureServiceBusOptions.MaxConcurrentSessions"/>).</param>
+  /// <param name="evaluationWindow">How long pressure must hold before the pool grows, and the minimum time between decay steps.</param>
+  /// <param name="shrinkHoldTime">How long quiet must hold before the first decay step
+  /// (<see cref="AzureServiceBusOptions.AcceptorShrinkHoldTime"/>). A negative value is treated as zero.</param>
+  /// <param name="timeProvider">Time source, injected so tests control the clock.</param>
+  /// <docs>messaging/transports/azure-service-bus#adaptive-acceptors</docs>
+  /// <tests>tests/Whizbang.Transports.AzureServiceBus.Tests/AsbAcceptorGovernorTests.cs:Evaluate_QuietShorterThanTheHoldTime_HoldsAsync</tests>
+  public AsbAcceptorGovernor(int floor, int ceiling, TimeSpan evaluationWindow, TimeSpan shrinkHoldTime, TimeProvider timeProvider) {
     ArgumentOutOfRangeException.ThrowIfLessThan(ceiling, 1);
     ArgumentOutOfRangeException.ThrowIfLessThanOrEqual(evaluationWindow, TimeSpan.Zero);
     ArgumentNullException.ThrowIfNull(timeProvider);
@@ -69,6 +99,7 @@ public sealed class AsbAcceptorGovernor : Whizbang.Core.Execution.IConcurrencyGo
     Ceiling = ceiling;
     Floor = Math.Clamp(floor, 1, ceiling);
     _evaluationWindow = evaluationWindow;
+    _shrinkHoldTime = shrinkHoldTime < TimeSpan.Zero ? TimeSpan.Zero : shrinkHoldTime;
     _timeProvider = timeProvider;
     _currentConcurrency = Floor;
   }
@@ -155,7 +186,21 @@ public sealed class AsbAcceptorGovernor : Whizbang.Core.Execution.IConcurrencyGo
   /// <tests>tests/Whizbang.Transports.AzureServiceBus.Tests/AsbAcceptorGovernorTests.cs:Evaluate_QuietWindowElapsed_WhileASessionIsHeld_HoldsConcurrencyAsync</tests>
   /// <tests>tests/Whizbang.Transports.AzureServiceBus.Tests/AsbAcceptorGovernorTests.cs:Evaluate_QuietWindowElapsed_DecaysOnceTheLastHeldSessionClosesAsync</tests>
   /// <tests>tests/Whizbang.Transports.AzureServiceBus.Component.Tests/AsbAcceptorAdaptiveWiringTests.cs:SessionClosing_WithSiblingSessionsStillHeld_NeverShrinksTheRunningProcessorAsync</tests>
-  public bool Evaluate() {
+  public bool Evaluate() => _evaluate(allowShrink: true);
+
+  /// <summary>
+  /// A policy evaluation that may grow the pool but never shrinks it: the one the transport runs on
+  /// session initialize and close events (issue #2654). It records occupancy exactly like
+  /// <see cref="Evaluate"/>, so the quiet and pressure clocks see every event, but only the periodic
+  /// sweep's <see cref="Evaluate"/> may hand acceptors back.
+  /// </summary>
+  /// <returns>True when <see cref="CurrentConcurrency"/> grew.</returns>
+  /// <docs>messaging/transports/azure-service-bus#adaptive-acceptors</docs>
+  /// <tests>tests/Whizbang.Transports.AzureServiceBus.Tests/AsbAcceptorGovernorTests.cs:EvaluateGrowth_QuietHoldElapsed_NeverShrinksAsync</tests>
+  /// <tests>tests/Whizbang.Transports.AzureServiceBus.Component.Tests/AsbAcceptorOrphanedReceiverTests.cs:RepeatedGrowShrinkCycles_SessionEventsNeverShrinkThePoolAsync</tests>
+  public bool EvaluateGrowth() => _evaluate(allowShrink: false);
+
+  private bool _evaluate(bool allowShrink) {
     var now = _timeProvider.GetUtcNow();
     lock (_sync) {
       var full = _activeSessions >= _currentConcurrency;
@@ -187,12 +232,16 @@ public sealed class AsbAcceptorGovernor : Whizbang.Core.Execution.IConcurrencyGo
       // is draining its receive link; a canceled drain is reported as an Error-level SDK event on
       // a healthy subscription. A session is only held between its initialize and close hooks,
       // and its drain finishes before the close hook, so with none held no drain is in flight.
-      if (_quietSince is { } quietStart
-          && now - quietStart >= _evaluationWindow
+      if (allowShrink
+          && _quietSince is { } quietStart
+          && now - quietStart >= _shrinkHoldTime
+          && (_lastShrinkAt is not { } lastShrink || now - lastShrink >= _evaluationWindow)
           && _activeSessions == 0
           && _currentConcurrency > Floor) {
-        _currentConcurrency = Math.Max(_currentConcurrency / SCALE_FACTOR, Floor);
-        _restartWindows();
+        var step = Math.Max(1, _currentConcurrency / SHRINK_STEP_DIVISOR);
+        _currentConcurrency = Math.Max(_currentConcurrency - step, Floor);
+        _pressureSince = null;
+        _lastShrinkAt = now;
         return true;
       }
 
@@ -200,9 +249,10 @@ public sealed class AsbAcceptorGovernor : Whizbang.Core.Execution.IConcurrencyGo
     }
   }
 
-  /// <summary>A scale step resizes the pool — both conditions re-measure against the new size.</summary>
+  /// <summary>A growth or contention step resizes the pool, so both conditions re-measure against the new size.</summary>
   private void _restartWindows() {
     _pressureSince = null;
     _quietSince = null;
+    _lastShrinkAt = null;
   }
 }

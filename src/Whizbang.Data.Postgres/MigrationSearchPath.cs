@@ -69,7 +69,7 @@ public static class MigrationSearchPath {
       return null;
     }
 
-    await using var command = new NpgsqlCommand(
+    await using var command = new WhizbangNpgsqlCommand(
       "SELECT current_setting('search_path'), set_config('search_path', $1, true)", connection);
     command.Parameters.AddWithValue(path);
     await using var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
@@ -88,7 +88,7 @@ public static class MigrationSearchPath {
       return;
     }
 
-    await using var command = new NpgsqlCommand("SELECT set_config('search_path', $1, true)", connection);
+    await using var command = new WhizbangNpgsqlCommand("SELECT set_config('search_path', $1, true)", connection);
     command.Parameters.AddWithValue(previous);
     await command.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
   }

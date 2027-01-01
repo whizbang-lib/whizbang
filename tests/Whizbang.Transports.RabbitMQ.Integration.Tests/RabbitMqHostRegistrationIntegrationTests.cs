@@ -188,7 +188,7 @@ public sealed class RabbitMqHostRegistrationIntegrationTests {
   /// drainer's queue snapshot comes back empty and it silently drains nothing.
   /// </summary>
   private static RabbitMQTransport _asRabbitMqTransport(IServiceProvider provider) =>
-    provider.GetRequiredService<ITransport>() as RabbitMQTransport
+    Whizbang.Core.OperatingMode.TransportDecorators.Innermost(provider.GetRequiredService<ITransport>()) as RabbitMQTransport
       ?? throw new InvalidOperationException(
         "ITransport did not resolve to RabbitMQTransport — the fleet drainer's dead-letter queue "
         + "snapshot depends on exactly this cast and would come back empty.");

@@ -43,9 +43,19 @@ public readonly record struct IntegrityReportObservation(
 /// <param name="TraceParent">#2365: the W3C <c>traceparent</c> of the comparison that recorded the row, so the drain's
 /// request starts in the audit's trace; null when the comparison ran with no span.</param>
 /// <param name="TraceRequestId">#2365: the id of the manifest ask whose answer recorded the row; null when it named none.</param>
+/// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/IntegrityRepairDrainItemShapeTests.cs:ThePublishedNineValueShape_StillConstructsAndDeconstructs_AndTheWalkPositionIsSetByNameAsync</tests>
 public readonly record struct IntegrityRepairDrainItem(
   Guid OriginServiceId, string? TenantScope, string EventType, Guid StreamId,
-  long? WindowFrom, long? WindowUntil, Guid? MissingEventId = null, string? TraceParent = null, Guid? TraceRequestId = null);
+  long? WindowFrom, long? WindowUntil, Guid? MissingEventId = null, string? TraceParent = null, Guid? TraceRequestId = null) {
+  /// <summary>
+  /// #2664: on a type lane with no recorded window, the origin commit sequence its whole-history walk continues after
+  /// (where the last answer stopped at the origin's cap); null walks from the beginning. A named member rather than a
+  /// tenth positional value, so the published constructor and deconstruction keep their shape.
+  /// </summary>
+  /// <docs>resilience/stream-integrity#a-whole-history-ask-walks-the-history</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/IntegrityTypeLaneWalkSqlTests.cs</tests>
+  public long? WalkAfter { get; init; }
+}
 
 /// <summary>
 /// What a manifest comparison needs to know before it adds deficit buckets to the paced repair
@@ -59,6 +69,56 @@ public readonly record struct IntegrityRepairDrainItem(
 /// <docs>resilience/stream-integrity#repair-caps</docs>
 /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/IntegrityRepairBacklogProbeSqlTests.cs</tests>
 public sealed record IntegrityRepairBacklogProbe(long Backlog, IReadOnlyList<bool> Tracked);
+
+/// <summary>
+/// #2815: what one stream-level re-check answer proves (<see cref="IWorkCoordinator.IntegrityProveRecheckWindowAsync"/>):
+/// the slice of the origin's history it covered, the buckets that matched there, and, when the answer stated its stream
+/// bounds, the page those bounds enclose, so a row of an asked type the page did not name is known to hold nothing there.
+/// </summary>
+/// <docs>resilience/stream-integrity#a-recheck-walks-a-wide-window</docs>
+/// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/IntegrityRecheckWindowSqlTests.cs</tests>
+public sealed record IntegrityRecheckWindowProof {
+  /// <summary>The origin that answered.</summary>
+  public required Guid OriginServiceId { get; init; }
+
+  /// <summary>The slice's inclusive start (the answer's window start).</summary>
+  public required long Since { get; init; }
+
+  /// <summary>The slice's exclusive end (the answer's watermark).</summary>
+  public required long Through { get; init; }
+
+  /// <summary>The buckets that matched over the slice.</summary>
+  public IReadOnlyList<IntegrityRepairLedger.DivergenceKey> Matched { get; init; } = [];
+
+  /// <summary>The asked types whose rows the page judges when it did not name their stream; empty judges none.</summary>
+  public IReadOnlyList<string> UnnamedTypes { get; init; } = [];
+
+  /// <summary>The page's lower stream bound, exclusive (<see cref="Guid.Empty"/> for a window's first page); null when
+  /// the answer did not state it, and then no unnamed row is judged.</summary>
+  public Guid? PageAfterStreamId { get; init; }
+
+  /// <summary>The page's upper stream bound, inclusive (the answer's resume cursor); null when the page runs to the last
+  /// stream of the window.</summary>
+  public Guid? PageThroughStreamId { get; init; }
+
+  /// <summary>Every stream the page named.</summary>
+  public IReadOnlyList<Guid> PresentStreams { get; init; } = [];
+
+  /// <summary>
+  /// When the answer covered only some streams (<see cref="IntegrityManifest.RequestedStreamIds"/>), those streams: no
+  /// row of another stream is judged by the page's silence. Null judges every stream inside the page's bounds.
+  /// </summary>
+  public IReadOnlyList<Guid>? OnlyStreams { get; init; }
+}
+
+/// <summary>
+/// #2815: what <see cref="IWorkCoordinator.IntegrityProveRecheckWindowAsync"/> did: the age in seconds of each row it
+/// forgot as healed (first sighting to heal), and how many rows it moved on to the rest of their window.
+/// </summary>
+/// <param name="HealAges">The forgotten rows' ages, in seconds.</param>
+/// <param name="Advanced">The rows whose window start moved to the slice's end.</param>
+/// <docs>resilience/stream-integrity#a-recheck-walks-a-wide-window</docs>
+public sealed record IntegrityRecheckWindowOutcome(IReadOnlyList<double> HealAges, int Advanced);
 
 /// <summary>
 /// Convergence state for stream integrity: what divergence has already been reported, and how

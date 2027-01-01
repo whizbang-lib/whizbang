@@ -1,7 +1,6 @@
 // Copyright (c) whizbang-lib contributors.
 // SPDX-License-Identifier: MIT
 
-using System.Collections.Concurrent;
 using System.Threading.Channels;
 
 namespace Whizbang.Core.Messaging;
@@ -41,16 +40,38 @@ public interface IOutboxDrainChannel {
 
   /// <summary>Clears the in-flight marker. Called by <c>OutboxDrainWorker</c> after fetch + publish + completion enqueue.</summary>
   void MarkDrained(Guid streamId) { }
+
+  /// <summary>The streams being drained now (#2557): a partition is handed over only once none of its streams is.</summary>
+  /// <docs>fundamentals/work-coordinator/partition-assignment#handover</docs>
+  IEnumerable<Guid> InFlightStreams => [];
+
+  /// <summary>
+  /// Raised when a stream stops being in flight: <see cref="MarkDrained"/> cleared its marker, or the marker lapsed
+  /// (#3314). <see cref="ClaimWorker"/> answers from it a doorbell whose claim passed the stream over because its drain was
+  /// in flight. A channel that does not raise it leaves such a doorbell to the next claim.
+  /// </summary>
+  event Action<Guid>? StreamDrained {
+    // A channel that keeps no in-flight markers has no drain end to report, so its handlers are never kept.
+    add => _ = value;
+    remove => _ = value;
+  }
 }
 
 /// <summary>Default unbounded channel implementation.</summary>
 /// <docs>fundamentals/work-coordinator/per-stream-drain</docs>
 public sealed class OutboxDrainChannel : IOutboxDrainChannel {
   private readonly Channel<Guid> _channel;
-  private readonly ConcurrentDictionary<Guid, byte> _inFlight = new();
+  private readonly InFlightDrainMarkers _inFlight;
 
   /// <summary>Unbounded channel — drain stream IDs are small (16 bytes each) and bounded by the active stream set.</summary>
-  public OutboxDrainChannel() {
+  public OutboxDrainChannel() : this(null, InFlightDrainMarkers.DefaultMaxAge) { }
+
+  /// <summary>Unbounded channel with a custom clock.</summary>
+  public OutboxDrainChannel(TimeProvider? timeProvider) : this(timeProvider, InFlightDrainMarkers.DefaultMaxAge) { }
+
+  /// <summary>Unbounded channel with a custom clock and in-flight marker expiration.</summary>
+  public OutboxDrainChannel(TimeProvider? timeProvider, TimeSpan inFlightMaxAge) {
+    _inFlight = new InFlightDrainMarkers(timeProvider, inFlightMaxAge);
     _channel = Channel.CreateUnbounded<Guid>(new UnboundedChannelOptions {
       SingleReader = false,
       SingleWriter = false,
@@ -69,11 +90,20 @@ public sealed class OutboxDrainChannel : IOutboxDrainChannel {
   public bool TryWrite(Guid streamId) => _channel.Writer.TryWrite(streamId);
 
   /// <inheritdoc />
-  public bool IsInFlight(Guid streamId) => _inFlight.ContainsKey(streamId);
+  public bool IsInFlight(Guid streamId) => _inFlight.Contains(streamId);
 
   /// <inheritdoc />
-  public void MarkDraining(Guid streamId) => _inFlight[streamId] = 1;
+  public void MarkDraining(Guid streamId) => _inFlight.Mark(streamId);
 
   /// <inheritdoc />
-  public void MarkDrained(Guid streamId) => _inFlight.TryRemove(streamId, out _);
+  public void MarkDrained(Guid streamId) => _inFlight.Clear(streamId);
+
+  /// <inheritdoc />
+  public IEnumerable<Guid> InFlightStreams => _inFlight.Streams;
+
+  /// <inheritdoc />
+  public event Action<Guid>? StreamDrained {
+    add => _inFlight.Ended += value;
+    remove => _inFlight.Ended -= value;
+  }
 }

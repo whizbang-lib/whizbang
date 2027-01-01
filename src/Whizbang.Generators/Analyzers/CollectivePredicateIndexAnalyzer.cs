@@ -142,11 +142,12 @@ public class CollectivePredicateIndexAnalyzer : DiagnosticAnalyzer {
 
   /// <summary>
   /// Whether the field has an index the collective compiler's comparison can use: a row key, an
-  /// indexed column, or an ordered index over the plain extraction. A folded or pattern-matching
-  /// index is over a different expression, so it does not count.
+  /// indexed column, or an ordered index over the extraction cast to the field's store type, which is
+  /// what the compiler compares for every member type (#2823). A folded or pattern-matching index is
+  /// over a different expression, so it does not count.
   /// </summary>
   private static bool _isIndexed(IPropertySymbol field, INamedTypeSymbol model) =>
     PerspectiveFilterIndexAnalyzer.IsIndexBacked(field)
     || JsonIndexDiscovery.From(model).Any(i =>
-      string.Equals(i.PropertyName, field.Name, StringComparison.Ordinal) && i.Ordered && !i.CaseInsensitive);
+      string.Equals(i.PropertyName, field.Name, StringComparison.Ordinal) && JsonIndexSql.AnswersCollectiveFilter(i));
 }

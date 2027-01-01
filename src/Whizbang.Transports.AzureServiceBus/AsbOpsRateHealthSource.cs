@@ -34,7 +34,8 @@ public sealed class AsbOpsRateHealthSource : IWhizbangHealthSource {
   /// </summary>
   public AsbOpsRateHealthSource(ITransport transport) {
     ArgumentNullException.ThrowIfNull(transport);
-    _transport = transport;
+    // The registered transport is the operating-mode guard around the real one (#2712): read the real one.
+    _transport = Whizbang.Core.OperatingMode.TransportDecorators.Innermost(transport);
   }
 
   /// <inheritdoc />

@@ -155,8 +155,11 @@ public class EFCoreWorkCoordinatorGatedCallTests : EFCoreTestBase {
       c.IntegrityTryBeginReportAsync(_key(), 1, 10, 1, 5, DateTimeOffset.UtcNow, TimeSpan.FromMinutes(5)));
     register("IntegrityTryBeginReportBatch", "_integrityLedgerBoolArrayAsync", (c, _) =>
       c.IntegrityTryBeginReportBatchAsync(_origin(), [new IntegrityReportObservation(_key(), 1, 10, 1, 5, IsDeficit: true)], _fixedNow, TimeSpan.FromMinutes(5)));
-    register("IntegrityStampRepairWindows", "IntegrityStampRepairWindowsAsync", (c, _) =>
+    register("IntegrityStampRepairWindows", "_stampRepairWindowsAsync", (c, _) =>
       c.IntegrityStampRepairWindowsAsync(_origin(), [_key()], windowFrom: 1, windowUntil: 10));
+    register("IntegrityStampRepairWindowDigests", "_stampRepairWindowsAsync", (c, _) =>
+      c.IntegrityStampRepairWindowDigestsAsync(_origin(), [new IntegrityReportObservation(_key(), 1, 10, 0, 0, IsDeficit: true)],
+        windowFrom: 1, windowUntil: 10));
     register("IntegrityClaimRepairDrain", "IntegrityClaimRepairDrainAsync", (c, _) =>
       c.IntegrityClaimRepairDrainAsync([_origin()], DateTimeOffset.UtcNow, TimeSpan.FromSeconds(30), maxAttempts: 5, limit: 10));
     register("IntegrityMarkHealedBatchWithAges", "IntegrityMarkHealedBatchWithAgesAsync", (c, _) =>
@@ -176,7 +179,7 @@ public class EFCoreWorkCoordinatorGatedCallTests : EFCoreTestBase {
     register("GetTablesNeedingRewrite", "GetTablesNeedingRewriteAsync", (c, _) => c.GetTablesNeedingRewriteAsync());
     register("GetTableRewriteQueueStatus", "GetTableRewriteQueueStatusAsync", (c, _) => c.GetTableRewriteQueueStatusAsync());
     register("GetTableTotalBytes", "GetTableTotalBytesAsync", (c, _) => c.GetTableTotalBytesAsync("wh_settings"));
-    register("RewriteTable", "RewriteTableAsync", (c, _) => c.RewriteTableAsync("wh_settings"));
+    register("RewriteTable", "RewriteTableWithResultAsync", (c, _) => c.RewriteTableAsync("wh_settings"));
     register("SqueezeTable", "SqueezeTableAsync", async (c, _) =>
       await Assert.That(await c.SqueezeTableAsync("wh_settings")).IsNull()
         .Because("the test server has no pg_squeeze, so the prerequisite check reports it and nothing is rewritten"));
@@ -195,6 +198,11 @@ public class EFCoreWorkCoordinatorGatedCallTests : EFCoreTestBase {
         .Because("no such index is on a queue table, so nothing is dropped"));
     register("ReindexQueueIndex", "_onQueueIndexAsync", async (c, _) =>
       await Assert.That((await c.ReindexQueueIndexAsync("wh_active_streams_pkey")).HasValue).IsTrue());
+    // #2611: the bounded overloads take the same slot.
+    register("DropInvalidQueueIndexBounded", "_onQueueIndexAsync", async (c, _) =>
+      await Assert.That(await c.DropInvalidQueueIndexAsync("idx_absent_ccnew", TimeSpan.FromSeconds(5))).IsFalse());
+    register("RebuildQueueIndex", "_onQueueIndexAsync", async (c, _) =>
+      await Assert.That((await c.RebuildQueueIndexAsync("wh_active_streams_pkey", TimeSpan.FromSeconds(5))).SizeAfterBytes.HasValue).IsTrue());
     register("PruneAncientEphemeralPointers", "PruneAncientEphemeralPointersAsync", (c, _) => c.PruneAncientEphemeralPointersAsync());
     register("CloseDigestEpochs", "CloseDigestEpochsAsync", (c, _) => c.CloseDigestEpochsAsync(60, 10));
     // #2354: the operational retention sweep takes the gate before its connection.

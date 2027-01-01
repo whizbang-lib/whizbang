@@ -8,7 +8,9 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
+using Whizbang.Core.Lifecycle;
 using Whizbang.Core.Messaging;
+using Whizbang.Core.Minting;
 using Whizbang.Core.Observability;
 using Whizbang.Core.Security;
 
@@ -50,6 +52,13 @@ public sealed partial class OutboxDrainWorker : BackgroundService {
   private readonly IServiceInstanceProvider _instanceProvider;
   private readonly IOutboxDrainChannel _drainChannel;
   private readonly IOutboxCompletionChannel _completionChannel;
+  // #3018: the pre-fire hook's gate, asked about each schedule occurrence before anything of it runs. Resolved from
+  // the host's services when the first occurrence arrives (every host registers one; the default proceeds), so the
+  // worker's constructor is unchanged.
+  private IOccurrencePublishGate? _occurrenceGate;
+
+  /// <summary>The gate a test hands the worker in place of the host's.</summary>
+  internal IOccurrencePublishGate? OccurrenceGate { get; init; }
   private readonly IFailureChannel _failureChannel;
   private readonly IMessagePublishStrategy _publishStrategy;
   private readonly OutboxDrainWorkerOptions _options;
@@ -65,12 +74,16 @@ public sealed partial class OutboxDrainWorker : BackgroundService {
   /// Per drain cycle (#917): the last message published on each routable stream, the cursor a stream
   /// is continued from. Cleared at the start of each cycle and taken by each continuation round.
   /// </summary>
-  private readonly ConcurrentDictionary<Guid, Guid> _publishedThrough = new();
+  private readonly ConcurrentDictionary<Guid, OutboxStreamCursor> _publishedThrough = new();
 
   /// <summary>
   /// Per drain cycle (#917): the drain keys of streams on which a row failed to publish. A stream in
   /// here publishes nothing more this cycle and is never continued: the rows behind the failure stay
   /// where they are, and the failure's report releases them to be retried after it, in order.
+  /// A schedule occurrence that is waiting stops its stream the same way (#3394): one whose only delivery
+  /// failed, and one the pre-fire gate deferred to a later time. Nothing reads this set but the three
+  /// places that stop a stream (a batch being built, a stream's drain loop, the continuation), so a
+  /// deferral recorded here reports no failure.
   /// </summary>
   private readonly ConcurrentDictionary<Guid, byte> _failedStreams = new();
   private readonly JsonSerializerOptions _jsonOptions;
@@ -105,7 +118,7 @@ public sealed partial class OutboxDrainWorker : BackgroundService {
   /// Mirrors <see cref="OutboxPublishWorker.IsIdle"/> so fixtures that previously polled the
   /// legacy publisher keep working against the drain-worker path.
   /// </summary>
-  /// <docs>operations/workers/publisher-worker</docs>
+  /// <docs>fundamentals/work-coordinator/per-stream-drain</docs>
   public bool IsIdle => _isIdle;
 
   /// <summary>
@@ -118,7 +131,7 @@ public sealed partial class OutboxDrainWorker : BackgroundService {
   /// immediately pending in the drain channel). Use this in test fixtures to wait
   /// deterministically for the drain pipeline to quiesce.
   /// </summary>
-  /// <docs>operations/workers/publisher-worker</docs>
+  /// <docs>fundamentals/work-coordinator/per-stream-drain</docs>
   public event WorkProcessingIdleHandler? OnWorkProcessingIdle;
 
   /// <summary>
@@ -129,7 +142,7 @@ public sealed partial class OutboxDrainWorker : BackgroundService {
   /// the active publisher. Public hook by design: production code can wire post-publish
   /// observability or test fixtures can wire deterministic completion signals.
   /// </summary>
-  /// <docs>operations/workers/publisher-worker</docs>
+  /// <docs>fundamentals/work-coordinator/per-stream-drain</docs>
   public event OutboxMessagePublishedHandler? OnOutboxMessagePublished;
 
   /// <summary>
@@ -624,10 +637,9 @@ public sealed partial class OutboxDrainWorker : BackgroundService {
         return;
       }
 
-      // Ordering invariant: defensive sort by message_id. SQL fetch_outbox_batch already
-      // orders by (stream_id, message_id), but the apply boundary trusts only message_id.
-      // See plans/ordered-stream-invariant.md.
-      var rows = rowsRaw.OrderByMessageId().ToList();
+      // #2551: published in emission order, never by id. _markPublished keeps the last position published, and the
+      // continuation returns the rows after it, so a row emitted earlier is never left behind the cursor.
+      List<OutboxBatchRow> rows = StreamOrder.InStreamOrder(rowsRaw);
 
       var newRowList = new List<OutboxBatchRow>(rows.Count);
       foreach (var row in rows) {
@@ -881,12 +893,19 @@ public sealed partial class OutboxDrainWorker : BackgroundService {
           continue;
         }
 
+        if (await _gateOccurrenceAsync(work, row, ct) is not OccurrencePublishDecision.Proceed) {
+          // A dropped occurrence is done. A deferred one stopped its stream in the gate (#3394), so the rows behind it
+          // are passed over at the top of this loop.
+          continue;
+        }
+
         var scope = _scopeFactory.CreateAsyncScope();
         lifecycleScopes.Add(scope);
         var typedEnvelope = _tryResolveTypedEnvelope(work);
         LogTypedEnvelopeResolved(_logger, row.MessageId, typedEnvelope is not null, work.Destination ?? "<null>");
+        await _stampChildPositionsAsync(work, typedEnvelope, scope.ServiceProvider, ct);
         IReceptorInvoker? receptorInvoker = null;
-        if (typedEnvelope is not null && !string.IsNullOrEmpty(work.Destination)) {
+        if (typedEnvelope is not null && OutboxLifecycleReach.Reaches(work)) {
           LogSecurityContextStart(_logger, row.MessageId);
           if (!await _trySecurityContextOrEnqueueTimeoutAsync(work, row, scope.ServiceProvider, ct)) {
             LogSecurityContextTimedOutSkipRow(_logger, row.MessageId);
@@ -897,11 +916,17 @@ public sealed partial class OutboxDrainWorker : BackgroundService {
         }
 
         LogPreOutboxLifecycleStart(_logger, row.MessageId);
-        await InvokeOutboxLifecycleStageAsync(
+        var delivered = await InvokeOutboxLifecycleStageAsync(
           work, typedEnvelope, receptorInvoker,
           LifecycleStage.PreOutboxDetached, LifecycleStage.PreOutboxInline,
           "PreOutbox", ct);
         LogPreOutboxLifecycleEnd(_logger, row.MessageId);
+        if (!delivered && OutboxLifecycleReach.IsLocalOccurrence(work)) {
+          // #3009: this is the occurrence's only delivery, and it failed (the failure is already reported): the row is
+          // not completed, so it is tried again. #3394: the rows behind it on its stream wait for that.
+          _markStreamFailed(row);
+          continue;
+        }
 
         works.Add(work);
         rowsByMessageId[work.MessageId] = row;
@@ -993,7 +1018,7 @@ public sealed partial class OutboxDrainWorker : BackgroundService {
             MessageId = result.MessageId,
             Destination = row.Destination
           });
-          await _completionChannel.EnqueueAsync(result.MessageId, ct);
+          await _completionChannel.EnqueueAsync(result.MessageId, _sentWithoutPosition(row), ct);
           _markPublished(row);
         } else {
           _markStreamFailed(row);
@@ -1029,6 +1054,11 @@ public sealed partial class OutboxDrainWorker : BackgroundService {
       return false;
     }
     LogPublishOneEntered(_logger, row.MessageId, work.Destination ?? "<null>");
+    var gate = await _gateOccurrenceAsync(work, row, ct);
+    if (gate is not OccurrencePublishDecision.Proceed) {
+      // A dropped occurrence is done. A deferred one stays for its new time, and the rows behind it on its stream wait.
+      return gate is OccurrencePublishDecision.Drop;
+    }
 
     // Lifecycle scope: shared across PreOutbox + PostOutbox so the security context is
     // established once and the typed envelope (payload-deserialized) is reused. Skipped
@@ -1036,18 +1066,25 @@ public sealed partial class OutboxDrainWorker : BackgroundService {
     // for event store persistence and shouldn't fire transport-side lifecycle stages.
     await using var scope = _scopeFactory.CreateAsyncScope();
     var typedEnvelope = _tryResolveTypedEnvelope(work);
+    await _stampChildPositionsAsync(work, typedEnvelope, scope.ServiceProvider, ct);
     IReceptorInvoker? receptorInvoker = null;
-    if (typedEnvelope is not null && !string.IsNullOrEmpty(work.Destination)) {
+    if (typedEnvelope is not null && OutboxLifecycleReach.Reaches(work)) {
       if (!await _trySecurityContextOrEnqueueTimeoutAsync(work, row, scope.ServiceProvider, ct)) {
         return false;
       }
       receptorInvoker = scope.ServiceProvider.GetService<IReceptorInvoker>();
     }
 
-    await InvokeOutboxLifecycleStageAsync(
+    var delivered = await InvokeOutboxLifecycleStageAsync(
       work, typedEnvelope, receptorInvoker,
       LifecycleStage.PreOutboxDetached, LifecycleStage.PreOutboxInline,
       "PreOutbox", ct);
+    if (!delivered && OutboxLifecycleReach.IsLocalOccurrence(work)) {
+      // #3009: this is the occurrence's only delivery, and it failed (the failure is already reported): the row is not
+      // completed, so it is tried again. #3394: the stream is stopped for the cycle, not only for this loop.
+      _markStreamFailed(row);
+      return false;
+    }
 
     MessagePublishResult result;
     // Singular-path Slice 4: same hardening pattern as the bulk path. WaitAsync(TimeSpan, ct)
@@ -1110,7 +1147,7 @@ public sealed partial class OutboxDrainWorker : BackgroundService {
         MessageId = row.MessageId,
         Destination = row.Destination
       });
-      await _completionChannel.EnqueueAsync(row.MessageId, ct);
+      await _completionChannel.EnqueueAsync(row.MessageId, _sentWithoutPosition(row), ct);
       _markPublished(row);
       return true;
     }
@@ -1119,19 +1156,23 @@ public sealed partial class OutboxDrainWorker : BackgroundService {
     return false;
   }
 
-  /// <summary>Records that a row of this stream failed this cycle (#917); see <see cref="_failedStreams"/>.</summary>
+  /// <summary>
+  /// Records that this stream is stopped for the cycle: a row of it failed (#917) or is a schedule occurrence that is
+  /// waiting (#3394); see <see cref="_failedStreams"/>.
+  /// </summary>
   private void _markStreamFailed(OutboxBatchRow row) => _failedStreams[_drainKey(row)] = 0;
 
   /// <summary>
-  /// Moves a routable stream's cursor to this row (#917). Rows of a stream publish in message-id order,
-  /// so the largest id published is the cursor; a singleton row has no stream to continue.
+  /// Moves a routable stream's cursor to this row (#917). Rows of a stream publish in emission order (#2551), so the
+  /// last position published is the cursor; a singleton row has no stream to continue.
   /// </summary>
   private void _markPublished(OutboxBatchRow row) {
     if (row.StreamId is not Guid streamId || streamId == Guid.Empty) {
       return;
     }
-    _publishedThrough.AddOrUpdate(streamId, row.MessageId,
-      (_, prior) => row.MessageId.CompareTo(prior) > 0 ? row.MessageId : prior);
+    var cursor = new OutboxStreamCursor(streamId, row.MessageId) { LastPublishedPosition = row.StreamPosition };
+    _publishedThrough.AddOrUpdate(streamId, cursor,
+      (_, prior) => cursor.LastPublishedPosition > prior.LastPublishedPosition ? cursor : prior);
   }
 
   /// <summary>
@@ -1161,7 +1202,7 @@ public sealed partial class OutboxDrainWorker : BackgroundService {
     for (var round = 0; round < _options.MaxContinuationRounds; round++) {
       var cursors = _publishedThrough
         .Where(kv => !_failedStreams.ContainsKey(kv.Key))
-        .Select(kv => new OutboxStreamCursor(kv.Key, kv.Value))
+        .Select(kv => kv.Value)
         .ToList();
       _publishedThrough.Clear();
       if (cursors.Count == 0) {
@@ -1257,12 +1298,43 @@ public sealed partial class OutboxDrainWorker : BackgroundService {
   }
 
   /// <summary>
+  /// What becomes of a row before anything of it runs (#3018). A schedule occurrence is put to the pre-fire hook's gate
+  /// (<see cref="IScheduleFireHook"/>): dropped, it is completed without being delivered; deferred, the gate has already
+  /// rescheduled it and it is left alone, with its stream stopped for the cycle so the rows behind it wait (#3394);
+  /// otherwise it proceeds under the principal its schedule names (<see cref="OccurrenceRunAs"/>). Every other row
+  /// proceeds untouched, and its metadata is not parsed.
+  /// </summary>
+  /// <tests>tests/Whizbang.Core.Component.Tests/Workers/OutboxDrainWorkerCoverageTests.Occurrence.cs:ADeferredOccurrence_HoldsTheRowsBehindItOnItsStream_WhileAnotherStreamIsPublished_OnTheBulkPathAsync</tests>
+  /// <tests>tests/Whizbang.Core.Component.Tests/Workers/OutboxDrainWorkerCoverageTests.Occurrence.cs:ADroppedOccurrence_HoldsNothing_AndTheRowBehindItOnItsStreamIsPublished_OnTheBulkPathAsync</tests>
+  private async ValueTask<OccurrencePublishDecision> _gateOccurrenceAsync(OutboxWork work, OutboxBatchRow row, CancellationToken ct) {
+    if (!OutboxLifecycleReach.IsOccurrence(work)) {
+      return OccurrencePublishDecision.Proceed;
+    }
+    if (_occurrenceGate is null) {
+      await using var services = _scopeFactory.CreateAsyncScope();
+      // A host built with AddWhizbang registers one; services put together by hand may not, and then nothing gates.
+      _occurrenceGate = OccurrenceGate ?? services.ServiceProvider.GetService<IOccurrencePublishGate>() ?? new NoOpOccurrencePublishGate();
+    }
+    var decision = await _occurrenceGate.EvaluateAsync(work, ct);
+    if (decision is OccurrencePublishDecision.Drop) {
+      await _completionChannel.EnqueueAsync(work.MessageId, ct);
+    } else if (decision is OccurrencePublishDecision.Proceed) {
+      OccurrenceRunAs.Apply(work, row.Scope);
+    } else {
+      // Deferred: the row stays for its new time, and on either publish path nothing behind it on its stream goes
+      // out ahead of it this cycle.
+      _markStreamFailed(row);
+    }
+    return decision;
+  }
+
+  /// <summary>
   /// Fire a Pre/PostOutbox lifecycle stage pair (Detached fire-and-forget + Inline awaited).
   /// Mirrors <see cref="InboxDispatchWorker.InvokeInboxLifecycleStageAsync"/>. Wrapped in
   /// try/catch so a misbehaving receptor cannot block publish or completion.
   /// </summary>
   [System.Diagnostics.CodeAnalysis.SuppressMessage("Code Smell", "S3776:Cognitive Complexity of methods should not be too high", Justification = "Lifecycle invocation handles the detached-vs-inline branch matrix + receptor resolution + envelope reuse fallback inline so the receptor-isolation try/catch stays at one site.")]
-  internal async Task InvokeOutboxLifecycleStageAsync(
+  internal async Task<bool> InvokeOutboxLifecycleStageAsync(
       OutboxWork work,
       IMessageEnvelope? typedEnvelope,
       IReceptorInvoker? receptorInvoker,
@@ -1271,11 +1343,12 @@ public sealed partial class OutboxDrainWorker : BackgroundService {
       string stageName,
       CancellationToken ct) {
     if (typedEnvelope is null || receptorInvoker is null) {
-      return;
+      return true;
     }
-    // Skip for event-store-only messages (no transport publish).
-    if (string.IsNullOrEmpty(work.Destination)) {
-      return;
+    // Skip for event-store-only messages (no transport publish); an occurrence the temporal engine fired is received
+    // here instead (#3009, OutboxLifecycleReach).
+    if (!OutboxLifecycleReach.Reaches(work)) {
+      return true;
     }
 
     var runtimeMessageType = typedEnvelope.Payload?.GetType();
@@ -1286,7 +1359,7 @@ public sealed partial class OutboxDrainWorker : BackgroundService {
       || _receptorRegistry.HasReceptors(inlineStage, work.MessageType)
       || RuntimeHasReceptors(runtimeMessageType, inlineStage);
     if (!hasDetached && !hasInline) {
-      return;
+      return true;
     }
 
     try {
@@ -1300,18 +1373,22 @@ public sealed partial class OutboxDrainWorker : BackgroundService {
       };
 
       if (hasDetached) {
+        // The stage outlives this pass, so it never runs on the pass's token; only the host stopping ends it, and the
+        // task is started without a token so a stage the stop ends is still logged (#2661)
         DetachedWork.Track(Task.Run(async () => {
+          var detachedCt = CancellationToken.None;
           try {
             await using var detachedScope = _scopeFactory.CreateAsyncScope();
-            await SecurityContextHelper.EstablishFullContextAsync(typedEnvelope, detachedScope.ServiceProvider, ct);
+            detachedCt = DetachedStageCancellation.HostStopping(detachedScope.ServiceProvider);
+            await SecurityContextHelper.EstablishFullContextAsync(typedEnvelope, detachedScope.ServiceProvider, detachedCt);
             var detachedInvoker = detachedScope.ServiceProvider.GetService<IReceptorInvoker>();
             if (detachedInvoker is null) {
               return;
             }
             var ctx = lifecycleContext with { CurrentStage = detachedStage };
-            await detachedInvoker.InvokeAsync(typedEnvelope, detachedStage, ctx, ct);
-          } catch (OperationCanceledException) when (ct.IsCancellationRequested) {
-            // graceful shutdown
+            await detachedInvoker.InvokeAsync(typedEnvelope, detachedStage, ctx, detachedCt);
+          } catch (OperationCanceledException) when (detachedCt.IsCancellationRequested) {
+            LogDetachedStageStopped(_logger, stageName + "Detached", work.MessageId);
           } catch (Exception ex) {
             LogLifecycleStageError(_logger, work.MessageId, stageName + "Detached", ex);
             // Slice 1 of release/v0.645.0-alpha.1 (outbox-DLQ + dual-hash analysis):
@@ -1324,9 +1401,9 @@ public sealed partial class OutboxDrainWorker : BackgroundService {
               CompletedStatus = work.Status,
               Error = $"Lifecycle stage {stageName}Detached failed: {ex}",
               Reason = MessageFailureReason.Unknown,
-            }, ct);
+            }, detachedCt);
           }
-        }, ct));
+        }, CancellationToken.None));
       }
 
       if (hasInline) {
@@ -1352,7 +1429,9 @@ public sealed partial class OutboxDrainWorker : BackgroundService {
         Error = $"Lifecycle stage {stageName} failed: {ex}",
         Reason = MessageFailureReason.Unknown,
       }, ct);
+      return false;
     }
+    return true;
   }
 
   /// <summary>
@@ -1402,6 +1481,52 @@ public sealed partial class OutboxDrainWorker : BackgroundService {
     return true;
   }
 
+  /// <summary>
+  /// #3216: an ordinary composite goes out with each child's origin position. The composite has no row in this service's
+  /// event store, but this service's own fan-out stored each child under the id every receiver derives
+  /// (<see cref="CompositeChildIdentity.IdsOf"/>), so the store answers their commit sequences and stream versions and the
+  /// wire envelope carries them by ordinal (zero where a child has none). A composite that carries its children's ids
+  /// carries their positions itself (#1628) and is left alone, as is any other message. The positions improve what a
+  /// receiver can work out alone and are never a condition of sending: a lookup that fails is logged and the composite goes
+  /// out as an older producer sends it. One read per composite, by primary key.
+  /// </summary>
+  private async ValueTask _stampChildPositionsAsync(OutboxWork work, IMessageEnvelope? typedEnvelope, IServiceProvider services,
+      CancellationToken ct) {
+    if (typedEnvelope?.Payload is not ICompositeEvent composite
+        || composite is IIdentityPreservingComposite or IRawInnerComposite
+        || services.GetService<ICompositeChildPositions>() is not { } lookup) {
+      return;
+    }
+    var ids = CompositeChildIdentity.IdsOf(composite, work.MessageId);
+    IReadOnlyDictionary<Guid, CompositeChildPosition> positions;
+    try {
+      positions = await lookup.PositionsOfAsync([.. ids.OfType<Guid>()], ct).ConfigureAwait(false);
+    } catch (Exception ex) when (ex is not OperationCanceledException) {
+      LogChildPositionsLookupFailed(_logger, ex, work.MessageId, ids.Count);
+      return;
+    }
+    if (positions.Count == 0) {
+      return;
+    }
+    var sequences = new List<long>(ids.Count);
+    var versions = new List<long>(ids.Count);
+    foreach (var id in ids) {
+      var position = id is { } childId && positions.TryGetValue(childId, out var found) ? found : default;
+      sequences.Add(position.CommitSequence);
+      versions.Add(position.StreamVersion);
+    }
+    // The envelope _toOutboxWork rebuilt for the wire: always a MessageEnvelope<JsonElement> of its own.
+    var wire = (MessageEnvelope<JsonElement>)work.Envelope;
+    wire.InnerSourceCommitSequences = sequences;
+    wire.InnerSourceStreamVersions = versions;
+  }
+
+  // #2825: whether the envelope _toOutboxWork built for this row carries no commit sequence: an event whose row was
+  // fetched before the stamper reached it (and not received with its origin's). The completion records it, so a stamp
+  // that lands before the completion does not leave the event marked as published with its sequence.
+  private static bool _sentWithoutPosition(OutboxBatchRow row) =>
+    row.IsEvent && (row.OriginCommitSequence ?? row.CommitSequence) is null;
+
   private OutboxWork _toOutboxWork(OutboxBatchRow row) {
     var typeInfo = _jsonOptions.GetTypeInfo(typeof(MessageEnvelope<JsonElement>));
     var envelope = JsonSerializer.Deserialize(row.EventData, typeInfo) as IMessageEnvelope<JsonElement>
@@ -1435,6 +1560,13 @@ public sealed partial class OutboxDrainWorker : BackgroundService {
         SourceCommitSequence = effectiveCommitSeq,
         CausedByServiceId = concrete.CausedByServiceId,
         CausedByCommitSequence = concrete.CausedByCommitSequence,
+        // #1627: an order-critical event's published predecessor, as the stamper recorded it; the fetch returns it only
+        // for an event held until stamped, so the normal flow puts nothing new on the wire.
+        PredecessorCommitSequence = row.PredecessorCommitSequence,
+        PredecessorType = row.PredecessorEventType,
+        // #2800: the version the origin appended the event at, stamped or not, so an event published before its stamp
+        // still goes out with a position.
+        SourceStreamVersion = row.OriginStreamVersion,
         Priority = priority,
         // A directed or state-only envelope stays so through the publish rebuild; dropping Target here
         // would broadcast a point-to-point message, and dropping StateOnly would re-fire triggers.
@@ -1462,6 +1594,10 @@ public sealed partial class OutboxDrainWorker : BackgroundService {
     };
   }
 
+
+  [LoggerMessage(EventId = 62, Level = LogLevel.Warning,
+    Message = "Could not read the positions of composite {CompositeId}'s {Children} children; it is sent without them, and each receiver places them itself (#3216)")]
+  static partial void LogChildPositionsLookupFailed(ILogger logger, Exception ex, Guid compositeId, int children);
 
   [LoggerMessage(EventId = 1, Level = LogLevel.Information,
     Message = "OutboxDrainWorker started: maxPerStream={MaxPerStream}")]
@@ -1558,6 +1694,10 @@ public sealed partial class OutboxDrainWorker : BackgroundService {
   [LoggerMessage(EventId = 9, Level = LogLevel.Warning,
     Message = "OutboxDrainWorker: lifecycle stage {Stage} failed for {MessageId}; publish path continues")]
   static partial void LogLifecycleStageError(ILogger logger, Guid messageId, string stage, Exception ex);
+
+  [LoggerMessage(EventId = 61, Level = LogLevel.Information,
+    Message = "Detached lifecycle stage {Stage} for message {MessageId} did not finish: the host is stopping")]
+  static partial void LogDetachedStageStopped(ILogger logger, string stage, Guid messageId);
 
   // EventId 10 (a dead letter, at Warning) is retired: every dead letter is the DeadLetterLog record (#1901).
 

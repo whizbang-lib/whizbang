@@ -167,7 +167,7 @@ public sealed partial class InboxDrainWorker(
   /// per-stream loop-until-empty path so they don't get short-changed on the
   /// tail. Per-stream error isolation matches the prior foreach pattern.
   /// </summary>
-  /// <docs>fundamentals/work-coordinator/inbox-drain</docs>
+  /// <docs>fundamentals/work-coordinator/per-stream-drain</docs>
   /// <summary>
   /// The configured byte budget, or null when disabled. Non-positive is treated as "off" so a
   /// misconfigured zero cannot silently starve every fetch down to one row per stream.
@@ -354,8 +354,9 @@ public sealed partial class InboxDrainWorker(
         if (ct.IsCancellationRequested) {
           break;
         }
-        var part = await coordinator.FetchInboxBatchAsync(
-          group.Streams, _instanceProvider.InstanceId, group.Cap, _byteBudget(), ct);
+        // #2958: the storing fetch: an event the claim left unstored is stored before it is fetched.
+        var part = await coordinator.FetchInboxBatchStoredAsync(
+          group.Streams, _instanceProvider.InstanceId, group.Cap, _byteBudget(), _partitionCount(scope.ServiceProvider), ct);
         collected.AddRange(part);
         for (var i = 0; i < group.Streams.Count; i++) {
           capByStream[group.Streams[i]] = group.Cap;
@@ -370,7 +371,8 @@ public sealed partial class InboxDrainWorker(
       // rows). The drain channel feeds the same key, so dispatch can look it up.
       var perStream = rowsRaw
         .GroupBy(r => DrainKey.For(r.StreamId, r.MessageId))
-        .ToDictionary(g => g.Key, g => g.OrderByMessageId().ToList());
+        // #2551: each stream by the position the fetch ranked its rows at, never by id.
+        .ToDictionary(g => g.Key, g => StreamOrder.InStreamOrder(g));
 
       // Observe per STREAM against the cap THAT stream was actually fetched with — a stream in the
       // floor bucket and one in the ceiling bucket saturate at very different widths, so a single
@@ -475,8 +477,8 @@ public sealed partial class InboxDrainWorker(
     while (!ct.IsCancellationRequested) {
       fetchCount++;
       var singleCap = _effectivePerStream();
-      var rowsRaw = await coordinator.FetchInboxBatchAsync(
-        [streamId], _instanceProvider.InstanceId, singleCap, _byteBudget(), ct);
+      var rowsRaw = await coordinator.FetchInboxBatchStoredAsync(
+        [streamId], _instanceProvider.InstanceId, singleCap, _byteBudget(), _partitionCount(scope.ServiceProvider), ct);
       ReportChurnForTest(rowsRaw);
       _observePage(rowsRaw.Count, singleCap, rowsRaw);
 
@@ -488,10 +490,9 @@ public sealed partial class InboxDrainWorker(
         return;
       }
 
-      // Ordering invariant: defensive sort by message_id. SQL fetch_inbox_batch already
-      // orders by (stream_id, message_id), but the apply boundary trusts only message_id.
-      // See plans/ordered-stream-invariant.md.
-      var rows = rowsRaw.OrderByMessageId().ToList();
+      // #2551: the stream by the position the fetch ranked each row at (a received event's stored version, a command's
+      // arrival), never by id.
+      var rows = StreamOrder.InStreamOrder(rowsRaw);
 
       var newRows = 0;
       var full = false;
@@ -550,6 +551,13 @@ public sealed partial class InboxDrainWorker(
     }
     _logPerfIfInteresting(streamId, enqueued, fetchCount, totalDeserMs, totalWriteMs, drainStartTicks);
   }
+
+  /// <summary>
+  /// The partition count the claim stores received events under (#2958): the storing fetch must store under the same one,
+  /// or a perspective event the drain queues would carry another partition than the claim's.
+  /// </summary>
+  private static int _partitionCount(IServiceProvider services) =>
+    services.GetService<IOptions<ClaimWorkerOptions>>()?.Value.PartitionCount ?? new ClaimWorkerOptions().PartitionCount;
 
   /// <summary>
   /// Whether queuing this row keeps the rows this process holds within the working-set byte budget (#1793). Always
@@ -735,6 +743,7 @@ public sealed partial class InboxDrainWorker(
       PartitionNumber = row.PartitionNumber,
       Attempts = row.Attempts,
       HandlerName = row.HandlerName,
+      DerivationScheme = row.DerivationScheme,
       Status = (MessageProcessingStatus)row.Status,
       Flags = WorkBatchOptions.None,
       Error = row.Error,

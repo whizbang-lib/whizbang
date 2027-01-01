@@ -134,13 +134,15 @@ public static class ManagedSchemaPlanner {
   /// never reach this.)
   /// </summary>
   private static bool _isWhizbangShaped(LiveSchemaObject obj) {
-    var shortName = obj.Table.StartsWith(PERSPECTIVE_TABLE_PREFIX, StringComparison.Ordinal)
-      ? obj.Table[PERSPECTIVE_TABLE_PREFIX.Length..]
-      : obj.Table;
+    // A read model's store (#2773) carries the objects its read model's name was given.
+    var table = Whizbang.Core.Perspectives.PerspectiveStoreNames.ContractOf(obj.Table);
+    var shortName = table.StartsWith(PERSPECTIVE_TABLE_PREFIX, StringComparison.Ordinal)
+      ? table[PERSPECTIVE_TABLE_PREFIX.Length..]
+      : table;
     return obj.Kind switch {
       ManagedObjectKind.Index => obj.Name.StartsWith($"idx_{shortName}_", StringComparison.Ordinal)
-        || obj.Name.StartsWith($"ix_{obj.Table}_", StringComparison.Ordinal),
-      ManagedObjectKind.Constraint => obj.Name.StartsWith($"ck_{obj.Table}_", StringComparison.Ordinal),
+        || obj.Name.StartsWith($"ix_{table}_", StringComparison.Ordinal),
+      ManagedObjectKind.Constraint => obj.Name.StartsWith($"ck_{table}_", StringComparison.Ordinal),
       _ => false,
     };
   }

@@ -21,7 +21,6 @@ namespace Whizbang.Data.Dapper.Postgres.Tests.Collective;
 /// instance shares; the head row's lock holds to commit, so publishers on one key form one chain.
 /// </summary>
 /// <docs>fundamentals/messaging/collective-events#ordering-across-services</docs>
-[NotInParallel("PostgreSQL")]
 [Category("Integration")]
 [Category("CollectiveEvents")]
 public class CollectiveOrderingHeadSqlTests : PostgresTestBase {

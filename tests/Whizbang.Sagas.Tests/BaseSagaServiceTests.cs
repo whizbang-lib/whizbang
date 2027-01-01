@@ -126,7 +126,7 @@ public class BaseSagaServiceTests {
 
     await svc.CompleteSagaAsync(new SagaContext(_sagaId, _entityId), finalStatus: SagaStatus.Completed, completedByItemIdentifier: "item-last", completedItems: 10, failedItems: 0, totalItems: 10, CancellationToken.None);
 
-    await Assert.That(emitter.PublishedOnce.Count).IsEqualTo(1)
+    await Assert.That(emitter.PublishedOnce.Count(p => p.evt is not SagaClosedEvent)).IsEqualTo(1)
       .Because("CompleteSagaAsync must use PublishOnceAsync — not PublishAsync — so concurrent terminal handlers collapse to exactly one emission.");
     await Assert.That(emitter.PublishedOnce[0].claimKey).IsEqualTo($"saga-completed:{SAGA_NAME}:{_sagaId}")
       .Because("The claim key follows the SagaCompletionGuard convention; routing through any other shape would collide with other emitters or split the claim across saga types.");
@@ -224,7 +224,7 @@ public class BaseSagaServiceTests {
   private sealed class ProjectionSagaService(ISagaEventEmitter emitter, BaseSagaModel? projection)
     : BaseSagaService<TestInitiatedEvent, TestItemsDispatchedEvent, TestItemStartedEvent, TestItemCompletedEvent,
                       TestItemFailedEvent, TestCompletedEvent, TestResetEvent, TestHookStartedEvent, TestHookCompletedEvent>(
-        SAGA_NAME, emitter, NullLogger<ProjectionSagaService>.Instance) {
+        SAGA_NAME, emitter, itemRepository: null, terminalReader: null, new SagaOptions(), NullLogger<ProjectionSagaService>.Instance) {
 
     protected override Task<BaseSagaModel?> LoadProjectionAsync(Guid sagaId, CancellationToken cancellationToken)
       => Task.FromResult(projection);
@@ -319,7 +319,7 @@ public class BaseSagaServiceTests {
   private sealed class TestSagaService(ISagaEventEmitter emitter)
     : BaseSagaService<TestInitiatedEvent, TestItemsDispatchedEvent, TestItemStartedEvent, TestItemCompletedEvent,
                       TestItemFailedEvent, TestCompletedEvent, TestResetEvent, TestHookStartedEvent, TestHookCompletedEvent>(
-        SAGA_NAME, emitter, NullLogger<TestSagaService>.Instance) {
+        SAGA_NAME, emitter, itemRepository: null, terminalReader: null, new SagaOptions(), NullLogger<TestSagaService>.Instance) {
 
     protected override TestInitiatedEvent BuildInitiatedEvent(SagaContext ctx, IReadOnlyList<string> itemIdentifiers, IReadOnlyList<string>? hookNames, DateTimeOffset sentAt) =>
       new() { EntityId = ctx.EntityId, ItemIdentifiers = itemIdentifiers, TotalItems = itemIdentifiers.Count, HookNames = hookNames };

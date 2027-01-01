@@ -1,0 +1,187 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- https://learn.microsoft.com/dotnet/fundamentals/package-validation/diagnostic-ids -->
+<!-- #2605: breaks against the 0.4521.0 baseline that reached develop while package validation could not fail a run
+     (the pack ended in `|| true`). Each was a deliberate pre-1.0 change; the owner reviewed and accepted all of them on
+     2026-11-27, and from then on a break that is not recorded here fails the run. Here: the event store and work coordinator constructors changed with their dependencies. -->
+<!-- #2752 (2026-12-02, pre-1.0 break under the owner's standing rule): IMaintenanceStep.RunAsync takes the
+     MaintenanceRunContext of its pass instead of a service provider and a token, and the framework's steps follow; the
+     old two-argument call remains as the MaintenanceStepExtensions.RunAsync extension. Upgrade note in changelog.d/2752.md. -->
+<!-- #2850 (2026-12-06, pre-1.0 break under the owner's standing rule): EventEnvelopeJsonbAdapter takes the ProtectedPayloadLeases
+     that resolve a protected payload's subject keys as an optional trailing constructor parameter, so the old
+     constructor is gone. Source compatible; a rebuild picks up the new constructor. -->
+<!-- #3028 (2026-12-13, pre-1.0 break under the owner's standing rule): the Dapper collective applier and executor take
+     CollectiveDefaults in place of CollectiveApplyOptions, which is now the per-apply options a spec carries; the
+     generated registrations follow. Upgrade note in changelog.d/3028.md. -->
+<!-- #3150 (2026-12-16, pre-1.0 break, owner decision): IDbExecutor and DapperDbExecutor are removed with the executor
+     parameter of every Dapper store and base class constructor and the base classes' Executor property; the stores run
+     their statements as DbStatements (CreateStatement). Upgrade note in changelog.d/3150.md. -->
+<Suppressions xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xmlns:xsd="http://www.w3.org/2001/XMLSchema">
+  <Suppression>
+    <DiagnosticId>CP0002</DiagnosticId>
+    <Target>M:Whizbang.Data.Dapper.Postgres.DapperPostgresEventStore.#ctor(Whizbang.Core.Data.IDbConnectionFactory,Whizbang.Core.Data.IDbExecutor,System.Text.Json.JsonSerializerOptions,Whizbang.Core.Data.IJsonbPersistenceAdapter{Whizbang.Core.Observability.IMessageEnvelope},Whizbang.Core.Data.JsonbSizeValidator,Whizbang.Core.Policies.IPolicyEngine,Whizbang.Core.Perspectives.IPerspectiveInvoker,Microsoft.Extensions.Logging.ILogger{Whizbang.Data.Dapper.Postgres.DapperPostgresEventStore},Whizbang.Core.IEphemeralModeResolver)</Target>
+    <Left>lib/net10.0/Whizbang.Data.Dapper.Postgres.dll</Left>
+    <Right>lib/net10.0/Whizbang.Data.Dapper.Postgres.dll</Right>
+    <IsBaselineSuppression>true</IsBaselineSuppression>
+  </Suppression>
+  <Suppression>
+    <DiagnosticId>CP0002</DiagnosticId>
+    <Target>M:Whizbang.Data.Dapper.Postgres.DapperWorkCoordinator.#ctor(System.String,System.Text.Json.JsonSerializerOptions,Microsoft.Extensions.Logging.ILogger{Whizbang.Data.Dapper.Postgres.DapperWorkCoordinator},Whizbang.Core.Messaging.WorkCoordinatorGate,System.String)</Target>
+    <Left>lib/net10.0/Whizbang.Data.Dapper.Postgres.dll</Left>
+    <Right>lib/net10.0/Whizbang.Data.Dapper.Postgres.dll</Right>
+    <IsBaselineSuppression>true</IsBaselineSuppression>
+  </Suppression>
+  <Suppression>
+    <DiagnosticId>CP0002</DiagnosticId>
+    <Target>M:Whizbang.Data.Dapper.Postgres.DapperPostgresEventStore.#ctor(Whizbang.Core.Data.IDbConnectionFactory,Whizbang.Core.Data.IDbExecutor,System.Text.Json.JsonSerializerOptions,Whizbang.Core.Data.IJsonbPersistenceAdapter{Whizbang.Core.Observability.IMessageEnvelope},Whizbang.Core.Data.JsonbSizeValidator,Whizbang.Core.Policies.IPolicyEngine,Whizbang.Core.Perspectives.IPerspectiveInvoker,Microsoft.Extensions.Logging.ILogger{Whizbang.Data.Dapper.Postgres.DapperPostgresEventStore},Whizbang.Core.IEphemeralModeResolver)</Target>
+    <Left>lib/net11.0/Whizbang.Data.Dapper.Postgres.dll</Left>
+    <Right>lib/net11.0/Whizbang.Data.Dapper.Postgres.dll</Right>
+    <IsBaselineSuppression>true</IsBaselineSuppression>
+  </Suppression>
+  <Suppression>
+    <DiagnosticId>CP0002</DiagnosticId>
+    <Target>M:Whizbang.Data.Dapper.Postgres.DapperWorkCoordinator.#ctor(System.String,System.Text.Json.JsonSerializerOptions,Microsoft.Extensions.Logging.ILogger{Whizbang.Data.Dapper.Postgres.DapperWorkCoordinator},Whizbang.Core.Messaging.WorkCoordinatorGate,System.String)</Target>
+    <Left>lib/net11.0/Whizbang.Data.Dapper.Postgres.dll</Left>
+    <Right>lib/net11.0/Whizbang.Data.Dapper.Postgres.dll</Right>
+    <IsBaselineSuppression>true</IsBaselineSuppression>
+  </Suppression>
+  <Suppression>
+    <DiagnosticId>CP0002</DiagnosticId>
+    <Target>M:Whizbang.Data.Dapper.Postgres.DapperManagedSchemaReconcileStep.RunAsync(System.IServiceProvider,System.Threading.CancellationToken)</Target>
+    <Left>lib/net10.0/Whizbang.Data.Dapper.Postgres.dll</Left>
+    <Right>lib/net10.0/Whizbang.Data.Dapper.Postgres.dll</Right>
+    <IsBaselineSuppression>true</IsBaselineSuppression>
+  </Suppression>
+  <Suppression>
+    <DiagnosticId>CP0002</DiagnosticId>
+    <Target>M:Whizbang.Data.Dapper.Postgres.DapperManagedSchemaReconcileStep.RunAsync(System.IServiceProvider,System.Threading.CancellationToken)</Target>
+    <Left>lib/net11.0/Whizbang.Data.Dapper.Postgres.dll</Left>
+    <Right>lib/net11.0/Whizbang.Data.Dapper.Postgres.dll</Right>
+    <IsBaselineSuppression>true</IsBaselineSuppression>
+  </Suppression>
+  <Suppression>
+    <DiagnosticId>CP0002</DiagnosticId>
+    <Target>M:Whizbang.Data.Dapper.Postgres.DapperPartitionMaintenanceStep.RunAsync(System.IServiceProvider,System.Threading.CancellationToken)</Target>
+    <Left>lib/net10.0/Whizbang.Data.Dapper.Postgres.dll</Left>
+    <Right>lib/net10.0/Whizbang.Data.Dapper.Postgres.dll</Right>
+    <IsBaselineSuppression>true</IsBaselineSuppression>
+  </Suppression>
+  <Suppression>
+    <DiagnosticId>CP0002</DiagnosticId>
+    <Target>M:Whizbang.Data.Dapper.Postgres.DapperPartitionMaintenanceStep.RunAsync(System.IServiceProvider,System.Threading.CancellationToken)</Target>
+    <Left>lib/net11.0/Whizbang.Data.Dapper.Postgres.dll</Left>
+    <Right>lib/net11.0/Whizbang.Data.Dapper.Postgres.dll</Right>
+    <IsBaselineSuppression>true</IsBaselineSuppression>
+  </Suppression>
+  <Suppression>
+    <DiagnosticId>CP0002</DiagnosticId>
+    <Target>M:Whizbang.Data.Dapper.Postgres.DapperPhysicalColumnFillMaintenanceStep.RunAsync(System.IServiceProvider,System.Threading.CancellationToken)</Target>
+    <Left>lib/net10.0/Whizbang.Data.Dapper.Postgres.dll</Left>
+    <Right>lib/net10.0/Whizbang.Data.Dapper.Postgres.dll</Right>
+    <IsBaselineSuppression>true</IsBaselineSuppression>
+  </Suppression>
+  <Suppression>
+    <DiagnosticId>CP0002</DiagnosticId>
+    <Target>M:Whizbang.Data.Dapper.Postgres.DapperPhysicalColumnFillMaintenanceStep.RunAsync(System.IServiceProvider,System.Threading.CancellationToken)</Target>
+    <Left>lib/net11.0/Whizbang.Data.Dapper.Postgres.dll</Left>
+    <Right>lib/net11.0/Whizbang.Data.Dapper.Postgres.dll</Right>
+    <IsBaselineSuppression>true</IsBaselineSuppression>
+  </Suppression>
+  <Suppression>
+    <DiagnosticId>CP0002</DiagnosticId>
+    <Target>M:Whizbang.Data.Dapper.Postgres.DapperStreamLifecycleBackfillMaintenanceStep.RunAsync(System.IServiceProvider,System.Threading.CancellationToken)</Target>
+    <Left>lib/net10.0/Whizbang.Data.Dapper.Postgres.dll</Left>
+    <Right>lib/net10.0/Whizbang.Data.Dapper.Postgres.dll</Right>
+    <IsBaselineSuppression>true</IsBaselineSuppression>
+  </Suppression>
+  <Suppression>
+    <DiagnosticId>CP0002</DiagnosticId>
+    <Target>M:Whizbang.Data.Dapper.Postgres.DapperStreamLifecycleBackfillMaintenanceStep.RunAsync(System.IServiceProvider,System.Threading.CancellationToken)</Target>
+    <Left>lib/net11.0/Whizbang.Data.Dapper.Postgres.dll</Left>
+    <Right>lib/net11.0/Whizbang.Data.Dapper.Postgres.dll</Right>
+    <IsBaselineSuppression>true</IsBaselineSuppression>
+  </Suppression>
+  <Suppression>
+    <DiagnosticId>CP0002</DiagnosticId>
+    <Target>M:Whizbang.Data.Dapper.Postgres.DapperUnsequencedDigestCompactionStep.RunAsync(System.IServiceProvider,System.Threading.CancellationToken)</Target>
+    <Left>lib/net10.0/Whizbang.Data.Dapper.Postgres.dll</Left>
+    <Right>lib/net10.0/Whizbang.Data.Dapper.Postgres.dll</Right>
+    <IsBaselineSuppression>true</IsBaselineSuppression>
+  </Suppression>
+  <Suppression>
+    <DiagnosticId>CP0002</DiagnosticId>
+    <Target>M:Whizbang.Data.Dapper.Postgres.DapperUnsequencedDigestCompactionStep.RunAsync(System.IServiceProvider,System.Threading.CancellationToken)</Target>
+    <Left>lib/net11.0/Whizbang.Data.Dapper.Postgres.dll</Left>
+    <Right>lib/net11.0/Whizbang.Data.Dapper.Postgres.dll</Right>
+    <IsBaselineSuppression>true</IsBaselineSuppression>
+  </Suppression>
+  <Suppression>
+    <DiagnosticId>CP0002</DiagnosticId>
+    <Target>M:Whizbang.Data.Dapper.Postgres.EventEnvelopeJsonbAdapter.#ctor(System.Text.Json.JsonSerializerOptions)</Target>
+    <Left>lib/net10.0/Whizbang.Data.Dapper.Postgres.dll</Left>
+    <Right>lib/net10.0/Whizbang.Data.Dapper.Postgres.dll</Right>
+    <IsBaselineSuppression>true</IsBaselineSuppression>
+  </Suppression>
+  <Suppression>
+    <DiagnosticId>CP0002</DiagnosticId>
+    <Target>M:Whizbang.Data.Dapper.Postgres.EventEnvelopeJsonbAdapter.#ctor(System.Text.Json.JsonSerializerOptions)</Target>
+    <Left>lib/net11.0/Whizbang.Data.Dapper.Postgres.dll</Left>
+    <Right>lib/net11.0/Whizbang.Data.Dapper.Postgres.dll</Right>
+    <IsBaselineSuppression>true</IsBaselineSuppression>
+  </Suppression>
+  <Suppression>
+    <DiagnosticId>CP0002</DiagnosticId>
+    <Target>M:Whizbang.Data.Dapper.Postgres.Collective.DapperCollectiveEventApplier`1.ApplyAsync(Whizbang.Core.Perspectives.CollectiveApplyEntry,System.Object,Whizbang.Core.Messaging.ICollectiveEvent,Whizbang.Core.Perspectives.ICollectiveScopeResolver,Whizbang.Core.Data.IDbConnectionFactory,System.String,System.Collections.Generic.IReadOnlyDictionary{System.Type,System.String},Whizbang.Core.Perspectives.CollectiveApplyOptions,Microsoft.Extensions.Logging.ILogger,Whizbang.Core.Perspectives.Hooks.CollectiveApplyHookRegistry,System.Func{System.Threading.CancellationToken,System.Threading.Tasks.ValueTask},System.Guid,System.Threading.CancellationToken)</Target>
+    <Left>lib/net10.0/Whizbang.Data.Dapper.Postgres.dll</Left>
+    <Right>lib/net10.0/Whizbang.Data.Dapper.Postgres.dll</Right>
+    <IsBaselineSuppression>true</IsBaselineSuppression>
+  </Suppression>
+  <Suppression>
+    <DiagnosticId>CP0002</DiagnosticId>
+    <Target>M:Whizbang.Data.Dapper.Postgres.Collective.DapperCollectiveEventExecutor`1.#ctor(System.String,System.Collections.Generic.IReadOnlyDictionary{System.Type,System.String},Whizbang.Core.Perspectives.CollectiveApplyOptions,Microsoft.Extensions.Logging.ILogger,Whizbang.Core.Perspectives.Hooks.CollectiveApplyHookRegistry)</Target>
+    <Left>lib/net10.0/Whizbang.Data.Dapper.Postgres.dll</Left>
+    <Right>lib/net10.0/Whizbang.Data.Dapper.Postgres.dll</Right>
+    <IsBaselineSuppression>true</IsBaselineSuppression>
+  </Suppression>
+  <Suppression>
+    <DiagnosticId>CP0002</DiagnosticId>
+    <Target>M:Whizbang.Data.Dapper.Postgres.Collective.DapperCollectiveEventApplier`1.ApplyAsync(Whizbang.Core.Perspectives.CollectiveApplyEntry,System.Object,Whizbang.Core.Messaging.ICollectiveEvent,Whizbang.Core.Perspectives.ICollectiveScopeResolver,Whizbang.Core.Data.IDbConnectionFactory,System.String,System.Collections.Generic.IReadOnlyDictionary{System.Type,System.String},Whizbang.Core.Perspectives.CollectiveApplyOptions,Microsoft.Extensions.Logging.ILogger,Whizbang.Core.Perspectives.Hooks.CollectiveApplyHookRegistry,System.Func{System.Threading.CancellationToken,System.Threading.Tasks.ValueTask},System.Guid,System.Threading.CancellationToken)</Target>
+    <Left>lib/net11.0/Whizbang.Data.Dapper.Postgres.dll</Left>
+    <Right>lib/net11.0/Whizbang.Data.Dapper.Postgres.dll</Right>
+    <IsBaselineSuppression>true</IsBaselineSuppression>
+  </Suppression>
+  <Suppression>
+    <DiagnosticId>CP0002</DiagnosticId>
+    <Target>M:Whizbang.Data.Dapper.Postgres.Collective.DapperCollectiveEventExecutor`1.#ctor(System.String,System.Collections.Generic.IReadOnlyDictionary{System.Type,System.String},Whizbang.Core.Perspectives.CollectiveApplyOptions,Microsoft.Extensions.Logging.ILogger,Whizbang.Core.Perspectives.Hooks.CollectiveApplyHookRegistry)</Target>
+    <Left>lib/net11.0/Whizbang.Data.Dapper.Postgres.dll</Left>
+    <Right>lib/net11.0/Whizbang.Data.Dapper.Postgres.dll</Right>
+    <IsBaselineSuppression>true</IsBaselineSuppression>
+  </Suppression>
+  <Suppression>
+    <DiagnosticId>CP0002</DiagnosticId>
+    <Target>M:Whizbang.Data.Dapper.Postgres.DapperPostgresRequestResponseStore.#ctor(Whizbang.Core.Data.IDbConnectionFactory,Whizbang.Core.Data.IDbExecutor,System.Text.Json.JsonSerializerOptions)</Target>
+    <Left>lib/net10.0/Whizbang.Data.Dapper.Postgres.dll</Left>
+    <Right>lib/net10.0/Whizbang.Data.Dapper.Postgres.dll</Right>
+    <IsBaselineSuppression>true</IsBaselineSuppression>
+  </Suppression>
+  <Suppression>
+    <DiagnosticId>CP0002</DiagnosticId>
+    <Target>M:Whizbang.Data.Dapper.Postgres.DapperPostgresSequenceProvider.#ctor(Whizbang.Core.Data.IDbConnectionFactory,Whizbang.Core.Data.IDbExecutor)</Target>
+    <Left>lib/net10.0/Whizbang.Data.Dapper.Postgres.dll</Left>
+    <Right>lib/net10.0/Whizbang.Data.Dapper.Postgres.dll</Right>
+    <IsBaselineSuppression>true</IsBaselineSuppression>
+  </Suppression>
+  <Suppression>
+    <DiagnosticId>CP0002</DiagnosticId>
+    <Target>M:Whizbang.Data.Dapper.Postgres.DapperPostgresRequestResponseStore.#ctor(Whizbang.Core.Data.IDbConnectionFactory,Whizbang.Core.Data.IDbExecutor,System.Text.Json.JsonSerializerOptions)</Target>
+    <Left>lib/net11.0/Whizbang.Data.Dapper.Postgres.dll</Left>
+    <Right>lib/net11.0/Whizbang.Data.Dapper.Postgres.dll</Right>
+    <IsBaselineSuppression>true</IsBaselineSuppression>
+  </Suppression>
+  <Suppression>
+    <DiagnosticId>CP0002</DiagnosticId>
+    <Target>M:Whizbang.Data.Dapper.Postgres.DapperPostgresSequenceProvider.#ctor(Whizbang.Core.Data.IDbConnectionFactory,Whizbang.Core.Data.IDbExecutor)</Target>
+    <Left>lib/net11.0/Whizbang.Data.Dapper.Postgres.dll</Left>
+    <Right>lib/net11.0/Whizbang.Data.Dapper.Postgres.dll</Right>
+    <IsBaselineSuppression>true</IsBaselineSuppression>
+  </Suppression>
+</Suppressions>

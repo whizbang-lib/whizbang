@@ -91,8 +91,10 @@ public sealed partial class AuditBodyConversionStep : IMaintenanceStep {
   public string Name => "audit-body-conversion";
 
   /// <inheritdoc />
-  public async Task RunAsync(IServiceProvider services, CancellationToken cancellationToken) =>
-    await ConvertAsync(services, cancellationToken).ConfigureAwait(false);
+  public async Task RunAsync(MaintenanceRunContext context) {
+    ArgumentNullException.ThrowIfNull(context);
+    await ConvertAsync(context.Services, context.CancellationToken).ConfigureAwait(false);
+  }
 
   /// <summary>Runs one cycle and says what it did.</summary>
   /// <param name="services">The maintenance cycle's services: the database through <see cref="PostgresArchiveConnection"/>,
@@ -107,12 +109,12 @@ public sealed partial class AuditBodyConversionStep : IMaintenanceStep {
       LogNothing(_logger, SKIPPED_INCLUDE);
       return new AuditBodyConversionResult(0, 0, 0, 0, 0, SKIPPED_INCLUDE);
     }
-    var database = services.GetRequiredService<PostgresArchiveConnection>();
+    var database = PostgresArchiveConnection.For(services);
     var kept = KeptBodyNames(services.GetService<IMessageTypeCatalog>());
     var target = new AuditTarget(
       TypeNameFormatter.Format(typeof(EventAudited)), TypeNameFormatter.FormatClrTypeName(typeof(EventAudited)), kept,
       kept.Length == 0 ? null : string.Join(';', kept));
-    var walk = await new TypeHistoryWalker(OPERATION, _scanSize, _maxBatches)
+    var walk = await new TypeHistoryWalker(OPERATION, _scanSize, _maxBatches, _logger, services.GetService<TimeProvider>())
       .WalkAsync(database, [target], _applyAsync, cancellationToken)
       .ConfigureAwait(false);
     // One target, so at most one cycle: what it has left is the walk's.
@@ -151,7 +153,7 @@ public sealed partial class AuditBodyConversionStep : IMaintenanceStep {
 
   private static async Task<TypeHistoryBatch> _applyAsync(
       NpgsqlTransaction transaction, string prefix, AuditTarget target, TypeHistoryWindow window, CancellationToken cancellationToken) {
-    await using var command = new NpgsqlCommand(
+    await using var command = new WhizbangNpgsqlCommand(
       "SELECT status, records_converted, records_kept, events_total, events_matched " +
       $"FROM {prefix}wh_audit_body_apply($1, $2, $3, $4, $5, $6)", transaction.Connection, transaction);
     command.Parameters.AddWithValue(target.EventType);

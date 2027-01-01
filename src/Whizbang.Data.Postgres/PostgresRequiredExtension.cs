@@ -82,7 +82,7 @@ public static class PostgresRequiredExtension {
   internal static async Task<PostgresException?> TryCreateAsync(
       NpgsqlConnection connection, string extension, CancellationToken cancellationToken) {
     try {
-      await using var create = new NpgsqlCommand($"CREATE EXTENSION IF NOT EXISTS {Quote(extension)}", connection);
+      await using var create = new WhizbangNpgsqlCommand($"CREATE EXTENSION IF NOT EXISTS {Quote(extension)}", connection);
       await create.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
       return null;
     } catch (PostgresException ex) when (OptionalExtensionBlocks.IsUnavailable(ex.SqlState)) {

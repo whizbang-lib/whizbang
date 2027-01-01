@@ -47,6 +47,20 @@ public static class NullDefaultServiceCollectionExtensions {
     return services;
   }
 
+  /// <summary>
+  /// Registers the scoped factory unless a non-placeholder registration exists: for an implementation over a scoped
+  /// service, such as a consumer's DbContext (#2788).
+  /// </summary>
+  public static IServiceCollection TryAddScopedOverNullDefault<TService>(
+      this IServiceCollection services, Func<IServiceProvider, TService> factory)
+      where TService : class {
+    ArgumentNullException.ThrowIfNull(services);
+    ArgumentNullException.ThrowIfNull(factory);
+    _removeNullDefaults(services, typeof(TService));
+    services.TryAddScoped(factory);
+    return services;
+  }
+
   private static void _removeNullDefaults(IServiceCollection services, Type serviceType) {
     for (var i = services.Count - 1; i >= 0; i--) {
       var descriptor = services[i];

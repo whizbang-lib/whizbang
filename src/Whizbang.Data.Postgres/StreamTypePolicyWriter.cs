@@ -29,7 +29,7 @@ public static class StreamTypePolicyWriter {
       NpgsqlConnection connection, string functionName, IReadOnlyList<StreamTypePolicy> policies, CancellationToken cancellationToken) {
     ArgumentNullException.ThrowIfNull(connection);
     ArgumentNullException.ThrowIfNull(policies);
-    await using var command = new NpgsqlCommand($"SELECT {functionName}($1, $2)", connection);
+    await using var command = new WhizbangNpgsqlCommand($"SELECT {functionName}($1, $2)", connection);
     var types = policies.Select(p => p.StreamType).ToArray();
     var appendToArchived = policies.Select(p => p.AppendToArchived.ToString()).ToArray();
     command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text, Value = types });

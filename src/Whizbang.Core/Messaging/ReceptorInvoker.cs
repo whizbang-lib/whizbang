@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 using System;
+using System.Collections.Generic;
 using System.Diagnostics;
 using System.Diagnostics.CodeAnalysis;
 using System.Linq;
@@ -48,10 +49,16 @@ namespace Whizbang.Core.Messaging;
 /// <docs>fundamentals/receptors/exactly-once-firing</docs>
 /// <docs>operations/observability/tracing#parent-context</docs>
 /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/ReceptorInvokerTests.cs</tests>
+/// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/ReceptorHandlingTests.cs</tests>
 public sealed partial class ReceptorInvoker : IReceptorInvoker {
   private readonly IReceptorRegistry _registry;
   private readonly IServiceProvider _scopedProvider;
   private readonly IEventCascader? _eventCascader;
+  private IWorkCoordinatorStrategy? _outboxStrategyInstance;
+  private bool _outboxStrategyResolved;
+  private HeldWritesWatch? _heldWritesWatch;
+  private readonly TimeSpan _heldWritesWarningThreshold;
+  private readonly Locks.NamedLocks? _namedLocks;
   private readonly IPerspectiveSyncAwaiter? _syncAwaiter;
   private readonly HashSet<string> _ownedDomains;
   private readonly string? _serviceName;
@@ -144,14 +151,18 @@ public sealed partial class ReceptorInvoker : IReceptorInvoker {
     var guardrails = whizbangOptions?.Guardrails ?? new Configuration.WhizbangGuardrailsOptions();
     _invocationTracking = guardrails.ReceptorInvocationTracking;
     _onDoubleFire = guardrails.OnDoubleFire;
+    _heldWritesWarningThreshold = guardrails.HeldWritesWarningThreshold;
 
     // Optional test-only observer. Null in production when nothing is registered.
     _firingObserver = scopedProvider.GetService<IReceptorFiringObserver>();
 
-    _receptorInterceptors = ReceptorInterceptorGate.Active(scopedProvider);
+    _receptorInterceptors = ReceptorInterceptorGate.ForInvocation(scopedProvider);
+
+    // #1390: the named-lock engine, when the host has one: the gate before every receptor, and the endings' releases.
+    _namedLocks = scopedProvider.GetService<Locks.NamedLocks>();
   }
 
-  /// <summary>Whether any receptor interceptor is registered, so receptor invocations are gated (#1996).</summary>
+  /// <summary>Whether any receptor interceptor (#1996) or admission recorder (#2470) is registered, so receptor invocations pass the gate.</summary>
   internal bool HasReceptorInterceptors => _receptorInterceptors is not null;
 
   /// <inheritdoc/>
@@ -166,7 +177,8 @@ public sealed partial class ReceptorInvoker : IReceptorInvoker {
       CancellationToken cancellationToken = default) {
     ArgumentNullException.ThrowIfNull(envelope);
     ArgumentNullException.ThrowIfNull(stages);
-    if (_receptorInterceptors is null || _extractMessage(envelope) is not { } message) {
+    // A pipeline that only records (command audit, #2470) can deny nothing, so it is not asked ahead of time
+    if (_receptorInterceptors is not { HasInterceptors: true } || _extractMessage(envelope) is not { } message) {
       return InterceptorResult.Allowed;
     }
     var messageType = message.GetType();
@@ -248,7 +260,7 @@ public sealed partial class ReceptorInvoker : IReceptorInvoker {
     ArgumentNullException.ThrowIfNull(envelope);
 
     // Extract payload from envelope, unwrapping Routed<T> wrappers
-    var message = _extractMessage(envelope);
+    var message = _messageToHandle(envelope);
     if (message is null) {
       return;
     }
@@ -288,6 +300,10 @@ public sealed partial class ReceptorInvoker : IReceptorInvoker {
       ScopeContextAccessor.CurrentContext = extracted.Scope;
     }
 
+    // #1390 (7.2): an event that ends a lock releases its operation's holding at its PostLifecycle, in the service that
+    // owns the holding; before the receptors, which may be none.
+    await _endLocksAsync(stage, message, envelope, cancellationToken).ConfigureAwait(false);
+
     // Registry already has categorized receptors at compile time
     var receptors = _registry.GetReceptorsFor(messageType, stage);
 
@@ -312,7 +328,7 @@ public sealed partial class ReceptorInvoker : IReceptorInvoker {
     }
 
     if (receptors.Count == 0) {
-      await _handleNoReceptorsRegisteredAsync(message, messageType, stage, envelope, scopeForTags, (context as LifecycleExecutionContext)?.Changes, cancellationToken).ConfigureAwait(false);
+      await _handleNoReceptorsRegisteredAsync(message, messageType, stage, envelope, scopeForTags, context, (context as LifecycleExecutionContext)?.Changes).ConfigureAwait(false);
       return;
     }
 
@@ -343,7 +359,14 @@ public sealed partial class ReceptorInvoker : IReceptorInvoker {
     }
 
     // Process message tags after all receptors complete at the current lifecycle stage
-    await _processTagsAsync(message, messageType, stage, scopeForTags, (context as LifecycleExecutionContext)?.Changes, cancellationToken).ConfigureAwait(false);
+    await _processTagsAsync(message, messageType, stage, scopeForTags, context, (context as LifecycleExecutionContext)?.Changes).ConfigureAwait(false);
+  }
+
+  /// <summary>At an event's PostLifecycle, releases the locks it ends (7.2); nothing at any other stage.</summary>
+  private async ValueTask _endLocksAsync(LifecycleStage stage, object message, IMessageEnvelope envelope, CancellationToken cancellationToken) {
+    if (stage == LifecycleStage.PostLifecycleInline && _namedLocks is not null) {
+      _ = await _namedLocks.EndAsync(message, envelope, cancellationToken).ConfigureAwait(false);
+    }
   }
 
   /// <summary>
@@ -358,19 +381,49 @@ public sealed partial class ReceptorInvoker : IReceptorInvoker {
       CancellationToken cancellationToken) {
     var allSucceeded = true;
     foreach (var receptor in receptors) {
-      if (failures is null) {
-        await _invokeReceptorAsync(receptor, invocationCtx, cancellationToken).ConfigureAwait(false);
-        continue;
-      }
       try {
         await _invokeReceptorAsync(receptor, invocationCtx, cancellationToken).ConfigureAwait(false);
-      } catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested) {
+      } catch (Exception ex) when (CommandRefusal.Find(ex) is { } refused) {
+        // #2653: a refusal is the message's outcome, not a failure. It ends here on every dispatch path that runs
+        // receptors through this invoker, so no worker fails, retries or dead-letters a refused message.
+        await _endRefusalAsync(receptor, invocationCtx, refused, cancellationToken).ConfigureAwait(false);
+        return false;
+      } catch (Exception ex) when (failures is not null && (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)) {
         // #2310: this receptor's failure is its own; the message's other receptors still run.
         allSucceeded = false;
         failures.OnReceptorFailed(invocationCtx.Envelope, invocationCtx.Stage, receptor.ReceptorId, ex);
       }
     }
     return allSucceeded;
+  }
+
+  /// <summary>
+  /// Ends a receptor's refusal of the message it was handling (#2653): no later receptor or stage handles the message,
+  /// and the refusal event (the app's own, or the framework's <see cref="CommandRefused"/>) is sent the way a returned
+  /// event is, with the receptor's default routing and the message as its source. What the receptor queued before
+  /// refusing was already dropped with its body's held writes.
+  /// </summary>
+  /// <docs>fundamentals/receptors/command-refusal</docs>
+  /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/ReceptorInvokerRefusalTests.cs</tests>
+  private async ValueTask _endRefusalAsync(
+      ReceptorInfo receptor, ReceptorInvocationContext ctx, CommandRefusedException refused, CancellationToken cancellationToken) {
+    CommandRefusal.MarkRefused(ctx.Envelope, refused);
+    _ensureLogger();
+    if (_logger is not null) {
+      ReceptorInvokerLog.ReceptorRefused(_logger, receptor.ReceptorId, ctx.Stage, ctx.Envelope.MessageId.Value, refused.Code, refused.Reason);
+    }
+    if (_eventCascader is null) {
+      return;
+    }
+    var refusal = CommandRefusal.EventFor(refused, ctx.Message, ctx.Envelope);
+    if (CommandRefusal.Capture is not { } capture) {
+      await _eventCascader.CascadeFromResultAsync(refusal, sourceEnvelope: ctx.Envelope, receptorDefault: receptor.DefaultRouting, cancellationToken).ConfigureAwait(false);
+      return;
+    }
+    // A dispatch step commits the refusal with its own completion (the inbox's PreInbox stage)
+    using var collecting = DispatchOutboxCollector.BeginCollecting();
+    await _eventCascader.CascadeFromResultAsync(refusal, sourceEnvelope: ctx.Envelope, receptorDefault: receptor.DefaultRouting, cancellationToken).ConfigureAwait(false);
+    capture.AddRange(collecting.Release());
   }
 
   /// <summary>
@@ -409,9 +462,9 @@ public sealed partial class ReceptorInvoker : IReceptorInvoker {
       return false;
     }
     _ensureLogger();
-    if (_logger is not null) {
-#pragma warning disable CA1873 // TypeNameFormatter.ForLog reads Type.Name: no cost to defer (#2267)
-      Log.SkippedSameServicePostInbox(_logger, stage, TypeNameFormatter.ForLog(messageType), envelope.MessageId.Value, _serviceName);
+    if (_logger?.IsEnabled(LogLevel.Debug) == true) {
+#pragma warning disable CA1873 // guarded by the IsEnabled check above, which the rule does not see through (#2548)
+      ReceptorInvokerLog.SkippedSameServicePostInbox(_logger, stage, TypeNameFormatter.ForLog(messageType), envelope.MessageId.Value, _serviceName);
 #pragma warning restore CA1873
     }
     return true;
@@ -439,9 +492,9 @@ public sealed partial class ReceptorInvoker : IReceptorInvoker {
       return false;
     }
     _ensureLogger();
-    if (_logger is not null) {
-#pragma warning disable CA1873 // TypeNameFormatter.ForLog reads Type.Name: no cost to defer (#2267)
-      Log.SkippedOwnedDomainFilter(_logger, stage, TypeNameFormatter.ForLog(messageType), envelope.MessageId.Value);
+    if (_logger?.IsEnabled(LogLevel.Debug) == true) {
+#pragma warning disable CA1873 // guarded by the IsEnabled check above, which the rule does not see through (#2548)
+      ReceptorInvokerLog.SkippedOwnedDomainFilter(_logger, stage, TypeNameFormatter.ForLog(messageType), envelope.MessageId.Value);
 #pragma warning restore CA1873
     }
     return true;
@@ -495,9 +548,9 @@ public sealed partial class ReceptorInvoker : IReceptorInvoker {
     }
     if (kept.Count == 0) {
       _ensureLogger();
-      if (_logger is not null) {
-#pragma warning disable CA1873 // TypeNameFormatter.ForLog reads Type.Name: no cost to defer (#2267)
-        Log.SkippedLocalDispatchPreOutbox(_logger, stage, TypeNameFormatter.ForLog(messageType), envelope.MessageId.Value);
+      if (_logger?.IsEnabled(LogLevel.Debug) == true) {
+#pragma warning disable CA1873 // guarded by the IsEnabled check above, which the rule does not see through (#2548)
+        ReceptorInvokerLog.SkippedLocalDispatchPreOutbox(_logger, stage, TypeNameFormatter.ForLog(messageType), envelope.MessageId.Value);
 #pragma warning restore CA1873
       }
     }
@@ -522,15 +575,15 @@ public sealed partial class ReceptorInvoker : IReceptorInvoker {
       LifecycleStage stage,
       IMessageEnvelope envelope,
       IScopeContext? scopeForTags,
-      Tags.MessageChanges? changes,
-      CancellationToken cancellationToken) {
+      ILifecycleContext? context,
+      Tags.MessageChanges? changes) {
     _ensureLogger();
-    if (_logger is not null) {
-#pragma warning disable CA1873 // TypeNameFormatter.ForLog reads Type.Name: no cost to defer (#2267)
-      Log.NoReceptorsRegistered(_logger, stage, TypeNameFormatter.ForLog(messageType), envelope.MessageId.Value);
+    if (_logger?.IsEnabled(LogLevel.Debug) == true) {
+#pragma warning disable CA1873 // guarded by the IsEnabled check above, which the rule does not see through (#2548)
+      ReceptorInvokerLog.NoReceptorsRegistered(_logger, stage, TypeNameFormatter.ForLog(messageType), envelope.MessageId.Value);
 #pragma warning restore CA1873
     }
-    await _processTagsAsync(message, messageType, stage, scopeForTags, changes, cancellationToken).ConfigureAwait(false);
+    await _processTagsAsync(message, messageType, stage, scopeForTags, context, changes).ConfigureAwait(false);
   }
 
   /// <summary>
@@ -552,9 +605,9 @@ public sealed partial class ReceptorInvoker : IReceptorInvoker {
       return true;
     }
     _ensureLogger();
-    if (_logger is not null) {
-#pragma warning disable CA1873 // TypeNameFormatter.ForLog reads Type.Name: no cost to defer (#2267)
-      Log.SkippedStageTrackerDedup(_logger, stage, TypeNameFormatter.ForLog(messageType), envelope.MessageId.Value);
+    if (_logger?.IsEnabled(LogLevel.Debug) == true) {
+#pragma warning disable CA1873 // guarded by the IsEnabled check above, which the rule does not see through (#2548)
+      ReceptorInvokerLog.SkippedStageTrackerDedup(_logger, stage, TypeNameFormatter.ForLog(messageType), envelope.MessageId.Value);
 #pragma warning restore CA1873
     }
     return false;
@@ -563,9 +616,9 @@ public sealed partial class ReceptorInvoker : IReceptorInvoker {
   /// <summary>Logs that replay-mode filtering removed every remaining receptor.</summary>
   private void _logSkippedReplayModeFilter(IMessageEnvelope envelope, Type messageType, LifecycleStage stage) {
     _ensureLogger();
-    if (_logger is not null) {
-#pragma warning disable CA1873 // TypeNameFormatter.ForLog reads Type.Name: no cost to defer (#2267)
-      Log.SkippedReplayModeFilter(_logger, stage, TypeNameFormatter.ForLog(messageType), envelope.MessageId.Value);
+    if (_logger?.IsEnabled(LogLevel.Debug) == true) {
+#pragma warning disable CA1873 // guarded by the IsEnabled check above, which the rule does not see through (#2548)
+      ReceptorInvokerLog.SkippedReplayModeFilter(_logger, stage, TypeNameFormatter.ForLog(messageType), envelope.MessageId.Value);
 #pragma warning restore CA1873
     }
   }
@@ -574,6 +627,13 @@ public sealed partial class ReceptorInvoker : IReceptorInvoker {
   /// Extracts the payload from an envelope, unwrapping Routed&lt;T&gt; wrappers.
   /// Returns null if the message should be skipped (RoutedNone or null value).
   /// </summary>
+  /// <summary>
+  /// The message a stage handles: the envelope's payload, or null when there is none or a receptor refused the message
+  /// at an earlier stage (#2653), so no later stage handles a refused message.
+  /// </summary>
+  private static object? _messageToHandle(IMessageEnvelope envelope) =>
+    CommandRefusal.IsRefused(envelope) ? null : _extractMessage(envelope);
+
   private static object? _extractMessage(IMessageEnvelope envelope) {
     var message = envelope.Payload;
 
@@ -603,8 +663,8 @@ public sealed partial class ReceptorInvoker : IReceptorInvoker {
       // Refusing it here, after its handler ran, would protect nothing, so it runs without a context
       _ensureLogger();
       if (_logger is not null) {
-#pragma warning disable CA1873 // TypeNameFormatter.ForLog reads Type.Name: no cost to defer (#2267)
-        Log.LocalStageRanWithoutContext(_logger, stage, TypeNameFormatter.ForLog(messageType), envelope.MessageId.Value);
+#pragma warning disable CA1873 // an exception path: the name is read only once the refusal was thrown
+        ReceptorInvokerLog.LocalStageRanWithoutContext(_logger, stage, TypeNameFormatter.ForLog(messageType), envelope.MessageId.Value);
 #pragma warning restore CA1873
       }
       return null;
@@ -818,7 +878,7 @@ public sealed partial class ReceptorInvoker : IReceptorInvoker {
     }
 
     if (_logger is not null) {
-      Log.ReceptorFiring(_logger, receptor.ReceptorId, ctx.Stage, messageId, streamId, messageTypeName, correlationId, sourceService);
+      ReceptorInvokerLog.ReceptorFiring(_logger, receptor.ReceptorId, ctx.Stage, messageId, streamId, messageTypeName, correlationId, sourceService);
     }
     if (_firingObserver is not null) {
       await _firingObserver.OnReceptorFiringAsync(receptor.ReceptorId, ctx.Stage, messageId, ctx.Envelope, cancellationToken).ConfigureAwait(false);
@@ -900,7 +960,7 @@ public sealed partial class ReceptorInvoker : IReceptorInvoker {
         priorInvocation: prior);
     }
     if (_logger is not null) {
-      Log.ReceptorAlreadyFiredSkip(
+      ReceptorInvokerLog.ReceptorAlreadyFiredSkip(
         _logger,
         receptor.ReceptorId,
         ctx.Stage,
@@ -925,9 +985,35 @@ public sealed partial class ReceptorInvoker : IReceptorInvoker {
       Activity? receptorActivity,
       Stopwatch stopwatch,
       CancellationToken cancellationToken) {
+    // #1390 (7.1): the locks the message takes are acquired before its receptor runs (a refusal ends as a command
+    // refusal), and a receptor that fails gives back what it acquired (D6). Its grants ride what it causes (D4).
+    var held = _namedLocks is null ? null : await _namedLocks.EnterAsync(ctx.Message, ctx.Envelope, cancellationToken).ConfigureAwait(false);
+    if (held is null) {
+      await _invokeReceptorBodyUnlockedAsync(receptor, ctx, receptorActivity, stopwatch, cancellationToken).ConfigureAwait(false);
+      return;
+    }
+    using var grants = Locks.LockGrantCarrier.Enter(held.Grants);
+    try {
+      await _invokeReceptorBodyUnlockedAsync(receptor, ctx, receptorActivity, stopwatch, cancellationToken).ConfigureAwait(false);
+    } catch {
+      await _namedLocks!.CompensateAsync(held).ConfigureAwait(false);
+      throw;
+    }
+  }
+
+  /// <summary>The receptor body, sync wait, invocation, cascade and dedup record, under whatever locks the caller holds.</summary>
+  private async ValueTask _invokeReceptorBodyUnlockedAsync(
+      ReceptorInfo receptor,
+      ReceptorInvocationContext ctx,
+      Activity? receptorActivity,
+      Stopwatch stopwatch,
+      CancellationToken cancellationToken) {
+    // #2659: one handling's reads span its body and the cascade of what it returns, which runs after the body's held
+    // writes are released, so the event a receptor returns names the stream version its body read.
+    using var reads = StreamReads.Begin();
     // Await perspective sync if needed — returns SyncContext to set in THIS execution context
     // (AsyncLocal values set inside child async methods don't flow back to the parent).
-    var syncContext = await _awaitPerspectiveSyncAsync(receptor, ctx.ExtractedStreamId, ctx.LifecycleContext, cancellationToken).ConfigureAwait(false);
+    var syncContext = await _awaitPerspectiveSyncAsync(receptor, ctx.ExtractedStreamId, ctx.LifecycleContext, ctx.Message is IEvent, cancellationToken).ConfigureAwait(false);
     if (syncContext is not null) {
       SyncContextAccessor.CurrentContext = syncContext;
     }
@@ -935,8 +1021,13 @@ public sealed partial class ReceptorInvoker : IReceptorInvoker {
     _setAmbientLifecycleContext(ctx.LifecycleContext);
     _logCallerInfo(receptor, ctx.CallerInfo);
 
-    // InvokeAsync is a pre-compiled delegate (no reflection)
-    var result = await receptor.InvokeAsync(_scopedProvider, ctx.Message, ctx.Envelope, ctx.CallerInfo, cancellationToken).ConfigureAwait(false);
+    // InvokeAsync is a pre-compiled delegate (no reflection). The body runs inside the handling of its envelope, so an
+    // event it publishes explicitly derives its id from the handling, as what it returns does (#2274), and a strong id
+    // it creates derives from the handling, its service and its receptor (#2604)
+    object? result;
+    using (ReceptorHandling.Enter(ctx.Envelope, _serviceName, receptor.ReceptorId)) {
+      result = await _invokeHoldingWritesAsync(receptor, ctx, cancellationToken).ConfigureAwait(false);
+    }
 
     receptorActivity?.SetStatus(ActivityStatusCode.Ok);
     receptorActivity?.SetTag("whizbang.receptor.has_result", result is not null);
@@ -959,6 +1050,41 @@ public sealed partial class ReceptorInvoker : IReceptorInvoker {
       };
       await _dedupStore.RecordInvocationAsync(ctx.Envelope, record, cancellationToken).ConfigureAwait(false);
     }
+  }
+
+  /// <summary>
+  /// Runs the receptor's body with the outbox writes it makes held back until it returns (#2653), so a refusal can drop
+  /// them: on success, and on any failure that is not a refusal, they go where the dispatcher would have put them (the
+  /// unit of work an outer step opened, or the outbox strategy, queued and flushed); on a refusal they are dropped.
+  /// With no outbox to write to, nothing is held, so the dispatcher still sees a host without an outbox.
+  /// </summary>
+  /// <docs>fundamentals/receptors/command-refusal#what-the-receptor-queued-is-dropped</docs>
+  /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/ReceptorInvokerRefusalTests.cs</tests>
+  private async ValueTask<object?> _invokeHoldingWritesAsync(
+      ReceptorInfo receptor, ReceptorInvocationContext ctx, CancellationToken cancellationToken) {
+    if (DispatchOutboxCollector.Current is null && _outboxStrategy() is null) {
+      return await receptor.InvokeAsync(_scopedProvider, ctx.Message, ctx.Envelope, ctx.CallerInfo, cancellationToken).ConfigureAwait(false);
+    }
+    return await CommandRefusal.HoldingWritesAsync(
+      (Invoker: this, Receptor: receptor, Ctx: ctx, Token: cancellationToken),
+      static s => s.Receptor.InvokeAsync(s.Invoker._scopedProvider, s.Ctx.Message, s.Ctx.Envelope, s.Ctx.CallerInfo, s.Token),
+      static (s, held) => CommandRefusal.QueueAndFlushAsync(s.Invoker._outboxStrategy()!, held, s.Token),
+      new HeldHandling(_heldWrites(), receptor.ReceptorId, ctx.Message.GetType(), ctx.Envelope.MessageId.Value)).ConfigureAwait(false);
+  }
+
+  /// <summary>The watch this invoker's holds are measured on (#2782), made the first time a body holds its writes.</summary>
+  private HeldWritesWatch _heldWrites() =>
+    _heldWritesWatch ??= new HeldWritesWatch(
+      _scopedProvider.GetService<TimeProvider>() ?? TimeProvider.System, _heldWritesWarningThreshold,
+      _scopedProvider.GetService<Observability.DispatcherMetrics>(), _scopedProvider);
+
+  /// <summary>The outbox strategy of this invoker's scope, resolved once; null in a host without an outbox.</summary>
+  private IWorkCoordinatorStrategy? _outboxStrategy() {
+    if (!_outboxStrategyResolved) {
+      _outboxStrategyInstance = _scopedProvider.GetService<IWorkCoordinatorStrategy>();
+      _outboxStrategyResolved = true;
+    }
+    return _outboxStrategyInstance;
   }
 
   /// <summary>Sets the ambient lifecycle context so runtime-registered receptors
@@ -997,7 +1123,7 @@ public sealed partial class ReceptorInvoker : IReceptorInvoker {
       ReceptorFireLogFields fields,
       CancellationToken cancellationToken) {
     if (_logger is not null) {
-      Log.ReceptorFired(_logger, receptor.ReceptorId, ctx.Stage, fields.MessageId, fields.StreamId, fields.MessageTypeName, fields.CorrelationId, fields.SourceService, fields.Stopwatch.ElapsedMilliseconds, fields.IsError, fields.ExceptionTypeName);
+      ReceptorInvokerLog.ReceptorFired(_logger, receptor.ReceptorId, ctx.Stage, fields.MessageId, fields.StreamId, fields.MessageTypeName, fields.CorrelationId, fields.SourceService, fields.Stopwatch.ElapsedMilliseconds, fields.IsError, fields.ExceptionTypeName);
     }
     if (_firingObserver is not null) {
       await _firingObserver.OnReceptorFiredAsync(
@@ -1016,10 +1142,12 @@ public sealed partial class ReceptorInvoker : IReceptorInvoker {
   /// Returns the last SyncContext so the caller can set it on the ambient AsyncLocal
   /// (AsyncLocal values set inside child async methods don't flow back to the parent).
   /// </summary>
+  /// <param name="messageIsEvent">Whether the message is an event: only an event's own id is one a perspective applies.</param>
   private async ValueTask<SyncContext?> _awaitPerspectiveSyncAsync(
       ReceptorInfo receptor,
       Guid? extractedStreamId,
       ILifecycleContext? context,
+      bool messageIsEvent,
       CancellationToken cancellationToken) {
     if (_syncAwaiter is null || receptor.SyncAttributes is not { Count: > 0 }) {
       return null;
@@ -1031,7 +1159,7 @@ public sealed partial class ReceptorInvoker : IReceptorInvoker {
       SyncResult syncResult;
 
       if (extractedStreamId.HasValue) {
-        (syncResult, lastSyncContext) = await _awaitStreamSyncAsync(syncAttr, extractedStreamId.Value, timeout, context, cancellationToken).ConfigureAwait(false);
+        (syncResult, lastSyncContext) = await _awaitStreamSyncAsync(syncAttr, extractedStreamId.Value, timeout, messageIsEvent ? context : null, cancellationToken).ConfigureAwait(false);
       } else {
         // Fall back to scope-based sync when no stream ID extractor
         var syncOptions = syncAttr.EventTypes is { Count: > 0 }
@@ -1072,6 +1200,8 @@ public sealed partial class ReceptorInvoker : IReceptorInvoker {
     // a command ID), not the ID of the tracked event. This would cause Priority 1 in
     // _resolveExpectedEventIds to return the wrong ID, bypassing the correct
     // stream-based lookup (Priority 2) and returning immediately without waiting.
+    // #2640: a command's own id is never awaited either (the caller passes no context for one): no perspective applies a
+    // command, so that wait could only time out. The stream's tracked events are waited for instead.
     var eventIdToAwait = eventTypes is { Length: > 0 } ? null : context?.EventId;
 
     var syncResult = await _syncAwaiter!.WaitForStreamAsync(
@@ -1106,7 +1236,7 @@ public sealed partial class ReceptorInvoker : IReceptorInvoker {
     _ensureLogger();
     if (_logger is not null) {
       var callerInfoString = callerInfo.ToString();
-      Log.ReceptorInvokedFromCaller(_logger, receptor.ReceptorId, callerInfoString);
+      ReceptorInvokerLog.ReceptorInvokedFromCaller(_logger, receptor.ReceptorId, callerInfoString);
     }
   }
 
@@ -1115,7 +1245,7 @@ public sealed partial class ReceptorInvoker : IReceptorInvoker {
   /// Tags (signaltags, UI notification pushes, metric emitters, etc.) fire-and-forget so
   /// slow tag handlers cannot throttle pipeline throughput — a slow SignalR push or HTTP
   /// notification must not gate perspective progress. Exceptions thrown by tag handlers are
-  /// observed asynchronously and logged via <see cref="Log.TagProcessingError"/>; they do not
+  /// observed asynchronously and logged via <see cref="ReceptorInvokerLog.TagProcessingError"/>; they do not
   /// propagate to the caller. The tag processor itself is a singleton (see
   /// <c>ServiceCollectionExtensions</c>) and creates its own DI scope internally, so scope
   /// lifetime is safe across the fire-and-forget boundary.
@@ -1127,19 +1257,31 @@ public sealed partial class ReceptorInvoker : IReceptorInvoker {
   /// or gating. Receptors remain the correct place for side effects that must complete
   /// before the next stage fires.
   /// </remarks>
+  /// <docs>fundamentals/messages/message-tags#when-tag-processing-is-skipped</docs>
+  /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/ReceptorSuppressionTests.cs:InvokeAsync_ReplayOrRebuild_NoReceptorsRegistered_AlreadyProcessedEvent_SuppressesTagProcessingAsync</tests>
+  /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/ReceptorSuppressionTests.cs:InvokeAsync_ReplayOrRebuild_AlwaysFireReceptor_AlreadyProcessedEvent_SuppressesTagProcessingAsync</tests>
+  /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/ReceptorSuppressionTests.cs:InvokeAsync_ReplayMode_NewLateEvent_ProcessesTagHooksOnceAsync</tests>
   private ValueTask _processTagsAsync(
       object message,
       Type messageType,
       LifecycleStage stage,
       IScopeContext? scope,
-      Tags.MessageChanges? changes,
-      CancellationToken cancellationToken) {
+      ILifecycleContext? context,
+      Tags.MessageChanges? changes) {
+    // Already-processed events re-traversed during Replay or Rebuild must not re-fire side-effect tag hooks;
+    // brand-new late arrivals (IsNewEvent == true) still run their tag hooks once (#3129).
+    if (context is { IsReplay: true, IsNewEvent: false }) {
+      return ValueTask.CompletedTask;
+    }
+
     var tagProcessor = _scopedProvider.GetService<IMessageTagProcessor>();
     if (tagProcessor is null) {
       return ValueTask.CompletedTask;
     }
 
-    var task = tagProcessor.ProcessTagsAsync(message, messageType, stage, scope, changes, cancellationToken);
+    // The handlers outlive the stage that starts them, so they run on the detached-stage token, never the stage's own:
+    // a lease or a caller's token ends with the stage, and the host's stop ends them only after the grace period (#2683)
+    var task = tagProcessor.ProcessTagsAsync(message, messageType, stage, scope, changes, Lifecycle.DetachedStageCancellation.HostStopping(_scopedProvider));
 
     // Fast-path: if ProcessTagsAsync completed synchronously (common case: no tags
     // registered for this message type), no background observation is needed.
@@ -1156,12 +1298,18 @@ public sealed partial class ReceptorInvoker : IReceptorInvoker {
   private async Task _observeTagProcessingAsync(Task task, Type messageType, LifecycleStage stage) {
     try {
       await task.ConfigureAwait(false);
-    } catch (OperationCanceledException) {
-      // Expected on shutdown — tag processor received the cancellation token and bailed.
+    } catch (OperationCanceledException ex) {
+      // A canceled tag handler did not finish its side effect, whether the host stopped or the handler gave up (#2661)
+      _ensureLogger();
+      if (_logger?.IsEnabled(LogLevel.Information) == true) {
+#pragma warning disable CA1873 // guarded by the IsEnabled check above, which the rule does not see through
+        ReceptorInvokerLog.TagProcessingCanceled(_logger, ex, TypeNameFormatter.ForLog(messageType), stage);
+#pragma warning restore CA1873
+      }
     } catch (Exception ex) {
       _ensureLogger();
       if (_logger is not null) {
-        Log.TagProcessingError(_logger, ex, TypeNameFormatter.ForLog(messageType), stage);
+        ReceptorInvokerLog.TagProcessingError(_logger, ex, TypeNameFormatter.ForLog(messageType), stage);
       }
     }
   }
@@ -1180,7 +1328,7 @@ public sealed partial class ReceptorInvoker : IReceptorInvoker {
     _logger ??= _scopedProvider.GetService<ILoggerFactory>()?.CreateLogger("Whizbang.Core.Messaging.ReceptorInvoker");
   }
 
-  private static partial class Log {
+  private static partial class ReceptorInvokerLog {
     [LoggerMessage(
       EventId = 1,
       Level = LogLevel.Debug,
@@ -1282,10 +1430,22 @@ public sealed partial class ReceptorInvoker : IReceptorInvoker {
       LifecycleStage stage);
 
     [LoggerMessage(
+      EventId = 22,
+      Level = LogLevel.Information,
+      Message = "[ReceptorInvoker] Fire-and-forget tag processing for {MessageType} at {Stage} was canceled before it finished.")]
+    public static partial void TagProcessingCanceled(ILogger logger, Exception exception, string messageType, LifecycleStage stage);
+
+    [LoggerMessage(
       EventId = 20,
       Level = LogLevel.Debug,
       Message = "[ReceptorInvoker] {Stage} for {MessageType} ({MessageId}) ran without a security context: a stage of a dispatch handled in this process")]
     public static partial void LocalStageRanWithoutContext(ILogger logger, LifecycleStage stage, string messageType, Guid messageId);
+
+    [LoggerMessage(
+      EventId = 21,
+      Level = LogLevel.Information,
+      Message = "[ReceptorInvoker] Receptor {ReceptorId} refused message {MessageId} at {Stage} ({Code}): {Reason}. It completes without a retry and the refusal is sent")]
+    public static partial void ReceptorRefused(ILogger logger, string receptorId, LifecycleStage stage, Guid messageId, string code, string reason);
   }
 }
 

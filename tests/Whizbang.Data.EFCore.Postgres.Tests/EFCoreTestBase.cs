@@ -37,7 +37,7 @@ namespace Whizbang.Data.EFCore.Postgres.Tests;
 /// databases at once, a <c>CREATE DATABASE</c> can lose the race for the template (55006), which the factory retries.
 /// </para>
 /// </remarks>
-public abstract class EFCoreTestBase : IAsyncDisposable {
+public abstract class EFCoreTestBase {
   static EFCoreTestBase() {
     // Configure Npgsql to use DateTimeOffset for TIMESTAMPTZ columns globally
     AppContext.SetSwitch("Npgsql.EnableLegacyTimestampBehavior", false);
@@ -49,6 +49,17 @@ public abstract class EFCoreTestBase : IAsyncDisposable {
   private string? _testDatabaseName;
   private NpgsqlDataSource? _dataSource;
 
+  /// <summary>
+  /// Whether this class's tests get their database on the server whose cleanup horizon only such tests move
+  /// (<see cref="TestSupport.CleanupHorizonServer"/>), rather than on the shared container (#3257).
+  /// </summary>
+  /// <remarks>
+  /// Override it to return <see langword="true"/> in a class whose tests wait for deleted rows to become removable
+  /// (<see cref="TableBloat"/>): on the shared container any other test's transaction holds that wait back, and the
+  /// wait refuses to run there.
+  /// </remarks>
+  protected internal virtual bool UsesTheCleanupHorizonServer => false;
+
   protected string ConnectionString { get; private set; } = null!;
   protected DbContextOptions<WorkCoordinationDbContext> DbContextOptions { get; private set; } = null!;
 
@@ -59,8 +70,11 @@ public abstract class EFCoreTestBase : IAsyncDisposable {
       // Initialize shared container (only starts once, subsequent calls return immediately)
       await SharedPostgresContainer.InitializeAsync();
 
-      // A database of this test's own, copied from the run's migrated template: already the full schema.
-      var database = await EFCoreSchemaTemplate.CreateDatabaseAsync(DATABASE_PREFIX);
+      // A database of this test's own, copied from the run's migrated template: already the full schema. On the
+      // cleanup-horizon server when the class asks for it, which copies the same template there.
+      var database = UsesTheCleanupHorizonServer
+        ? await TestSupport.CleanupHorizonServer.CreateDatabaseAsync(DATABASE_PREFIX, CancellationToken.None)
+        : await EFCoreSchemaTemplate.CreateDatabaseAsync(DATABASE_PREFIX);
       _testDatabaseName = database.Name;
 
       // Build connection string for the test database
@@ -105,14 +119,13 @@ public abstract class EFCoreTestBase : IAsyncDisposable {
       // matters beyond disk: a shared container once held 71 leaked test databases after two hours, the suite
       // slowed from 6m52s to 16m37s as they accumulated, and their open transactions held the cluster's cleanup
       // horizon back (#671).
-      await PerTestDatabaseFactory.DropAsync(_testDatabaseName);
+      if (UsesTheCleanupHorizonServer) {
+        await TestSupport.CleanupHorizonServer.DropDatabaseAsync(_testDatabaseName, CancellationToken.None);
+      } else {
+        await PerTestDatabaseFactory.DropAsync(_testDatabaseName);
+      }
       _testDatabaseName = null;
     }
-  }
-
-  public async ValueTask DisposeAsync() {
-    await TeardownAsync();
-    GC.SuppressFinalize(this);
   }
 
   /// <summary>
@@ -124,14 +137,14 @@ public abstract class EFCoreTestBase : IAsyncDisposable {
   /// <remarks>
   /// One place, so the template is migrated through exactly the JSON, vector and function configuration a test's
   /// context has: a template built under different options could record a different schema than a test would.
-  /// <c>ConfigureJsonOptions</c> comes before <c>EnableDynamicJson</c> (Npgsql #5562); the combined options carry the
-  /// source-generated converters of every registered context, the framework's and the tests'.
+  /// The combined options carry the source-generated converters of every registered context, the framework's and the
+  /// tests'. No <c>EnableDynamicJson</c>, as in the generated registration (#3105): it is reflection-based and cannot
+  /// run under native AOT, so a test that needed it would be testing a configuration no service runs.
   /// </remarks>
   internal static (NpgsqlDataSource DataSource, DbContextOptions<WorkCoordinationDbContext> Options) CreateContextOptions(
       string connectionString) {
     var dataSourceBuilder = new NpgsqlDataSourceBuilder(connectionString);
     dataSourceBuilder.ConfigureJsonOptions(JsonContextRegistry.CreateCombinedOptions());
-    dataSourceBuilder.EnableDynamicJson();
     dataSourceBuilder.UseVector();
     var dataSource = dataSourceBuilder.Build();
 

@@ -59,7 +59,21 @@
     <InternalsVisibleTo Include="Whizbang.Data.Postgres.Tests" />
     <InternalsVisibleTo Include="Whizbang.Data.EFCore.Postgres" />
     <InternalsVisibleTo Include="Whizbang.Data.Dapper.Postgres" />
+    <!-- #3065: the central service seals the subject ids in its destroy audit with the key database's subject identity. -->
+    <InternalsVisibleTo Include="Whizbang.Central" />
+    <InternalsVisibleTo Include="Whizbang.Central.Tests" />
+    <InternalsVisibleTo Include="Whizbang.Central.Integration.Tests" />
     <InternalsVisibleTo Include="Whizbang.Data.EFCore.Postgres.Tests" />
     <InternalsVisibleTo Include="Whizbang.Data.Dapper.Postgres.Tests" />
+    <!-- #3186: the protected stored-form reconcile is driven end to end against a protected drain. -->
+    <InternalsVisibleTo Include="Whizbang.Data.Postgres.DataProtection.Integration.Tests" />
+    <InternalsVisibleTo Include="Whizbang.Storage.AzureBlob.Integration.Tests" />
+    <InternalsVisibleTo Include="Whizbang.Archive.AzureBlob.Integration.Tests" />
   </ItemGroup>
+  <!-- #3019: every statement runs as the framework's command (WhizbangNpgsqlCommand), which attributes it and heals a
+       pooled session another client left read-only; Npgsql's own commands, batches, copies and readers are refused. -->
+  <ItemGroup>
+    <AdditionalFiles Include="$(MSBuildThisFileDirectory)../../BannedSymbols.Npgsql.txt" />
+  </ItemGroup>
+
 </Project>

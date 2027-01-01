@@ -4,6 +4,7 @@
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Diagnostics;
 using Npgsql;
 using TUnit.Assertions;
 using TUnit.Assertions.Enums;
@@ -77,7 +78,7 @@ public static class OpaqueDocumentFixture {
 [Category("Integration")]
 [Category("Shard4")]
 [NotInParallel("PersistenceProfileRegistry")]
-public class OpaqueDocumentRoundTripTests : IAsyncDisposable {
+public class OpaqueDocumentRoundTripTests {
   private const string TABLE = "wh_per_opaque_document";
 
   private static readonly DateTime _startedAt = new(2026, 3, 4, 5, 6, 7, 890, DateTimeKind.Utc);
@@ -145,19 +146,20 @@ public class OpaqueDocumentRoundTripTests : IAsyncDisposable {
   }
 
   [After(Test)]
-  public async ValueTask DisposeAsync() {
+  public async Task TeardownAsync() {
     if (_dataSource is not null) {
       await _dataSource.DisposeAsync();
     }
     if (_databaseName is not null) {
       await PerTestDatabaseFactory.DropAsync(_databaseName);
     }
-    GC.SuppressFinalize(this);
   }
 
+  // EF Core fails the 21st provider a process builds; ignore it so this result never depends on what shares the shard (#2748).
   private OpaqueContext _context() =>
     new(new DbContextOptionsBuilder<OpaqueContext>()
       .UseNpgsql(_dataSource, npgsql => npgsql.UseWhizbangFunctions())
+      .ConfigureWarnings(w => w.Ignore(CoreEventId.ManyServiceProvidersCreatedWarning))
       .Options);
 
   private static OpaqueDocument _document(Guid id) => new() {

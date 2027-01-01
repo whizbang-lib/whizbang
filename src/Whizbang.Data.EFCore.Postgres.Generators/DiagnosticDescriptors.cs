@@ -14,22 +14,6 @@ internal static class DiagnosticDescriptors {
   private const string GENERATOR_CATEGORY = "Whizbang.Generator";
 
   /// <summary>
-  /// WHIZ810: Warning - Perspective model contains Dictionary property.
-  /// EF Core's ComplexProperty().ToJson() does not support Dictionary types.
-  /// </summary>
-  /// <docs>operations/diagnostics/whiz810</docs>
-  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/PerspectiveModelDictionaryAnalyzerTests.cs:PerspectiveModel_WithDictionary_ReportsDiagnosticAsync</tests>
-  public static readonly DiagnosticDescriptor PerspectiveModelDictionaryProperty = new(
-      id: "WHIZ810",
-      title: "Perspective model contains Dictionary property",
-      messageFormat: "Property '{0}' on perspective model '{1}' uses Dictionary<{2}, {3}> which is not supported by EF Core's ComplexProperty().ToJson(). Use a List of a class with Key ({2}) and Value ({3}) properties instead.",
-      category: CATEGORY,
-      defaultSeverity: DiagnosticSeverity.Warning,
-      isEnabledByDefault: true,
-      description: "EF Core 10's ComplexProperty().ToJson() throws NullReferenceException for Dictionary properties. Use List<T> with Key/Value properties (like ScopeExtension or AttributeEntry pattern) instead."
-  );
-
-  /// <summary>
   /// WHIZ812: Warning - a perspective model declares a JSON converter that nothing will consult.
   /// </summary>
   /// <docs>operations/diagnostics/whiz812</docs>
@@ -147,6 +131,29 @@ internal static class DiagnosticDescriptors {
       category: CATEGORY,
       defaultSeverity: DiagnosticSeverity.Info,
       isEnabledByDefault: true
+  );
+
+  /// <summary>
+  /// WHIZ403: Error - a constructor asks for <c>ILensQuery&lt;T&gt;</c> for a model no perspective produces (#3143).
+  /// </summary>
+  /// <remarks>
+  /// The generator registers <c>ILensQuery&lt;T&gt;</c> only for the models of its DbContexts' perspectives, so such a
+  /// request compiled cleanly and failed at startup, when the container could not build the class that asked. An error,
+  /// because a warning does not stop a project that does not treat warnings as errors from shipping the startup failure.
+  /// A project with no DbContext is not checked; where a referenced project's own registration answers the request,
+  /// suppress it at that parameter.
+  /// </remarks>
+  /// <docs>operations/diagnostics/whiz403</docs>
+  /// <tests>tests/Whizbang.Generators.Tests/LensQueryWithoutPerspectiveTests.cs:PrimaryConstructor_LensQueryForAModelNoPerspectiveProduces_ReportsWHIZ403Async</tests>
+  /// <tests>tests/Whizbang.Generators.Tests/LensQueryWithoutPerspectiveTests.cs:LensQueryForAModelAPerspectiveProduces_ReportsNothingAsync</tests>
+  public static readonly DiagnosticDescriptor LensQueryModelHasNoPerspective = new(
+      id: "WHIZ403",
+      title: "ILensQuery requested for a model no perspective produces",
+      messageFormat: "'{0}' asks for ILensQuery<{1}>, but no perspective of a DbContext in this project produces '{1}', so nothing registers it and '{0}' cannot be resolved at startup. Add a perspective (IPerspectiveFor<{1}, ...>), or register ILensQuery<{1}> where it is produced.",
+      category: CATEGORY,
+      defaultSeverity: DiagnosticSeverity.Error,
+      isEnabledByDefault: true,
+      description: "ILensQuery<T> is registered for the model of each perspective that belongs to one of the project's DbContexts. A constructor that asks for a lens query over any other type compiles, and the service that asks fails at startup: in Development when the container validates, otherwise when it is first resolved (for an endpoint, when the endpoints are mapped)."
   );
 
   /// <summary>
@@ -295,4 +302,24 @@ internal static class DiagnosticDescriptors {
       defaultSeverity: DiagnosticSeverity.Info,
       isEnabledByDefault: true,
       description: "No DbContext carries [WhizbangDbContext], which is expected in a library project; partial class generation requires that opt-in. It is reported without a location because it is about the whole compilation, not one declaration; turn it off for a project in .globalconfig or NoWarn.");
+
+  /// <summary>
+  /// WHIZ711: Error - a [WhizbangDbContext] declares its own OnConfiguring, which the generated partial overrides.
+  /// </summary>
+  /// <remarks>
+  /// The generated partial overrides <c>OnConfiguring</c> to give the context what its strongly-typed ids need when its
+  /// options do not carry the Whizbang extension (#2518), and calls the consumer's configuration through
+  /// <c>OnConfiguringExtended</c> first. A second override in the consumer's part of the class would be a duplicate member,
+  /// so the generator leaves its own out and reports this, naming the hook the configuration moves to.
+  /// </remarks>
+  /// <docs>operations/diagnostics/whiz711</docs>
+  /// <tests>tests/Whizbang.Generators.Tests/EFCoreServiceRegistrationGeneratorTests.cs:Generator_WithDbContextThatOverridesOnConfiguring_ReportsWhiz711Async</tests>
+  public static readonly DiagnosticDescriptor DbContextOverridesOnConfiguring = new(
+      id: "WHIZ711",
+      title: "DbContext overrides OnConfiguring",
+      messageFormat: "'{0}' overrides OnConfiguring, which Whizbang generates for it; move this configuration into 'partial void OnConfiguringExtended(DbContextOptionsBuilder optionsBuilder)', which the generated OnConfiguring calls",
+      category: GENERATOR_CATEGORY,
+      defaultSeverity: DiagnosticSeverity.Error,
+      isEnabledByDefault: true,
+      description: "A [WhizbangDbContext] gets a generated OnConfiguring that calls the base context's, then OnConfiguringExtended, then gives the options what strongly-typed ids need. Put the context's own configuration in OnConfiguringExtended.");
 }

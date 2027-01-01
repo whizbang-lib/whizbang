@@ -67,6 +67,32 @@ public class IntegrityCheckpointWorkerTests {
   }
 
   [Test]
+  public async Task RunCheckpointOnce_CarriesThisServicesKeepSetHash_AndNoneWithoutAddressedDeliveryAsync() {
+    // #2847, C18: the drift net rides the checkpoint with no new traffic; the field is additive, so the integrity rule
+    // semantics do not move.
+    var window = new IntegrityCheckpointWindow { FromCommitSequence = 1, ToCommitSequence = 2 };
+    var withFleet = new CaptureDispatcher();
+    var without = new CaptureDispatcher();
+
+    await _buildWorker(new CheckpointCoordinator { Window = window }, withFleet, serviceName: "origin-svc", fleet: new HashedFleet("hash-o"))
+      .RunCheckpointOnceAsync(CancellationToken.None);
+    await _buildWorker(new CheckpointCoordinator { Window = window }, without, serviceName: "origin-svc")
+      .RunCheckpointOnceAsync(CancellationToken.None);
+
+    await Assert.That(((IntegrityCheckpoint)withFleet.Published.Single()).DirectoryHash).IsEqualTo("hash-o");
+    await Assert.That(((IntegrityCheckpoint)without.Published.Single()).DirectoryHash).IsNull();
+  }
+
+  private sealed class HashedFleet(string hash) : Whizbang.Core.Addressing.IAddressedDeliveryFleet {
+    public string? OwnKeepSetHash => hash;
+
+    public Task<Whizbang.Core.Addressing.AddressedDeliveryRetirement> RetireAsync(string serviceName, CancellationToken cancellationToken) =>
+      throw new NotSupportedException();
+
+    public Task ObservePeerHashAsync(string serviceName, string? keepSetHash, CancellationToken cancellationToken) => Task.CompletedTask;
+  }
+
+  [Test]
   public async Task RunCheckpointOnce_EmptyWindow_StillPublishesAsync() {
     var coordinator = new CheckpointCoordinator {
       Window = new IntegrityCheckpointWindow { FromCommitSequence = 9, ToCommitSequence = 9 }
@@ -431,8 +457,12 @@ public class IntegrityCheckpointWorkerTests {
       CaptureTransport? transport = null, IMessageTypeCatalog? catalog = null,
       bool outboxRouting = true, ITopicRegistry? topicRegistry = null,
       ControlClassOptions? controlClass = null, StreamIntegrityOptions? integrityOptions = null,
-      ILogger<IntegrityCheckpointWorker>? logger = null, TimeProvider? clock = null, IntegrityGapTracker? tracker = null) {
+      ILogger<IntegrityCheckpointWorker>? logger = null, TimeProvider? clock = null, IntegrityGapTracker? tracker = null,
+      Whizbang.Core.Addressing.IAddressedDeliveryFleet? fleet = null) {
     var services = new ServiceCollection();
+    if (fleet is not null) {
+      services.AddSingleton(fleet);
+    }
     if (tracker is not null) {
       services.AddSingleton(tracker);
     }

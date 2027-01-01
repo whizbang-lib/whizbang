@@ -1,6 +1,7 @@
 #!/usr/bin/env pwsh
 # Copyright (c) whizbang-lib contributors.
 # SPDX-License-Identifier: MIT
+# Step outputs: version, summary, marker, line, rolled
 
 #Requires -Version 7.0
 

@@ -193,7 +193,7 @@ public class MigrationUtf8LiteralGenerationTests {
     var migrations = new List<(string Name, string Sql)>();
     foreach (var resource in assembly.GetManifestResourceNames()
         .Where(n => n.StartsWith(prefix, StringComparison.Ordinal) && n.EndsWith(".sql", StringComparison.Ordinal))
-        .OrderBy(n => n, StringComparer.Ordinal)) {
+        .OrderBy(n => n[prefix.Length..], MigrationResourceOrder.Instance)) {
       using var stream = assembly.GetManifestResourceStream(resource)!;
       using var reader = new StreamReader(stream);
       migrations.Add((resource[prefix.Length..], reader.ReadToEnd()));

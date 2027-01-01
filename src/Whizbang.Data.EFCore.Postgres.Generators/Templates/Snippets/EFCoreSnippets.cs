@@ -24,11 +24,15 @@ public class EFCoreSnippets {
     // PerspectiveRow<__MODEL_TYPE__>
     // Schema is set via HasDefaultSchema() - do NOT pass schema parameter to ToTable()
     modelBuilder.Entity<PerspectiveRow<__MODEL_TYPE__>>(entity => {
-      entity.ToTable("__TABLE_NAME__");
+      // The read model's store (#2773): the framework creates it, so a consumer's own migrations leave it alone.
+      entity.ToTable("__STORE_NAME__", t => t.ExcludeFromMigrations());
       entity.HasKey(e => e.Id);
 
       // Primary key
-      entity.Property(e => e.Id).HasColumnName("id");
+      // upstream-workaround: dotnet/efcore#40022. Every member of the generic row is reached through its property: through a
+      // backing field, EF Core's query precompiler names an accessor after the generic type, with a backtick, and the
+      // precompiled code of a native AOT build does not compile. Per member, never model-wide (#3176).
+      entity.Property(e => e.Id).HasColumnName("id").UsePropertyAccessMode(global::Microsoft.EntityFrameworkCore.PropertyAccessMode.Property);
 
       // JSONB columns - EF Core 10 ComplexProperty().ToJson() for full LINQ support
       //
@@ -37,12 +41,9 @@ public class EFCoreSnippets {
       //   - Collection queries (Any, Contains, Count)
       //   - String methods (Contains, StartsWith)
       //
-      // IMPORTANT LIMITATION - Dictionary<K,V> NOT SUPPORTED:
-      //   EF Core 10's ToJson() throws NullReferenceException for Dictionary properties.
-      //   If your perspective model needs key-value metadata, use one of these alternatives:
-      //     - List<KeyValuePair<string, string>> for ordered pairs
-      //     - List<AttributeEntry> where AttributeEntry has Key/Value properties
-      //     - String property with manual JSON serialization
+      // Dictionary<K,V>, IDictionary<K,V> and IReadOnlyDictionary<K,V> members, at any depth, are stored as
+      // arrays of key/value objects ([{"Key":..,"Value":..}]) by the type mapping the Whizbang options extension
+      // adds (#1911); nothing is configured for them here. See DictionaryMemberTypeMapping.
       //
       // Prerequisites (implemented in Whizbang):
       //   1. WhizbangId types store Guid directly (not TrackedGuid) for simple EF Core construction
@@ -56,19 +57,28 @@ public class EFCoreSnippets {
       // CanonicalTemporalConvention.
       entity.ComplexProperty(e => e.Data, d => {
         d.ToJson("data");
+        d.UsePropertyAccessMode(global::Microsoft.EntityFrameworkCore.PropertyAccessMode.Property);
         // Promoted jsonb fields are columns, read back by the hydrators, and are not mapped in the document.
         /*__DATA_EXCLUSIONS__*/
+        // upstream-workaround: dotnet/efcore#40023. Each collection with a setter is filled through its property: through
+        // its backing field, EF Core's query precompiler declares a by-value field accessor for a List<T>, which throws
+        // when a native AOT build first reads it. WHIZ206 asks for a setter on a collection that has none.
+        /*__DATA_PROPERTY_ACCESS__*/
       });
-      entity.ComplexProperty(e => e.Metadata, m => m.ToJson("metadata"));
-      entity.ComplexProperty(e => e.Scope, s => {
-        s.ToJson("scope");
-        s.ComplexCollection(p => p.Extensions, ex => ex.HasJsonPropertyName("ex"));
+      entity.ComplexProperty(e => e.Metadata, m => {
+        m.ToJson("metadata");
+        m.UsePropertyAccessMode(global::Microsoft.EntityFrameworkCore.PropertyAccessMode.Property);
       });
+      // upstream-workaround: dotnet/efcore#40026. The scope's extensions are a JSON complex collection, which EF Core
+      // before 12 cannot read in a native AOT executable, so the library maps the scope as one converted jsonb value, on
+      // every build: one storage and query shape for native and JIT (#3297). See PerspectiveScopeMapping for what to
+      // re-evaluate when EF Core ships the fix.
+      global::Whizbang.Data.EFCore.Postgres.Perspectives.PerspectiveScopeMapping.Map(entity);
 
       // System fields
-      entity.Property(e => e.CreatedAt).HasColumnName("created_at").IsRequired();
-      entity.Property(e => e.UpdatedAt).HasColumnName("updated_at").IsRequired();
-      entity.Property(e => e.Version).HasColumnName("version").IsRequired();
+      entity.Property(e => e.CreatedAt).HasColumnName("created_at").IsRequired().UsePropertyAccessMode(global::Microsoft.EntityFrameworkCore.PropertyAccessMode.Property);
+      entity.Property(e => e.UpdatedAt).HasColumnName("updated_at").IsRequired().UsePropertyAccessMode(global::Microsoft.EntityFrameworkCore.PropertyAccessMode.Property);
+      entity.Property(e => e.Version).HasColumnName("version").IsRequired().UsePropertyAccessMode(global::Microsoft.EntityFrameworkCore.PropertyAccessMode.Property);
       // Nullable TTL-row expiry (E2-4d) as a SHADOW property (no CLR property on PerspectiveRow — see the note
       // there). NULL = never expires. The upsert stamps it for TtlRow perspectives; lens/reaper read it.
       entity.Property<global::System.DateTime?>("expires_at").HasColumnName("expires_at");
@@ -114,11 +124,15 @@ __PHYSICAL_FIELD_CONFIGS__
     // Uses Property().HasColumnType("jsonb") for System.Text.Json polymorphic serialization
     // This allows abstract types with [JsonPolymorphic] to work correctly
     modelBuilder.Entity<PerspectiveRow<__MODEL_TYPE__>>(entity => {
-      entity.ToTable("__TABLE_NAME__");
+      // The read model's store (#2773): the framework creates it, so a consumer's own migrations leave it alone.
+      entity.ToTable("__STORE_NAME__", t => t.ExcludeFromMigrations());
       entity.HasKey(e => e.Id);
 
       // Primary key
-      entity.Property(e => e.Id).HasColumnName("id");
+      // upstream-workaround: dotnet/efcore#40022. Every member of the generic row is reached through its property: through a
+      // backing field, EF Core's query precompiler names an accessor after the generic type, with a backtick, and the
+      // precompiled code of a native AOT build does not compile. Per member, never model-wide (#3176).
+      entity.Property(e => e.Id).HasColumnName("id").UsePropertyAccessMode(global::Microsoft.EntityFrameworkCore.PropertyAccessMode.Property);
 
       // JSONB columns - Using Property().HasColumnType("jsonb") for polymorphic support
       //
@@ -139,16 +153,16 @@ __PHYSICAL_FIELD_CONFIGS__
       // would be unreadable. The data source cannot change profile: the outbox, inbox and event
       // store metadata read through it in the wire's form. See PerspectiveDocumentSerialization.
       entity.Property(e => e.Data).HasColumnName("data").HasColumnType("jsonb")
-        .HasConversion(global::Whizbang.Data.EFCore.Postgres.Perspectives.PerspectiveDocumentSerialization.ConverterFor<__MODEL_TYPE__>());
+        .HasConversion(global::Whizbang.Data.EFCore.Postgres.Perspectives.PerspectiveDocumentSerialization.ConverterFor<__MODEL_TYPE__>()).UsePropertyAccessMode(global::Microsoft.EntityFrameworkCore.PropertyAccessMode.Property);
       entity.Property(e => e.Metadata).HasColumnName("metadata").HasColumnType("jsonb")
-        .HasConversion(global::Whizbang.Data.EFCore.Postgres.Perspectives.PerspectiveDocumentSerialization.ConverterFor<global::Whizbang.Core.Lenses.PerspectiveMetadata>());
+        .HasConversion(global::Whizbang.Data.EFCore.Postgres.Perspectives.PerspectiveDocumentSerialization.ConverterFor<global::Whizbang.Core.Lenses.PerspectiveMetadata>()).UsePropertyAccessMode(global::Microsoft.EntityFrameworkCore.PropertyAccessMode.Property);
       entity.Property(e => e.Scope).HasColumnName("scope").HasColumnType("jsonb")
-        .HasConversion(global::Whizbang.Data.EFCore.Postgres.Perspectives.PerspectiveDocumentSerialization.ConverterFor<global::Whizbang.Core.Lenses.PerspectiveScope>());
+        .HasConversion(global::Whizbang.Data.EFCore.Postgres.Perspectives.PerspectiveDocumentSerialization.ConverterFor<global::Whizbang.Core.Lenses.PerspectiveScope>()).UsePropertyAccessMode(global::Microsoft.EntityFrameworkCore.PropertyAccessMode.Property);
 
       // System fields
-      entity.Property(e => e.CreatedAt).HasColumnName("created_at").IsRequired();
-      entity.Property(e => e.UpdatedAt).HasColumnName("updated_at").IsRequired();
-      entity.Property(e => e.Version).HasColumnName("version").IsRequired();
+      entity.Property(e => e.CreatedAt).HasColumnName("created_at").IsRequired().UsePropertyAccessMode(global::Microsoft.EntityFrameworkCore.PropertyAccessMode.Property);
+      entity.Property(e => e.UpdatedAt).HasColumnName("updated_at").IsRequired().UsePropertyAccessMode(global::Microsoft.EntityFrameworkCore.PropertyAccessMode.Property);
+      entity.Property(e => e.Version).HasColumnName("version").IsRequired().UsePropertyAccessMode(global::Microsoft.EntityFrameworkCore.PropertyAccessMode.Property);
       // Nullable TTL-row expiry (E2-4d) as a SHADOW property (no CLR property on PerspectiveRow — see the note
       // there). NULL = never expires. The upsert stamps it for TtlRow perspectives; lens/reaper read it.
       entity.Property<global::System.DateTime?>("expires_at").HasColumnName("expires_at");
@@ -182,7 +196,11 @@ __PHYSICAL_FIELD_CONFIGS__
         jsonOptions,
         sp.GetService<global::Microsoft.Extensions.Logging.ILogger<global::Whizbang.Data.EFCore.Postgres.EFCoreEventStore<__DBCONTEXT_FQN__>>>(),
         // #1546: an appended event's kind is the one the dispatch path stamps, [Ephemeral] on a type included.
-        sp.GetService<global::Whizbang.Core.IEphemeralModeResolver>()
+        sp.GetService<global::Whizbang.Core.IEphemeralModeResolver>(),
+        // #2528: the time-ordering check for appended event ids, with the configured severity.
+        sp.GetService<global::Whizbang.Core.Validation.GuidOrderingValidator>(),
+        // #2850: the keys of protected payloads, resolved before each is written or read.
+        sp.GetService<global::Whizbang.Core.DataProtection.ProtectedPayloadLeases>()
       );
     });
     services.AddScoped<global::Whizbang.Core.Messaging.IWorkCoordinator, global::Whizbang.Data.EFCore.Postgres.EFCoreWorkCoordinator<__DBCONTEXT_FQN__>>();
@@ -244,7 +262,9 @@ __PHYSICAL_FIELD_CONFIGS__
         inboxChannelWriter: sp.GetRequiredService<global::Whizbang.Core.Messaging.IInboxChannelWriter>(),
         detachedWork: sp.GetRequiredService<global::Whizbang.Core.Messaging.DetachedLifecycleWork>(),
         // #2228: the deferred outbox channel every strategy drains at the start of its flush.
-        deferredChannel: sp.GetRequiredService<global::Whizbang.Core.Messaging.IDeferredOutboxChannel>()
+        deferredChannel: sp.GetRequiredService<global::Whizbang.Core.Messaging.IDeferredOutboxChannel>(),
+        // #2528: the time-ordering check for queued message ids, with the configured severity.
+        guidOrdering: sp.GetService<global::Whizbang.Core.Validation.GuidOrderingValidator>()
       );
     });
     services.AddSingleton<global::Whizbang.Core.Messaging.BatchWorkCoordinatorStrategy>(sp => {
@@ -265,7 +285,9 @@ __PHYSICAL_FIELD_CONFIGS__
         workChannelWriter: sp.GetRequiredService<global::Whizbang.Core.Messaging.IWorkChannelWriter>(),
         detachedWork: sp.GetRequiredService<global::Whizbang.Core.Messaging.DetachedLifecycleWork>(),
         // #2228: the deferred outbox channel every strategy drains at the start of its flush.
-        deferredChannel: sp.GetRequiredService<global::Whizbang.Core.Messaging.IDeferredOutboxChannel>()
+        deferredChannel: sp.GetRequiredService<global::Whizbang.Core.Messaging.IDeferredOutboxChannel>(),
+        // #2528: the time-ordering check for queued message ids, with the configured severity.
+        guidOrdering: sp.GetService<global::Whizbang.Core.Validation.GuidOrderingValidator>()
       );
     });
 
@@ -345,9 +367,18 @@ __PHYSICAL_FIELD_CONFIGS__
       var tableNames = new global::System.Collections.Generic.Dictionary<global::System.Type, string> {
         [typeof(__MODEL_TYPE__)] = "__TABLE_NAME__"
       };
-      var lensFactory = new global::Whizbang.Data.EFCore.Postgres.EFCoreLensQueryFactory<__DBCONTEXT_FQN__>(dbContextFactory, tableNames, scopeContextAccessor, whizbangOptions);
+      var lensFactory = new global::Whizbang.Data.EFCore.Postgres.EFCoreLensQueryFactory<__DBCONTEXT_FQN__>(dbContextFactory, tableNames, scopeContextAccessor, whizbangOptions) { LoggerFactory = sp.GetService<global::Microsoft.Extensions.Logging.ILoggerFactory>() };
       return new global::Whizbang.Core.Lenses.FactoryOwnedLensQuery<__MODEL_TYPE__>(lensFactory);
     });
+
+    // Register IPerspectiveQuerySource<__MODEL_TYPE__> - TRANSIENT, the Whizbang SQL engine's reader (#3166): a context from
+    // the same pool as the lens, its connection used directly, so a read runs without Entity Framework's query pipeline.
+    services.AddTransient<global::Whizbang.Core.Querying.IPerspectiveQuerySource<__MODEL_TYPE__>>(sp =>
+      new global::Whizbang.Data.EFCore.Postgres.EFCorePerspectiveQuerySource<__MODEL_TYPE__, __DBCONTEXT_FQN__>(
+        sp.GetRequiredService<Microsoft.EntityFrameworkCore.IDbContextFactory<__DBCONTEXT_FQN__>>(),
+        "__TABLE_NAME__",
+        sp.GetRequiredService<global::Whizbang.Core.Security.IScopeContextAccessor>(),
+        sp.GetRequiredService<Microsoft.Extensions.Options.IOptions<global::Whizbang.Core.Configuration.WhizbangCoreOptions>>()));
 
     // Register IScopedLensQuery<__MODEL_TYPE__> - singleton (auto-scoping for background services)
     services.AddSingleton<global::Whizbang.Core.Lenses.IScopedLensQuery<__MODEL_TYPE__>>(sp => {
@@ -360,6 +391,108 @@ __PHYSICAL_FIELD_CONFIGS__
       var scopeFactory = sp.GetRequiredService<Microsoft.Extensions.DependencyInjection.IServiceScopeFactory>();
       return new global::Whizbang.Core.Lenses.LensQueryFactory<__MODEL_TYPE__>(scopeFactory);
     });
+    #endregion
+  }
+
+  /// <summary>
+  /// The registration block of one DbContext group (#2382), one snippet per registration kind. A line that is only a
+  /// comment naming a marker (<c>// __GROUP_BODY__</c>, <c>// __COLUMN_COPY__</c>, <c>// __COALESCE_BODY__</c>,
+  /// <c>// __TABLE_NAME_ENTRIES__</c>) is replaced by the lines the generator builds for it.
+  /// Placeholders: __DBCONTEXT_CLASS__, __KEYS__, __DBCONTEXT_FQN__, __MODEL_TYPE__, __PROPERTY_NAME__, __COLUMN_NAME__,
+  /// __IS_VECTOR__, __INDEX_KINDS__, __TABLE_NAME__, __COLUMNS__, __STREAM_ID_PROPERTY__, __MODEL_NAMES__,
+  /// __CONSUMER_CLASS__, __TYPE_ARGS__, __COMMA__, __SCHEMA_REQUIREMENTS__, __SCHEMA_LITERAL__, __SCHEMA_EXTENSIONS__
+  /// </summary>
+  public void RegisterDbContextGroup(IServiceCollection services, Type dbContextType) {
+    #region REGISTER_DBCONTEXT_GROUP_SNIPPET
+    // __DBCONTEXT_CLASS__ (keys: [__KEYS__])
+    if (dbContextType == typeof(__DBCONTEXT_FQN__)) {
+      // __GROUP_BODY__
+    }
+    #endregion
+
+    #region REGISTER_PHYSICAL_FIELD_SNIPPET
+    Whizbang.Data.EFCore.Postgres.QueryTranslation.PhysicalFieldRegistry.Register<__MODEL_TYPE__>("__PROPERTY_NAME__", "__COLUMN_NAME__", isVector: __IS_VECTOR__);
+    #endregion
+
+    #region REGISTER_SEARCH_FIELD_SNIPPET
+    Whizbang.Data.EFCore.Postgres.QueryTranslation.JsonIndexRegistry.Register<__MODEL_TYPE__>("__PROPERTY_NAME__", Whizbang.Core.Perspectives.IndexKinds.Search);
+    #endregion
+
+    #region REGISTER_JSON_INDEX_SNIPPET
+    Whizbang.Data.EFCore.Postgres.QueryTranslation.JsonIndexRegistry.Register<__MODEL_TYPE__>("__PROPERTY_NAME__", __INDEX_KINDS__);
+    Whizbang.Data.EFCore.Postgres.QueryTranslation.JsonIndexRegistry.RegisterForTable("__TABLE_NAME__", "__PROPERTY_NAME__", __INDEX_KINDS__);
+    #endregion
+
+    #region REGISTER_MATERIALIZATION_HYDRATOR_SNIPPET
+    // Register physical field hydrator for __MODEL_TYPE__
+    Whizbang.Data.EFCore.Postgres.PhysicalFieldHydratorRegistry.Register<__MODEL_TYPE__>((materializationData, entity) => {
+      var row = (global::Whizbang.Core.Lenses.PerspectiveRow<__MODEL_TYPE__>)entity;
+      if (row.Data is null) return; // ComplexProperty().ToJson() materializes Data after InitializedInstance
+      // __COLUMN_COPY__
+    });
+    #endregion
+
+    #region REGISTER_CHANGE_TRACKER_HYDRATOR_SNIPPET
+    // Register ChangeTracker-based hydrator for __MODEL_TYPE__ (zero reflection, AOT-safe)
+    Whizbang.Data.EFCore.Postgres.SplitModeChangeTrackerHydrator.Register(typeof(global::Whizbang.Core.Lenses.PerspectiveRow<__MODEL_TYPE__>), entry => {
+      var row = (global::Whizbang.Core.Lenses.PerspectiveRow<__MODEL_TYPE__>)entry.Entity;
+      if (row.Data is null) { return; }
+      // __COLUMN_COPY__
+      entry.State = Microsoft.EntityFrameworkCore.EntityState.Detached;
+    });
+    #endregion
+
+    #region REGISTER_SPLIT_DOCUMENT_SNIPPET
+    // Register the Split document projection for __MODEL_TYPE__ (zero reflection, AOT-safe). The columns are read as
+    // the members of one object, each under its own column's mapping: an array of them is a database array, which
+    // the provider cannot type over jsonb columns (#2663).
+    Whizbang.Data.EFCore.Postgres.SplitDocumentRegistry.Register(
+      (global::Whizbang.Core.Lenses.PerspectiveRow<__MODEL_TYPE__> r) => new { __COLUMNS__ },
+      (data, columns) => {
+      var row = new Whizbang.Data.EFCore.Postgres.SplitDocumentRegistry.Document<__MODEL_TYPE__>(data);
+      // __COLUMN_COPY__
+      return row.Data;
+    });
+    #endregion
+
+    #region REGISTER_STREAM_ID_SNIPPET
+    Whizbang.Data.EFCore.Postgres.QueryTranslation.StreamIdRegistry.Register<__MODEL_TYPE__>("__STREAM_ID_PROPERTY__");
+    #endregion
+
+    #region REGISTER_DATA_COALESCER_SNIPPET
+    // WORKAROUND(dotnet/efcore#38625): EF Core 10 ComplexProperty().ToJson() materializes JSON-absent
+    // complex collections as null (old-shape rows after schema evolution); coalesce to empty on
+    // materialization so reads don't NRE and tracked saves pass PrepareToSave. Remove when fixed upstream (dotnet/efcore#39014).
+    Whizbang.Data.EFCore.Postgres.PerspectiveDataCoalescer.Register(typeof(global::Whizbang.Core.Lenses.PerspectiveRow<__MODEL_TYPE__>), entity => {
+      var row = (global::Whizbang.Core.Lenses.PerspectiveRow<__MODEL_TYPE__>)entity;
+      if (row.Scope is not null) { row.Scope.Extensions ??= new global::System.Collections.Generic.List<global::Whizbang.Core.Lenses.ScopeExtension>(); }
+      // __COALESCE_BODY__
+    });
+    #endregion
+
+    #region REGISTER_MULTI_LENS_QUERY_SNIPPET
+    // Auto-detected: ILensQuery<__MODEL_NAMES__> (from __CONSUMER_CLASS__)
+    services.AddTransient<Whizbang.Core.Lenses.ILensQuery<__TYPE_ARGS__>>(sp => {
+      global::Whizbang.Core.Workers.ReadModelsGuard.ThrowIfNotReady(sp);
+      var factory = sp.GetRequiredService<Microsoft.EntityFrameworkCore.IDbContextFactory<__DBCONTEXT_FQN__>>();
+      var context = factory.CreateDbContext();
+      var tableNames = new global::System.Collections.Generic.Dictionary<global::System.Type, string> {
+        // __TABLE_NAME_ENTRIES__
+      };
+      var scopeContextAccessor = sp.GetRequiredService<global::Whizbang.Core.Security.IScopeContextAccessor>();
+      var whizbangOptions = sp.GetRequiredService<Microsoft.Extensions.Options.IOptions<global::Whizbang.Core.Configuration.WhizbangCoreOptions>>();
+      return new Whizbang.Data.EFCore.Postgres.EFCorePostgresLensQuery<__TYPE_ARGS__>(context, tableNames, scopeContextAccessor, whizbangOptions) { LoggerFactory = sp.GetService<global::Microsoft.Extensions.Logging.ILoggerFactory>() };
+    });
+    #endregion
+
+    #region REGISTER_MULTI_LENS_TABLE_NAME_SNIPPET
+    [typeof(__MODEL_TYPE__)] = "__TABLE_NAME__"__COMMA__
+    #endregion
+
+    #region REGISTER_MANAGED_OBJECT_MANIFEST_SNIPPET
+    services.TryAddKeyedSingleton<global::Whizbang.Core.Capabilities.ICapabilityRequirementSource>(typeof(__DBCONTEXT_FQN__), new global::Whizbang.Core.Capabilities.FixedCapabilityRequirementSource(__SCHEMA_REQUIREMENTS__));
+    services.TryAddKeyedSingleton<global::Whizbang.Data.Postgres.Schema.ManagedSchemaManifest>(typeof(__DBCONTEXT_FQN__), new global::Whizbang.Data.Postgres.Schema.ManagedSchemaManifest(
+      typeof(__DBCONTEXT_FQN__), __SCHEMA_LITERAL__, global::__SCHEMA_EXTENSIONS__.GetManagedSchemaObjects));
     #endregion
   }
 }

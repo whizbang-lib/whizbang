@@ -10,6 +10,7 @@ using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
 using TUnit.Core;
 using Whizbang.Core.Dispatch;
+using Whizbang.Core.Workers;
 using Whizbang.Data.EFCore.Postgres.Dispatch;
 using Whizbang.Data.EFCore.Postgres.Tests.Generated;
 using Whizbang.Data.Postgres.Schema;
@@ -25,7 +26,7 @@ namespace Whizbang.Data.EFCore.Postgres.Tests.Migrations;
 [Category("Integration")]
 [Category("Shard1")]
 public class ManagedSchemaReconcileStepTests {
-  private const string TABLE = "wh_per_document_index_opted_out";
+  private const string TABLE = "wh_per_document_index_opted_out__store";
   private const string RETIRED = "idx_document_index_opted_out_data_gin";
   private static readonly DateTimeOffset _now = new(2026, 10, 9, 12, 5, 0, TimeSpan.Zero);
 
@@ -187,6 +188,26 @@ public class ManagedSchemaReconcileStepTests {
     await _runAsync(withManifest: false);
 
     await Assert.That(await _existsAsync(RETIRED)).IsTrue();
+  }
+
+  /// <summary>With debug on, a context with no manifest is named in the skip; with it off its name is never read (#2548).</summary>
+  [Test]
+  public async Task AContextWithNoManifest_WithDebugOn_IsNamedInTheSkipAsync() {
+    var logger = new DebugListLogger();
+    await using var services = new ServiceCollection().BuildServiceProvider();
+
+    await new ManagedSchemaReconcileStep(typeof(DocumentIndexesDbContext), logger).RunAsync(services, CancellationToken.None);
+
+    await Assert.That(logger.Messages).Contains(
+      $"Managed-object step skipped: {nameof(DocumentIndexesDbContext)} registered no managed-object manifest");
+  }
+
+  private sealed class DebugListLogger : Microsoft.Extensions.Logging.ILogger<ManagedSchemaReconcileStep> {
+    public List<string> Messages { get; } = [];
+    public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
+    public bool IsEnabled(Microsoft.Extensions.Logging.LogLevel logLevel) => true;
+    public void Log<TState>(Microsoft.Extensions.Logging.LogLevel logLevel, Microsoft.Extensions.Logging.EventId eventId, TState state,
+        Exception? exception, Func<TState, Exception?, string> formatter) => Messages.Add(formatter(state, exception));
   }
 
   [Test]

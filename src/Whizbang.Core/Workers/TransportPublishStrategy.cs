@@ -104,7 +104,7 @@ public partial class TransportPublishStrategy(
   // Derived once: short transport tag for OTEL dimensions. Maps "AzureServiceBusTransport"
   // → "asb", "RabbitMQTransport" → "rabbitmq", etc. Unknown transport types fall back to the
   // class name so the dashboard still shows *something* distinguishable.
-  private string _transportTag => TypeNameFormatter.SimpleName(_transport.GetType()) switch {
+  private string _transportTag => TypeNameFormatter.SimpleName(Whizbang.Core.OperatingMode.TransportDecorators.Innermost(_transport).GetType()) switch {
     "AzureServiceBusTransport" => "asb",
     "RabbitMQTransport" => "rabbitmq",
     "InMemoryTransport" => "inmemory",
@@ -154,8 +154,17 @@ public partial class TransportPublishStrategy(
   /// </summary>
   /// <param name="cancellationToken">Cancellation token</param>
   /// <returns>True if transport is ready, false otherwise</returns>
-  public Task<bool> IsReadyAsync(CancellationToken cancellationToken = default) {
-    return _readinessCheck.IsReadyAsync(cancellationToken);
+  /// <remarks>
+  /// A relay the operating state holds (#2712) is not ready either: the outbox keeps its rows pending and charges no
+  /// attempt, and sends them in order once the relay returns. A row is never reported published unless it was sent.
+  /// </remarks>
+  /// <tests>tests/Whizbang.Core.Unit.Workers.Tests/Workers/TransportPublishStrategyTests.cs:OutboxRelay_Held_LeavesRowsPending_AndReleasesThemOnceOnLooseningAsync</tests>
+  public async Task<bool> IsReadyAsync(CancellationToken cancellationToken = default) {
+    if (_transport is Whizbang.Core.OperatingMode.OperatingModeTransportGuard guard
+        && !await guard.AllowsAsync(Whizbang.Core.OperatingMode.OperatingCapabilities.MESSAGING_RELAY, cancellationToken).ConfigureAwait(false)) {
+      return false;
+    }
+    return await _readinessCheck.IsReadyAsync(cancellationToken).ConfigureAwait(false);
   }
 
   /// <summary>

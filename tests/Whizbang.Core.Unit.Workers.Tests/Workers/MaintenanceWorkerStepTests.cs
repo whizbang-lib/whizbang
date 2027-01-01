@@ -28,8 +28,8 @@ public class MaintenanceWorkerStepTests {
   private sealed class RecordingStep(string name, List<string> log, Exception? throws = null) : IMaintenanceStep {
     public string Name => name;
     public bool ResolvedAScopedService { get; private set; }
-    public Task RunAsync(IServiceProvider services, CancellationToken cancellationToken) {
-      ResolvedAScopedService = services.GetService<ScopeMarker>() is not null;
+    public Task RunAsync(MaintenanceRunContext context) {
+      ResolvedAScopedService = context.Services.GetService<ScopeMarker>() is not null;
       lock (log) { log.Add(name); }
       return throws is null ? Task.CompletedTask : Task.FromException(throws);
     }

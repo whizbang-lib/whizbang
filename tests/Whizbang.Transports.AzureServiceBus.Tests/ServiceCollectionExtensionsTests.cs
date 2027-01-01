@@ -339,6 +339,7 @@ public class ServiceCollectionExtensionsTests {
       ("EnableReceiveLivenessWatchdog", "false"),
       ("ReceiveLivenessProbeInterval", "00:00:30"),
       ("ReceiveLivenessSilenceThreshold", "00:10:00"),
+      ("ReceiveLivenessStallConfirmation", "00:25:00"),
       ("InitialRetryAttempts", "3"),
       ("InitialRetryDelay", "00:00:02"),
       ("MaxRetryDelay", "00:01:00"),
@@ -348,7 +349,9 @@ public class ServiceCollectionExtensionsTests {
       ("OpsRateWarningThresholdPerSecond", "250.5"),
       ("EnableAdaptiveAcceptors", "false"),
       ("AcceptorFloor", "6"),
-      ("AcceptorEvaluationInterval", "00:00:10")));
+      ("AcceptorEvaluationInterval", "00:00:10"),
+      ("AcceptorShrinkHoldTime", "00:02:30"),
+      ("AcceptorOrphanBudget", "123")));
 
     // Act
     services.AddAzureServiceBusTransport(FAKE_CONNECTION_STRING);
@@ -370,6 +373,7 @@ public class ServiceCollectionExtensionsTests {
     await Assert.That(options.EnableReceiveLivenessWatchdog).IsFalse();
     await Assert.That(options.ReceiveLivenessProbeInterval).IsEqualTo(TimeSpan.FromSeconds(30));
     await Assert.That(options.ReceiveLivenessSilenceThreshold).IsEqualTo(TimeSpan.FromMinutes(10));
+    await Assert.That(options.ReceiveLivenessStallConfirmation).IsEqualTo(TimeSpan.FromMinutes(25));
     await Assert.That(options.InitialRetryAttempts).IsEqualTo(3);
     await Assert.That(options.InitialRetryDelay).IsEqualTo(TimeSpan.FromSeconds(2));
     await Assert.That(options.MaxRetryDelay).IsEqualTo(TimeSpan.FromMinutes(1));
@@ -380,6 +384,8 @@ public class ServiceCollectionExtensionsTests {
     await Assert.That(options.EnableAdaptiveAcceptors).IsFalse();
     await Assert.That(options.AcceptorFloor).IsEqualTo(6);
     await Assert.That(options.AcceptorEvaluationInterval).IsEqualTo(TimeSpan.FromSeconds(10));
+    await Assert.That(options.AcceptorShrinkHoldTime).IsEqualTo(TimeSpan.FromSeconds(150));
+    await Assert.That(options.AcceptorOrphanBudget).IsEqualTo(123);
   }
 
   [Test]
@@ -568,8 +574,8 @@ public class ServiceCollectionExtensionsTests {
     var provider = services.BuildServiceProvider();
 
     // Act
-    var transport1 = provider.GetRequiredService<ITransport>();
-    var transport2 = provider.GetRequiredService<ITransport>();
+    var transport1 = Whizbang.Core.OperatingMode.TransportDecorators.Innermost(provider.GetRequiredService<ITransport>());
+    var transport2 = Whizbang.Core.OperatingMode.TransportDecorators.Innermost(provider.GetRequiredService<ITransport>());
 
     // Assert
     await Assert.That(transport1).IsTypeOf<AzureServiceBusTransport>();
@@ -589,7 +595,7 @@ public class ServiceCollectionExtensionsTests {
     var provider = services.BuildServiceProvider();
 
     // Act
-    var transport = provider.GetRequiredService<ITransport>();
+    var transport = Whizbang.Core.OperatingMode.TransportDecorators.Innermost(provider.GetRequiredService<ITransport>());
 
     // Assert
     await Assert.That(transport).IsTypeOf<AzureServiceBusTransport>();
@@ -743,7 +749,7 @@ public class ServiceCollectionExtensionsTests {
     var provider = services.BuildServiceProvider();
 
     // Act
-    var transport = provider.GetRequiredService<ITransport>();
+    var transport = Whizbang.Core.OperatingMode.TransportDecorators.Innermost(provider.GetRequiredService<ITransport>());
 
     // Assert
     await Assert.That(transport).IsTypeOf<NamespaceRoutingTransport>();

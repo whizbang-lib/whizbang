@@ -3,6 +3,7 @@
 
 using Microsoft.AspNetCore.SignalR;
 using Microsoft.Extensions.DependencyInjection;
+using Whizbang.Core.DataProtection;
 using Whizbang.Core.Serialization;
 
 namespace Whizbang.SignalR.DependencyInjection;
@@ -29,6 +30,7 @@ public static class SignalRServiceCollectionExtensions {
   /// <item>Application message types (ICommand, IEvent implementations)</item>
   /// <item>Polymorphic types with [JsonPolymorphic] and [JsonDerivedType] attributes</item>
   /// <item>WhizbangId value objects</item>
+  /// <item>Protected members written as the value the caller is given, never sealed (<see cref="ProtectedClientOutput"/>)</item>
   /// </list>
   /// <para>
   /// This enables turn-key support for pushing polymorphic types over SignalR without
@@ -55,7 +57,7 @@ public static class SignalRServiceCollectionExtensions {
   /// <tests>tests/Whizbang.SignalR.Tests/DependencyInjection/SignalRServiceCollectionExtensionsTests.cs:AddWhizbangSignalR_RegistersRequiredServicesAsync</tests>
   public static ISignalRServerBuilder AddWhizbangSignalR(this IServiceCollection services) {
     return services.AddSignalR()
-        .AddJsonProtocol(options => options.PayloadSerializerOptions = JsonContextRegistry.CreateCombinedOptions());
+        .AddJsonProtocol(options => options.PayloadSerializerOptions = ProtectedClientOutput.CreateOptions());
   }
 
   /// <summary>
@@ -78,6 +80,6 @@ public static class SignalRServiceCollectionExtensions {
       this IServiceCollection services,
       Action<HubOptions> configure) {
     return services.AddSignalR(configure)
-        .AddJsonProtocol(options => options.PayloadSerializerOptions = JsonContextRegistry.CreateCombinedOptions());
+        .AddJsonProtocol(options => options.PayloadSerializerOptions = ProtectedClientOutput.CreateOptions());
   }
 }

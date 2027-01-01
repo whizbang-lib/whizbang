@@ -24,8 +24,12 @@ namespace Whizbang.Data.Dapper.Postgres;
 /// This is the AOT-compatible way to use this adapter.
 /// </remarks>
 /// <tests>No tests found</tests>
-public class EventEnvelopeJsonbAdapter(JsonSerializerOptions jsonOptions) : IJsonbPersistenceAdapter<IMessageEnvelope> {
+public class EventEnvelopeJsonbAdapter(JsonSerializerOptions jsonOptions, Whizbang.Core.DataProtection.ProtectedPayloadLeases? protectedPayloads = null)
+  : IJsonbPersistenceAdapter<IMessageEnvelope> {
   private readonly JsonSerializerOptions _jsonOptions = jsonOptions ?? throw new ArgumentNullException(nameof(jsonOptions));
+  // #2850: resolves the keys of a protected payload before it is written or read; none refuses such a payload.
+  private readonly Whizbang.Core.DataProtection.ProtectedPayloadLeases _protectedPayloads =
+    protectedPayloads ?? Whizbang.Core.DataProtection.ProtectedPayloadLeases.None;
 
   /// <summary>
   /// Converts a message envelope to the 3-column JSONB persistence model (event_data, metadata, scope).
@@ -38,7 +42,11 @@ public class EventEnvelopeJsonbAdapter(JsonSerializerOptions jsonOptions) : IJso
     var payload = source.Payload;
     var payloadType = payload.GetType();
     var payloadTypeInfo = _jsonOptions.GetTypeInfo(payloadType);
-    var eventDataJson = JsonSerializer.Serialize(payload, payloadTypeInfo);
+    string eventDataJson;
+    // #2850: a protected payload is sealed under its keys.
+    using (_protectedPayloads.EnterForWrite(payload)) {
+      eventDataJson = JsonSerializer.Serialize(payload, payloadTypeInfo);
+    }
 
     // 2. Metadata: Correlation, Causation, Hops, Message ID (AOT-compatible with JsonElement)
     var correlationId = source.GetCorrelationId();
@@ -71,6 +79,10 @@ public class EventEnvelopeJsonbAdapter(JsonSerializerOptions jsonOptions) : IJso
     // #2124: and its superseding group ("sg"), which wh_append_event stamps beside the key.
     if (Whizbang.Core.Lifecycle.SupersedingEvents.GroupOf(payload) is { } supersedingGroup) {
       metadataDict["sg"] = JsonElement.Parse(JsonSerializer.Serialize(supersedingGroup, stringTypeInfo));
+    }
+    // #2850: and a protected event's subjects ("ds"), which wh_append_event copies to the row.
+    if (Whizbang.Core.DataProtection.ProtectedTypes.SubjectIdsOf(payload) is { } subjectIds) {
+      metadataDict["ds"] = JsonSerializer.SerializeToElement(subjectIds, _jsonOptions.GetTypeInfo(typeof(List<Guid>)));
     }
 
     var metadataDictTypeInfo = _jsonOptions.GetTypeInfo(typeof(Dictionary<string, JsonElement>));
@@ -107,6 +119,8 @@ public class EventEnvelopeJsonbAdapter(JsonSerializerOptions jsonOptions) : IJso
   /// Reconstructs a strongly-typed message envelope from the 3-column JSONB persistence model.
   /// </summary>
   /// <tests>No tests found</tests>
+  /// <tests>tests/Whizbang.Data.Dapper.Postgres.Tests/DapperStoredMetadataRowValuesTests.cs:EveryReader_ReadsATrimmedRow_AsItReadTheSameRowInTheSlimFormAsync</tests>
+  /// <tests>tests/Whizbang.Data.Dapper.Postgres.Tests/DapperEventOriginReadTests.cs:EveryReader_CarriesEachEventsOrigin_OntoItsEnvelopeAsync</tests>
   public MessageEnvelope<TMessage> FromJsonb<TMessage>(JsonbPersistenceModel jsonb) {
     ArgumentNullException.ThrowIfNull(jsonb);
 
@@ -116,9 +130,8 @@ public class EventEnvelopeJsonbAdapter(JsonSerializerOptions jsonOptions) : IJso
                        ?? throw new InvalidOperationException("Failed to deserialize metadata JSON");
 
     // Extract envelope properties from metadata (snake_case keys to match ToJsonb)
-    var messageId = metadataDict.TryGetValue("message_id", out var msgIdElem)
-      ? Guid.Parse(msgIdElem.GetString()!)
-      : throw new InvalidOperationException("message_id not found in metadata");
+    // #2323: a row whose message id is its event id leaves it out; the read hands the event id over.
+    var messageId = JsonbPersistenceModel.MessageIdOf(metadataDict, jsonb.EventId);
 
     // Deserialize Hops (AOT-compatible, using snake_case key)
     List<MessageHop> hops;
@@ -134,8 +147,12 @@ public class EventEnvelopeJsonbAdapter(JsonSerializerOptions jsonOptions) : IJso
 
     // Deserialize payload (event data) with concrete type - AOT-compatible
     var payloadTypeInfo = _jsonOptions.GetTypeInfo(typeof(TMessage));
-    var payload = JsonSerializer.Deserialize(jsonb.DataJson, payloadTypeInfo)
-                  ?? throw new InvalidOperationException("Failed to deserialize event data");
+    object? read;
+    // #2850: a protected payload is read under its keys.
+    using (_protectedPayloads.EnterForRead(typeof(TMessage), jsonb.DataJson)) {
+      read = JsonSerializer.Deserialize(jsonb.DataJson, payloadTypeInfo);
+    }
+    var payload = read ?? throw new InvalidOperationException("Failed to deserialize event data");
 
     // Reconstruct envelope with strongly-typed payload
     return new MessageEnvelope<TMessage> {
@@ -143,6 +160,10 @@ public class EventEnvelopeJsonbAdapter(JsonSerializerOptions jsonOptions) : IJso
       Payload = (TMessage)payload,
       Hops = hops,
       DispatchContext = new MessageDispatchContext { Mode = DispatchModes.Outbox, Source = MessageSource.Local },
+      // #2509: the event's origin, when the read selected it, so a replay deals a received stream into its origin's order.
+      SourceServiceId = jsonb.OriginServiceId ?? Guid.Empty,
+      SourceCommitSequence = jsonb.OriginCommitSequence ?? 0,
+      SourceStreamVersion = jsonb.OriginStreamVersion,   // #2800
       Priority = metadataDict.TryGetValue("pri", out var pri) && pri.ValueKind == JsonValueKind.Number
         ? pri.GetInt32()
         : Whizbang.Core.Priority.WorkPriority.UNDECLARED,

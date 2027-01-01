@@ -63,28 +63,36 @@ public static class CollectiveEventsDapperExtensions {
 
   private static IServiceCollection _addCollectiveEvents(
       IServiceCollection services, IReadOnlyList<CollectiveApplyEntry>? handPassed) {
-    // Apply policy (batching + statement_timeout) from PostgresOptions. TryAdd so a consumer can register
-    // their own CollectiveApplyOptions first to override.
+    // #3028 addendum A.3: the consumer's collective defaults, from Configure<CollectiveDefaults> and Whizbang:Collectives
+    // (bound by AddWhizbang), validated once: they never inherit. TryAdd, so a CollectiveDefaults the consumer registers
+    // itself wins.
+    services.AddOptions<CollectiveDefaults>();
     services.TryAddSingleton(sp => {
-      var pg = sp.GetService<IOptions<PostgresOptions>>()?.Value;
-      return pg is null
-        ? CollectiveApplyOptions.Default
-        : new CollectiveApplyOptions {
-          BatchSize = pg.CollectiveApplyBatchSize,
-          StatementTimeoutSeconds = pg.CollectiveApplyStatementTimeoutSeconds,
-        };
+      var defaults = sp.GetRequiredService<IOptions<CollectiveDefaults>>().Value;
+      defaults.Validate();
+      return defaults;
     });
     // Collective apply-hook registry, seeded with the framework defaults (whizbang.timestamps: stamp updated_at
     // + bump version). TryAdd so a consumer can register their own (defaults + custom hooks) first to override.
     services.TryAddSingleton(_ => WhizbangApplyHooks.CreateCollectiveWithDefaults());
     services.TryAddSingleton<ICollectiveSessionAccessor, DapperCollectiveSessionAccessor>();
+    var tables = _getOrAddTableRegistry(services);
     services.TryAddEnumerable(ServiceDescriptor.Singleton<ICollectiveScopeResolver, TenantCollectiveScopeResolver>());
+    // #2620: the perspectives' fan-outs run through the same dispatcher, each scoped to its key and tenant.
+    services.TryAddEnumerable(ServiceDescriptor.Singleton<ICollectiveScopeResolver, FanOutScopeResolver>(
+      static sp => new FanOutScopeResolver(sp.GetPerspectiveFanOutEntries())));
     services.TryAddSingleton<ICollectiveDispatcher>(sp => new CollectiveDispatcher(
       sp,
-      sp.GetCollectiveApplyEntries(handPassed),
+      sp.GetCollectiveDispatchEntries(handPassed),
       [.. sp.GetServices<ICollectiveScopeResolver>()],
-      [.. sp.GetServices<ICollectiveEventExecutor>()],
+      // #2620: each fan-out model gets its executor here, on the table its entry names, with nothing to register.
+      CollectiveExecutors.ForDispatch(
+        [.. sp.GetServices<ICollectiveEventExecutor>()], sp.GetPerspectiveFanOutEntries(),
+        new DapperCollectiveExecutorFactory(tables, sp.GetService<CollectiveDefaults>(),
+          sp.GetService<Microsoft.Extensions.Logging.ILoggerFactory>(), sp.GetService<CollectiveApplyHookRegistry>())),
       sp.GetService<EventCategoryMetrics>()));
+    // The replays of this process hold one copy of each collective between them, and read them a few at a time.
+    services.TryAddSingleton(static sp => new CollectiveReplayEvents(sp.GetRequiredService<CollectiveDefaults>()));
     // Replay/rebuild seam — folds these collective events back into each stream's per-row rebuild so the
     // mutation survives a perspective rebuild. Driver-neutral applier (Whizbang.Data.Postgres); scoped for the
     // request-scoped event-store query.
@@ -96,6 +104,8 @@ public static class CollectiveEventsDapperExtensions {
       [.. sp.GetServices<ICollectiveInMemoryExecutor>()],
       // The driver's database: a collective stream archived whole is listed from its lifecycle ledger (#1932).
       sp.GetService<Whizbang.Data.Postgres.PostgresArchiveConnection>()));
+    // #3028 addendum A.5, A.6: recorded applies compared with today's code and defaults, and decided again on request.
+    services.AddCollectiveRecapture(handPassed);
     return services;
   }
 
@@ -112,10 +122,10 @@ public static class CollectiveEventsDapperExtensions {
     ArgumentException.ThrowIfNullOrWhiteSpace(tableName);
     var registry = _getOrAddTableRegistry(services);
     registry.Add(typeof(TModel), tableName);
-    // Factory (not a pre-built instance) so the executor picks up the DI-resolved CollectiveApplyOptions
+    // Factory (not a pre-built instance) so the executor picks up the DI-resolved CollectiveDefaults
     // and logger.
     services.AddSingleton<ICollectiveEventExecutor>(sp =>
-      new DapperCollectiveEventExecutor<TModel>(tableName, registry.Tables, sp.GetService<CollectiveApplyOptions>(),
+      new DapperCollectiveEventExecutor<TModel>(tableName, registry.Tables, sp.GetService<CollectiveDefaults>(),
         sp.GetService<Microsoft.Extensions.Logging.ILogger<DapperCollectiveEventExecutor<TModel>>>(),
         sp.GetService<CollectiveApplyHookRegistry>()));
     // In-memory twin used during replay/rebuild (driver-neutral). Same TModel as the SQL executor.

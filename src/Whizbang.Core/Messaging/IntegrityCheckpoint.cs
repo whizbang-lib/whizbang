@@ -81,6 +81,16 @@ public sealed record IntegrityCheckpoint : IEvent, IControlPlaneMessage {
   /// </summary>
   /// <docs>resilience/stream-integrity#the-pair-guard</docs>
   public RuleFingerprint? RuleFingerprint { get; init; }
+
+  /// <summary>
+  /// #2847: the origin's addressed-delivery keep-set hash, or null from a release without addressed delivery. A
+  /// receiver whose consumer directory holds a different hash for the origin redoes the handshake exchange with it: the
+  /// drift net, riding a message that is already sent. Additive, and not part of any integrity rule, so the rule-semantics
+  /// version does not move.
+  /// </summary>
+  /// <docs>messaging/addressed-delivery#the-drift-net</docs>
+  /// <tests>tests/Whizbang.Core.Component.Tests/Workers/IntegrityCheckpointWorkerTests.cs:RunCheckpointOnce_CarriesThisServicesKeepSetHash_AndNoneWithoutAddressedDeliveryAsync</tests>
+  public string? DirectoryHash { get; init; }
 }
 
 /// <summary>One (tenant, event type) emission count inside a checkpoint window.</summary>
@@ -172,9 +182,9 @@ public enum IntegrityRepairMode {
   /// <remarks>
   /// Bounded in two dimensions, and both are required. Per occurrence,
   /// <c>MaxAutoRepairRequestsPerAudit</c> / <c>MaxAutoRepairRequestsPerCheckpoint</c> cap one
-  /// batch (with the paced repair drain on, <c>MaxAutoRepairRequestsPerAudit</c> caps the new
-  /// buckets one comparison adds to the drain's ledger, and <c>MaxRepairDrainBacklog</c> caps the
-  /// ledger's total). Across occurrences, the repair ledger's <c>RepairRequestBackoffSeconds</c> and
+  /// batch (with the paced repair drain on, the drain's free room under <c>MaxRepairDrainBacklog</c>
+  /// bounds the new buckets one comparison adds to the drain's ledger, at most
+  /// <c>MaxRepairDrainAdmissionsPerComparison</c>, #2931). Across occurrences, the repair ledger's <c>RepairRequestBackoffSeconds</c> and
   /// <c>MaxRepairAttemptsPerBucket</c> cap how often the SAME bucket may be re-requested.
   /// <para>
   /// The second is what actually prevents a storm; a per-batch cap alone only sets its rate.
@@ -236,6 +246,52 @@ public sealed record StreamDigest {
   /// equivalent of the recompute's created-at settle filter.</summary>
   public DateTimeOffset? UpdatedAt { get; init; }
 }
+
+/// <summary>
+/// #2927: a stream an origin cut before cuts carried their digest, and the stream version the cut reached (inclusive).
+/// Announced in <see cref="IntegrityManifest.CutFloors"/>.
+/// </summary>
+/// <param name="StreamId">The stream.</param>
+/// <param name="ThroughVersion">The last stream version the cut removed.</param>
+/// <param name="BelowSequence">#2927: the lowest position of the origin's own events of the stream it still holds; null
+/// when it holds none (the stream was cut whole). A consumer leaves out an event it holds with the origin's position when
+/// that position is below it, so the floor never depends on the stream versions the consumer numbered its events at.</param>
+/// <docs>resilience/stream-integrity#a-cut-that-carried-nothing-is-announced</docs>
+public sealed record StreamCutFloor(Guid StreamId, long ThroughVersion, long? BelowSequence = null);
+
+/// <summary>
+/// #2946: a whole-history stream fold and the settle cutoff it was folded against: events created at or after
+/// <paramref name="SettledBefore"/> are not in <paramref name="Digests"/>. An origin's answer carries the cutoff
+/// (<see cref="IntegrityManifest.SettledBefore"/>), so the asker's fold leaves out the same events.
+/// </summary>
+/// <param name="Digests">The per-stream digests.</param>
+/// <param name="SettledBefore">The cutoff, read from the folding store's clock at the moment of the fold; null from an
+/// engine that does not read one.</param>
+/// <docs>resilience/stream-integrity#both-sides-leave-out-the-same-unsettled-events</docs>
+public sealed record SettledStreamDigests(IReadOnlyList<StreamDigest> Digests, DateTimeOffset? SettledBefore);
+
+/// <summary>
+/// #2943: one of an origin's own events in a digest bucket (tenant, type, stream): an event it wrote, whether stored or
+/// archived. An asker that holds the bucket's events under that origin leaves these out when it proposes which of them
+/// the origin holds under the asker's lane.
+/// </summary>
+/// <param name="StreamId">The bucket's stream.</param>
+/// <param name="TenantScope">The bucket's tenant ('' for none).</param>
+/// <param name="EventType">The bucket's stored event type.</param>
+/// <param name="EventId">The event.</param>
+/// <docs>resilience/stream-integrity#an-origin-proves-what-was-written-here</docs>
+public sealed record IntegrityOwnEvent(Guid StreamId, string TenantScope, string EventType, Guid EventId);
+
+/// <summary>
+/// #2927: this service's own events, from one origin, at or below the floors that origin announced: the part of each
+/// bucket a comparison with that origin leaves out. <paramref name="Placed"/> is what the placed fold of the compared
+/// window counts (the events with the origin's sequence inside it; every event, for a fold over the whole history);
+/// <paramref name="Unplaced"/> is what the fold of events held without the origin's sequence counts.
+/// </summary>
+/// <param name="Placed">Per (tenant, type, stream): the prefix the placed fold counts.</param>
+/// <param name="Unplaced">Per (tenant, type, stream): the prefix held without the origin's sequence.</param>
+/// <docs>resilience/stream-integrity#a-cut-that-carried-nothing-is-announced</docs>
+public sealed record IntegrityCutPrefix(IReadOnlyList<StreamDigest> Placed, IReadOnlyList<StreamDigest> Unplaced);
 
 /// <summary>
 /// Stream-integrity A1c: the outcome of one <see cref="IWorkCoordinator.VerifyDigestTableAsync"/>
@@ -361,6 +417,16 @@ public sealed class StreamIntegrityOptions {
   public int ControlMessageTimeToLiveMinutes { get; set; } = 60;
 
   /// <summary>
+  /// #3215: bytes kept free under the transport's message size limit (<c>ITransport.MaxMessageSizeBytes</c>) for what the
+  /// broker sends beside a directed integrity control message's body: its headers and the destination's properties. Every
+  /// manifest ask and answer, origin-position ask and answer and redelivery request is measured serialized and split until
+  /// each part fits the limit less this; a part that cannot fit is not sent and is counted in the
+  /// <c>oversized_integrity_messages</c> health fact. Default 16 KiB. Ignored for a transport with no limit.
+  /// </summary>
+  /// <docs>resilience/stream-integrity#integrity-messages-fit-the-transport</docs>
+  public int ControlMessageHeadroomBytes { get; set; } = 16_384;
+
+  /// <summary>
   /// Phase S: when the consumed-type set GROWS (a later boot adds event types), broadcast a
   /// state-only re-delivery request for the new types' history (default true). Disabling still
   /// RECORDS the expansion as Pending — the audit reports "pending backfill", not divergence.
@@ -422,6 +488,19 @@ public sealed class StreamIntegrityOptions {
   public int MaxAskSkipMinutes { get; set; } = 60;
 
   /// <summary>
+  /// How long, in days, this service keeps its integrity state for an origin it no longer audits (default 30, #2866). An
+  /// origin is no longer audited when no checkpoint from it announced a request address (it is not known here, or known
+  /// without one): its seal cannot advance and holds no cut. Once nothing has been heard from it for this long (its last
+  /// checkpoint, or its seal's last move when no checkpoint was ever recorded), the maintenance cycle forgets its seal, its
+  /// drill cursors, its pending checkpoint gaps and its known-origin row, and logs each origin it forgot. An origin that
+  /// returns starts fresh: its next checkpoint makes it known again and its audit verifies from the beginning. An origin
+  /// this service audits is never forgotten. 0 or less never forgets, as before.
+  /// </summary>
+  /// <docs>resilience/stream-integrity#an-origin-no-longer-audited-is-forgotten</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/UnauditedOriginForgettingTests.cs</tests>
+  public int UnauditedOriginRetentionDays { get; set; } = 30;
+
+  /// <summary>
   /// Run the FIRST deep audit shortly after startup (default true) instead of waiting a full
   /// interval — historical divergence (a consumer that drifted before this boot) heals minutes
   /// after a deploy, not a day later. The startup audit fires after a 30-second floor plus a
@@ -451,13 +530,11 @@ public sealed class StreamIntegrityOptions {
   /// What the cap counts depends on who dispatches the repairs:
   /// <list type="bullet">
   ///   <item><description><b>Paced drain on</b> (<see cref="RepairDrainEnabled"/>, the default, with
-  ///   <see cref="IntegrityRepairMode.AutoRepairCapped"/>): the cap bounds how many NEW deficit buckets
-  ///   one comparison may add to the repair ledger the drain dispatches from. A bucket the ledger
-  ///   already tracks is refreshed without counting, because it adds nothing to the backlog.
-  ///   <see cref="MaxRepairDrainBacklog"/> bounds the ledger's total across comparisons. A deficit
-  ///   over either cap is deferred, not dropped: it stays divergent, so a later audit re-detects it
-  ///   and admits it once there is room. Deferrals are logged and counted
-  ///   (<c>whizbang.stream_integrity.repairs_deferred</c>).</description></item>
+  ///   <see cref="IntegrityRepairMode.AutoRepairCapped"/>): this cap does not apply. A comparison adds NEW
+  ///   deficit buckets to the repair ledger the drain dispatches from up to the drain's free room (#2931):
+  ///   the headroom under <see cref="MaxRepairDrainBacklog"/>, at most
+  ///   <see cref="MaxRepairDrainAdmissionsPerComparison"/>. A fixed 25 per comparison kept an idle drain idle:
+  ///   a 2,300-bucket backfill took about 92 hourly audits to enter repair while the seal waited.</description></item>
   ///   <item><description><b>Paced drain off</b> (the burst path): the cap bounds the repair requests
   ///   the comparison itself sends.</description></item>
   /// </list>
@@ -465,6 +542,33 @@ public sealed class StreamIntegrityOptions {
   /// <docs>resilience/stream-integrity#repair-caps</docs>
   /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/IntegrityManifestDrainAdmissionTests.cs</tests>
   public int MaxAutoRepairRequestsPerAudit { get; set; } = 25;
+
+  /// <summary>
+  /// The most NEW deficit buckets one manifest comparison may add to the paced repair drain's ledger (default 500), on
+  /// top of the drain's free room, which bounds it first (#2931).
+  /// </summary>
+  /// <remarks>
+  /// <para>
+  /// With the drain on (<see cref="RepairDrainEnabled"/> and <see cref="IntegrityRepairMode.AutoRepairCapped"/>), a
+  /// comparison admits new deficit buckets while the drain has room: up to the headroom left under
+  /// <see cref="MaxRepairDrainBacklog"/>, and at most this many. A bucket the ledger already tracks is refreshed without
+  /// counting, because it adds nothing to the backlog. A deficit past either bound is deferred, not dropped: it stays
+  /// divergent, so a later audit re-detects it and admits it once there is room. Deferrals are logged and counted
+  /// (<c>whizbang.stream_integrity.repairs_deferred</c>).
+  /// </para>
+  /// <para>
+  /// So an idle drain takes a backfill as fast as it can serve it: admission follows the free room, and the drain's own
+  /// pace (<see cref="RepairDrainRatePerSecond"/>) bounds what the origin is asked for. The ceiling bounds what one
+  /// comparison adds before replicas see each other's rows: concurrent comparisons may each add up to this many past the
+  /// backlog bound. The default is one full manifest chunk (<see cref="MaxDigestsPerManifest"/>), so with the default
+  /// options the drain's free room is the only bound. Must be at least 1; host start fails otherwise.
+  /// </para>
+  /// </remarks>
+  /// <docs>resilience/stream-integrity#repair-caps</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/IntegrityManifestDrainAdmissionTests.cs</tests>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/TwoServiceRepairAdmissionTests.cs:WithAnIdleDrain_SixtyDivergentBuckets_AreAllRepairedWithinTwoAuditsAsync</tests>
+  /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/StreamIntegrityOptionsValidatorTests.cs</tests>
+  public int MaxRepairDrainAdmissionsPerComparison { get; set; } = 500;
 
   /// <summary>
   /// Upper bound on the paced repair drain's backlog: the per-stream repair-ledger rows the drain
@@ -481,7 +585,7 @@ public sealed class StreamIntegrityOptions {
   /// </para>
   /// <para>
   /// The bound is checked when a comparison admits buckets, so concurrent comparisons on several
-  /// replicas may each add up to <see cref="MaxAutoRepairRequestsPerAudit"/> past it before they
+  /// replicas may each add up to <see cref="MaxRepairDrainAdmissionsPerComparison"/> past it before they
   /// see each other's rows. At the default drain rate of 5 rows per second, 10,000 rows is a little
   /// over half an hour of dispatch. Must be at least 1; host start fails otherwise. Applies only
   /// while the drain is on and <see cref="RepairMode"/> is
@@ -589,6 +693,21 @@ public sealed class StreamIntegrityOptions {
   public int LedgerRecheckAfterMinutes { get; set; } = 120;
 
   /// <summary>
+  /// #2903: how many minutes after the last re-check ask an answered ledger row is asked again while that ask's answer has
+  /// not been compared (default 10). A repair answer stamps the row answered and the next re-check asks the origin to
+  /// compare it; a compared answer removes the row, moves its window or clears the answer. An answer that is never
+  /// compared (refused by the compare gate or the pair guard during a rolling deploy, dropped by the generation guard,
+  /// never sent by a silent origin, lost to a restart) left the row waiting <see cref="LedgerRecheckAfterMinutes"/> though
+  /// the repair had healed it. Such a row is asked again after this wait while its answer is younger than
+  /// <see cref="LedgerRecheckAfterMinutes"/>; an older one is re-checked by the threshold, as every row is. Must be at
+  /// least 1; host start fails otherwise.
+  /// </summary>
+  /// <docs>resilience/stream-integrity#an-answer-never-compared-is-asked-again</docs>
+  /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/StreamIntegrityOptionsValidatorTests.cs</tests>
+  /// <tests>tests/Whizbang.Core.Component.Tests/Workers/LedgerRecheckWorkerTests.cs:RecheckTick_AnAskWhoseAnswerIsNeverCompared_IsAskedAgainOnceTheAnswerWaitHasPassedAsync</tests>
+  public int LedgerRecheckAnswerWaitMinutes { get; set; } = 10;
+
+  /// <summary>
   /// Bulk-deficit escalation: when a TYPE-level windowed roll-up shows this service missing at
   /// least this many events of one (tenant, type) in the window (default 1000), the consumer asks
   /// the origin for ONE state-only range-bounded backfill of the whole type instead of drilling
@@ -608,6 +727,112 @@ public sealed class StreamIntegrityOptions {
   /// crashlooped the pod. The remainder re-audits next cycle as repairs shrink it.
   /// </summary>
   public int MaxCoverageGapReportsPerAudit { get; set; } = 100;
+
+  /// <summary>
+  /// Phase L: the most streams one query of the coverage walk visits (default 500, at least 1; host start fails otherwise).
+  /// The audit walks the store up to <see cref="MaxCoverageGapReportsPerAudit"/> in queries of at most this many streams
+  /// each, the next starting after the last stream the previous one visited (#3087). One unbounded query read every
+  /// stream of a store with no gap, its events and a work-item probe per event, which at production volume was a hundred
+  /// passes over the event table in one statement. Smaller pages make each statement cheaper and the audit run more of
+  /// them. <see cref="MaxCoverageWalkEventsPerQuery"/> bounds the same query, and whichever fills first ends it: at the
+  /// default, streams of four events or more end it on its events (#3382). At 50 streams, a query over streams of nine
+  /// events read 450 of the 2000 events it may, and a walk took four times the queries.
+  /// </summary>
+  /// <docs>resilience/stream-integrity#phase-l-local-perspective-coverage-audit</docs>
+  /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/StreamIntegrityOptionsValidatorTests.cs</tests>
+  /// <tests>tests/Whizbang.Core.Component.Tests/Workers/IntegrityAuditWorkerGapEligibilityTests.cs:TheGapQuery_AsksPagesOfTheConfiguredStreamsAsync</tests>
+  public int MaxCoverageWalkStreamsPerQuery { get; set; } = DEFAULT_COVERAGE_WALK_STREAMS_PER_QUERY;
+
+  /// <summary>
+  /// Phase L (#3349): the events one query of the coverage walk reads (default 2000, at least 1; host start fails
+  /// otherwise), beside the streams <see cref="MaxCoverageWalkStreamsPerQuery"/> lets it visit. A query that reaches it
+  /// inside a stream ends there, and the next goes on after the last event read, so a stream of any size is read in
+  /// pieces and judged once, over all its events. Bounded by streams alone, one page read a stream of 114,016 events in one
+  /// 28-second statement. A smaller bound makes each statement shorter and the walk run more of them.
+  /// </summary>
+  /// <docs>resilience/stream-integrity#the-walk-is-bounded-by-events-and-runs-one-at-a-time</docs>
+  /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/StreamIntegrityOptionsValidatorTests.cs:Validate_ACoverageWalkLimitBelowItsFloor_FailsNamingTheKeyAsync</tests>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/PerspectiveCoverageWalkBoundedWorkTests.cs:AStreamOfManyEphemeralEvents_IsReadInBoundedStatements_AndTheGapAfterItIsFoundAsync</tests>
+  public int MaxCoverageWalkEventsPerQuery { get; set; } = DEFAULT_COVERAGE_WALK_EVENTS_PER_QUERY;
+
+  /// <summary>
+  /// Phase L (#3349): the queries of the coverage walk this service runs at once, across all its instances (default 1, at
+  /// least 1; host start fails otherwise). The audit and every bulk catch-up walk the store, on any instance; past this
+  /// many, a walk waits <see cref="CoverageWalkTurnWait"/> and asks again, holding no connection while it waits. Set it
+  /// below the server connections a transaction pooler gives the service, so a walk can never take the last one.
+  /// </summary>
+  /// <docs>resilience/stream-integrity#the-walk-is-bounded-by-events-and-runs-one-at-a-time</docs>
+  /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/StreamIntegrityOptionsValidatorTests.cs:Validate_ACoverageWalkLimitBelowItsFloor_FailsNamingTheKeyAsync</tests>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/PerspectiveCoverageWalkBoundedWorkTests.cs:CatchUpsOfSeveralPerspectives_OnSeveralInstances_WaitForTheServicesOneWalk_HoldingNoConnectionAsync</tests>
+  public int MaxConcurrentCoverageWalks { get; set; } = DEFAULT_CONCURRENT_COVERAGE_WALKS;
+
+  /// <summary>
+  /// Phase L (#3349): the queries a coverage walk runs before it rests for <see cref="CoverageWalkTurnWait"/> (default 50,
+  /// at least 1; host start fails otherwise), so another walk of the service that waits for its turn gets one long before
+  /// this one has read the whole store. Each turn costs the rest and a new admission as heavy work, which a busy server
+  /// makes wait: a turn of 20 queries was a fraction of a second of reading, and most of a long walk went between them
+  /// (#3382).
+  /// </summary>
+  /// <docs>resilience/stream-integrity#the-walk-is-bounded-by-events-and-runs-one-at-a-time</docs>
+  /// <tests>tests/Whizbang.Core.Unit.Workers.Tests/Workers/PerspectiveCoverageWalkTests.cs:AWalk_RestsAfterItsTurn_HoldingNoLeaseAsync</tests>
+  public int CoverageWalkQueriesPerTurn { get; set; } = DEFAULT_COVERAGE_WALK_QUERIES_PER_TURN;
+
+  /// <summary>
+  /// Phase L (#3349): how long, on average, a coverage walk rests after its turn, and how long one refused a turn waits
+  /// before it asks again (default 250 milliseconds, more than zero; host start fails otherwise). Each wait is drawn from
+  /// half to one and a half times this, so walks that wait together part.
+  /// </summary>
+  /// <docs>resilience/stream-integrity#the-walk-is-bounded-by-events-and-runs-one-at-a-time</docs>
+  /// <tests>tests/Whizbang.Core.Unit.Workers.Tests/Workers/PerspectiveCoverageWalkTests.cs:ARefusedWalk_WaitsHoldingNoLease_AndAsksTheSamePageAgainAsync</tests>
+  public TimeSpan CoverageWalkTurnWait { get; set; } = DefaultCoverageWalkTurnWait;
+
+  /// <summary>
+  /// Phase L (#3382): how long one audit walks the store for coverage gaps (default 5 minutes, more than zero; host start
+  /// fails otherwise). When it is spent, the audit reports what the walk found and ends, and the next audit goes on from
+  /// the position the walk stopped at, so a lap of a large store is spread over several audits. A page is always read
+  /// before the budget is checked, so every audit moves the walk on. A healthy service has few gaps to fill
+  /// <see cref="MaxCoverageGapReportsPerAudit"/>, so without a budget each audit walked the whole store, and on a store of
+  /// 1.8 million streams it held the maintenance lane's heavy slot for hours. The default is half of the 10 minutes another
+  /// heavy borrower waits for that slot before it gives up. A bulk catch-up is not bound by it: a catch-up keeps no
+  /// position, so one cut short would start over and might never reach the end of the store.
+  /// </summary>
+  /// <docs>resilience/stream-integrity#a-lap-of-a-large-store-takes-several-audits</docs>
+  /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/StreamIntegrityOptionsValidatorTests.cs:Validate_ACoverageWalkLimitBelowItsFloor_FailsNamingTheKeyAsync</tests>
+  /// <tests>tests/Whizbang.Core.Unit.Workers.Tests/Workers/IntegrityAuditWorkerBranchCoverageTests.CoverageBudget.cs</tests>
+  public TimeSpan CoverageWalkBudgetPerAudit { get; set; } = DefaultCoverageWalkBudgetPerAudit;
+
+  internal static readonly TimeSpan DefaultCoverageWalkBudgetPerAudit = TimeSpan.FromMinutes(5);
+  internal const int DEFAULT_COVERAGE_WALK_STREAMS_PER_QUERY = 500;
+  internal const int DEFAULT_COVERAGE_WALK_EVENTS_PER_QUERY = 2000;
+  internal const int DEFAULT_CONCURRENT_COVERAGE_WALKS = 1;
+  internal const int DEFAULT_COVERAGE_WALK_QUERIES_PER_TURN = 50;
+  internal static readonly TimeSpan DefaultCoverageWalkTurnWait = TimeSpan.FromMilliseconds(250);
+
+  /// <summary>
+  /// Phase L (#3294): a perspective whose coverage gaps in the current lap of the walk pass this many (default 50) is
+  /// repaired by one bulk catch-up instead of <see cref="MaxAutoRebuildsPerAudit"/> streams an audit. The catch-up is one
+  /// operation of the rebuild queue (<see cref="Perspectives.RebuildMode.CoverageCatchUp"/>): it walks the store for the
+  /// perspective's gap streams and rebuilds them in batches of <see cref="CoverageCatchUpBatchStreams"/>, each batch
+  /// admitted as heavy work. Only gaps a rebuild could still repair count: a state-based stream or a gap an earlier rebuild
+  /// left unchanged does not. Applies at <see cref="IntegrityRepairMode.AutoRepairCapped"/> only; 0 or negative turns the
+  /// bulk path off, so every gap takes the per-stream path. At the default an audit repaired 5 gaps an hour, about 120 a
+  /// day, so a backlog of hundreds of thousands would have taken years.
+  /// </summary>
+  /// <docs>resilience/stream-integrity#a-large-backlog-is-caught-up-in-bulk</docs>
+  /// <tests>tests/Whizbang.Core.Component.Tests/Workers/IntegrityAuditWorkerCoverageBacklogTests.cs:AStoreWithFarMoreGapsThanTheBudget_IsFullyRepaired_WithinABoundedNumberOfAuditsAsync</tests>
+  /// <tests>tests/Whizbang.Core.Component.Tests/Workers/IntegrityAuditWorkerCoverageBacklogTests.cs:ASmallGapCount_StillTakesThePerStreamPathAsync</tests>
+  public int CoverageCatchUpThreshold { get; set; } = 50;
+
+  /// <summary>
+  /// Phase L (#3294): the coverage gaps one batch of a bulk catch-up reads from the walk (default 500, at least 1; host
+  /// start fails otherwise), and so the most streams one of its rebuilds names: the rebuild command's own size guidance
+  /// (<see cref="Commands.System.RebuildPerspectiveCommand.DEFAULT_STREAMS_PER_COMMAND"/>). Each batch is one heavy-work
+  /// admission, so a busy server defers the rest to a later catch-up instead of starving live work.
+  /// </summary>
+  /// <docs>resilience/stream-integrity#a-large-backlog-is-caught-up-in-bulk</docs>
+  /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/StreamIntegrityOptionsValidatorTests.cs:Validate_ACoverageCatchUpBatchBelowOneStream_FailsNamingTheKeyAsync</tests>
+  /// <tests>tests/Whizbang.Core.Unit.Workers.Tests/Workers/PerspectiveCoverageCatchUpTests.cs:ACatchUp_RebuildsThePerspectivesGapStreams_InBatchesOfTheConfiguredSize_UntilTheWalkEndsAsync</tests>
+  public int CoverageCatchUpBatchStreams { get; set; } = Commands.System.RebuildPerspectiveCommand.DEFAULT_STREAMS_PER_COMMAND;
 
   /// <summary>
   /// Hard cap on divergence REPORTS published per manifest comparison (default 100). The sibling
@@ -709,6 +934,31 @@ public sealed class StreamIntegrityOptions {
   public int MaxRepairAttemptsPerBucket { get; set; } = 8;
 
   /// <summary>
+  /// #2742: minutes after repair gives up on a ledger row (marked unhealable or exhausted, or at
+  /// <see cref="MaxRepairAttemptsPerBucket"/>) before the idle ledger re-check gives it a fresh repair ladder, so the
+  /// origin is asked again (default 60). Each re-arm the row has already had doubles the wait, up to
+  /// <see cref="GivenUpRearmMaxMinutes"/>, so a row that keeps giving up is asked less and less often instead of
+  /// bouncing between asking and giving up. A row still being repaired is never re-armed. Must be at least 1; host start
+  /// fails otherwise.
+  /// </summary>
+  /// <docs>resilience/stream-integrity#a-repair-given-up-on-is-asked-again-on-a-back-off</docs>
+  /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/StreamIntegrityOptionsValidatorTests.cs</tests>
+  /// <tests>tests/Whizbang.Core.Component.Tests/Workers/LedgerRecheckWorkerTests.cs:RecheckTick_ClaimsReArmRowsRepairGaveUpOn_OnTheConfiguredBackOffAsync</tests>
+  public int GivenUpRearmAfterMinutes { get; set; } = 60;
+
+  /// <summary>
+  /// #2742: the longest wait, in minutes, between repair giving up on a ledger row and the idle ledger re-check
+  /// re-arming it, however often it was re-armed before (default 1440, one day). A gap that stays unrepairable is
+  /// asked for at most this often, and one that becomes repairable (a release fixed the reason, or the origin can now
+  /// answer) is asked for within this long. Must be at least <see cref="GivenUpRearmAfterMinutes"/>; host start fails
+  /// otherwise.
+  /// </summary>
+  /// <docs>resilience/stream-integrity#a-repair-given-up-on-is-asked-again-on-a-back-off</docs>
+  /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/StreamIntegrityOptionsValidatorTests.cs</tests>
+  /// <tests>tests/Whizbang.Core.Component.Tests/Workers/LedgerRecheckWorkerTests.cs:RecheckTick_ClaimsReArmRowsRepairGaveUpOn_OnTheConfiguredBackOffAsync</tests>
+  public int GivenUpRearmMaxMinutes { get; set; } = 1440;
+
+  /// <summary>
   /// How long a requested bucket waits for its answer before it may be asked for again, in minutes (default 180).
   /// A request is answered by a redelivery bundle; the bucket is not requested while the answer is on the way, and a
   /// bundle that lands for it stops the asking until the next comparison decides (#2029). The answer can wait in the
@@ -788,8 +1038,9 @@ public sealed class StreamIntegrityOptions {
   /// A type no service owns (no claim in the ownership map, and outside this service's own owned domains) is compared
   /// against the origin that reports it, so while that origin reports, its next comparison heals or refreshes the row.
   /// Once it stops, nothing compares the row again and no owner exists to repair it, so the row would hold
-  /// <c>whizbang.stream_integrity.unhealed_buckets</c> up for good. The audit forgets it once the origin's last report
-  /// (the later of its last checkpoint and the row's last report) is older than this. A week outlasts a weekend outage or
+  /// <c>whizbang.stream_integrity.unhealed_buckets</c> up for good. The audit forgets it once the origin's last report of
+  /// that type (the latest report across the (origin, type) pair's rows) is older than this. The origin's checkpoints do
+  /// not count: an origin that checkpoints the types it owns says nothing about one it never answers for (#2703). A week outlasts a weekend outage or
   /// a paused deployment; an origin that comes back after it simply has its divergence found again by the next audit.
   /// </para>
   /// <para>
@@ -883,6 +1134,54 @@ public sealed class StreamIntegrityOptions {
   public IntegrityPairGuardOptions PairGuard { get; set; } = new();
 
   /// <summary>
+  /// Filling the origin positions of received events stored without one (<c>Whizbang:StreamIntegrity:OriginPositionFill</c>,
+  /// #2544). On by default.
+  /// </summary>
+  /// <docs>resilience/stream-integrity#filling-missing-origin-positions</docs>
+  /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/OriginPositionFillOptionsTests.cs</tests>
+  public OriginPositionFillOptions OriginPositionFill { get; set; } = new();
+
+  /// <summary>
+  /// The integrity health report in the logs (<c>Whizbang:StreamIntegrity:HealthLog</c>, #3164). On by default.
+  /// </summary>
+  /// <docs>resilience/stream-integrity#integrity-health-report</docs>
+  /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/IntegrityHealthLogOptionsTests.cs</tests>
+  public IntegrityHealthLogOptions HealthLog { get; set; } = new();
+
+  /// <summary>
+  /// Recording the positions of events archived to an object store before the archive kept them
+  /// (<c>Whizbang:StreamIntegrity:ArchivedPositionIndex</c>, #2708).
+  /// </summary>
+  /// <docs>resilience/stream-integrity#events-archived-to-an-object-store-keep-their-position</docs>
+  /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/ArchivedPositionIndexOptionsTests.cs</tests>
+  public ArchivedPositionIndexOptions ArchivedPositionIndex { get; set; } = new();
+
+  /// <summary>
+  /// Repairing digest buckets a restore before migration 1255 counted twice
+  /// (<c>Whizbang:StreamIntegrity:DoubledDigestBucketRepair</c>, #3072): the bounds of the walk that finds them and of the
+  /// repair, per maintenance cycle.
+  /// </summary>
+  /// <docs>resilience/stream-integrity#a-bucket-an-older-restore-counted-twice</docs>
+  /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/DoubledDigestBucketRepairOptionsTests.cs</tests>
+  public DoubledDigestBucketRepairOptions DoubledDigestBucketRepair { get; set; } = new();
+
+  /// <summary>
+  /// An operator's exclusion of received events from integrity checks (<c>Whizbang:StreamIntegrity:Exclusions</c>,
+  /// #2588): how the maintenance step applies queued requests and how long the audit log is kept.
+  /// </summary>
+  /// <docs>resilience/integrity-exclusions#configuration</docs>
+  /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/IntegrityExclusionOptionsTests.cs</tests>
+  public IntegrityExclusionOptions Exclusions { get; set; } = new();
+
+  /// <summary>
+  /// Identifying a store's legacy composite children by state (<c>Whizbang:StreamIntegrity:LegacyCompositeChildren</c>,
+  /// #3184): the most rows one identification reads of each source, and the ids named per group.
+  /// </summary>
+  /// <docs>resilience/legacy-composite-children#configuration</docs>
+  /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/LegacyCompositeChildOptionsTests.cs</tests>
+  public LegacyCompositeChildOptions LegacyCompositeChildren { get; set; } = new();
+
+  /// <summary>
   /// Publish <see cref="IntegrityDivergenceDetected"/> / <see cref="IntegrityGapDetected"/> as
   /// durable events (default <c>false</c>).
   /// </summary>
@@ -942,17 +1241,41 @@ public sealed class StreamIntegrityOptions {
   public bool VerifiedPercentGaugeEnabled { get; set; } = true;
 
   /// <summary>
-  /// Report <c>whizbang.stream_integrity.repair_progress_percent</c> (default true; #2261): ledger buckets closed as a
-  /// percentage of buckets opened over <see cref="RepairProgressWindowMinutes"/>, per service. Derived from
-  /// <c>ledger_buckets_opened</c> and <c>ledger_buckets_closed</c>; a team that computes it from those itself can switch
-  /// it off.
+  /// Alias for one release (#2317) of <see cref="RepairCloseRatioGaugeEnabled"/>, the switch's name while the gauge was
+  /// called <c>repair_progress_percent</c>; the new key wins over it.
+  /// </summary>
+  /// <docs>resilience/stream-integrity#configuration-aliases</docs>
+  [Obsolete("Renamed RepairCloseRatioGaugeEnabled (#2317): the gauge is a close-to-open ratio, not progress. This alias is removed in the next release.")]
+  public bool RepairProgressGaugeEnabled {
+    get => RepairCloseRatioGaugeEnabled;
+    set => RepairCloseRatioGaugeEnabled = value;
+  }
+
+  /// <summary>
+  /// Alias for one release (#2317) of <see cref="CompletionWindowMinutes"/>; the new key wins over it.
+  /// </summary>
+  /// <docs>resilience/stream-integrity#configuration-aliases</docs>
+  [Obsolete("Renamed CompletionWindowMinutes (#2317): the window drives both the close ratio and the backlog ETA. This alias is removed in the next release.")]
+  public int RepairProgressWindowMinutes {
+    get => CompletionWindowMinutes;
+    set => CompletionWindowMinutes = value;
+  }
+
+  /// <summary>
+  /// Report <c>whizbang.stream_integrity.repair_close_ratio_percent</c> (default true; #2261, renamed by #2317): ledger
+  /// buckets closed as a percentage of buckets opened over <see cref="CompletionWindowMinutes"/>, per service. A
+  /// direction signal: above 100 the backlog shrinks, below 100 it grows. How much is left, and when it will be done,
+  /// are <c>ledger_open_buckets</c> and <c>backlog_eta_seconds</c>. Derived from <c>ledger_buckets_opened</c> and
+  /// <c>ledger_buckets_closed</c>; a team that computes it from those itself can switch it off. Declared after its alias
+  /// so the new key, bound last, wins when both are set.
   /// </summary>
   /// <docs>resilience/stream-integrity#derived-completion-meters</docs>
-  public bool RepairProgressGaugeEnabled { get; set; } = true;
+  /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/RepairCloseRatioOptionsTests.cs</tests>
+  public bool RepairCloseRatioGaugeEnabled { get; set; } = true;
 
   /// <summary>
   /// Report <c>whizbang.stream_integrity.backlog_eta_seconds</c> (default true; #2261): the repairable open buckets
-  /// divided by the net close rate over <see cref="RepairProgressWindowMinutes"/>, and no measurement while the backlog
+  /// divided by the net close rate over <see cref="CompletionWindowMinutes"/>, and no measurement while the backlog
   /// is flat or growing. Derived from <c>ledger_open_buckets</c> and the opened and closed counters; a team that computes
   /// it from those itself can switch it off.
   /// </summary>
@@ -960,11 +1283,12 @@ public sealed class StreamIntegrityOptions {
   public bool BacklogEtaGaugeEnabled { get; set; } = true;
 
   /// <summary>
-  /// The rolling window <c>repair_progress_percent</c> and <c>backlog_eta_seconds</c> are computed over, in minutes
-  /// (default 60; #2261). At least 1.
+  /// The rolling window <c>repair_close_ratio_percent</c> and <c>backlog_eta_seconds</c> are computed over, in minutes
+  /// (default 60; #2261, renamed by #2317). At least 1. Declared after its alias so the new key wins when both are set.
   /// </summary>
   /// <docs>resilience/stream-integrity#derived-completion-meters</docs>
-  public int RepairProgressWindowMinutes { get; set; } = 60;
+  /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/RepairCloseRatioOptionsTests.cs</tests>
+  public int CompletionWindowMinutes { get; set; } = 60;
 
   /// <summary>
   /// How far back, from a repaired event's origin time, this service can prove whether it handled the event

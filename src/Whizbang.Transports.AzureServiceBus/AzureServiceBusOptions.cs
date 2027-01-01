@@ -284,11 +284,14 @@ public class AzureServiceBusOptions {
   /// session processor starts at <see cref="AcceptorFloor"/> concurrent sessions, DOUBLES
   /// (capped at <see cref="MaxConcurrentSessions"/> — the ceiling) at once when active sessions
   /// fill the current pool, or when they hold at or above 80% of it for one
-  /// <see cref="AcceptorEvaluationInterval"/>, and HALVES (floored) after a full interval below
-  /// 25% occupancy, once no session is held. Concurrency changes apply to the RUNNING processor
-  /// (no stop/recreate) via the SDK's dynamic concurrency update; a shrink cancels acceptors of
-  /// the SDK's choosing, so it waits for held sessions to close rather than cancel one that is
-  /// draining its receive link after an idle timeout.
+  /// <see cref="AcceptorEvaluationInterval"/>, and steps DOWN by a quarter (floored) once
+  /// occupancy has stayed below 25% for <see cref="AcceptorShrinkHoldTime"/> and no session is
+  /// held, one step per interval. Concurrency changes apply to the RUNNING processor (no
+  /// stop/recreate) via the SDK's dynamic concurrency update; a shrink cancels acceptors of the
+  /// SDK's choosing, so it waits for held sessions to close rather than cancel one that is
+  /// draining its receive link after an idle timeout. Session events only ever grow the pool;
+  /// shrinks come from the periodic sweep alone, and a processor that has orphaned more than
+  /// <see cref="AcceptorOrphanBudget"/> receivers is recycled at a quiet moment.
   /// <para>
   /// <b>Why:</b> every idle acceptor slot re-issues a broker accept each
   /// <see cref="SessionIdleTimeout"/> — a billable namespace request with zero messages flowing.
@@ -330,6 +333,47 @@ public class AzureServiceBusOptions {
   /// <docs>messaging/transports/azure-service-bus#adaptive-acceptors</docs>
   /// <tests>tests/Whizbang.Transports.AzureServiceBus.Component.Tests/AzureServiceBusTransportUnitTests.cs:AcceptorEvaluationInterval_DefaultsToThirtySecondsAsync</tests>
   public TimeSpan AcceptorEvaluationInterval { get; set; } = TimeSpan.FromSeconds(30);
+
+  /// <summary>
+  /// How long the adaptive acceptor pool must stay quiet (below 25% occupancy) before it first
+  /// steps down. Once it has, it keeps stepping down by a quarter per
+  /// <see cref="AcceptorEvaluationInterval"/> while it stays quiet. Shrinks happen only on the
+  /// periodic sweep, never on a session event.
+  /// <para>
+  /// <b>Why:</b> every concurrency decrease leaves the Service Bus SDK holding the surplus
+  /// receivers until the processor closes (see <see cref="AcceptorOrphanBudget"/>). A pool that
+  /// shrinks the moment a burst ends and grows again when the next one starts orphans receivers
+  /// on every burst; holding the pool through a short lull avoids most of those shrinks. Longer
+  /// keeps more idle acceptors (and their idle broker requests) after a burst; shorter shrinks
+  /// sooner and orphans more. Zero shrinks on the first quiet sweep; a negative value is treated
+  /// as zero.
+  /// </para>
+  /// Default: 5 minutes
+  /// </summary>
+  /// <docs>messaging/transports/azure-service-bus#adaptive-acceptors</docs>
+  /// <tests>tests/Whizbang.Transports.AzureServiceBus.Component.Tests/AzureServiceBusTransportUnitTests.cs:AcceptorShrinkHoldTime_DefaultsToFiveMinutesAsync</tests>
+  /// <tests>tests/Whizbang.Transports.AzureServiceBus.Component.Tests/AsbAcceptorOrphanedReceiverTests.cs:Sweep_QuietShorterThanTheHoldTime_KeepsThePoolAsync</tests>
+  public TimeSpan AcceptorShrinkHoldTime { get; set; } = TimeSpan.FromMinutes(5);
+
+  /// <summary>
+  /// How many orphaned receivers one session processor may accumulate before the transport
+  /// recycles it (closes it and starts a fresh processor at the same concurrency). The count is
+  /// the sum of the concurrency decreases applied to that processor since it was created, and it
+  /// is exported as the <c>whizbang.transport.asb.orphaned_receivers</c> gauge.
+  /// <para>
+  /// <b>Why:</b> the Service Bus SDK keeps every receiver a concurrency decrease removes in a list
+  /// it releases only when the processor closes, at roughly 1.2 KB each. Without a bound that is
+  /// a slow leak for the life of the process. The recycle waits for a quiet moment: an evaluation
+  /// sweep with no session held, the subscription not paused and no throttle pause in progress,
+  /// so it hands back no session and interrupts no handler. Zero or a negative value turns
+  /// recycling off (the count is still exported).
+  /// </para>
+  /// Default: 500 (about 0.6 MB per processor)
+  /// </summary>
+  /// <docs>messaging/transports/azure-service-bus#adaptive-acceptors</docs>
+  /// <tests>tests/Whizbang.Transports.AzureServiceBus.Component.Tests/AzureServiceBusTransportUnitTests.cs:AcceptorOrphanBudget_DefaultsToFiveHundredAsync</tests>
+  /// <tests>tests/Whizbang.Transports.AzureServiceBus.Component.Tests/AsbAcceptorOrphanedReceiverTests.cs:RepeatedGrowShrinkCycles_NoProcessorAccumulatesOrphansBeyondTheBudgetAsync</tests>
+  public int AcceptorOrphanBudget { get; set; } = 500;
 
   #endregion
 
@@ -381,9 +425,11 @@ public class AzureServiceBusOptions {
   /// <para>
   /// <b>Detection:</b> every <see cref="ReceiveLivenessProbeInterval"/>, subscriptions that
   /// have not received a message for <see cref="ReceiveLivenessSilenceThreshold"/> are checked
-  /// against the admin plane. Silence with an empty backlog is healthy idle; silence with
-  /// messages waiting is a stall, and the transport re-establishes its subscriptions (the same
-  /// recovery path used for detected connection errors).
+  /// against the admin plane. Silence with an empty backlog is healthy idle. Silence with messages
+  /// waiting is suspected, because the message may have just arrived or another instance may be
+  /// handling it; it is a stall when the same message is still the oldest one waiting after
+  /// <see cref="ReceiveLivenessStallConfirmation"/>. The transport then replaces that subscription
+  /// only: the others keep the messages they are handling.
   /// </para>
   /// <para>
   /// <b>Requires an admin client</b> (<see cref="IServiceBusAdminClient"/>) to query backlog —
@@ -399,7 +445,8 @@ public class AzureServiceBusOptions {
 
   /// <summary>
   /// How often the receive-liveness watchdog sweeps tracked subscriptions.
-  /// Detection latency is bounded by <c>ReceiveLivenessProbeInterval + ReceiveLivenessSilenceThreshold</c>.
+  /// A stall is recovered at the latest two intervals after <see cref="ReceiveLivenessSilenceThreshold"/> plus
+  /// <see cref="ReceiveLivenessStallConfirmation"/>, counted from the last message received: 17 minutes with the defaults.
   /// Default: 60 seconds
   /// </summary>
   /// <docs>messaging/transports/azure-service-bus#receive-liveness</docs>
@@ -409,13 +456,42 @@ public class AzureServiceBusOptions {
   /// <summary>
   /// How long a subscription may go without receiving a message before the watchdog checks
   /// its backlog. Set well above normal inter-message gaps: the threshold only gates the
-  /// (cheap) admin-plane backlog query — recovery additionally requires messages to actually
-  /// be waiting, so quiet-but-healthy services are never restarted.
+  /// (cheap) admin-plane backlog query. Recovery additionally requires the same message to stay
+  /// waiting for <see cref="ReceiveLivenessStallConfirmation"/>, so quiet-but-healthy services are never restarted.
   /// Default: 5 minutes
   /// </summary>
   /// <docs>messaging/transports/azure-service-bus#receive-liveness</docs>
   /// <tests>tests/Whizbang.Transports.AzureServiceBus.Component.Tests/AzureServiceBusTransportUnitTests.cs:ReceiveLivenessSilenceThreshold_DefaultsToFiveMinutesAsync</tests>
   public TimeSpan ReceiveLivenessSilenceThreshold { get; set; } = TimeSpan.FromMinutes(5);
+
+  /// <summary>
+  /// How long the same message must stay the oldest one waiting on a silent subscription before the watchdog judges the
+  /// subscription stalled and replaces it.
+  /// Default: not set, which uses the longest a receiver can hold a message:
+  /// <see cref="MaxAutoLockRenewalDuration"/> + <see cref="SubscriptionLockDuration"/>, 10 minutes with their defaults.
+  /// </summary>
+  /// <remarks>
+  /// <para>
+  /// A message another instance is handling stays on the subscription, and in its active count, until it is settled, and
+  /// the broker does not show that it is locked. Waiting longer than any receiver can hold it is what tells a message
+  /// being handled from one nobody is receiving. A backlog that another instance keeps moving is never a stall: its
+  /// oldest message changes.
+  /// </para>
+  /// <para>
+  /// <b>Detection delay:</b> a stalled receiver is replaced once <see cref="ReceiveLivenessSilenceThreshold"/> plus this
+  /// time has passed since the last message received, and at most two <see cref="ReceiveLivenessProbeInterval"/>s later:
+  /// 15 to 17 minutes with the defaults. Set this to a shorter time, no less than your longest message
+  /// handling time, to detect a stall sooner.
+  /// </para>
+  /// <para>
+  /// When <see cref="MaxAutoLockRenewalDuration"/> is unlimited there is no longest hold to use, so a stall is suspected
+  /// and logged but never recovered until this is set.
+  /// </para>
+  /// </remarks>
+  /// <docs>messaging/transports/azure-service-bus#receive-liveness</docs>
+  /// <tests>tests/Whizbang.Transports.AzureServiceBus.Component.Tests/AzureServiceBusTransportUnitTests.cs:ReceiveLivenessStallConfirmation_DefaultsToTheLongestHoldAsync</tests>
+  /// <tests>tests/Whizbang.Transports.AzureServiceBus.Component.Tests/ReceiveLivenessWatchdogTests.cs:ProbeAsync_BacklogStaysPastTheConfirmationTime_RecoversAtTheDocumentedDelayAsync</tests>
+  public TimeSpan? ReceiveLivenessStallConfirmation { get; set; }
 
   #endregion
 

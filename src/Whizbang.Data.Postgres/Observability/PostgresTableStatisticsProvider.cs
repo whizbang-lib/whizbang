@@ -28,6 +28,7 @@ namespace Whizbang.Data.Postgres.Observability;
 /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/PostgresTableStatisticsProviderTests.cs</tests>
 /// <tests>tests/Whizbang.Data.Dapper.Postgres.Tests/DapperTableStatisticsTests.cs</tests>
 /// <tests>tests/Whizbang.Core.Tests/Observability/StatementStatisticsCapabilityTests.cs</tests>
+/// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/UnmeasuredHeapBloatSqlTests.cs:TheGauges_ReportNoHeapRatio_ForAnUnmeasuredHeap_AndStillReportItsToastAsync</tests>
 public sealed partial class PostgresTableStatisticsProvider : ITableStatisticsProvider {
   /// <summary>
   /// The size, split, rows and bloat of every <c>wh_</c> table in the schema, with the tables past the
@@ -54,6 +55,10 @@ public sealed partial class PostgresTableStatisticsProvider : ITableStatisticsPr
   /// The bloat ratio is computed set-based, one pass over the statistics views for all tables. A
   /// per-table lateral read of <c>pg_stat_user_tables</c> evaluated that view once per table, which
   /// cost three times as much at 500 tables.
+  /// </para>
+  /// <para>
+  /// A table with no column statistics (never analyzed, or whose columns this role may not read) has no expected row
+  /// width, so it reports no heap ratio and no reclaimable heap bytes, as the rewrite scan does not measure it (#3363).
   /// </para>
   /// </remarks>
   private const string STORAGE_SQL = """
@@ -106,8 +111,10 @@ public sealed partial class PostgresTableStatisticsProvider : ITableStatisticsPr
     bloat AS (
       SELECT t.oid AS table_oid,
              (pg_catalog.pg_relation_size(t.oid)::numeric / s.n_live_tup)
-             / GREATEST(COALESCE(w.expected, 28), 1) AS ratio,
-             GREATEST(pg_catalog.pg_relation_size(t.oid) - s.n_live_tup * COALESCE(w.expected, 28), 0) AS heap_reclaimable,
+             / w.expected AS ratio,
+             CASE WHEN w.expected IS NOT NULL THEN
+               GREATEST(pg_catalog.pg_relation_size(t.oid) - s.n_live_tup * w.expected, 0)
+             END AS heap_reclaimable,
              CASE WHEN tt.reltuples >= 0 THEN
                pg_catalog.pg_relation_size(tt.oid)::numeric
                / (GREATEST(tt.reltuples::numeric, @bloat_floor, 1) * (current_setting('block_size')::numeric / 4))
@@ -267,7 +274,7 @@ public sealed partial class PostgresTableStatisticsProvider : ITableStatisticsPr
   /// <remarks><c>current_database()</c> on a connection the provider opens: the database every other reading reads.</remarks>
   public async Task<string?> GetDatabaseNameAsync(CancellationToken ct = default) {
     await using var connection = await _openConnectionAsync(ct).ConfigureAwait(false);
-    await using var cmd = new NpgsqlCommand("SELECT current_database()", connection);
+    await using var cmd = new WhizbangNpgsqlCommand("SELECT current_database()", connection);
     return await cmd.ExecuteScalarAsync(ct).ConfigureAwait(false) as string;
   }
 
@@ -276,7 +283,7 @@ public sealed partial class PostgresTableStatisticsProvider : ITableStatisticsPr
     var results = new Dictionary<string, TableStorageStatistics>(StringComparer.Ordinal);
 
     await using var connection = await _openConnectionAsync(ct).ConfigureAwait(false);
-    await using var cmd = new NpgsqlCommand(STORAGE_SQL, connection);
+    await using var cmd = new WhizbangNpgsqlCommand(STORAGE_SQL, connection);
     _addSchema(cmd);
     cmd.Parameters.AddWithValue("cap", _maxTrackedTables);
     cmd.Parameters.AddWithValue("other", TableStatisticsOptions.OTHER_TABLES);
@@ -308,14 +315,14 @@ public sealed partial class PostgresTableStatisticsProvider : ITableStatisticsPr
     var results = new Dictionary<string, double>(StringComparer.Ordinal);
     var history = _schema is null ? HISTORY_TABLE : $"{PgIdentifier.Quote(_schema)}.{HISTORY_TABLE}";
     await using var connection = await _openConnectionAsync(ct).ConfigureAwait(false);
-    await using (var exists = new NpgsqlCommand("SELECT to_regclass(@q) IS NOT NULL", connection)) {
+    await using (var exists = new WhizbangNpgsqlCommand("SELECT to_regclass(@q) IS NOT NULL", connection)) {
       exists.Parameters.AddWithValue("q", history);
       if (!(bool)(await exists.ExecuteScalarAsync(ct).ConfigureAwait(false))!) {
         return results;
       }
     }
 #pragma warning disable S2077 // the table is the framework's own, in the schema the provider was given, quoted
-    await using var cmd = new NpgsqlCommand($"""
+    await using var cmd = new WhizbangNpgsqlCommand($"""
       SELECT DISTINCT ON (h.table_name) h.table_name, h.bloat_after::float8
       FROM {history} h
       WHERE h.bloat_after IS NOT NULL
@@ -337,7 +344,7 @@ public sealed partial class PostgresTableStatisticsProvider : ITableStatisticsPr
     var results = new Dictionary<string, UnusedIndex>(StringComparer.Ordinal);
 
     await using var connection = await _openConnectionAsync(ct).ConfigureAwait(false);
-    await using var cmd = new NpgsqlCommand(UNUSED_INDEXES_SQL, connection);
+    await using var cmd = new WhizbangNpgsqlCommand(UNUSED_INDEXES_SQL, connection);
     _addSchema(cmd);
     cmd.Parameters.AddWithValue("cap", _maxTrackedTables);
     cmd.Parameters.AddWithValue("other", TableStatisticsOptions.OTHER_TABLES);
@@ -367,7 +374,8 @@ public sealed partial class PostgresTableStatisticsProvider : ITableStatisticsPr
   /// <para>
   /// Tables with 1,000 live rows or fewer are excluded: with few rows the per-row average is dominated
   /// by page overhead and reports alarming ratios for tables measured in kilobytes. A partitioned table
-  /// and the tables summed past the cap report none, because a ratio cannot be added up.
+  /// and the tables summed past the cap report none, because a ratio cannot be added up. A table with no
+  /// column statistics reports none until it is analyzed (#3363).
   /// </para>
   /// <para>Read from <see cref="GetTableStorageAsync"/>, so it covers the same tables.</para>
   /// </remarks>
@@ -392,8 +400,9 @@ public sealed partial class PostgresTableStatisticsProvider : ITableStatisticsPr
   /// so the claim and the events are in the same schema.
   /// </para>
   /// <para>
-  /// <c>TABLESAMPLE SYSTEM</c> reads whole pages, each with the requested probability, of three tables, each sampled
-  /// on its own at the same share: <c>wh_event_body</c>, joined to <c>wh_event_store</c> for the type, for the
+  /// <c>TABLESAMPLE SYSTEM</c> reads whole pages, each with its table's probability, of three tables, each sampled
+  /// on its own at the smaller of the share asked for and the share that reads about <c>MaxRows</c> of its rows by the
+  /// catalog's estimate (#2912, <see cref="EventTypeSampleShares"/>): <c>wh_event_body</c>, joined to <c>wh_event_store</c> for the type, for the
   /// payload and metadata; <c>wh_event_store</c> for the pointer row every event keeps, measured as the whole row;
   /// and <c>wh_outbox</c>, for the metadata its rows holding an event carry inline (a command is no event type's).
   /// <c>pg_column_size</c> is the size the row stores, after compression, which is what the disk pays for. A stored
@@ -410,6 +419,7 @@ public sealed partial class PostgresTableStatisticsProvider : ITableStatisticsPr
     ArgumentOutOfRangeException.ThrowIfNegativeOrZero(request.SamplePercent);
     ArgumentOutOfRangeException.ThrowIfGreaterThan(request.SamplePercent, 100d);
     ArgumentOutOfRangeException.ThrowIfLessThan(request.MaxEventTypes, 1);
+    ArgumentOutOfRangeException.ThrowIfLessThan(request.MaxRows, 1);
 
     await using var connection = await _openConnectionAsync(ct).ConfigureAwait(false);
     var quotedSchema = _schema is null
@@ -419,15 +429,18 @@ public sealed partial class PostgresTableStatisticsProvider : ITableStatisticsPr
       return null;
     }
 
+    // #2912: each table at the share that reads about MaxRows of its rows by the catalog's estimate, never more than the
+    // share asked for, so a sample costs the same however large the store grows.
+    var shares = await EventTypeSampleShares.ReadAsync(connection, quotedSchema, request, ct).ConfigureAwait(false);
     var perType = new Dictionary<string, PartSums>(StringComparer.Ordinal);
-    // One statement, three samples: each table is sampled on its own at the same share, so each part is extrapolated
+    // One statement, three samples: each table is sampled on its own at its own share, so each part is extrapolated
     // from its own table. The second column says which table a row came from.
-    await using var cmd = new NpgsqlCommand($"""
+    await using var cmd = new WhizbangNpgsqlCommand($"""
       SELECT es.event_type, {BODY_SOURCE},
              count(*)::bigint,
              COALESCE(sum(pg_catalog.pg_column_size(b.event_data)), 0)::bigint,
              COALESCE(sum(pg_catalog.pg_column_size(b.metadata)), 0)::bigint
-      FROM {quotedSchema}.wh_event_body b TABLESAMPLE SYSTEM (@percent)
+      FROM {quotedSchema}.wh_event_body b TABLESAMPLE SYSTEM (@body_percent)
       JOIN {quotedSchema}.wh_event_store es ON es.event_id = b.event_id
       GROUP BY es.event_type
       UNION ALL
@@ -435,18 +448,20 @@ public sealed partial class PostgresTableStatisticsProvider : ITableStatisticsPr
              count(*)::bigint,
              COALESCE(sum(pg_catalog.pg_column_size(es.*)), 0)::bigint,
              0::bigint
-      FROM {quotedSchema}.wh_event_store es TABLESAMPLE SYSTEM (@percent)
+      FROM {quotedSchema}.wh_event_store es TABLESAMPLE SYSTEM (@pointer_percent)
       GROUP BY es.event_type
       UNION ALL
       SELECT o.message_type, {OUTBOX_SOURCE},
              count(*)::bigint,
              COALESCE(sum(pg_catalog.pg_column_size(o.metadata)), 0)::bigint,
              0::bigint
-      FROM {quotedSchema}.wh_outbox o TABLESAMPLE SYSTEM (@percent)
+      FROM {quotedSchema}.wh_outbox o TABLESAMPLE SYSTEM (@outbox_percent)
       WHERE o.is_event
       GROUP BY o.message_type
       """, connection);
-    cmd.Parameters.AddWithValue("percent", request.SamplePercent);
+    cmd.Parameters.AddWithValue("body_percent", shares.Body);
+    cmd.Parameters.AddWithValue("pointer_percent", shares.Pointer);
+    cmd.Parameters.AddWithValue("outbox_percent", shares.Outbox);
     await using var reader = await cmd.ExecuteReaderAsync(ct).ConfigureAwait(false);
     while (await reader.ReadAsync(ct).ConfigureAwait(false)) {
       var type = EventTypeMatchingHelper.NormalizeTypeName(reader.GetString(0));
@@ -457,7 +472,7 @@ public sealed partial class PostgresTableStatisticsProvider : ITableStatisticsPr
       sums.Add(reader.GetInt32(1), reader.GetInt64(2), reader.GetInt64(3), reader.GetInt64(4));
     }
 
-    return _fold(perType, request);
+    return _fold(perType, request, shares);
   }
 
   /// <inheritdoc />
@@ -488,7 +503,7 @@ public sealed partial class PostgresTableStatisticsProvider : ITableStatisticsPr
 
     var tasks = new Dictionary<string, PendingRows>(StringComparer.Ordinal);
     var walks = new Dictionary<string, long>(StringComparer.Ordinal);
-    await using var cmd = new NpgsqlCommand($"""
+    await using var cmd = new WhizbangNpgsqlCommand($"""
       SELECT TRUE, p.task_name, p.pending, p.capped FROM {quotedSchema}.wh_pending_reclamation(@cap) p
       UNION ALL
       SELECT FALSE, w.event_type, w.remaining, FALSE FROM {quotedSchema}.wh_ephemeral_history_walk_remaining() w
@@ -508,7 +523,8 @@ public sealed partial class PostgresTableStatisticsProvider : ITableStatisticsPr
   }
 
   /// <summary>The largest types by bytes under their names, the rest summed under the other name.</summary>
-  private static Dictionary<string, EventTypeBytes> _fold(Dictionary<string, PartSums> perType, EventTypeSampleRequest request) {
+  private static Dictionary<string, EventTypeBytes> _fold(
+      Dictionary<string, PartSums> perType, EventTypeSampleRequest request, (double Body, double Pointer, double Outbox) shares) {
     var folded = new Dictionary<string, PartSums>(StringComparer.Ordinal);
     var rank = 0;
     foreach (var (type, sums) in perType
@@ -521,7 +537,7 @@ public sealed partial class PostgresTableStatisticsProvider : ITableStatisticsPr
       }
       total.Add(sums);
     }
-    return folded.ToDictionary(t => t.Key, t => t.Value.ToBytes(request), StringComparer.Ordinal);
+    return folded.ToDictionary(t => t.Key, t => t.Value.ToBytes(shares), StringComparer.Ordinal);
   }
 
   private const int BODY_SOURCE = 0;
@@ -563,20 +579,21 @@ public sealed partial class PostgresTableStatisticsProvider : ITableStatisticsPr
       Add(OUTBOX_SOURCE, other._outboxRows, other._outbox, 0);
     }
 
-    public EventTypeBytes ToBytes(EventTypeSampleRequest request) => new(
-      Data: _part(_bodyRows, _data, request),
-      Metadata: _part(_bodyRows, _metadata, request),
-      PointerRow: _part(_pointerRows, _pointer, request),
-      OutboxMetadata: _part(_outboxRows, _outbox, request));
+    /// <summary>Each part, extrapolated from the share its own table was sampled at (#2912).</summary>
+    public EventTypeBytes ToBytes((double Body, double Pointer, double Outbox) shares) => new(
+      Data: _part(_bodyRows, _data, shares.Body),
+      Metadata: _part(_bodyRows, _metadata, shares.Body),
+      PointerRow: _part(_pointerRows, _pointer, shares.Pointer),
+      OutboxMetadata: _part(_outboxRows, _outbox, shares.Outbox));
 
     /// <summary>A part's mean and extrapolated total, or nothing where the sample read no rows of it.</summary>
-    private static EventPartBytes _part(long rows, long bytes, EventTypeSampleRequest request) =>
-      rows == 0 ? default : new(rows, (double)bytes / rows, request.Extrapolate(bytes));
+    private static EventPartBytes _part(long rows, long bytes, double percent) =>
+      rows == 0 ? default : new(rows, (double)bytes / rows, EventTypeSampleRequest.Extrapolate(bytes, percent));
   }
 
   /// <summary>The connection's current schema, quoted, where the provider was given none.</summary>
   private static async Task<string> _currentSchemaAsync(NpgsqlConnection connection, CancellationToken ct) {
-    await using var cmd = new NpgsqlCommand("SELECT pg_catalog.quote_ident(current_schema())", connection);
+    await using var cmd = new WhizbangNpgsqlCommand("SELECT pg_catalog.quote_ident(current_schema())", connection);
     return (string)(await cmd.ExecuteScalarAsync(ct).ConfigureAwait(false))!;
   }
 
@@ -607,7 +624,7 @@ public sealed partial class PostgresTableStatisticsProvider : ITableStatisticsPr
     // absent series (#683: only hold TRANSITIONS were counted, so a standing five-figure
     // held population was invisible while the services that happened to be transitioning
     // were the only ones charted). Recovered rows are receipts, not depth.
-    await using var cmd = new NpgsqlCommand($"""
+    await using var cmd = new WhizbangNpgsqlCommand($"""
       SELECT 'inbox' as queue_name, COUNT(*) as depth FROM {inboxTable} WHERE processed_at IS NULL
       UNION ALL
       SELECT 'outbox', COUNT(*) FROM {outboxTable} WHERE processed_at IS NULL
@@ -637,7 +654,7 @@ public sealed partial class PostgresTableStatisticsProvider : ITableStatisticsPr
     var statistics = new Dictionary<string, TableScanStatistics>(StringComparer.Ordinal);
 
     await using var connection = await _openConnectionAsync(ct);
-    await using var cmd = new NpgsqlCommand("""
+    await using var cmd = new WhizbangNpgsqlCommand("""
       SELECT relname,
              COALESCE(seq_scan, 0) AS seq_scans,
              COALESCE(seq_tup_read, 0) AS seq_rows,
@@ -719,7 +736,7 @@ public sealed partial class PostgresTableStatisticsProvider : ITableStatisticsPr
     }
 
     await using var connection = await _openConnectionAsync(ct);
-    await using var cmd = new NpgsqlCommand("""
+    await using var cmd = new WhizbangNpgsqlCommand("""
       SELECT query, calls, mean_exec_time
       FROM pg_stat_statements
       WHERE query ILIKE '%wh\_per\_%' AND query LIKE '%->%'

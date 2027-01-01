@@ -25,7 +25,7 @@ public static class BodyClaimWireHelper {
   /// stays as the original type for filter-routing visibility).
   /// </summary>
   /// <param name="envelopeTypeHeaderValue">The value of the transport's envelope-type header (assembly-qualified type name of the ORIGINAL envelope).</param>
-  /// <param name="isClaimHeaderValue">The value of <c>whizbang.is-claim</c> header; <c>null</c> = absent. Comparison is exact-string against <c>"true"</c>.</param>
+  /// <param name="isClaimHeaderValue">The value of <c>whizbang.is-claim</c> header; <c>null</c> = absent. Comparison is case-insensitive against <c>"true"</c>.</param>
   /// <param name="jsonOptions">JsonSerializerOptions populated via <c>JsonContextRegistry.CreateCombinedOptions</c>.</param>
   /// <returns>The JsonTypeInfo to use for deserialization, or <c>null</c> if no matching type info is registered.</returns>
   public static JsonTypeInfo? ResolveDeserializeTypeInfo(
@@ -62,9 +62,10 @@ public static class BodyClaimWireHelper {
 
   /// <summary>
   /// Returns true when the supplied header value matches the truthy
-  /// representation written by <see cref="BodyOffloadPostSerializeHook"/>
-  /// — currently the exact string <c>"true"</c>.
+  /// representation written by <see cref="BodyOffloadPostSerializeHook"/>,
+  /// matching <c>"true"</c> case-insensitively so both string headers
+  /// (<c>"true"</c>) and CLR boolean <c>.ToString()</c> values (<c>"True"</c>) match.
   /// </summary>
   public static bool IsClaimHeader(string? isClaimHeaderValue) =>
-    string.Equals(isClaimHeaderValue, "true", StringComparison.Ordinal);
+    string.Equals(isClaimHeaderValue, "true", StringComparison.OrdinalIgnoreCase);
 }

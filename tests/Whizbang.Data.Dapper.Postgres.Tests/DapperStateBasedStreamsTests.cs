@@ -17,7 +17,6 @@ namespace Whizbang.Data.Dapper.Postgres.Tests;
 /// ephemeral streams whose bodies were already reaped.
 /// </summary>
 /// <docs>fundamentals/events/ephemeral-events</docs>
-[NotInParallel("PostgreSQL")]
 [Category("Integration")]
 public class DapperStateBasedStreamsTests : PostgresTestBase {
   private const int EPHEMERAL = 8;

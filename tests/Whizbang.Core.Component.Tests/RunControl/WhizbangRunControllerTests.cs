@@ -376,11 +376,11 @@ public class WhizbangRunControllerTests {
     await Assert.That(h.Permit.State).IsEqualTo(RunState.Paused);
     await Assert.That(h.Controller.HaltedFor).IsEqualTo(RunHaltReason.StandDown);
     await Assert.That(h.Lifecycle.Phase).IsEqualTo(LifecyclePhase.StandingBy);
-    await Assert.That(h.Controller.HaltedReasons).IsEquivalentTo([RunHaltReason.StandDown]);
+    await Assert.That(h.Controller.GetHaltedReasons()).IsEquivalentTo([RunHaltReason.StandDown]);
 
     await h.Controller.ResumeAsync(RunHaltReason.StandDown, CancellationToken.None);
     await Assert.That(h.Permit.IsRunning).IsTrue();
-    await Assert.That(h.Controller.HaltedReasons).IsEmpty();
+    await Assert.That(h.Controller.GetHaltedReasons()).IsEmpty();
   }
 
   [Test]

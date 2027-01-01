@@ -3,6 +3,7 @@
 
 using System.Text;
 using System.Text.Json;
+using Dapper;
 using Microsoft.Extensions.Logging.Abstractions;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
@@ -187,23 +188,20 @@ public class DapperPostgresEventStoreEdgeCaseTests : PostgresTestBase {
   }
 
   [Test]
-  public async Task ReadPolymorphicAsync_MetadataMissingMessageId_ThrowsAsync() {
-    // Arrange - valid JSON object but no message_id key
+  public async Task ReadPolymorphicAsync_MetadataMissingMessageId_ReadsTheRowsEventIdAsync() {
+    // Arrange - valid JSON object but no message_id key: the form a row takes when its message id is its event id (#2323)
     var store = _createStore();
     var streamId = (Guid)TrackedGuid.New();
-    await _seedEventRowAsync(streamId, _testEventType(), _eventDataJson(streamId, "payload"), "{}");
+    var eventId = (Guid)TrackedGuid.New();
+    await _seedEventRowAsync(streamId, _testEventType(), _eventDataJson(streamId, "payload"), "{}", eventId: eventId);
 
     // Act
-    InvalidOperationException? caught = null;
-    try {
-      await _readPolymorphicAsync(store, streamId, [typeof(TestEvent)]);
-    } catch (InvalidOperationException ex) {
-      caught = ex;
-    }
+    var events = await _readPolymorphicAsync(store, streamId, [typeof(TestEvent)]);
 
     // Assert
-    await Assert.That(caught).IsNotNull();
-    await Assert.That(caught!.Message).Contains("message_id not found in metadata");
+    await Assert.That(events).Count().IsEqualTo(1);
+    await Assert.That(events[0].MessageId.Value).IsEqualTo(eventId)
+      .Because("a row that leaves out its message id has it from its event id");
   }
 
   // ========================================
@@ -239,6 +237,27 @@ public class DapperPostgresEventStoreEdgeCaseTests : PostgresTestBase {
     long?[] expectedVersions = fromAnEvent ? [1, 2, 3] : [0, 1, 2, 3];
     await Assert.That(events.Select(e => e.LocalStreamVersion)).IsEquivalentTo(expectedVersions, TUnit.Assertions.Enums.CollectionOrdering.Matching)
       .Because("the replay order is decided from the envelope, so the read must carry each event's version");
+  }
+
+  /// <summary>
+  /// #3193: every read carries each event's commit sequence, null while it is unstamped. A replay decides "committed
+  /// after" by commit sequences alone (#3154), so an event read without its sequence reads as unstamped, and a stamped
+  /// collective or fan-out after it is left out.
+  /// </summary>
+  [Test]
+  public async Task ReadPolymorphicAsync_CarriesEachEventsCommitSequence_AndNoneForAnUnstampedOneAsync() {
+    var store = _createStore();
+    var streamId = (Guid)TrackedGuid.New();
+    var first = Guid.Parse("00000000-0000-7000-8000-000000000011");
+    var second = Guid.Parse("00000000-0000-7000-8000-000000000012");
+    await _seedEventRowAsync(streamId, _testEventType(), _eventDataJson(streamId, "first"), _metadataJson(first), version: 0, eventId: first, commitSequence: 40);
+    await _seedEventRowAsync(streamId, _testEventType(), _eventDataJson(streamId, "second"), _metadataJson(second), version: 1, eventId: second);
+
+    var events = await _readPolymorphicAsync(store, streamId, [typeof(TestEvent)], null);
+
+    long?[] expected = [40, null];
+    await Assert.That(events.Select(e => e.LocalCommitSequence)).IsEquivalentTo(expected, TUnit.Assertions.Enums.CollectionOrdering.Matching)
+      .Because("the read carries each event's commit sequence, and none for an event not stamped yet");
   }
 
   /// <summary>
@@ -569,13 +588,13 @@ public class DapperPostgresEventStoreEdgeCaseTests : PostgresTestBase {
     var logger = NullLogger<DapperPostgresEventStore>.Instance;
 
     await Assert.That(() => new DapperPostgresEventStore(
-        ConnectionFactory, Executor, _jsonOptions, null!, sizeValidator, policyEngine, null, logger))
+        ConnectionFactory, _jsonOptions, null!, sizeValidator, policyEngine, null, logger))
       .ThrowsExactly<ArgumentNullException>();
     await Assert.That(() => new DapperPostgresEventStore(
-        ConnectionFactory, Executor, _jsonOptions, adapter, null!, policyEngine, null, logger))
+        ConnectionFactory, _jsonOptions, adapter, null!, policyEngine, null, logger))
       .ThrowsExactly<ArgumentNullException>();
     await Assert.That(() => new DapperPostgresEventStore(
-        ConnectionFactory, Executor, _jsonOptions, adapter, sizeValidator, null!, null, logger))
+        ConnectionFactory, _jsonOptions, adapter, sizeValidator, null!, null, logger))
       .ThrowsExactly<ArgumentNullException>();
   }
 
@@ -586,7 +605,6 @@ public class DapperPostgresEventStoreEdgeCaseTests : PostgresTestBase {
   private DapperPostgresEventStore _createStore() {
     return new DapperPostgresEventStore(
       ConnectionFactory,
-      Executor,
       _jsonOptions,
       new EventEnvelopeJsonbAdapter(_jsonOptions),
       new JsonbSizeValidator(NullLogger<JsonbSizeValidator>.Instance),
@@ -605,9 +623,7 @@ public class DapperPostgresEventStoreEdgeCaseTests : PostgresTestBase {
     Guid? eventId = null,
     long? commitSequence = null) {
     using var connection = await ConnectionFactory.CreateConnectionAsync();
-    await Executor.ExecuteAsync(
-      connection,
-      @"INSERT INTO wh_event_store
+    await connection.ExecuteAsync(@"INSERT INTO wh_event_store
           (event_id, stream_id, aggregate_id, aggregate_type, version, event_type, scope, created_at, commit_sequence)
         VALUES
           (@EventId, @StreamId, @AggregateId, @AggregateType, @Version, @EventType,

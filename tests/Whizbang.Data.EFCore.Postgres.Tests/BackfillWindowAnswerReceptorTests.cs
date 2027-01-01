@@ -79,7 +79,37 @@ public class BackfillWindowAnswerReceptorTests {
     await _receptor(sp).HandleAsync(_answer(hasMore: false));
 
     await Assert.That(coordinator.Recorded).Count().IsEqualTo(1);
+    await Assert.That(coordinator.Walked).Count().IsEqualTo(1).Because("#2664: offered to the repair walk, which took nothing either");
     await Assert.That(received.Sum()).IsEqualTo(0L).Because("a late or duplicate answer was already counted, or belongs to nothing");
+  }
+
+  [Test]
+  public async Task AnAnswerToNoBackfill_IsOfferedToTheWholeHistoryRepairWalk_AndCountsNothingAsync() {
+    // #2664: the paced drain asks a whole-history repair as one window of a walk; its answer belongs to no subscription
+    // backfill, and moves the walk instead.
+    var answer = _answer(hasMore: true);
+    var coordinator = new AnswerCoordinator { Result = null, WalkTakes = true };
+    var metrics = _metrics(out var meterServices);
+    await using var ownedMeters = meterServices;
+    using var received = new MetricProbe(metrics.BackfillEventsReceived.Instrument, "event_type");
+    await using var sp = _provider(coordinator, metrics);
+
+    await _receptor(sp).HandleAsync(answer);
+
+    await Assert.That(coordinator.Walked).IsEquivalentTo([(answer, _now)])
+      .Because("an answer no backfill awaits is the walk step's, applied on the service's clock");
+    await Assert.That(received.Sum()).IsEqualTo(0L).Because("a repair walk's events are not a backfill's");
+  }
+
+  [Test]
+  public async Task AnAnswerToABackfill_IsNotOfferedToTheWalkAsync() {
+    var answer = _answer(hasMore: true);
+    var coordinator = new AnswerCoordinator { Result = _cursor(answer.BackfillId), WalkTakes = true };
+    await using var sp = _provider(coordinator, metrics: null);
+
+    await _receptor(sp).HandleAsync(answer);
+
+    await Assert.That(coordinator.Walked).IsEmpty().Because("the backfill it answers took it");
   }
 
   [Test]
@@ -256,6 +286,14 @@ public class BackfillWindowAnswerReceptorTests {
   private sealed class AnswerCoordinator : IWorkCoordinator {
     public SubscriptionBackfillCursor? Result { get; init; }
     public List<(BackfillWindowAnswer Answer, DateTimeOffset Now)> Recorded { get; } = [];
+    public bool WalkTakes { get; init; }
+    public List<(BackfillWindowAnswer Answer, DateTimeOffset Now)> Walked { get; } = [];
+
+    public Task<bool> IntegrityRecordTypeLaneWalkAsync(
+        BackfillWindowAnswer answer, DateTimeOffset now, CancellationToken cancellationToken = default) {
+      Walked.Add((answer, now));
+      return Task.FromResult(WalkTakes);
+    }
 
     public Task<SubscriptionBackfillCursor?> RecordSubscriptionBackfillAnswerAsync(
         BackfillWindowAnswer answer, DateTimeOffset now, CancellationToken cancellationToken = default) {

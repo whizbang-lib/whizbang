@@ -77,12 +77,12 @@ public class EFCoreWorkCoordinatorQuietLoggerTests : EFCoreTestBase {
   [Test]
   public async Task IntegrityStampRepairWindows_LedgerUnavailableAndNoLogger_DoesNotThrowAsync() {
     await using var dbContext = CreateDbContext();
-    await _dropFunctionAsync("wh_integrity_stamp_repair_windows");
+    await _dropFunctionAsync("wh_integrity_stamp_repair_window_digests");
 
     await _coordinator(dbContext, logger: null).IntegrityStampRepairWindowsAsync(_originId, [_key()], 1, 10);
 
     // Reaching here is the assertion: the stamp is best-effort and must never fail its caller.
-    await Assert.That(await _functionCountAsync("wh_integrity_stamp_repair_windows")).IsEqualTo(0L);
+    await Assert.That(await _functionCountAsync("wh_integrity_stamp_repair_window_digests")).IsEqualTo(0L);
   }
 
   [Test]

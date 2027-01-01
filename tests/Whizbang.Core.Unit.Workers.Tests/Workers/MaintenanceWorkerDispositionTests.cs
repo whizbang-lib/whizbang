@@ -85,8 +85,9 @@ public class MaintenanceWorkerDispositionTests {
   ];
 
   private static MaintenanceWorker _worker(Coordinator coordinator, IDestructionHook hook, ListLogger logger, ICompactionHandler? compactor = null,
-      bool withClock = true) {
+      bool withClock = true, Action<IServiceCollection>? configure = null) {
     var services = new ServiceCollection();
+    configure?.Invoke(services);
     services.AddSingleton<IWorkCoordinator>(coordinator);
     services.AddSingleton(hook);
     if (withClock) {
@@ -139,19 +140,68 @@ public class MaintenanceWorkerDispositionTests {
   }
 
   [Test]
-  public async Task CryptoShred_HoldsTheBatchForTheBackoff_AndLogsWhyAsync() {
+  public async Task CryptoShred_OfABatchWithNothingProtected_ReapsAsADeleteReapsAsync() {
     var log = new List<string>();
     var coordinator = new Coordinator(log, _batch);
+
+    await _worker(coordinator, new DecidingHook(log, DestructionResult.Proceed(Disposition.CryptoShred)), new ListLogger())
+      .RunMaintenanceOnceAsync(CancellationToken.None);
+
+    await Assert.That(coordinator.Holds).IsEmpty().Because("nothing in the batch is sealed under a key, so nothing waits on one (#2980)");
+    await Assert.That(log).IsEquivalentTo(["before", "reap", "after"], TUnit.Assertions.Enums.CollectionOrdering.Matching);
+  }
+
+  [Test]
+  public async Task CryptoShred_WhileAKeyOfTheBatchIsLive_HoldsTheBatch_AndLogsWhyAsync() {
+    var log = new List<string>();
+    var subject = Guid.CreateVersion7();
+    var noteId = Guid.CreateVersion7();
+    var coordinator = new Coordinator(log, [new EphemeralDestructionTarget(noteId, Guid.CreateVersion7(), CryptoShredDoubles.NoteType())]);
     var logger = new ListLogger();
 
-    await _worker(coordinator, new DecidingHook(log, DestructionResult.Proceed(Disposition.CryptoShred)), logger)
-      .RunMaintenanceOnceAsync(CancellationToken.None);
+    await _worker(coordinator, new DecidingHook(log, DestructionResult.Proceed(Disposition.CryptoShred)), logger, configure: s => {
+      s.AddSingleton<IEventStore>(new CryptoShredDoubles.StoredEvents([(noteId, new CryptoShredDoubles.NoteTaken(subject, null))]));
+      s.AddSingleton<Whizbang.Core.DataProtection.ISubjectKeyStore>(new CryptoShredDoubles.KeyStore(
+        [new Whizbang.Core.DataProtection.SubjectKeyRef(subject, Whizbang.Core.Attributes.DataClass.PersonalData)]));
+    }).RunMaintenanceOnceAsync(CancellationToken.None);
 
     await Assert.That(coordinator.Holds).Count().IsEqualTo(1);
     await Assert.That(coordinator.Holds[0].Until).IsEqualTo(_now.AddSeconds(BACKOFF_SECONDS));
+    await Assert.That(log).DoesNotContain("after").Because("nothing was destroyed, so nothing is announced as destroyed");
+    await Assert.That(logger.Entries.Exists(e => e.Level == LogLevel.Warning && e.Message.Contains("CryptoShred", StringComparison.Ordinal)
+      && e.Message.Contains("subject key", StringComparison.Ordinal))).IsTrue();
+  }
+
+  [Test]
+  public async Task CryptoShred_OnceTheBatchsKeysAreDestroyed_ReapsAsync() {
+    var log = new List<string>();
+    var noteId = Guid.CreateVersion7();
+    var coordinator = new Coordinator(log, [new EphemeralDestructionTarget(noteId, Guid.CreateVersion7(), CryptoShredDoubles.NoteType())]);
+
+    await _worker(coordinator, new DecidingHook(log, DestructionResult.Proceed(Disposition.CryptoShred)), new ListLogger(), configure: s => {
+      s.AddSingleton<IEventStore>(new CryptoShredDoubles.StoredEvents([(noteId, new CryptoShredDoubles.NoteTaken(Guid.CreateVersion7(), null))]));
+      s.AddSingleton<Whizbang.Core.DataProtection.ISubjectKeyStore>(new CryptoShredDoubles.KeyStore([]));
+    }).RunMaintenanceOnceAsync(CancellationToken.None);
+
+    await Assert.That(coordinator.Holds).IsEmpty();
+    await Assert.That(log).IsEquivalentTo(["before", "reap", "after"], TUnit.Assertions.Enums.CollectionOrdering.Matching);
+  }
+
+  [Test]
+  public async Task CryptoShred_WhenTheKeyStoreDoesNotAnswer_HoldsTheBatch_NeverTheFailurePathAsync() {
+    var log = new List<string>();
+    var noteId = Guid.CreateVersion7();
+    var coordinator = new Coordinator(log, [new EphemeralDestructionTarget(noteId, Guid.CreateVersion7(), CryptoShredDoubles.NoteType())]);
+
+    await _worker(coordinator, new DecidingHook(log, DestructionResult.Proceed(Disposition.CryptoShred)), new ListLogger(), configure: s => {
+      s.AddSingleton<IEventStore>(new CryptoShredDoubles.StoredEvents([(noteId, new CryptoShredDoubles.NoteTaken(Guid.CreateVersion7(), null))]));
+      s.AddSingleton<Whizbang.Core.DataProtection.ISubjectKeyStore>(new CryptoShredDoubles.KeyStore([], down: true));
+    }).RunMaintenanceOnceAsync(CancellationToken.None);
+
+    await Assert.That(coordinator.Holds).Count().IsEqualTo(1)
+      .Because("unavailable is not erased: the batch waits, and is never forced through the failure path's delete");
+    await Assert.That(coordinator.Failures).IsEqualTo(0);
     await Assert.That(log).DoesNotContain("after");
-    await Assert.That(logger.Entries.Exists(e => e.Level == LogLevel.Warning && e.Message.Contains("CryptoShred", StringComparison.Ordinal)))
-      .IsTrue();
   }
 
   [Test]
@@ -176,7 +226,7 @@ public class MaintenanceWorkerDispositionTests {
     var log = new List<string>();
     var coordinator = new Coordinator(log, _batch);
 
-    await _worker(coordinator, new DecidingHook(log, DestructionResult.Proceed(Disposition.CryptoShred)), new ListLogger(), withClock: false)
+    await _worker(coordinator, new DecidingHook(log, DestructionResult.Proceed(Disposition.Archive)), new ListLogger(), withClock: false)
       .RunMaintenanceOnceAsync(CancellationToken.None);
 
     await Assert.That(coordinator.Holds).Count().IsEqualTo(1);

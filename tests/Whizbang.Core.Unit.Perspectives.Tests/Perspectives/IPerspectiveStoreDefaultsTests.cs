@@ -30,6 +30,19 @@ namespace Whizbang.Core.Tests.Perspectives;
 public class IPerspectiveStoreDefaultsTests {
 
   [Test]
+  public async Task TheArchiveMembers_Default_ArchiveNothingAsync() {
+    IPerspectiveStore<Model> store = new ShortOverloadStore();
+    var stream = Guid.CreateVersion7();
+
+    var archived = await store.ReadArchivedLivesAsync(stream);
+    var among = await store.ArchivedLivesAmongAsync(stream, [Guid.CreateVersion7()]);
+    await store.RemoveArchivedLivesAsync(stream);
+
+    await Assert.That(archived).IsEmpty().Because("a store that archives no deleted records has none to read");
+    await Assert.That(among).IsEmpty().Because("a store that archives no deleted records has archived none of them");
+  }
+
+  [Test]
   public async Task GetMetadataByStreamIdAsync_DefaultReturnsNullAsync() {
     // Custom stores that don't override the metadata accessor return null so
     // the runner falls back to "apply all events" — locks against a future

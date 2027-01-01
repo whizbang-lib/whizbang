@@ -65,6 +65,36 @@ public partial class PerspectiveWorkerDrainModeTests {
     await Assert.That(rig.Coordinator.Reported.Count(c => c.PerspectiveName == PER_STREAM)).IsEqualTo(2);
   }
 
+  /// <summary>
+  /// #3008 (F2, F3): a lap's rewind replayed its stream inline while the lap began, so the batch's apply, and with it every
+  /// pair's lease and gate, waited for the slowest replay; and a pair's completed rows waited for the consumer's next
+  /// batch. The rewind runs after the batch: by the time it begins, the batched pair has been reported, has let its stream
+  /// go, and has handed its rows over.
+  /// </summary>
+  [Test]
+  [Timeout(30000)]
+  public async Task SetBasedDrain_ARewindRunsAfterTheBatch_WhoseFinishedPairsHaveLetTheirStreamsGo_AndHandedTheirRowsOverAsync(
+      CancellationToken cancellationToken) {
+    var inverted = Guid.NewGuid();
+    var healthy = Guid.NewGuid();
+    SetBasedRig rig = null!;
+    (bool Reported, bool Released, bool HandedOver)? atRewind = null;
+    rig = new SetBasedRig(PerspectiveWriteMode.SetBased) {
+      CommitSequenceAheadOf = inverted,
+      AtRewind = () => atRewind = (
+        rig.Coordinator.Reported.Any(c => c.StreamId == healthy),
+        rig.GatesReleased.Any(g => g.StreamId == healthy),
+        rig.LeasedRows.Any(r => r.StreamId == healthy)
+          && rig.LeasedRows.Where(r => r.StreamId == healthy).All(r => rig.Completions.EventWorkIds.Contains(r.EventWorkId))),
+    };
+
+    await rig.DrainAsync([inverted, healthy], cancellationToken);
+
+    await Assert.That(rig.Runners.Rewound).IsEquivalentTo([inverted]);
+    await Assert.That(atRewind).IsEqualTo((true, true, true))
+      .Because("the rewind begins after the batch, whose pair has reported, released its gate and handed its rows over");
+  }
+
   [Test]
   [Timeout(30000)]
   public async Task SetBasedDrain_AnInversion_IsRewoundPerPair_AndTheOtherPairsAreBatchedAsync(CancellationToken cancellationToken) {
@@ -105,6 +135,86 @@ public partial class PerspectiveWorkerDrainModeTests {
     await Assert.That(rig.Coordinator.Failed.All(f => f.Error!.Contains("Lease deadline exceeded", StringComparison.Ordinal))).IsTrue()
       .Because("a batch whose lease ran out is routed to the failure path, as one pair's would be, so its rows are re-issued");
     await Assert.That(rig.Sink.Calls).IsEqualTo(0);
+  }
+
+  /// <summary>
+  /// #3008 F4: a pair whose drain lease ran out reported a failure naming no row (<see cref="Guid.Empty"/>), which the
+  /// store's failure report matches to nothing, so its leased rows recorded nothing and stayed leased until the lease
+  /// lapsed and a claim took them again. Its rows are parked by their own ids, as a failed apply's are.
+  /// </summary>
+  [Test]
+  [Timeout(30000)]
+  public async Task SetBasedDrain_ABatchThatOutlivesItsLease_ParksEveryPairsLeasedRows_ByTheirOwnIdsAsync(CancellationToken cancellationToken) {
+    var streams = new[] { Guid.NewGuid(), Guid.NewGuid() };
+    var rig = new SetBasedRig(PerspectiveWriteMode.SetBased) { OutliveLease = true };
+
+    await rig.DrainExpectingAsync(streams, expectedReports: 0, expectedFailures: 2, cancellationToken);
+
+    var parked = rig.Failures.Items.Where(i => i.category == WorkCategory.PerspectiveEvent).Select(i => i.failure).ToList();
+    await Assert.That(parked.Select(f => f.MessageId)).IsEquivalentTo(rig.LeasedWorkIds)
+      .Because("every row the pairs leased is parked by its own id, so the store records the failure against it");
+    await Assert.That(parked.All(f => f.Reason == MessageFailureReason.LeaseExpired)).IsTrue()
+      .Because("the rows are parked because the lease ran out, and say so");
+  }
+
+  [Test]
+  [Timeout(30000)]
+  public async Task SetBasedDrain_APairWithAResultWhenItsBatchsLeaseRanOut_IsReportedWithItsResultAsync(CancellationToken cancellationToken) {
+    // The lease runs out while the pair's completion runs: the pair has its result, and the batch then meets the lease.
+    var stream = Guid.NewGuid();
+    var rig = new SetBasedRig(PerspectiveWriteMode.SetBased) { CompletionOutlivesLease = true, WaitForBatchEnd = true };
+
+    await rig.DrainExpectingAsync([stream], expectedReports: 1, expectedFailures: 0, cancellationToken);
+
+    await Assert.That(rig.Runners.Completed.Keys).IsEquivalentTo([stream]).Because("the pair's completion ran, so the pair had its result");
+    await Assert.That(rig.Coordinator.Reported.Select(c => c.StreamId)).IsEquivalentTo([stream])
+      .Because("the pair did its work, so it is finished with its result, as the per-pair path finishes an apply that returned (#2536)");
+    await Assert.That(rig.Coordinator.Failed).IsEmpty()
+      .Because("failing it on the lease would only replay work already done");
+  }
+
+  [Test]
+  [Timeout(30000)]
+  public async Task SetBasedDrain_APairThatFailedBeforeItsBatchsLeaseRanOut_IsReportedWithItsOwnFailureAsync(CancellationToken cancellationToken) {
+    // The broken pair's prepare fails; the lease then runs out while the healthy pair's completion runs.
+    var broken = Guid.NewGuid();
+    var healthy = Guid.NewGuid();
+    var rig = new SetBasedRig(PerspectiveWriteMode.SetBased) { FailPrepareOf = broken, CompletionOutlivesLease = true, WaitForBatchEnd = true };
+
+    await rig.DrainExpectingAsync([broken, healthy], expectedReports: 1, expectedFailures: 1, cancellationToken);
+
+    await Assert.That(rig.Coordinator.Failed.Single().StreamId).IsEqualTo(broken);
+    await Assert.That(rig.Coordinator.Failed.Single().Error).IsEqualTo("the fold threw")
+      .Because("a pair that failed keeps its own failure, as the per-pair path reports one, not the lease's (#2536)");
+    await Assert.That(rig.Coordinator.Reported.Select(c => c.StreamId)).IsEquivalentTo([healthy]);
+  }
+
+  [Test]
+  [Timeout(30000)]
+  public async Task PerPairDrain_APairWithAResultWhenItsLeaseRanOut_IsReportedWithItsResultAsync(CancellationToken cancellationToken) {
+    // The per-pair twin of the batch's case (#2536): the apply returns its result as the lease runs out.
+    var stream = Guid.NewGuid();
+    var rig = new SetBasedRig(PerspectiveWriteMode.PerStream) { CompletionOutlivesLease = true, WaitForBatchEnd = true };
+
+    await rig.DrainExpectingAsync([stream], expectedReports: 1, expectedFailures: 0, cancellationToken);
+
+    await Assert.That(rig.Runners.RunWithEventsCalls).IsEqualTo(1).Because("the pair's apply ran, so the pair had its result");
+    await Assert.That(rig.Coordinator.Reported.Select(c => c.StreamId)).IsEquivalentTo([stream]);
+    await Assert.That(rig.Coordinator.Failed).IsEmpty();
+  }
+
+  [Test]
+  [Timeout(30000)]
+  public async Task PerPairDrain_AnApplyThatFailsAsItsLeaseRunsOut_IsReportedWithItsOwnFailureAsync(CancellationToken cancellationToken) {
+    // The per-pair twin of the batch's case (#2536): the apply fails as the lease runs out, and the failure stands.
+    var stream = Guid.NewGuid();
+    var rig = new SetBasedRig(PerspectiveWriteMode.PerStream) { FailPrepareOf = stream, CompletionOutlivesLease = true, WaitForBatchEnd = true };
+
+    await rig.DrainExpectingAsync([stream], expectedReports: 0, expectedFailures: 1, cancellationToken);
+
+    await Assert.That(rig.Coordinator.Reported).IsEmpty();
+    await Assert.That(rig.Coordinator.Failed.Single().StreamId).IsEqualTo(stream);
+    await Assert.That(rig.Coordinator.Failed.Single().Error).IsEqualTo("the fold threw");
   }
 
   [Test]
@@ -198,6 +308,31 @@ public partial class PerspectiveWorkerDrainModeTests {
     using var taken = await worker.AcquireAffinityGatesInOrderAsync([(stream, SET_BASED)], "standard", cancellationToken);
     await Assert.That(worker.HasStreamAffinityGate(stream, SET_BASED)).IsTrue()
       .Because("the gate a canceled acquisition did not take is free to take at once");
+  }
+
+  /// <summary>
+  /// #3008 (F2): a batch's gate is released as its pair ends, once: releasing it again, or a pair the batch never held,
+  /// releases nothing, and disposing the batch releases only the gates still held.
+  /// </summary>
+  [Test]
+  [Timeout(30000)]
+  public async Task AffinityGates_ReleasedAsTheirPairEnds_AreReleasedOnce_AndTheRestWhenTheBatchEndsAsync(CancellationToken cancellationToken) {
+    var worker = SetBasedRig.BareWorker();
+    var released = new ConcurrentQueue<PerspectiveWorker.AffinityGateRelease>();
+    worker.OnStreamAffinityGateReleased += released.Enqueue;
+    var ended = Guid.NewGuid();
+    var still = Guid.NewGuid();
+    var gates = await worker.AcquireAffinityGatesInOrderAsync([(ended, SET_BASED), (still, SET_BASED)], "drain", cancellationToken);
+
+    gates.Release(ended, SET_BASED);
+    gates.Release(ended, SET_BASED);
+    gates.Release(Guid.NewGuid(), SET_BASED);
+
+    await Assert.That(released.Select(r => r.StreamId)).IsEquivalentTo([ended])
+      .Because("the ended pair's gate is released once, and a pair the batch never held releases nothing");
+    gates.Dispose();
+    await Assert.That(released.Select(r => r.StreamId)).IsEquivalentTo([ended, still])
+      .Because("the batch's end releases the gate still held, and not the one released already");
   }
 
   [Test]
@@ -445,9 +580,20 @@ public partial class PerspectiveWorkerDrainModeTests {
     public bool AlsoPerStream { get; init; }
     public bool AlsoUnresolvable { get; init; }
     public bool OutliveLease { get; init; }
+    /// <summary>The work ids of every row the run leased, as the coordinator handed them out.</summary>
+    public Guid[] LeasedWorkIds { get; private set; } = [];
+    /// <summary>What the worker sent its failure channel: the rows it parked.</summary>
+    public CapturingFailureChannel Failures { get; private set; } = new();
+    /// <summary>What the worker handed its completion channel: the rows it completed.</summary>
+    public CapturingPerspectiveCompletionChannel Completions { get; private set; } = new();
+    /// <summary>Each leased row's stream and work id.</summary>
+    public List<(Guid StreamId, Guid EventWorkId)> LeasedRows { get; private set; } = [];
+    /// <summary>Runs as a rewind begins, before the rewind replays anything.</summary>
+    public Action? AtRewind { get; init; }
     public Guid? LeaseExpiresOnReportOf { get; init; }
     public bool RewindThrows { get; init; }
     public bool RewindOutlivesLease { get; init; }
+    public bool CompletionOutlivesLease { get; init; }
     public bool HoldPrepare { get; init; }
     public bool RewindLockHeldElsewhere { get; init; }
     public bool BatchedReads { get; init; }
@@ -563,7 +709,8 @@ public partial class PerspectiveWorkerDrainModeTests {
         RewindThrows = RewindThrows,
         ReadThrowsFor = ReadThrowsFor,
         SetBasedUnresolvable = SetBasedUnresolvable,
-        OnRewind = RewindOutlivesLease ? () => time.Advance(TimeSpan.FromHours(1)) : null,
+        OnRewind = RewindOutlivesLease ? () => time.Advance(TimeSpan.FromHours(1)) : AtRewind,
+        OnComplete = CompletionOutlivesLease ? () => time.Advance(TimeSpan.FromHours(1)) : null,
       };
       Coordinator.Expect(expectedReports, expectedFailures);
       Coordinator.ReadsCursorsInBatches = !CursorsPerPair;
@@ -594,7 +741,12 @@ public partial class PerspectiveWorkerDrainModeTests {
         Coordinator.Cursors[resumes] = new PerspectiveCursorInfo { StreamId = resumes, PerspectiveName = SET_BASED, LastEventId = behindEvents };
       }
       if (CaughtUp is { } caughtUp) {
-        Coordinator.Cursors[caughtUp] = new PerspectiveCursorInfo { StreamId = caughtUp, PerspectiveName = SET_BASED, LastEventId = aheadOfEvents };
+        // #2551: caught up means the cursor stands on the stream's last event, a position; never an id that sorts higher.
+        Coordinator.Cursors[caughtUp] = new PerspectiveCursorInfo {
+          StreamId = caughtUp,
+          PerspectiveName = SET_BASED,
+          LastEventId = events[caughtUp].MessageId.Value,
+        };
       }
       string[] perspectives = AlsoPerStream ? [SET_BASED, PER_STREAM] : [SET_BASED];
       Coordinator.StreamEventsToReturn = [.. streams.SelectMany(s => perspectives.Select(p => new StreamEventData {
@@ -608,6 +760,8 @@ public partial class PerspectiveWorkerDrainModeTests {
         PerspectiveName = p,
         CommitSequence = s == CommitSequenceAheadOf ? 50 : null,
       }))];
+      LeasedWorkIds = [.. Coordinator.StreamEventsToReturn.Select(r => r.EventWorkId)];
+      LeasedRows = [.. Coordinator.StreamEventsToReturn.Select(r => (r.StreamId, r.EventWorkId))];
       var eventStore = new DrainModeEventStore { DeserializedEventsToReturn = [.. events.Values] };
       if (BatchedReads) {
         // Every stream asked for, with its one event: the worker cuts each to the events after its pair's cursor.
@@ -620,6 +774,8 @@ public partial class PerspectiveWorkerDrainModeTests {
       var eventTypeProvider = new FakeEventTypeProvider(NoEventTypes ? [] : [typeof(DrainModeTestEvent)]);
       var instanceProvider = new FakeServiceInstanceProvider();
       var harness = new PerspectiveWorkerTestHarness();
+      Failures = harness.FailureCapture;
+      Completions = harness.CompletionCapture;
 
       var services = new ServiceCollection();
       services.TryAddWhizbangDefaults();
@@ -716,6 +872,7 @@ public partial class PerspectiveWorkerDrainModeTests {
     public bool HoldPrepare { get; init; }
     public bool RewindThrows { get; init; }
     public Action? OnRewind { get; init; }
+    public Action? OnComplete { get; init; }
     public Guid? ReadThrowsFor { get; init; }
     public ConcurrentQueue<Guid> Rewound { get; } = new();
     private int _runCalls;
@@ -795,6 +952,7 @@ public partial class PerspectiveWorkerDrainModeTests {
 
       public Task<PerspectiveCursorCompletion> CompleteAsync(PreparedPerspectiveApply prepared, PerspectiveWriteOutcome? outcome, CancellationToken cancellationToken = default) {
         owner.Completed[prepared.StreamId] = outcome?.Status;
+        owner.OnComplete?.Invoke();
         return Task.FromResult(owner._completion(prepared.StreamId));
       }
 
@@ -806,6 +964,11 @@ public partial class PerspectiveWorkerDrainModeTests {
       public Task<PerspectiveCursorCompletion> RunWithEventsAsync(Guid streamId, string perspectiveName, Guid? lastProcessedEventId,
           IReadOnlyList<MessageEnvelope<IEvent>> events, CancellationToken cancellationToken = default) {
         Interlocked.Increment(ref owner._runWithEvents);
+        // The per-pair apply is the prepare and the completion in one.
+        owner.OnComplete?.Invoke();
+        if (streamId == owner.FailPrepareOf) {
+          throw new InvalidOperationException("the fold threw");
+        }
         return Task.FromResult(owner._completion(streamId, name));
       }
 
@@ -851,6 +1014,8 @@ public partial class PerspectiveWorkerDrainModeTests {
       _expectedReports = reports;
       _expectedFailures = failures;
       _all = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+      // Nothing expected is already everything expected.
+      _check();
     }
 
     private void _check() {
@@ -944,7 +1109,13 @@ public partial class PerspectiveWorkerDrainModeTests {
     private readonly ConcurrentQueue<Guid> _acquired = new();
     public IReadOnlyList<Guid> Acquired => [.. _acquired];
 
+    /// <summary>Whether a lock is refused from now on.</summary>
+    public bool Refuses { get; set; }
+
     public Task<IAsyncDisposable> AcquireAsync(Guid streamId, string perspectiveName, CancellationToken cancellationToken = default) {
+      if (Refuses) {
+        throw new InvalidOperationException("the apply lock was refused");
+      }
       _acquired.Enqueue(streamId);
       return Task.FromResult<IAsyncDisposable>(new Nothing());
     }

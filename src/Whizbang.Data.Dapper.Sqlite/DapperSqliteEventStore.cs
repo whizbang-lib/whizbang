@@ -25,9 +25,9 @@ namespace Whizbang.Data.Dapper.Sqlite;
 #pragma warning disable CS9113, S1144 // Primary constructor parameter is unread - retained for backward compatibility
 public class DapperSqliteEventStore(
   IDbConnectionFactory connectionFactory,
-  IDbExecutor executor,
   JsonSerializerOptions jsonOptions,
-  IPolicyEngine policyEngine) : DapperEventStoreBase(connectionFactory, executor, jsonOptions) {
+  IPolicyEngine policyEngine,
+  Whizbang.Core.Validation.GuidOrderingValidator? guidOrdering = null) : DapperEventStoreBase(connectionFactory, jsonOptions, guidOrdering) {
 #pragma warning restore CS9113, S1144
 
   /// <summary>
@@ -41,6 +41,7 @@ public class DapperSqliteEventStore(
   /// <tests>tests/Whizbang.Data.Tests/DapperEventStoreTests.cs:AppendAsync_ConcurrentAppends_ShouldBeThreadSafeAsync</tests>
   public override async Task AppendAsync<TMessage>(Guid streamId, MessageEnvelope<TMessage> envelope, CancellationToken cancellationToken = default) {
     ArgumentNullException.ThrowIfNull(envelope);
+    GuidOrdering.ValidateAppend(streamId, envelope, "DapperSqliteEventStore.Append");
 
     const int maxRetries = 10;
     var lastException = default(Exception);
@@ -61,16 +62,9 @@ public class DapperSqliteEventStore(
         var json = JsonSerializer.Serialize(envelope, typeInfo);
 
         // Try to insert with sequence number
-        await Executor.ExecuteAsync(
-          connection,
-          GetAppendSql(),
-          new {
-            StreamId = streamId,
-            SequenceNumber = nextSequence,
-            Envelope = json,
-            CreatedAt = DateTimeOffset.UtcNow
-          },
-          cancellationToken: cancellationToken);
+        await using var statement = CreateStatement(connection, GetAppendSql())
+          .Bind(STREAM_ID_PARAMETER, streamId).Bind("SequenceNumber", nextSequence).Bind("Envelope", json).Bind("CreatedAt", DateTimeOffset.UtcNow);
+        await statement.ExecuteAsync(cancellationToken);
 
         // Success - exit retry loop
         return;
@@ -124,14 +118,10 @@ public class DapperSqliteEventStore(
     using var connection = await ConnectionFactory.CreateConnectionAsync(cancellationToken);
     EnsureConnectionOpen(connection);
 
-    var rows = await Executor.QueryAsync<EnvelopeRow>(
-      connection,
-      GetReadSql(),
-      new {
-        StreamId = streamId,
-        FromSequence = fromSequence
-      },
-      cancellationToken: cancellationToken);
+    List<EnvelopeRow> rows;
+    await using (var statement = CreateStatement(connection, GetReadSql()).Bind(STREAM_ID_PARAMETER, streamId).Bind("FromSequence", fromSequence)) {
+      rows = await statement.QueryAsync(_envelopeRow, cancellationToken);
+    }
 
     foreach (var row in rows) {
       // Deserialize with concrete message type (AOT-compatible)
@@ -156,28 +146,13 @@ public class DapperSqliteEventStore(
     EnsureConnectionOpen(connection);
 
     // NOTE: SQLite doesn't have built-in UUID comparison, so we filter in C# after deserialization
-    const string sql = @"SELECT envelope AS Envelope
-          FROM whizbang_event_store
-          WHERE stream_id = @StreamId
-          ORDER BY created_at, rowid";
+    var rows = await _readStreamAsync(connection, streamId, cancellationToken);
 
-    var rows = await Executor.QueryAsync<EnvelopeRow>(
-      connection,
-      sql,
-      new {
-        StreamId = streamId,
-        FromEventId = fromEventId
-      },
-      cancellationToken: cancellationToken);
-
-    foreach (var row in rows) {
-      var envelopeType = typeof(MessageEnvelope<TMessage>);
-      var typeInfo = JsonOptions.GetTypeInfo(envelopeType);
-      // If fromEventId specified, filter in C# (SQLite doesn't support UUID comparison)
-      if (JsonSerializer.Deserialize(row.Envelope, typeInfo) is MessageEnvelope<TMessage> envelope &&
-          (fromEventId == null || envelope.MessageId.Value.CompareTo(fromEventId.Value) > 0)) {
-        yield return envelope;
-      }
+    var typeInfo = JsonOptions.GetTypeInfo(typeof(MessageEnvelope<TMessage>));
+    var envelopes = rows.Select(row => JsonSerializer.Deserialize(row.Envelope, typeInfo)).OfType<MessageEnvelope<TMessage>>().ToList();
+    // #2801: after the starting event's place in the stream (the order the rows were written), never after its id.
+    foreach (var envelope in AfterInStream(envelopes, static e => e.MessageId.Value, fromEventId)) {
+      yield return envelope;
     }
   }
 
@@ -196,25 +171,14 @@ public class DapperSqliteEventStore(
     EnsureConnectionOpen(connection);
 
     // NOTE: SQLite doesn't have built-in UUID comparison, so we filter in C# after deserialization
-    const string sql = @"SELECT envelope AS Envelope
-          FROM whizbang_event_store
-          WHERE stream_id = @StreamId
-          ORDER BY created_at, rowid";
+    var rows = await _readStreamAsync(connection, streamId, cancellationToken);
 
-    var rows = await Executor.QueryAsync<EnvelopeRow>(
-      connection,
-      sql,
-      new {
-        StreamId = streamId,
-        FromEventId = fromEventId
-      },
-      cancellationToken: cancellationToken);
-
-    // Deserialize all rows first to avoid yield in try-catch
+    // Deserialize all rows first to avoid yield in try-catch. #2801: the rows after the starting event's place in the
+    // stream, never after its id.
     var results = new List<MessageEnvelope<IEvent>>();
 
-    foreach (var row in rows) {
-      var envelope = _tryDeserializeRow(row.Envelope, fromEventId, eventTypes);
+    foreach (var row in AfterInStream([.. rows], _idOf, fromEventId)) {
+      var envelope = _tryDeserializeRow(row.Envelope, eventTypes);
       if (envelope != null) {
         results.Add(envelope);
       }
@@ -229,19 +193,40 @@ public class DapperSqliteEventStore(
   /// Attempts to deserialize a row's envelope JSON into a polymorphic MessageEnvelope&lt;IEvent&gt;.
   /// Returns null if the row should be skipped (filtered by fromEventId or no matching type).
   /// </summary>
-  private MessageEnvelope<IEvent>? _tryDeserializeRow(string envelopeJson, Guid? fromEventId, IReadOnlyList<Type> eventTypes) {
+  private MessageEnvelope<IEvent>? _tryDeserializeRow(string envelopeJson, IReadOnlyList<Type> eventTypes) {
     using var doc = JsonDocument.Parse(envelopeJson);
     var root = doc.RootElement;
 
-    if (!_tryExtractMessageId(root, out var messageIdProp, out var messageIdGuid)) {
-      return null;
-    }
-
-    if (_shouldSkipByEventId(fromEventId, messageIdGuid)) {
+    if (!_tryExtractMessageId(root, out var messageIdProp, out _)) {
       return null;
     }
 
     return _tryMatchEventType(root, eventTypes, messageIdProp);
+  }
+
+  /// <summary>A row's event id, or <see cref="Guid.Empty"/> when its envelope names none.</summary>
+  private static Guid _idOf(EnvelopeRow row) {
+    using var doc = JsonDocument.Parse(row.Envelope);
+    return _tryExtractMessageId(doc.RootElement, out _, out var id) ? id : Guid.Empty;
+  }
+
+  /// <summary>
+  /// The items after <paramref name="fromEventId"/>'s place among them, in the order given (the order the stream was
+  /// written in), never after its id (#2801): an id is identity, and ids derived inside one cascade sort by a hash. An
+  /// anchor they do not hold has no place among them, so for one the items after its id are kept, the order it always had.
+  /// </summary>
+  /// <typeparam name="T">A row or an envelope.</typeparam>
+  /// <param name="items">The stream's items in stream order.</param>
+  /// <param name="idOf">An item's event id.</param>
+  /// <param name="fromEventId">The anchor; null reads them all.</param>
+  /// <returns>The items after the anchor.</returns>
+  /// <tests>src/Whizbang.Testing/Contracts/EventStoreContractTests.cs:ReadAsync_ByEventId_ReadsTheStreamInTheOrderItWasWritten_WhateverTheIdsAsync</tests>
+  internal static IEnumerable<T> AfterInStream<T>(IReadOnlyList<T> items, Func<T, Guid> idOf, Guid? fromEventId) {
+    if (fromEventId is not { } from) {
+      return items;
+    }
+    var at = items.Select(idOf).ToList().IndexOf(from);
+    return at >= 0 ? items.Skip(at + 1) : items.Where(item => idOf(item).CompareTo(from) > 0);
   }
 
   /// <summary>
@@ -256,12 +241,6 @@ public class DapperSqliteEventStore(
     messageIdGuid = messageIdProp.GetProperty("Value").GetGuid();
     return true;
   }
-
-  /// <summary>
-  /// Returns true if this row should be skipped based on the fromEventId filter.
-  /// </summary>
-  private static bool _shouldSkipByEventId(Guid? fromEventId, Guid messageIdGuid) =>
-    fromEventId != null && messageIdGuid.CompareTo(fromEventId.Value) <= 0;
 
   /// <summary>
   /// Iterates event types and returns the first successful deserialization as a polymorphic envelope.
@@ -376,7 +355,7 @@ public class DapperSqliteEventStore(
   /// <tests>src/Whizbang.Testing/Contracts/EventStoreContractTests.cs:AppendAsync_ShouldStoreEventAsync</tests>
   /// <tests>tests/Whizbang.Data.Tests/DapperEventStoreTests.cs:AppendAsync_ConcurrentAppends_ShouldBeThreadSafeAsync</tests>
   protected override string GetAppendSql() => @"
-    INSERT INTO whizbang_event_store (stream_id, sequence_number, envelope, created_at)
+    INSERT INTO wh_event_store (stream_id, sequence_number, envelope, created_at)
     VALUES (@StreamId, @SequenceNumber, @Envelope, @CreatedAt)";
 
   /// <summary>
@@ -387,7 +366,7 @@ public class DapperSqliteEventStore(
   /// <tests>src/Whizbang.Testing/Contracts/EventStoreContractTests.cs:ReadAsync_FromMiddle_ShouldReturnSubsetAsync</tests>
   protected override string GetReadSql() => @"
     SELECT envelope AS Envelope
-    FROM whizbang_event_store
+    FROM wh_event_store
     WHERE stream_id = @StreamId AND sequence_number >= @FromSequence
     ORDER BY sequence_number";
 
@@ -398,17 +377,31 @@ public class DapperSqliteEventStore(
   /// <tests>src/Whizbang.Testing/Contracts/EventStoreContractTests.cs:GetLastSequenceAsync_AfterAppends_ShouldReturnCorrectSequenceAsync</tests>
   protected override string GetLastSequenceSql() => @"
     SELECT COALESCE(MAX(sequence_number), -1)
-    FROM whizbang_event_store
+    FROM wh_event_store
     WHERE stream_id = @StreamId";
 
   protected override string GetEventsBetweenSql() {
     throw new NotImplementedException();
   }
 
-  /// <summary>
-  /// Internal row structure for Dapper mapping.
-  /// </summary>
-  private sealed class EnvelopeRow {
-    public string Envelope { get; set; } = string.Empty;
+  /// <summary>Every row of a stream, in the order it was written.</summary>
+  private async Task<List<EnvelopeRow>> _readStreamAsync(IDbConnection connection, Guid streamId, CancellationToken cancellationToken) {
+    const string sql = @"SELECT envelope AS Envelope
+          FROM wh_event_store
+          WHERE stream_id = @StreamId
+          ORDER BY created_at, rowid";
+    await using var statement = CreateStatement(connection, sql).Bind(STREAM_ID_PARAMETER, streamId);
+    return await statement.QueryAsync(_envelopeRow, cancellationToken);
   }
+
+  /// <summary>Reads a row's envelope.</summary>
+  private static EnvelopeRow _envelopeRow(DbStatementRow row) => new(row.GetString("Envelope", string.Empty)!);
+
+  /// <summary>The SQL parameter the statements bind the stream to.</summary>
+  private const string STREAM_ID_PARAMETER = "StreamId";
+
+  /// <summary>
+  /// A row's stored envelope.
+  /// </summary>
+  private sealed record EnvelopeRow(string Envelope);
 }

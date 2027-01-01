@@ -1,0 +1,3 @@
+<Project>
+  <!-- Stops the sample's targets (the PowerShell registry extraction among them) from reaching the check tool. -->
+</Project>

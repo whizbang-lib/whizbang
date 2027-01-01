@@ -18,8 +18,16 @@ namespace Whizbang.Core.Health;
 /// give the role a holder.
 /// </summary>
 /// <remarks>
+/// <para>
 /// A read that fails is Degraded too, with the reason, rather than an exception: the database's own
 /// component reports reachability, and this one must not turn that into a second, noisier failure.
+/// </para>
+/// <para>
+/// A successful read is kept for one observe interval (#2935): probes arrive every few seconds, and reading every
+/// role's assignment on each one made the role status query the largest statement of an idle fleet. A role's holder
+/// changes on the scale of its lease, so a report up to one interval old says what a fresh one would. A failed read is
+/// not kept: the next probe reads again.
+/// </para>
 /// </remarks>
 /// <docs>proposals/duty-role-assignment</docs>
 /// <tests>tests/Whizbang.Core.Unit.Workers.Tests/Health/RoleAssignmentHealthSourceTests.cs</tests>
@@ -27,6 +35,15 @@ public sealed class RoleAssignmentHealthSource : IWhizbangHealthSource {
   private readonly IRoleAssignmentReader _reader;
   private readonly RoleAssignmentOptions _options;
   private readonly IStartupStageGate? _stages;
+  private readonly TimeProvider _time;
+  private readonly TimeSpan _observeInterval;
+  private Observation? _last;
+
+  /// <summary>
+  /// How long a successful read answers the probes that follow it when the host names no interval: the instance
+  /// assignment monitor's default observe interval, 30 seconds.
+  /// </summary>
+  public static readonly TimeSpan DefaultObserveInterval = new InstanceAssignmentOptions().ObserveInterval;
 
   /// <summary>Creates the source.</summary>
   /// <param name="reader">Reads the assignments.</param>
@@ -43,16 +60,43 @@ public sealed class RoleAssignmentHealthSource : IWhizbangHealthSource {
   /// so the source reports Degraded without reading them. Null reads at every probe.
   /// </param>
   public RoleAssignmentHealthSource(
-      IRoleAssignmentReader reader, IOptions<RoleAssignmentOptions> options, IStartupStageGate? stages) {
+      IRoleAssignmentReader reader, IOptions<RoleAssignmentOptions> options, IStartupStageGate? stages)
+    : this(reader, options, stages, TimeProvider.System, DefaultObserveInterval) {
+  }
+
+  /// <summary>
+  /// Creates the source, keeping each successful read for <paramref name="observeInterval"/> on
+  /// <paramref name="time"/> (#2935).
+  /// </summary>
+  /// <param name="reader">Reads the assignments.</param>
+  /// <param name="options">Which roles are held by assignment.</param>
+  /// <param name="stages">This instance's stage gate; null reads from the first probe on.</param>
+  /// <param name="time">The clock the kept read ages on.</param>
+  /// <param name="observeInterval">How long a successful read answers the probes that follow it; positive.</param>
+  /// <docs>proposals/duty-role-assignment</docs>
+  /// <tests>tests/Whizbang.Core.Unit.Workers.Tests/Health/RoleAssignmentHealthProbeReadsTests.cs</tests>
+  public RoleAssignmentHealthSource(
+      IRoleAssignmentReader reader, IOptions<RoleAssignmentOptions> options, IStartupStageGate? stages,
+      TimeProvider time, TimeSpan observeInterval) {
     ArgumentNullException.ThrowIfNull(reader);
     ArgumentNullException.ThrowIfNull(options);
+    ArgumentNullException.ThrowIfNull(time);
+    ArgumentOutOfRangeException.ThrowIfLessThanOrEqual(observeInterval, TimeSpan.Zero);
     _reader = reader;
     _options = options.Value;
     _stages = stages;
+    _time = time;
+    _observeInterval = observeInterval;
   }
+
+  private sealed record Observation(DateTimeOffset ReadAt, IReadOnlyList<RoleAssignmentSnapshot> Snapshots);
 
   /// <inheritdoc />
   public string Component => "roles";
+
+  /// <summary>Degraded: a role nobody validly holds, or a read that fails or times out, never faults this instance.</summary>
+  /// <tests>tests/Whizbang.Core.Unit.Workers.Tests/Health/HealthSourceCeilingTests.cs:TheRolesAndAssignmentSources_DeclareADegradedCeilingAsync</tests>
+  public ComponentState WorstState => ComponentState.Degraded;
 
   /// <inheritdoc />
   public async ValueTask<ComponentHealth> ReportAsync(CancellationToken cancellationToken) {
@@ -60,9 +104,16 @@ public sealed class RoleAssignmentHealthSource : IWhizbangHealthSource {
       return new ComponentHealth(ComponentState.Degraded,
         "role assignments are read from the Elect stage on; this instance is in an earlier one");
     }
-    System.Collections.Generic.IReadOnlyList<RoleAssignmentSnapshot> snapshots;
+    IReadOnlyList<RoleAssignmentSnapshot> snapshots;
+    var now = _time.GetUtcNow();
+    var last = Volatile.Read(ref _last);
     try {
-      snapshots = await _reader.ReadAssignmentsAsync(cancellationToken).ConfigureAwait(false);
+      if (last is not null && now - last.ReadAt < _observeInterval) {
+        snapshots = last.Snapshots;
+      } else {
+        snapshots = await _reader.ReadAssignmentsAsync(cancellationToken).ConfigureAwait(false);
+        Volatile.Write(ref _last, new Observation(now, snapshots));
+      }
     } catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) {
       throw;
 #pragma warning disable CA1031 // reported, not swallowed: the failure is the Degraded detail
@@ -82,6 +133,15 @@ public sealed class RoleAssignmentHealthSource : IWhizbangHealthSource {
         "role unassigned: " + string.Join("; ", unassigned) + " — its duty work waits until an instance holds it");
     }
 
+    var stalled = managed
+      .Where(role => byRole.TryGetValue(role, out var s) && s.State == RoleAssignmentState.Held && s.StalledWithoutSuccessor)
+      .Select(role => _describeHeld(byRole[role]) + ", stalled with no peer to take over")
+      .ToList();
+    if (stalled.Count > 0) {
+      // #2593: the holder keeps the role (no peer could take it), so the duty is not unassigned; it is stuck, and seen.
+      return new ComponentHealth(ComponentState.Degraded, "role stalled: " + string.Join("; ", stalled));
+    }
+
     var held = managed.Select(role => byRole.TryGetValue(role, out var s) && s.State == RoleAssignmentState.Held
       ? _describeHeld(s)
       : $"'{role}' idle (held only while it runs)");
@@ -97,9 +157,9 @@ public sealed class RoleAssignmentHealthSource : IWhizbangHealthSource {
   /// A standing role is unassigned unless it is held. An episodic role (the migrator) is vacant
   /// between runs by design, so only a lapsed holder, one that stopped mid-run, counts.
   /// </summary>
-  private static bool _isUnassigned(string role, Dictionary<string, RoleAssignmentSnapshot> byRole) {
+  private bool _isUnassigned(string role, Dictionary<string, RoleAssignmentSnapshot> byRole) {
     var found = byRole.TryGetValue(role, out var snapshot);
-    if (RoleAssignmentOptions.IsEpisodic(role)) {
+    if (_options.IsEpisodic(role)) {
       return found && snapshot!.State == RoleAssignmentState.Lapsed;
     }
     return !found || snapshot!.State != RoleAssignmentState.Held;

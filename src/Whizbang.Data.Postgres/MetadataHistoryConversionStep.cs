@@ -122,8 +122,10 @@ public sealed partial class MetadataHistoryConversionStep : IMaintenanceStep {
   public string Name => "metadata-history-conversion";
 
   /// <inheritdoc />
-  public async Task RunAsync(IServiceProvider services, CancellationToken cancellationToken) =>
-    await ConvertAsync(services, cancellationToken).ConfigureAwait(false);
+  public async Task RunAsync(MaintenanceRunContext context) {
+    ArgumentNullException.ThrowIfNull(context);
+    await ConvertAsync(context.Services, context.CancellationToken).ConfigureAwait(false);
+  }
 
   /// <summary>Runs one cycle and says what it did.</summary>
   /// <param name="services">The maintenance cycle's services; the database is reached through
@@ -132,7 +134,7 @@ public sealed partial class MetadataHistoryConversionStep : IMaintenanceStep {
   /// <returns>What the cycle did.</returns>
   public async Task<MetadataHistoryConversionResult> ConvertAsync(IServiceProvider services, CancellationToken cancellationToken) {
     ArgumentNullException.ThrowIfNull(services);
-    var database = services.GetRequiredService<PostgresArchiveConnection>();
+    var database = PostgresArchiveConnection.For(services);
     var prefix = database.Schema is null ? string.Empty : SqlText.Identifier(database.Schema) + ".";
     var total = new MetadataHistoryConversionResult(0, 0, 0, 0, 0, 0, 0, OK);
     var started = _time.GetUtcNow();
@@ -167,14 +169,14 @@ public sealed partial class MetadataHistoryConversionStep : IMaintenanceStep {
 
   private static async Task<long> _remainingAsync(PostgresArchiveConnection database, string prefix, CancellationToken cancellationToken) {
     await using var connection = await database.Open(cancellationToken).ConfigureAwait(false);
-    await using var command = new NpgsqlCommand($"SELECT remaining FROM {prefix}wh_metadata_history_remaining($1)", connection);
+    await using var command = new WhizbangNpgsqlCommand($"SELECT remaining FROM {prefix}wh_metadata_history_remaining($1)", connection);
     command.Parameters.AddWithValue(REMAINING_CAP);
     return await command.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false) is long remaining ? remaining : 0;
   }
 
   private async Task<MetadataHistoryConversionResult> _convertOnceAsync(PostgresArchiveConnection database, string prefix, CancellationToken cancellationToken) {
     await using var connection = await database.Open(cancellationToken).ConfigureAwait(false);
-    await using var command = new NpgsqlCommand(
+    await using var command = new WhizbangNpgsqlCommand(
       "SELECT rows_scanned, rows_affected, rows_kept_full, routes_added, routes_updated, traces_written, status " +
       $"FROM {prefix}wh_convert_event_metadata_history($1)", connection);
     command.Parameters.AddWithValue(_batchSize);

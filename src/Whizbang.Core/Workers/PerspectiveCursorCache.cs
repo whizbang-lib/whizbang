@@ -47,8 +47,24 @@ public sealed class PerspectiveCursorCache {
   /// </summary>
   private readonly ConcurrentDictionary<(Guid StreamId, string PerspectiveName), long> _replayedThrough = new();
 
+  /// <summary>
+  /// #3350: what each completed replay of a (stream, perspective) read past the cursor it started from. An event in one of
+  /// these ranges that no rewind was run for was stored while the replay ran: applied, but not handled by any drain yet.
+  /// </summary>
+  private readonly ConcurrentDictionary<(Guid StreamId, string PerspectiveName), ReplayedRange[]> _replayedPastCursor = new();
+
+  /// <summary>One replay's reach past its cursor: commit sequences above <paramref name="After"/>, up to <paramref name="Through"/>.</summary>
+  private readonly record struct ReplayedRange(long After, long Through, Type? PerspectiveType);
+
+  /// <summary>The most replays whose reach is remembered per (stream, perspective); past it the oldest is forgotten.</summary>
+  internal const int MAX_REPLAYED_RANGES_PER_PAIR = 16;
+
   /// <summary>#2366: the rewind the stored cursor asks for (its RewindRequired trigger), as the cursor was last read.</summary>
   private readonly ConcurrentDictionary<(Guid StreamId, string PerspectiveName), Guid> _rewindRequests = new();
+
+  /// <summary>#2788: the cursor generation each (stream, perspective) held when its cursor was last read.</summary>
+  private readonly ConcurrentDictionary<(Guid StreamId, string PerspectiveName), long> _generations = new();
+  private readonly ConcurrentDictionary<(Guid StreamId, string PerspectiveName), byte> _heldByRebuild = new();
 
   /// <summary>The most events remembered per (stream, perspective); past it the set starts over.</summary>
   internal const int MAX_REPLAYED_EVENTS_PER_PAIR = 4096;
@@ -157,6 +173,8 @@ public sealed class PerspectiveCursorCache {
     _commitSeqCache.TryRemove((streamId, perspectiveName), out _);
     // The rewind that invalidates the pair is the one the stored flag asked for.
     _rewindRequests.TryRemove((streamId, perspectiveName), out _);
+    _generations.TryRemove((streamId, perspectiveName), out _);
+    _heldByRebuild.TryRemove((streamId, perspectiveName), out _);
   }
 
   /// <summary>
@@ -189,6 +207,59 @@ public sealed class PerspectiveCursorCache {
       && seq <= through;
 
   /// <summary>
+  /// #3350: records that a completed replay which started from a cursor at <paramref name="cursorBefore"/> read through
+  /// <paramref name="through"/>. A replay that reached nothing past its cursor records nothing.
+  /// </summary>
+  /// <param name="streamId">The stream.</param>
+  /// <param name="perspectiveName">Perspective name (already normalized via TypeNameFormatter).</param>
+  /// <param name="cursorBefore">The cursor's commit sequence before the replay; null when it had none.</param>
+  /// <param name="through">The replay's frontier.</param>
+  /// <param name="perspectiveType">The perspective's type, for the stage that is still owed.</param>
+  /// <docs>fundamentals/perspectives/rewind#a-rewind-covers-what-it-replayed</docs>
+  /// <tests>tests/Whizbang.Core.Unit.Workers.Tests/Workers/PerspectiveCursorCacheReplayedThroughTests.cs</tests>
+  internal void RecordReplayedPastCursor(Guid streamId, string perspectiveName, long? cursorBefore, long through, Type? perspectiveType) {
+    var range = new ReplayedRange(cursorBefore ?? long.MinValue, through, perspectiveType);
+    if (range.After >= range.Through) {
+      return;
+    }
+    _touch(streamId);
+    _replayedPastCursor.AddOrUpdate(
+      (streamId, perspectiveName),
+      static (_, added) => [added],
+      static (_, held, added) => [.. held.TakeLast(MAX_REPLAYED_RANGES_PER_PAIR - 1), added],
+      range);
+  }
+
+  /// <summary>
+  /// #3350: whether a replay applied the event while no drain has handled it: it lies in what a replay read past its cursor,
+  /// and no rewind was run for it. Its stage has not fired; <see cref="MarkReplayed"/> it once it has.
+  /// </summary>
+  /// <param name="streamId">The stream.</param>
+  /// <param name="perspectiveName">Perspective name (already normalized via TypeNameFormatter).</param>
+  /// <param name="eventId">The event.</param>
+  /// <param name="commitSequence">The event's commit sequence, or null when it is not stamped yet.</param>
+  /// <param name="perspectiveType">The perspective's type, as the replay reported it.</param>
+  /// <returns>True when the event's stage is still owed.</returns>
+  /// <docs>fundamentals/perspectives/rewind#a-rewind-covers-what-it-replayed</docs>
+  /// <tests>tests/Whizbang.Core.Unit.Workers.Tests/Workers/PerspectiveCursorCacheReplayedThroughTests.cs</tests>
+  internal bool WasStoredDuringAReplay(
+      Guid streamId, string perspectiveName, Guid eventId, long? commitSequence, out Type? perspectiveType) {
+    perspectiveType = null;
+    if (commitSequence is not long seq
+        || !_replayedPastCursor.TryGetValue((streamId, perspectiveName), out var ranges)
+        || WasReplayed(streamId, perspectiveName, eventId)) {
+      return false;
+    }
+    foreach (var range in ranges) {
+      if (seq > range.After && seq <= range.Through) {
+        perspectiveType = range.PerspectiveType;
+        return true;
+      }
+    }
+    return false;
+  }
+
+  /// <summary>
   /// #2366: records the rewind the stored cursor asks for: its RewindRequired trigger, or none.
   /// </summary>
   /// <param name="streamId">The stream.</param>
@@ -216,6 +287,57 @@ public sealed class PerspectiveCursorCache {
   /// <tests>tests/Whizbang.Core.Unit.Workers.Tests/Workers/PerspectiveCursorCacheReplayedThroughTests.cs</tests>
   public bool TryGetRewindRequest(Guid streamId, string perspectiveName, out Guid triggerEventId) =>
     _rewindRequests.TryGetValue((streamId, perspectiveName), out triggerEventId);
+
+  /// <summary>
+  /// #2788: records the generation the stored cursor had when it was read (0 for a pair with no cursor).
+  /// </summary>
+  /// <param name="streamId">The stream.</param>
+  /// <param name="perspectiveName">Perspective name (already normalized via TypeNameFormatter).</param>
+  /// <param name="generation">The cursor's generation.</param>
+  /// <docs>fundamentals/perspectives/rewind#cursor-generation</docs>
+  /// <tests>tests/Whizbang.Core.Unit.Workers.Tests/Workers/PerspectiveCursorCacheGenerationTests.cs</tests>
+  public void SetGeneration(Guid streamId, string perspectiveName, long generation) {
+    _touch(streamId);
+    _generations[(streamId, perspectiveName)] = generation;
+  }
+
+  /// <summary>
+  /// #2788: the generation recorded when the pair's cursor was last read; 0 when none was recorded (no cursor, or a
+  /// driver that does not read one).
+  /// </summary>
+  /// <param name="streamId">The stream.</param>
+  /// <param name="perspectiveName">Perspective name (already normalized via TypeNameFormatter).</param>
+  /// <returns>The generation.</returns>
+  /// <docs>fundamentals/perspectives/rewind#cursor-generation</docs>
+  /// <tests>tests/Whizbang.Core.Unit.Workers.Tests/Workers/PerspectiveCursorCacheGenerationTests.cs</tests>
+  public long GenerationOf(Guid streamId, string perspectiveName) =>
+    _generations.TryGetValue((streamId, perspectiveName), out var generation) ? generation : 0;
+
+  /// <summary>
+  /// #2788: records whether a rebuild of a strict perspective held the pair's cursor when it was read; the drain leaves
+  /// a held pair, and reads its cursor again on the next lap.
+  /// </summary>
+  /// <param name="streamId">The stream.</param>
+  /// <param name="perspectiveName">Perspective name (already normalized via TypeNameFormatter).</param>
+  /// <param name="held">Whether the read cursor was held.</param>
+  /// <docs>fundamentals/perspectives/rewind#order-guarantee</docs>
+  /// <tests>tests/Whizbang.Core.Unit.Workers.Tests/Workers/PerspectiveCursorCacheRebuildHoldTests.cs</tests>
+  public void SetHeldByRebuild(Guid streamId, string perspectiveName, bool held) {
+    if (held) {
+      _touch(streamId);
+      _heldByRebuild[(streamId, perspectiveName)] = 0;
+    } else {
+      _heldByRebuild.TryRemove((streamId, perspectiveName), out _);
+    }
+  }
+
+  /// <summary>#2788: whether the pair's cursor was held by a rebuild when it was last read.</summary>
+  /// <param name="streamId">The stream.</param>
+  /// <param name="perspectiveName">Perspective name (already normalized via TypeNameFormatter).</param>
+  /// <returns>True while the last read said held.</returns>
+  /// <docs>fundamentals/perspectives/rewind#order-guarantee</docs>
+  /// <tests>tests/Whizbang.Core.Unit.Workers.Tests/Workers/PerspectiveCursorCacheRebuildHoldTests.cs</tests>
+  public bool IsHeldByRebuild(Guid streamId, string perspectiveName) => _heldByRebuild.ContainsKey((streamId, perspectiveName));
 
   /// <summary>
   /// #1361 — records that a completed rewind applied <paramref name="eventIds"/> for (stream, perspective).
@@ -299,8 +421,17 @@ public sealed class PerspectiveCursorCache {
     foreach (var key in _replayedThrough.Keys.Where(k => k.StreamId == streamId).ToList()) {
       _replayedThrough.TryRemove(key, out _);
     }
+    foreach (var key in _replayedPastCursor.Keys.Where(k => k.StreamId == streamId).ToList()) {
+      _replayedPastCursor.TryRemove(key, out _);
+    }
     foreach (var key in _rewindRequests.Keys.Where(k => k.StreamId == streamId).ToList()) {
       _rewindRequests.TryRemove(key, out _);
+    }
+    foreach (var key in _generations.Keys.Where(k => k.StreamId == streamId).ToList()) {
+      _generations.TryRemove(key, out _);
+    }
+    foreach (var key in _heldByRebuild.Keys.Where(k => k.StreamId == streamId).ToList()) {
+      _heldByRebuild.TryRemove(key, out _);
     }
   }
 
@@ -320,7 +451,10 @@ public sealed class PerspectiveCursorCache {
     _commitSeqCache.Clear();
     _replayed.Clear();
     _replayedThrough.Clear();
+    _replayedPastCursor.Clear();
     _rewindRequests.Clear();
+    _generations.Clear();
+    _heldByRebuild.Clear();
     _streamLastActivityTicks.Clear();
   }
 

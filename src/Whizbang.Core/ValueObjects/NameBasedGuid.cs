@@ -21,8 +21,15 @@ namespace Whizbang.Core.ValueObjects;
 /// in Postgres by <c>uuid_generate_v5(namespace, name)</c> from the <c>uuid-ossp</c> extension. No
 /// reflection and no allocation beyond the input buffer, so it is safe under AOT and on hot paths.
 /// </para>
+/// <para>
+/// SHA-1 has no security role here: the id names a stream or a record and authenticates nothing. The ids it derives
+/// are persisted (stream ids, record ids), so the algorithm is fixed by RFC 4122 and by the data already written; a
+/// change would be a versioned migration that re-keys existing rows, never a code change. Every persisted hash-derived
+/// id is listed under the docs anchor below (#2797).
+/// </para>
 /// </remarks>
 /// <docs>fundamentals/identity/whizbang-ids#name-based-ids</docs>
+/// <docs>fundamentals/identity/whizbang-ids#hash-derived-ids</docs>
 /// <tests>tests/Whizbang.Core.Tests/ValueObjects/NameBasedGuidTests.cs</tests>
 public static class NameBasedGuid {
   /// <summary>Derives the version 5 id for <paramref name="name"/> within <paramref name="namespaceId"/>.</summary>

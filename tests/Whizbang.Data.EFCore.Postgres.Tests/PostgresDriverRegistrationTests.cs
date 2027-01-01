@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Npgsql;
@@ -42,7 +43,8 @@ public class PostgresDriverRegistrationTests {
     services.AddWhizbang();
     await using var dataSource = new NpgsqlDataSourceBuilder(OFFLINE_CONNECTION_STRING).Build();
     services.AddSingleton(dataSource);
-    services.AddDbContext<DriverSelectorTestDbContext>(o => o.UseNpgsql(dataSource));
+    // EF Core fails the 21st provider a process builds; ignore it so this result never depends on what shares the shard (#2748).
+    services.AddDbContext<DriverSelectorTestDbContext>(o => o.UseNpgsql(dataSource).ConfigureWarnings(w => w.Ignore(CoreEventId.ManyServiceProvidersCreatedWarning)));
     _ = new WhizbangPerspectiveBuilder(services)
       .WithEFCore<DriverSelectorTestDbContext>()
       .WithDriver.Postgres;
@@ -61,7 +63,8 @@ public class PostgresDriverRegistrationTests {
     var services = new ServiceCollection();
     services.AddLogging();
     await using var dataSource = new NpgsqlDataSourceBuilder(OFFLINE_CONNECTION_STRING).Build();
-    services.AddDbContext<DriverSelectorTestDbContext>(o => o.UseNpgsql(dataSource));
+    // EF Core fails the 21st provider a process builds; ignore it so this result never depends on what shares the shard (#2748).
+    services.AddDbContext<DriverSelectorTestDbContext>(o => o.UseNpgsql(dataSource).ConfigureWarnings(w => w.Ignore(CoreEventId.ManyServiceProvidersCreatedWarning)));
     _ = new WhizbangPerspectiveBuilder(services)
       .WithEFCore<DriverSelectorTestDbContext>("orders-db")
       .WithDriver.Postgres;
@@ -80,7 +83,8 @@ public class PostgresDriverRegistrationTests {
     // under its id; neither can when the driver is composed without the core registration.
     var services = new ServiceCollection();
     await using var dataSource = new NpgsqlDataSourceBuilder(OFFLINE_CONNECTION_STRING).Build();
-    services.AddDbContext<DriverSelectorTestDbContext>(o => o.UseNpgsql(dataSource));
+    // EF Core fails the 21st provider a process builds; ignore it so this result never depends on what shares the shard (#2748).
+    services.AddDbContext<DriverSelectorTestDbContext>(o => o.UseNpgsql(dataSource).ConfigureWarnings(w => w.Ignore(CoreEventId.ManyServiceProvidersCreatedWarning)));
     _ = new WhizbangPerspectiveBuilder(services)
       .WithEFCore<DriverSelectorTestDbContext>()
       .WithDriver.Postgres;
@@ -94,7 +98,8 @@ public class PostgresDriverRegistrationTests {
     // managed-object reconcile still needs the context's manifest.
     var services = new ServiceCollection();
     await using var dataSource = new NpgsqlDataSourceBuilder(OFFLINE_CONNECTION_STRING).Build();
-    services.AddDbContext<DocumentIndexesDbContext>(o => o.UseNpgsql(dataSource));
+    // EF Core fails the 21st provider a process builds; ignore it so this result never depends on what shares the shard (#2748).
+    services.AddDbContext<DocumentIndexesDbContext>(o => o.UseNpgsql(dataSource).ConfigureWarnings(w => w.Ignore(CoreEventId.ManyServiceProvidersCreatedWarning)));
     _ = new WhizbangPerspectiveBuilder(services)
       .WithEFCore<DocumentIndexesDbContext>()
       .WithDriver.Postgres;
@@ -115,7 +120,8 @@ public class PostgresDriverRegistrationTests {
 
     await using var dataSource = new NpgsqlDataSourceBuilder(OFFLINE_CONNECTION_STRING).Build();
     services.AddSingleton(dataSource);
-    services.AddDbContext<DriverSelectorTestDbContext>(o => o.UseNpgsql(dataSource));
+    // EF Core fails the 21st provider a process builds; ignore it so this result never depends on what shares the shard (#2748).
+    services.AddDbContext<DriverSelectorTestDbContext>(o => o.UseNpgsql(dataSource).ConfigureWarnings(w => w.Ignore(CoreEventId.ManyServiceProvidersCreatedWarning)));
 
     var beforeDriver = services.Count;
     _ = new WhizbangPerspectiveBuilder(services)
@@ -138,8 +144,11 @@ public class PostgresDriverRegistrationTests {
       // the *consumer's* generated perspective runners. Those need the consumer's own event
       // store and the rest of its graph; requiring them here would make a driver test depend on
       // whatever the test assembly happens to declare. Only the driver's own registrations are
-      // this test's subject.
-      if (descriptor.ServiceType.Assembly == typeof(PostgresDriverRegistrationTests).Assembly) {
+      // this test's subject. A closed generic over a consumer type (the stream model of a consumer's perspective, #2640)
+      // is the consumer's registration too, though its definition lives in Whizbang.Core.
+      var consumer = typeof(PostgresDriverRegistrationTests).Assembly;
+      if (descriptor.ServiceType.Assembly == consumer
+          || descriptor.ServiceType.GenericTypeArguments.Any(argument => argument.Assembly == consumer)) {
         continue;
       }
 
@@ -194,7 +203,8 @@ public class PostgresDriverRegistrationTests {
 
     await using var dataSource = new NpgsqlDataSourceBuilder(OFFLINE_CONNECTION_STRING).Build();
     services.AddSingleton(dataSource);
-    services.AddDbContext<DriverSelectorTestDbContext>(o => o.UseNpgsql(dataSource));
+    // EF Core fails the 21st provider a process builds; ignore it so this result never depends on what shares the shard (#2748).
+    services.AddDbContext<DriverSelectorTestDbContext>(o => o.UseNpgsql(dataSource).ConfigureWarnings(w => w.Ignore(CoreEventId.ManyServiceProvidersCreatedWarning)));
     _ = new WhizbangPerspectiveBuilder(services)
       .WithEFCore<DriverSelectorTestDbContext>()
       .WithDriver.Postgres;
@@ -209,6 +219,8 @@ public class PostgresDriverRegistrationTests {
 
     await Assert.That(completer).IsTypeOf<EFCorePostgresPerspectiveCheckpointCompleter>()
       .Because("a rebuild resolves this interface to write its cursor checkpoints; anything else leaves them unwritten");
+    await Assert.That(first.ServiceProvider.GetService<IPerspectiveRebuildHolds>()).IsTypeOf<EFCorePerspectiveRebuildHolds>()
+      .Because("#2788: a strict perspective's rebuild in place is refused without the driver's holds");
     await Assert.That(applyStack).IsTypeOf<EFCorePostgresApplyStackQuery>()
       .Because("the lineage surfaces answer from whatever is registered here");
     await Assert.That(fleet).IsTypeOf<EFCorePostgresStartupFleetStatusSource>()
@@ -238,7 +250,8 @@ public class PostgresDriverRegistrationTests {
 
     await using var dataSource = new NpgsqlDataSourceBuilder(OFFLINE_CONNECTION_STRING).Build();
     services.AddSingleton(dataSource);
-    services.AddDbContext<DriverSelectorTestDbContext>(o => o.UseNpgsql(dataSource));
+    // EF Core fails the 21st provider a process builds; ignore it so this result never depends on what shares the shard (#2748).
+    services.AddDbContext<DriverSelectorTestDbContext>(o => o.UseNpgsql(dataSource).ConfigureWarnings(w => w.Ignore(CoreEventId.ManyServiceProvidersCreatedWarning)));
     _ = new WhizbangPerspectiveBuilder(services)
       .WithEFCore<DriverSelectorTestDbContext>()
       .WithDriver.Postgres;
@@ -266,7 +279,8 @@ public class PostgresDriverRegistrationTests {
 
     await using var dataSource = new NpgsqlDataSourceBuilder(OFFLINE_CONNECTION_STRING).Build();
     services.AddSingleton(dataSource);
-    services.AddDbContext<DriverSelectorTestDbContext>(o => o.UseNpgsql(dataSource));
+    // EF Core fails the 21st provider a process builds; ignore it so this result never depends on what shares the shard (#2748).
+    services.AddDbContext<DriverSelectorTestDbContext>(o => o.UseNpgsql(dataSource).ConfigureWarnings(w => w.Ignore(CoreEventId.ManyServiceProvidersCreatedWarning)));
     _ = new WhizbangPerspectiveBuilder(services)
       .WithEFCore<DriverSelectorTestDbContext>()
       .WithDriver.Postgres;
@@ -296,7 +310,8 @@ public class PostgresDriverRegistrationTests {
 
     await using var dataSource = new NpgsqlDataSourceBuilder(OFFLINE_CONNECTION_STRING).Build();
     services.AddSingleton(dataSource);
-    services.AddDbContext<DriverSelectorTestDbContext>(o => o.UseNpgsql(dataSource));
+    // EF Core fails the 21st provider a process builds; ignore it so this result never depends on what shares the shard (#2748).
+    services.AddDbContext<DriverSelectorTestDbContext>(o => o.UseNpgsql(dataSource).ConfigureWarnings(w => w.Ignore(CoreEventId.ManyServiceProvidersCreatedWarning)));
     _ = new WhizbangPerspectiveBuilder(services)
       .WithEFCore<DriverSelectorTestDbContext>()
       .WithDriver.Postgres;
@@ -328,7 +343,8 @@ public class PostgresDriverRegistrationTests {
 
     await using var dataSource = new NpgsqlDataSourceBuilder(OFFLINE_CONNECTION_STRING).Build();
     services.AddSingleton(dataSource);
-    services.AddDbContext<DriverSelectorTestDbContext>(o => o.UseNpgsql(dataSource));
+    // EF Core fails the 21st provider a process builds; ignore it so this result never depends on what shares the shard (#2748).
+    services.AddDbContext<DriverSelectorTestDbContext>(o => o.UseNpgsql(dataSource).ConfigureWarnings(w => w.Ignore(CoreEventId.ManyServiceProvidersCreatedWarning)));
     _ = new WhizbangPerspectiveBuilder(services)
       .WithEFCore<DriverSelectorTestDbContext>()
       .WithDriver.Postgres;
@@ -352,8 +368,9 @@ public class PostgresDriverRegistrationTests {
 
     await using var dataSource = new NpgsqlDataSourceBuilder(OFFLINE_CONNECTION_STRING).Build();
     services.AddSingleton(dataSource);
-    services.AddDbContext<DriverSelectorTestDbContext>(o => o.UseNpgsql(dataSource));
-    services.AddDbContext<SecondDriverTestDbContext>(o => o.UseNpgsql(dataSource));
+    // EF Core fails the 21st provider a process builds; ignore it so this result never depends on what shares the shard (#2748).
+    services.AddDbContext<DriverSelectorTestDbContext>(o => o.UseNpgsql(dataSource).ConfigureWarnings(w => w.Ignore(CoreEventId.ManyServiceProvidersCreatedWarning)));
+    services.AddDbContext<SecondDriverTestDbContext>(o => o.UseNpgsql(dataSource).ConfigureWarnings(w => w.Ignore(CoreEventId.ManyServiceProvidersCreatedWarning)));
     _ = new WhizbangPerspectiveBuilder(services).WithEFCore<DriverSelectorTestDbContext>().WithDriver.Postgres;
     _ = new WhizbangPerspectiveBuilder(services).WithEFCore<SecondDriverTestDbContext>().WithDriver.Postgres;
 
@@ -385,7 +402,8 @@ public class PostgresDriverRegistrationTests {
 
     await using var dataSource = new NpgsqlDataSourceBuilder(OFFLINE_CONNECTION_STRING).Build();
     services.AddSingleton(dataSource);
-    services.AddDbContext<DriverSelectorTestDbContext>(o => o.UseNpgsql(dataSource));
+    // EF Core fails the 21st provider a process builds; ignore it so this result never depends on what shares the shard (#2748).
+    services.AddDbContext<DriverSelectorTestDbContext>(o => o.UseNpgsql(dataSource).ConfigureWarnings(w => w.Ignore(CoreEventId.ManyServiceProvidersCreatedWarning)));
 
     _ = new WhizbangPerspectiveBuilder(services)
       .WithEFCore<DriverSelectorTestDbContext>()

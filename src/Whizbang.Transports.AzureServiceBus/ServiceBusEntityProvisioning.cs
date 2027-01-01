@@ -5,6 +5,7 @@ using System.Linq;
 using Azure;
 using Azure.Messaging.ServiceBus.Administration;
 using Microsoft.Extensions.Logging;
+using Whizbang.Core.Addressing;
 
 namespace Whizbang.Transports.AzureServiceBus;
 
@@ -98,7 +99,11 @@ internal static partial class ServiceBusEntityProvisioning {
   /// silently dropped). Failures are logged and swallowed — a filterless subscription is
   /// over-delivery, not data loss.
   /// </summary>
-  internal static async Task ApplyRoutingPatternFilterAsync(
+  /// <returns>
+  /// <see langword="true"/> when the rules have converged; <see langword="false"/> when a failure was logged, so a caller
+  /// does not remember the subscription as provisioned (#2826).
+  /// </returns>
+  internal static async Task<bool> ApplyRoutingPatternFilterAsync(
       IServiceBusAdminClient adminClient,
       string topicName,
       string subscriptionName,
@@ -135,7 +140,7 @@ internal static partial class ServiceBusEntityProvisioning {
             topicName,
             subscriptionName);
         }
-        return;
+        return true;
       }
 
       // Delete existing rules (including $Default)
@@ -160,6 +165,7 @@ internal static partial class ServiceBusEntityProvisioning {
           topicName,
           subscriptionName);
       }
+      return true;
     } catch (Exception ex) {
       logger.LogWarning(
         ex,
@@ -167,6 +173,7 @@ internal static partial class ServiceBusEntityProvisioning {
         topicName,
         subscriptionName
       );
+      return false;
     }
   }
 
@@ -232,8 +239,11 @@ internal static partial class ServiceBusEntityProvisioning {
   /// <param name="subjects">The excluded subjects; empty to deliver every event.</param>
   /// <param name="logger">Logger.</param>
   /// <param name="cancellationToken">Cancellation token.</param>
-  /// <returns>A task completing when the subscription has converged, or the failure has been logged.</returns>
-  internal static async Task ApplyExcludedEventTypesAsync(
+  /// <returns>
+  /// <see langword="true"/> when the subscription is in the state wanted (an exclusion too long to apply converges on
+  /// delivering every event, #2835); <see langword="false"/> when a failure was logged, so a caller does not remember it as done (#2826).
+  /// </returns>
+  internal static async Task<bool> ApplyExcludedEventTypesAsync(
       IServiceBusAdminClient adminClient,
       string topicName,
       string subscriptionName,
@@ -243,9 +253,11 @@ internal static partial class ServiceBusEntityProvisioning {
     var desired = subjects.Count == 0 ? null : BuildExcludedEventTypesExpression(subjects);
     if (desired?.Length > MAX_SQL_FILTER_LENGTH) {
       // One NOT IN cannot be split across rules: the broker delivers a message when ANY rule matches, so a second rule
-      // would deliver everything the first excludes. Over the limit, the subscription keeps delivering every event.
+      // would deliver everything the first excludes. Over the limit, the subscription converges on delivering every
+      // event (#2835): an exclusion rule an earlier, shorter list left must not keep excluding that list. The
+      // transport consumer decides this at startup and reports it; this is the backstop for a destination it did not build.
       LogExclusionTooLong(logger, topicName, subscriptionName, subjects.Count, desired.Length, MAX_SQL_FILTER_LENGTH);
-      return;
+      desired = null;
     }
 
     try {
@@ -262,9 +274,13 @@ internal static partial class ServiceBusEntityProvisioning {
         if (ours is not null && !_isMatchAll(ours.Filter)) {
           ours.Filter = new TrueRuleFilter();
           await adminClient.UpdateRuleAsync(topicName, subscriptionName, ours, cancellationToken);
+        } else if (existing.Count == 0) {
+          // A subscription with no rule delivers nothing: receiving everything needs the match-all rule (#2835). Only
+          // when there is no rule at all, since a rule this code does not manage decides what the subscription gets.
+          await _restoreMatchAllDefaultAsync(adminClient, topicName, subscriptionName, cancellationToken);
         }
         LogDeliversEveryEvent(logger, topicName, subscriptionName);
-        return;
+        return true;
       }
 
       if (ours is null) {
@@ -283,10 +299,112 @@ internal static partial class ServiceBusEntityProvisioning {
         LogForeignRuleRemains(logger, topicName, subscriptionName, foreign.Name);
       }
       LogExcludes(logger, topicName, subscriptionName, desired);
+      return true;
     } catch (Exception ex) {
       LogExclusionFailed(logger, ex, topicName, subscriptionName);
+      return false;
     }
   }
+
+  /// <summary>The rule admitting a message addressed to the subscribing service (#2847).</summary>
+  internal const string ADDRESSED_TO_SELF_RULE_NAME = "addressed-to-self";
+
+  /// <summary>The rule admitting a message addressed to every service (#2847).</summary>
+  internal const string ADDRESSED_BROADCAST_RULE_NAME = "addressed-broadcast";
+
+  /// <summary>
+  /// Converges a subscription on addressed delivery's two fixed correlation rules (#2847): <c>whizbang.to.&lt;recipient&gt;</c>
+  /// = true and <c>whizbang.broadcast</c> = true, each a boolean (C13). Add before remove: both rules stand before any
+  /// other rule (the match-all <c>$Default</c> included) is deleted, so every prefix of the call sequence admits at least
+  /// what the subscription needs. Rules already in place are not written again; a rule of ours with the wrong filter is
+  /// repaired in place. Correlation rules add no per-send charge.
+  /// </summary>
+  /// <param name="adminClient">The management-plane client.</param>
+  /// <param name="topicName">The topic.</param>
+  /// <param name="subscriptionName">The subscription.</param>
+  /// <param name="recipient">The subscribing service's normalized name.</param>
+  /// <param name="logger">Logger.</param>
+  /// <param name="cancellationToken">Cancellation token.</param>
+  /// <returns><see langword="true"/> when the subscription is in the state wanted; <see langword="false"/> when a
+  /// failure was logged (the subscription keeps whatever it matched).</returns>
+  /// <docs>messaging/addressed-delivery#the-handshake</docs>
+  /// <tests>tests/Whizbang.Transports.AzureServiceBus.Tests/AzureServiceBusAddressedRulesTests.cs</tests>
+  internal static async Task<bool> ApplyAddressedRulesAsync(
+      IServiceBusAdminClient adminClient,
+      string topicName,
+      string subscriptionName,
+      string recipient,
+      ILogger logger,
+      CancellationToken cancellationToken) {
+    (string Name, string Property)[] desired = [
+      (ADDRESSED_TO_SELF_RULE_NAME, AddressedDeliveryHeaders.RecipientFor(recipient)),
+      (ADDRESSED_BROADCAST_RULE_NAME, AddressedDeliveryHeaders.BROADCAST),
+    ];
+    try {
+      var existing = new List<RuleProperties>();
+      await foreach (var rule in adminClient.GetRulesAsync(topicName, subscriptionName, cancellationToken)) {
+        existing.Add(rule);
+      }
+      foreach (var (name, property) in desired) {
+        var ours = existing.Find(rule => rule.Name == name);
+        if (ours is null) {
+          await _createOrRepairAddressedAsync(adminClient, topicName, subscriptionName, name, property, cancellationToken);
+        } else if (!_isAddressedRule(ours.Filter, property)) {
+          ours.Filter = _addressedFilter(property);
+          await adminClient.UpdateRuleAsync(topicName, subscriptionName, ours, cancellationToken);
+        }
+      }
+      // Both rules stand: everything else goes, the match-all $Default first among them.
+      foreach (var other in existing.Where(rule => rule.Name is not (ADDRESSED_TO_SELF_RULE_NAME or ADDRESSED_BROADCAST_RULE_NAME))) {
+        try {
+          await adminClient.DeleteRuleAsync(topicName, subscriptionName, other.Name, cancellationToken);
+        } catch (RequestFailedException ex) when (ex.Status == 404) {
+          // Removed by another instance between the read and the delete: the state this call wanted.
+        }
+      }
+      LogAddressedRules(logger, topicName, subscriptionName, recipient);
+      return true;
+    } catch (Exception ex) when (ex is not OperationCanceledException) {
+      LogAddressedRulesFailed(logger, ex, topicName, subscriptionName);
+      return false;
+    }
+  }
+
+  private static CorrelationRuleFilter _addressedFilter(string property) {
+    var filter = new CorrelationRuleFilter();
+    filter.ApplicationProperties[property] = true;
+    return filter;
+  }
+
+  private static bool _isAddressedRule(RuleFilter filter, string property) =>
+    filter is CorrelationRuleFilter correlation
+    && correlation.ApplicationProperties.Count == 1
+    && correlation.ApplicationProperties.TryGetValue(property, out var value)
+    && value is true;
+
+  /// <summary>Creates one addressed rule, or repairs it in place when another instance created it first.</summary>
+  private static async Task _createOrRepairAddressedAsync(
+      IServiceBusAdminClient adminClient, string topicName, string subscriptionName, string name, string property,
+      CancellationToken cancellationToken) {
+    try {
+      await adminClient.CreateRuleAsync(topicName, subscriptionName, new CreateRuleOptions(name, _addressedFilter(property)), cancellationToken);
+    } catch (RequestFailedException ex) when (ex.Status == 409) {
+      await foreach (var rule in adminClient.GetRulesAsync(topicName, subscriptionName, cancellationToken)) {
+        if (rule.Name == name) {
+          rule.Filter = _addressedFilter(property);
+          await adminClient.UpdateRuleAsync(topicName, subscriptionName, rule, cancellationToken);
+        }
+      }
+    }
+  }
+
+  [LoggerMessage(EventId = 6, Level = LogLevel.Information,
+    Message = "Subscription {TopicName}/{SubscriptionName} admits what is addressed to {Recipient} or broadcast, by two correlation rules")]
+  private static partial void LogAddressedRules(ILogger logger, string topicName, string subscriptionName, string recipient);
+
+  [LoggerMessage(EventId = 7, Level = LogLevel.Warning,
+    Message = "Failed to apply the addressed rules to {TopicName}/{SubscriptionName}; the subscription keeps delivering what its current rules match, and the listener ignores what is not for it")]
+  private static partial void LogAddressedRulesFailed(ILogger logger, Exception exception, string topicName, string subscriptionName);
 
   /// <summary>The match-all <c>$Default</c> rule every subscription is created with.</summary>
   private const string DEFAULT_RULE_NAME = "$Default";
@@ -301,6 +419,20 @@ internal static partial class ServiceBusEntityProvisioning {
       await adminClient.DeleteRuleAsync(topicName, subscriptionName, DEFAULT_RULE_NAME, cancellationToken);
     } catch (RequestFailedException ex) when (ex.Status == 404) {
       // Removed by another instance between the read and the delete: the state this call wanted.
+    }
+  }
+
+  /// <summary>Restores the match-all <c>$Default</c> rule; one another instance restored first is the state wanted.</summary>
+  private static async Task _restoreMatchAllDefaultAsync(
+      IServiceBusAdminClient adminClient,
+      string topicName,
+      string subscriptionName,
+      CancellationToken cancellationToken) {
+    try {
+      await adminClient.CreateRuleAsync(
+        topicName, subscriptionName, new CreateRuleOptions(DEFAULT_RULE_NAME, new TrueRuleFilter()), cancellationToken);
+    } catch (RequestFailedException ex) when (ex.Status == 409) {
+      // Restored by another instance between the read and the create: the state this call wanted.
     }
   }
 
@@ -344,7 +476,7 @@ internal static partial class ServiceBusEntityProvisioning {
   private static partial void LogForeignRuleRemains(ILogger logger, string topicName, string subscriptionName, string ruleName);
 
   [LoggerMessage(EventId = 4, Level = LogLevel.Error,
-    Message = "Event subscription {TopicName}/{SubscriptionName} excludes {Count} event types, a rule of {Length} characters, over the broker's {Limit}-character limit for a SQL filter; nothing is excluded and every event is still delivered. Exclude fewer types on this topic")]
+    Message = "Event subscription {TopicName}/{SubscriptionName} excludes {Count} event types, a rule of {Length} characters, over the broker's {Limit}-character limit for a SQL filter; nothing is excluded and the subscription receives every event. Exclude fewer types on this topic")]
   private static partial void LogExclusionTooLong(ILogger logger, string topicName, string subscriptionName, int count, int length, int limit);
 
   [LoggerMessage(EventId = 5, Level = LogLevel.Warning,

@@ -47,6 +47,15 @@ public sealed class EFCoreDeadLetterRecoveryService<TDbContext>(
       gate,
       partitions);
 
+  /// <summary>The metrics a refused recovery is counted on; null counts nothing.</summary>
+  internal Whizbang.Core.Observability.WorkCoordinatorMetrics? CollisionMetrics => _recovery.CollisionMetrics;
+
+  /// <summary>Where a recovery that is refused as a derived-id collision again is counted and logged (#2832).</summary>
+  /// <param name="metrics">The coordinator's metrics, when registered.</param>
+  /// <param name="logger">The logger the refusal is written to, when there is one.</param>
+  internal void ReportCollisionsTo(Whizbang.Core.Observability.WorkCoordinatorMetrics? metrics, Microsoft.Extensions.Logging.ILogger? logger) =>
+    _recovery.ReportCollisionsTo(metrics, logger);
+
   /// <inheritdoc />
   public Task<IReadOnlyList<DeadLetterEntry>> FetchDueAsync(int maxCount, CancellationToken ct = default) =>
     _recovery.FetchDueAsync(maxCount, ct);
@@ -72,6 +81,18 @@ public sealed class EFCoreDeadLetterRecoveryService<TDbContext>(
   /// <inheritdoc />
   public Task<IReadOnlyList<string>> GetPassedCampaignFingerprintsAsync(string generation, CancellationToken ct = default) =>
     _recovery.GetPassedCampaignFingerprintsAsync(generation, ct);
+
+  /// <inheritdoc />
+  public Task<int> GiveUpHeldCohortAsync(string fingerprint, string note, CancellationToken ct = default) =>
+    _recovery.GiveUpHeldCohortAsync(fingerprint, note, ct);
+
+  /// <inheritdoc />
+  public Task<IReadOnlyList<CanaryCampaign>?> ListUnresolvedCampaignsAsync(CancellationToken ct = default) =>
+    _recovery.ListUnresolvedCampaignsAsync(ct);
+
+  /// <inheritdoc />
+  public Task<bool> AbandonCampaignAsync(string fingerprint, string generation, CancellationToken ct = default) =>
+    _recovery.AbandonCampaignAsync(fingerprint, generation, ct);
 
   /// <inheritdoc />
   public Task<IReadOnlyList<UnstackedDeadLetter>> FetchUnstackedAsync(int maxCount, CancellationToken ct = default) =>
@@ -116,6 +137,11 @@ public sealed class EFCoreDeadLetterRecoveryService<TDbContext>(
   public Task MarkHoldingAsync(Guid deadLetterId, CancellationToken ct = default) => _recovery.MarkHoldingAsync(deadLetterId, ct);
 
   /// <inheritdoc />
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/RestoredStreamAwaitingReplaySqlTests.cs:AWaitingAppendAnOperatorHeld_IsNeverRevived_AndOneTheWorkerHeldIsAsync</tests>
+  public Task MarkHeldByOperatorAsync(Guid deadLetterId, CancellationToken ct = default) =>
+    _recovery.MarkHeldByOperatorAsync(deadLetterId, ct);
+
+  /// <inheritdoc />
   public Task MarkPermanentlyFailedAsync(Guid deadLetterId, CancellationToken ct = default) =>
     _recovery.MarkPermanentlyFailedAsync(deadLetterId, ct);
 
@@ -130,4 +156,9 @@ public sealed class EFCoreDeadLetterRecoveryService<TDbContext>(
   /// <inheritdoc />
   public Task<int> ResetForGenerationAsync(string currentGeneration, int staggerMinutes, CancellationToken ct = default) =>
     _recovery.ResetForGenerationAsync(currentGeneration, staggerMinutes, ct);
+
+  /// <inheritdoc />
+  public Task<int> ReplayHeldForGenerationAsync(
+      string currentGeneration, IReadOnlyList<MessageFailureReason> reasons, int staggerMinutes, CancellationToken ct = default) =>
+    _recovery.ReplayHeldForGenerationAsync(currentGeneration, reasons, staggerMinutes, ct);
 }

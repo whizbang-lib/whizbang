@@ -21,9 +21,9 @@ public sealed class RequestResponseExpiryStep : IMaintenanceStep {
   public string Name => "request-response-expiry";
 
   /// <inheritdoc />
-  public Task RunAsync(IServiceProvider services, CancellationToken cancellationToken) {
-    ArgumentNullException.ThrowIfNull(services);
-    var store = services.GetService<IRequestResponseStore>();
-    return store is null ? Task.CompletedTask : store.CleanupExpiredAsync(cancellationToken);
+  public Task RunAsync(MaintenanceRunContext context) {
+    ArgumentNullException.ThrowIfNull(context);
+    var store = context.Services.GetService<IRequestResponseStore>();
+    return store is null ? Task.CompletedTask : store.CleanupExpiredAsync(context.CancellationToken);
   }
 }

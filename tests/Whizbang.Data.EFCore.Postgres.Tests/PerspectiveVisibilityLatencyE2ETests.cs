@@ -35,8 +35,8 @@ using Whizbang.Testing.Workers;
 namespace Whizbang.Data.EFCore.Postgres.Tests;
 
 /// <summary>
-/// End-to-end "commit → perspective-visible" latency lock through the REAL pipeline under
-/// PRODUCTION-DEFAULT cadences. An event committed via <c>commit_handler_result</c> flows through
+/// End-to-end "commit → perspective-visible" lock through the REAL pipeline: the commit becomes visible by the
+/// NOTIFY-driven path, never by a backstop. An event committed via <c>commit_handler_result</c> flows through
 /// <c>_emit_event_store_chain</c> (event store + <c>wh_perspective_events</c> + NOTIFY
 /// <c>wh_committed</c> + instance-routed work doorbell), the commit-order stamper stamps its
 /// <c>commit_sequence</c>, <see cref="ClaimWorker"/> claims the stream, and
@@ -49,38 +49,35 @@ namespace Whizbang.Data.EFCore.Postgres.Tests;
 /// older same-database transaction holds the ordering fence going back to sleep until the next
 /// backstop tick instead of retrying on <see cref="CommitOrderStamperOptions.FencedRetryInterval"/>.</para>
 ///
-/// <para>Every options object below is constructed with PRODUCTION DEFAULTS on purpose — no
-/// polling/window/batching overrides. The asserted bound is UNSCALED wall clock: if any layer
-/// falls back to a 5 s cadence the measurement blows the budget and the test fails.</para>
+/// <para>#3283: these tests asserted an unscaled wall-clock bound (1.5 s, 2.5 s fenced), which a loaded build server
+/// broke with nothing wrong (1.75 s). They now assert the path, deterministically: every cadence is the production
+/// default EXCEPT the two backstops that could deliver the commit without the NOTIFY path, which are turned off so only
+/// that path can. The stamper's poll is an hour, so the row is stamped only by its commit wake (or, fenced, by
+/// <see cref="CommitOrderStamperOptions.FencedRetryInterval"/>); a row the 5 s unstamped grace delivered unstamped is caught
+/// by the stamp assertion. The claim loop's safety-net poll is off, so the stream is claimed only on a doorbell, and the
+/// claim's own doorbell verdict (<see cref="SignalBusLivenessState"/>) must say so. The drain linger, the drain window and
+/// every other cadence stay at their defaults. The waits are signals (the apply, the fenced stamp) with deadlines only
+/// for failure. How long the path takes is printed, not asserted: a latency number belongs in a benchmark.</para>
+/// <para>The fenced test also proves more than it did: with the stamper's 250 ms poll left on, a fenced stamp that went
+/// back to sleep was re-stamped by the next poll, so the regression it names could not fail it.</para>
 /// </summary>
 /// <code-under-test>src/Whizbang.Data.Postgres/Notifications/PgCommitOrderStamperWorker.cs</code-under-test>
 /// <code-under-test>src/Whizbang.Core/Workers/ClaimWorker.cs</code-under-test>
 /// <code-under-test>src/Whizbang.Core/Workers/PerspectiveWorker.cs</code-under-test>
 /// <docs>fundamentals/work-coordinator/commit-sequence</docs>
 [Category("Integration")]
-[NotInParallel] // Asserts an unscaled wall-clock latency budget: runs alone so it measures the code, not its neighbors.
+[NotInParallel] // Turns backstops off for its own pipeline only; runs alone so a neighbor's commits never wake it.
 [Category("Shard1")]
 public class PerspectiveVisibilityLatencyE2ETests : EFCoreTestBase {
 
   /// <summary>
-  /// UNSCALED wall-clock budget for commit → perspective-visible on the UNFENCED path.
-  /// Deliberately NOT scaled by any test-timeout multiplier: the whole point is that
-  /// production-default cadences land the apply well under the 5 s backstop, so a fixed
-  /// absolute bound is the lock.
+  /// The stamper's backstop poll, long enough that no stamp in these tests can come from it: only the commit's own wake
+  /// (and, fenced, the fenced retry) stamps.
   /// </summary>
-  private static readonly TimeSpan _visibilityBudget = TimeSpan.FromSeconds(1.5);
+  private static readonly TimeSpan _noStamperBackstop = TimeSpan.FromHours(1);
 
-  /// <summary>
-  /// The FENCED path has a larger inherent floor than the unfenced one: the scenario holds an
-  /// older same-database transaction open ~300 ms, and after it clears the make-up stamp lands
-  /// on the next <see cref="CommitOrderStamperOptions.FencedRetryInterval"/> tick (≤ 250 ms
-  /// granularity) before claim → drain → apply even begins. That ~550 ms of fence-specific
-  /// latency sits ON TOP of the unfenced claim/drain/apply cost, so the two paths cannot share
-  /// a budget (they did, and the fenced test flaked at the shared 1.5 s edge). This bound still
-  /// locks out the regression it guards — visibility quantizing to the 5 s backstop — by a wide
-  /// margin: a backstop-quantized apply is ≥ 5 s, never ~2.5 s.
-  /// </summary>
-  private static readonly TimeSpan _fencedVisibilityBudget = TimeSpan.FromSeconds(2.5);
+  /// <summary>How long a test waits for a signal before failing: a deadline for a broken path, never a pass bound.</summary>
+  private static readonly TimeSpan _signalDeadline = TimeSpan.FromSeconds(60);
 
   /// <summary>All real components composed the way a booting pod composes them.</summary>
   private sealed class RealPipeline {
@@ -93,6 +90,7 @@ public class PerspectiveVisibilityLatencyE2ETests : EFCoreTestBase {
     public required ClaimWorker ClaimWorker { get; init; }
     public required PerspectiveWorker PerspectiveWorker { get; init; }
     public required Task LeaderElected { get; init; }
+    public required SignalBusLivenessState DoorbellVerdicts { get; init; }
   }
 
   private RealPipeline _composePipeline() {
@@ -149,11 +147,11 @@ public class PerspectiveVisibilityLatencyE2ETests : EFCoreTestBase {
     var bus = new SignalBus([transport], []);
     var listener = new PgWorkNotificationListener(bus, sharedConnection, NullLogger<PgWorkNotificationListener>.Instance);
 
-    // Production defaults on purpose (PollingInterval 250 ms, FencedRetryInterval 250 ms,
-    // LeaderElectionRetry 1.5 s) — this test locks latency under real cadences; do not neuter.
+    // Production defaults (FencedRetryInterval 250 ms, LeaderElectionRetry 1.5 s) except the backstop poll (#3283): an
+    // hour, so a stamp here can only come from the commit wake or the fenced retry, the paths these tests lock.
     var stamper = new PgCommitOrderStamperWorker(
       Options.Create(notificationOptions),
-      Options.Create(new CommitOrderStamperOptions()),
+      Options.Create(new CommitOrderStamperOptions { PollingInterval = _noStamperBackstop }),
       config,
       bus,
       NullLogger<PgCommitOrderStamperWorker>.Instance,
@@ -166,17 +164,17 @@ public class PerspectiveVisibilityLatencyE2ETests : EFCoreTestBase {
     // PerspectiveWorker consumes.
     var harness = new PerspectiveWorkerTestHarness();
 
-    // Production defaults on purpose (base 250 ms poll, 10 s adaptive cap) — this test locks
-    // latency under real cadences; do not neuter. The NOTIFY signaling gate is wired exactly
-    // as production DI wires it (INotifySignalingGate → the PgSharedNotifyConnection
-    // singleton), so a healthy gate relaxes the claim base cadence to
-    // NotifyHealthyPollingIntervalMilliseconds (5 s default) and doorbell wakes carry the
-    // fast path — the same shape a booting pod runs.
+    // Production defaults except the safety-net poll (#3283): off, so with the NOTIFY gate healthy the stream can only be
+    // claimed on its doorbell. The drain linger (tight polls for a while after fresh work) stays on: it is part of the
+    // fast path, the pickup for a claim that ran before the stamp. The NOTIFY signaling gate is wired exactly as
+    // production DI wires it (INotifySignalingGate → the PgSharedNotifyConnection singleton). The doorbell verdicts are
+    // the claim loop's own record of whether a discovery was rung or found by a poll.
+    var doorbellVerdicts = new SignalBusLivenessState();
     var claimWorker = new ClaimWorker(
       scopeFactory: scopeFactory,
       instanceProvider: instanceProvider,
       notificationListener: listener,
-      options: Options.Create(new ClaimWorkerOptions()),
+      options: Options.Create(new ClaimWorkerOptions { EnableSafetyNetPoll = false }),
       logger: NullLogger<ClaimWorker>.Instance,
       outboxChannel: new WorkChannelWriter(),
       inboxChannel: new InboxChannelWriter(),
@@ -186,7 +184,8 @@ public class PerspectiveVisibilityLatencyE2ETests : EFCoreTestBase {
       inboxDrainChannel: new InboxDrainChannel(),
       signalingGate: sharedConnection,
       pinnedPool: NoOpPinnedConnectionPool.Instance,
-      signalBus: NullSignalBus.Instance);
+      signalBus: NullSignalBus.Instance,
+      busLiveness: doorbellVerdicts);
 
     // Production defaults on purpose (300 ms drain sliding window, 4 drain consumers,
     // burst-driven wake via the NOTIFY listener) — this test locks latency under real
@@ -231,7 +230,8 @@ public class PerspectiveVisibilityLatencyE2ETests : EFCoreTestBase {
       Stamper = stamper,
       ClaimWorker = claimWorker,
       PerspectiveWorker = perspectiveWorker,
-      LeaderElected = leaderTcs.Task
+      LeaderElected = leaderTcs.Task,
+      DoorbellVerdicts = doorbellVerdicts
     };
   }
 
@@ -285,7 +285,7 @@ public class PerspectiveVisibilityLatencyE2ETests : EFCoreTestBase {
 
   [Test]
   [Timeout(120000)]
-  public async Task CommitToPerspectiveVisible_ProductionDefaultCadences_LandsUnder1500msAsync(CancellationToken cancellationToken) {
+  public async Task CommitToPerspectiveVisible_IsStampedByTheCommitWake_AndClaimedOnItsDoorbellAsync(CancellationToken cancellationToken) {
     var pipeline = _composePipeline();
     try {
       await using var conn = new NpgsqlConnection(ConnectionString);
@@ -297,30 +297,17 @@ public class PerspectiveVisibilityLatencyE2ETests : EFCoreTestBase {
 
       var streamId = (Guid)TrackedGuid.New();
       var eventId = (Guid)TrackedGuid.New();
-
-      // Completion signal: fires after the wh_per_order upsert committed. Subscribed BEFORE
-      // the commit; the TCS carries the elapsed time captured the moment the event fired.
-      var sw = new Stopwatch();
-      var applied = new TaskCompletionSource<TimeSpan>(TaskCreationOptions.RunContinuationsAsynchronously);
-      pipeline.PerspectiveWorker.OnPerspectiveEventProcessed += e => {
-        if (e.StreamId == streamId) {
-          applied.TrySetResult(sw.Elapsed);
-        }
-      };
+      var applied = _appliedSignal(pipeline, streamId, out var sw);
 
       var request = _buildCommitRequest(pipeline.InstanceProvider, streamId, eventId);
       sw.Start();
       await _commitViaHandlerResultAsync(conn, request, cancellationToken);
 
-      var elapsed = await applied.Task.WaitAsync(TimeSpan.FromSeconds(30), cancellationToken);
-      Console.WriteLine($"commit → perspective-visible elapsed: {elapsed.TotalMilliseconds:F0} ms (budget {_visibilityBudget.TotalMilliseconds:F0} ms)");
+      var elapsed = await _awaitSignalAsync(applied, "the perspective worker to apply the committed event", cancellationToken);
+      Console.WriteLine($"commit → perspective-visible: {elapsed.TotalMilliseconds:F0} ms (printed, not asserted)");
 
-      await Assert.That(elapsed).IsLessThan(_visibilityBudget)
-        .Because("under production-default cadences the NOTIFY-driven path (wh_committed wake → stamp → "
-               + "instance-routed doorbell → claim → drain window → apply) lands well under the 5 s backstop; "
-               + "anything near 5 s means visibility quantized to a backstop cadence");
-      await Assert.That(await _countOrderRowsAsync(conn, streamId, cancellationToken)).IsEqualTo(1L)
-        .Because("the completion signal fires after the wh_per_order upsert committed — the row must be readable");
+      await _assertDeliveredByTheNotifyPathAsync(pipeline, conn, streamId, eventId,
+        stampedBy: "the stamper's wake on the commit's wh_committed NOTIFY, the only stamp path left on", cancellationToken);
     } finally {
       await _stopAsync(pipeline);
     }
@@ -328,7 +315,7 @@ public class PerspectiveVisibilityLatencyE2ETests : EFCoreTestBase {
 
   [Test]
   [Timeout(120000)]
-  public async Task CommitToPerspectiveVisible_FencedByOpenSameDbTransaction_StillLandsUnder1500msAsync(CancellationToken cancellationToken) {
+  public async Task CommitToPerspectiveVisible_FencedByOpenSameDbTransaction_IsStampedByTheFencedRetryAsync(CancellationToken cancellationToken) {
     var pipeline = _composePipeline();
     try {
       await using var conn = new NpgsqlConnection(ConnectionString);
@@ -353,41 +340,74 @@ public class PerspectiveVisibilityLatencyE2ETests : EFCoreTestBase {
 
       var streamId = (Guid)TrackedGuid.New();
       var eventId = (Guid)TrackedGuid.New();
-
-      var sw = new Stopwatch();
-      var applied = new TaskCompletionSource<TimeSpan>(TaskCreationOptions.RunContinuationsAsynchronously);
-      pipeline.PerspectiveWorker.OnPerspectiveEventProcessed += e => {
-        if (e.StreamId == streamId) {
-          applied.TrySetResult(sw.Elapsed);
+      var applied = _appliedSignal(pipeline, streamId, out var sw);
+      // The signal the fence held: a stamp that found the row pending and stamped nothing. Nothing else was pending
+      // before the commit, so the first such stamp is the commit's own wake meeting the fence.
+      var fencedStamp = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+      pipeline.Stamper.OnStampCompleted += stamped => {
+        if (stamped == 0) {
+          fencedStamp.TrySetResult();
         }
       };
 
-      // Elapsed is measured from the commit call — the fence hold below is INSIDE the budget.
       var request = _buildCommitRequest(pipeline.InstanceProvider, streamId, eventId);
       sw.Start();
       await _commitViaHandlerResultAsync(conn, request, cancellationToken);
 
-      // Scenario hold, NOT a poll: the commit's own wh_committed wake has already fired and
-      // stamped ZERO rows (fenced). Keeping the blocker open ~300 ms models an older in-flight
-      // transaction outliving the commit's wake. After rollback there is NO further external
-      // wake for the stamper — only CommitOrderStamperOptions.FencedRetryInterval (250 ms
-      // production default) can stamp the row. Without it, the stamp waits for the next
-      // backstop tick (5 s) and this test blows its budget.
-      await Task.Delay(300, cancellationToken);
+      // The rollback waits on that signal, not on a sleep: the commit's wake has now fired and stamped nothing, and it
+      // will not repeat. With the stamper's poll an hour, only the fenced retry can stamp the row after this.
+      await fencedStamp.Task.WaitAsync(_signalDeadline, cancellationToken);
       await blockerTx.RollbackAsync(cancellationToken);
 
-      var elapsed = await applied.Task.WaitAsync(TimeSpan.FromSeconds(30), cancellationToken);
-      Console.WriteLine($"commit → perspective-visible elapsed (fenced): {elapsed.TotalMilliseconds:F0} ms (budget {_fencedVisibilityBudget.TotalMilliseconds:F0} ms, fence held 300 ms)");
+      var elapsed = await _awaitSignalAsync(applied, "the perspective worker to apply the fenced event", cancellationToken);
+      Console.WriteLine($"commit → perspective-visible (fenced): {elapsed.TotalMilliseconds:F0} ms (printed, not asserted)");
 
-      await Assert.That(elapsed).IsLessThan(_fencedVisibilityBudget)
-        .Because("the fenced budget covers the 300 ms fence hold + ≤250 ms fenced re-stamp retry + "
-               + "claim/drain/apply; a stamp that sleeps until the next backstop tick quantizes "
-               + "perspective visibility to the backstop cadence (issue #677)");
-      await Assert.That(await _countOrderRowsAsync(conn, streamId, cancellationToken)).IsEqualTo(1L)
-        .Because("the completion signal fires after the wh_per_order upsert committed — the row must be readable");
+      await _assertDeliveredByTheNotifyPathAsync(pipeline, conn, streamId, eventId,
+        stampedBy: "the fenced retry (CommitOrderStamperOptions.FencedRetryInterval) after the fence cleared; a stamp "
+          + "that went back to sleep instead would wait out the backstop, and visibility would quantize to it (issue #677)",
+        cancellationToken);
     } finally {
       await _stopAsync(pipeline);
     }
+  }
+
+  /// <summary>Completes with the time since <paramref name="sw"/> started when the stream's event has been applied.</summary>
+  private static TaskCompletionSource<TimeSpan> _appliedSignal(RealPipeline pipeline, Guid streamId, out Stopwatch sw) { // review-checks:allow a print-only stopwatch: the elapsed time is reported, never asserted (#3283)
+    var watch = new Stopwatch(); // review-checks:allow the elapsed time is printed for a reader, never asserted (#3283)
+    sw = watch; // review-checks:allow the same print-only stopwatch, handed to the caller to start
+    var applied = new TaskCompletionSource<TimeSpan>(TaskCreationOptions.RunContinuationsAsynchronously);
+    pipeline.PerspectiveWorker.OnPerspectiveEventProcessed += e => {
+      if (e.StreamId == streamId) {
+        applied.TrySetResult(watch.Elapsed);
+      }
+    };
+    return applied;
+  }
+
+  private static async Task<TimeSpan> _awaitSignalAsync(TaskCompletionSource<TimeSpan> signal, string what, CancellationToken ct) {
+    try {
+      return await signal.Task.WaitAsync(_signalDeadline, ct);
+    } catch (TimeoutException ex) {
+      throw new TimeoutException(
+        $"Waited {_signalDeadline} for {what}. With the backstops off, only the NOTIFY-driven path delivers it: "
+        + "a path that does not wake never delivers.", ex);
+    }
+  }
+
+  /// <summary>
+  /// The applied event came by the NOTIFY-driven path: it was stamped (so the 5 s unstamped grace did not deliver it
+  /// unstamped), and the claim that found its stream was rung by a doorbell, not discovered by a poll.
+  /// </summary>
+  private static async Task _assertDeliveredByTheNotifyPathAsync(
+      RealPipeline pipeline, NpgsqlConnection conn, Guid streamId, Guid eventId, string stampedBy, CancellationToken ct) {
+    await Assert.That((await _commitSequenceAsync(conn, eventId, ct)).HasValue).IsTrue()
+      .Because($"the event must be stamped by {stampedBy}; an unstamped apply is the 5 s grace backstop delivering it");
+    await Assert.That(pipeline.DoorbellVerdicts.DoorbellEvaluations).IsGreaterThanOrEqualTo(1)
+      .Because("the claim that found the stream judged how it was found");
+    await Assert.That(pipeline.DoorbellVerdicts.ConsecutiveMissedDoorbells).IsEqualTo(0)
+      .Because("the stream was claimed on its doorbell (wh_committed → instance-routed work NOTIFY), not found by a poll");
+    await Assert.That(await _countOrderRowsAsync(conn, streamId, ct)).IsEqualTo(1L)
+      .Because("the completion signal fires after the wh_per_order upsert committed, so the row must be readable");
   }
 
   // ============================================================================
@@ -483,6 +503,13 @@ public class PerspectiveVisibilityLatencyE2ETests : EFCoreTestBase {
     // call rings one batch and stops, and since migration 206 a second ringer that finds the turn
     // held returns at once trusting the holder to drain, so a raw holder can strand a doorbell (#1344).
     _ = await DoorbellRinger.RingAsync(conn, DoorbellRinger.FUNCTION_NAME, null, ct);
+  }
+
+  private static async Task<long?> _commitSequenceAsync(NpgsqlConnection conn, Guid eventId, CancellationToken ct) {
+    await using var read = conn.CreateCommand();
+    read.CommandText = "SELECT commit_sequence FROM wh_event_store WHERE event_id = @eid";
+    read.Parameters.AddWithValue("eid", eventId);
+    return await read.ExecuteScalarAsync(ct) is long sequence ? sequence : null;
   }
 
   private static async Task<long> _countOrderRowsAsync(NpgsqlConnection conn, Guid streamId, CancellationToken ct) {

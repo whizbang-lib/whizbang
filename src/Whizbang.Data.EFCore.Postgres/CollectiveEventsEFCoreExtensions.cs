@@ -70,31 +70,65 @@ public static class CollectiveEventsEFCoreExtensions {
     return _addCollectiveEvents<TDbContext>(services, applyEntries);
   }
 
+  /// <summary>
+  /// The collective registration for a context known by its type (#2620), as the EF Core Postgres driver registers it
+  /// for a host that declares a perspective fan-out. The same registration as
+  /// <see cref="AddCollectiveEventsEFCore{TDbContext}(IServiceCollection)"/>, so calling either, or both, gives one.
+  /// </summary>
+  /// <param name="services">The service collection.</param>
+  /// <param name="dbContextType">The <see cref="DbContext"/> type the applies run on.</param>
+  /// <returns>The service collection.</returns>
+  /// <docs>fundamentals/perspectives/multi-stream#how-a-fan-out-applies-live</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/PostgresDriverExtensionsTests.cs:Postgres_AHostThatDeclaresAFanOut_GetsTheCollectiveDispatcher_WithNothingToAddAsync</tests>
+  public static IServiceCollection AddCollectiveEventsEFCore(this IServiceCollection services, Type dbContextType) {
+    ArgumentNullException.ThrowIfNull(dbContextType);
+    services.TryAddSingleton<ICollectiveSessionAccessor>(new EFCoreCollectiveSessionAccessor(dbContextType));
+    return _addCollectiveEvents(services, handPassed: null);
+  }
+
   private static IServiceCollection _addCollectiveEvents<TDbContext>(
       IServiceCollection services, IReadOnlyList<CollectiveApplyEntry>? handPassed)
       where TDbContext : DbContext {
-    // Apply policy (batching + statement_timeout) from PostgresOptions. TryAdd so a consumer can register
-    // their own CollectiveApplyOptions first to override.
+    services.TryAddSingleton<ICollectiveSessionAccessor, EFCoreCollectiveSessionAccessor<TDbContext>>();
+    return _addCollectiveEvents(services, handPassed);
+  }
+
+  private static IServiceCollection _addCollectiveEvents(
+      IServiceCollection services, IReadOnlyList<CollectiveApplyEntry>? handPassed) {
+    // #3028 addendum A.3: the consumer's collective defaults, from Configure<CollectiveDefaults> and Whizbang:Collectives
+    // (bound by AddWhizbang), validated once: they never inherit. TryAdd, so a CollectiveDefaults the consumer registers
+    // itself wins.
+    services.AddOptions<CollectiveDefaults>();
     services.TryAddSingleton(sp => {
-      var pg = sp.GetService<IOptions<PostgresOptions>>()?.Value;
-      return pg is null
-        ? CollectiveApplyOptions.Default
-        : new CollectiveApplyOptions {
-          BatchSize = pg.CollectiveApplyBatchSize,
-          StatementTimeoutSeconds = pg.CollectiveApplyStatementTimeoutSeconds,
-        };
+      var defaults = sp.GetRequiredService<IOptions<CollectiveDefaults>>().Value;
+      defaults.Validate();
+      return defaults;
     });
     // Collective apply-hook registry, seeded with the framework defaults (whizbang.timestamps: stamp updated_at
     // + bump version). TryAdd so a consumer can register their own (defaults + custom hooks) first to override.
     services.TryAddSingleton(_ => WhizbangApplyHooks.CreateCollectiveWithDefaults());
-    services.TryAddSingleton<ICollectiveSessionAccessor, EFCoreCollectiveSessionAccessor<TDbContext>>();
     services.TryAddEnumerable(ServiceDescriptor.Singleton<ICollectiveScopeResolver, TenantCollectiveScopeResolver>());
+    // #2620: the perspectives' fan-outs run through the same dispatcher, each scoped to its key and tenant.
+    services.TryAddEnumerable(ServiceDescriptor.Singleton<ICollectiveScopeResolver, FanOutScopeResolver>(
+      static sp => new FanOutScopeResolver(sp.GetPerspectiveFanOutEntries())));
     services.TryAddSingleton<ICollectiveDispatcher>(sp => new CollectiveDispatcher(
       sp,
-      sp.GetCollectiveApplyEntries(handPassed),
+      sp.GetCollectiveDispatchEntries(handPassed),
       [.. sp.GetServices<ICollectiveScopeResolver>()],
-      [.. sp.GetServices<ICollectiveEventExecutor>()],
+      // #2620: each fan-out model gets its executor here, so a declared fan-out needs no executor registration.
+      CollectiveExecutors.ForDispatch(
+        [.. sp.GetServices<ICollectiveEventExecutor>()], sp.GetPerspectiveFanOutEntries(),
+        new EFCoreCollectiveExecutorFactory(sp.GetService<CollectiveDefaults>(), sp.GetService<CollectiveApplyHookRegistry>())),
       sp.GetService<EventCategoryMetrics>()));
+    // #2622: after the sink applies a fan-out, the rows it reached that had folded a newer event of their own are rewound,
+    // so the live row comes out as its replay; #2651: so are the rows of one received out of its producer's order. The driver's database is where they are found; a host without one (a
+    // context registered by hand) rewinds none.
+    services.TryAddSingleton<IFanOutLateApplyRewinds>(static sp =>
+      sp.GetService<Whizbang.Data.Postgres.PostgresArchiveConnection>() is { } database
+        ? new PostgresFanOutLateApplyRewinds(database, sp.GetService<TimeProvider>()) { FanOuts = sp.GetPerspectiveFanOutEntries() }
+        : null!);
+    // The replays of this process hold one copy of each collective between them, and read them a few at a time.
+    services.TryAddSingleton(static sp => new CollectiveReplayEvents(sp.GetRequiredService<CollectiveDefaults>()));
     // Replay/rebuild seam: folds these collective events back into each stream's per-row rebuild so the
     // mutation survives a perspective rebuild (the rebuilder never runs the set-based SQL path). Scoped so it
     // can resolve the request-scoped event-store query. Driver-neutral applier (lives in Whizbang.Data.Postgres).
@@ -105,7 +139,11 @@ public static class CollectiveEventsEFCoreExtensions {
       sp.GetRequiredService<IEventStoreQuery>(),
       [.. sp.GetServices<ICollectiveInMemoryExecutor>()],
       // The driver's database: a collective stream archived whole is listed from its lifecycle ledger (#1932).
-      sp.GetService<Whizbang.Data.Postgres.PostgresArchiveConnection>()));
+      sp.GetService<Whizbang.Data.Postgres.PostgresArchiveConnection>(),
+      // #2621: a rebuild or rewind of a row a fan-out targets folds the foreign events its key reaches.
+      sp.GetPerspectiveFanOutEntries()));
+    // #3028 addendum A.5, A.6: recorded applies compared with today's code and defaults, and decided again on request.
+    services.AddCollectiveRecapture(handPassed);
     return services;
   }
 

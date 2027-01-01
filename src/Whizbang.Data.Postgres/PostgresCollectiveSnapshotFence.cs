@@ -26,7 +26,7 @@ internal sealed class PostgresCollectiveSnapshotFence(PostgresArchiveConnection 
     ArgumentNullException.ThrowIfNull(collectiveEventTypes);
     var sql = $"SELECT out_complete_through, out_in_flight FROM {PgIdentifier.Qualify(_database.Schema, "wh_collective_snapshot_fence")}(@tenant, @types, @after)";
     await using var connection = await _database.Open(cancellationToken).ConfigureAwait(false);
-    await using var command = new NpgsqlCommand(sql, connection);
+    await using var command = new WhizbangNpgsqlCommand(sql, connection);
     command.Parameters.Add(new NpgsqlParameter("tenant", NpgsqlDbType.Text) { Value = (object?)tenantId ?? DBNull.Value });
     command.Parameters.Add(new NpgsqlParameter("types", NpgsqlDbType.Array | NpgsqlDbType.Text) { Value = collectiveEventTypes.ToArray() });
     command.Parameters.Add(new NpgsqlParameter("after", NpgsqlDbType.Bigint) { Value = (object?)afterSequence ?? DBNull.Value });

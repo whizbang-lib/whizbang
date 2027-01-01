@@ -76,8 +76,8 @@ public class PerspectiveDocumentIndexGenerationTests {
   /// is what a reviewer reads and what the schema pass runs.
   /// </summary>
   private static List<string> _entryIndexLines(string schema) {
-    var start = schema.IndexOf("(\"wh_per_ledger\", @\"", StringComparison.Ordinal);
-    var end = schema.IndexOf("\")", start, StringComparison.Ordinal);
+    var start = schema.IndexOf("(\"wh_per_ledger\", global::System.Text.Encoding.UTF8.GetString(@\"", StringComparison.Ordinal);
+    var end = schema.IndexOf("\"u8)", start, StringComparison.Ordinal);
     return [.. schema[start..end].Split('\n')
       .Select(static l => l.Trim())
       .Where(static l => l.Contains("INDEX", StringComparison.Ordinal))];
@@ -101,11 +101,11 @@ public class PerspectiveDocumentIndexGenerationTests {
     var lines = _entryIndexLines(await _schemaAsync(""));
 
     string[] expected = [
-      "SELECT \"\"testapp\"\".wh_ensure_index($wbix$CREATE INDEX IF NOT EXISTS idx_ledger_created_at ON \"\"testapp\"\".wh_per_ledger (created_at)$wbix$);",
-      "SELECT \"\"testapp\"\".wh_ensure_index($wbix$CREATE INDEX IF NOT EXISTS idx_ledger_scope_gin ON \"\"testapp\"\".wh_per_ledger USING gin (scope)$wbix$);",
-      "SELECT \"\"testapp\"\".wh_ensure_index($wbix$CREATE INDEX IF NOT EXISTS idx_ledger_scope_tenant ON \"\"testapp\"\".wh_per_ledger ((scope->>'t'))$wbix$);",
-      "SELECT \"\"testapp\"\".wh_ensure_index($wbix$CREATE INDEX IF NOT EXISTS idx_ledger_status_json ON \"\"testapp\"\".wh_per_ledger ((data ->> 'Status'))$wbix$);",
-      "CREATE INDEX IF NOT EXISTS idx_ledger_memo_trgm ON \"\"testapp\"\".wh_per_ledger USING gin ((data ->> 'Memo') gin_trgm_ops);",
+      "SELECT \"\"testapp\"\".wh_ensure_index($wbix$CREATE INDEX IF NOT EXISTS idx_ledger_created_at ON \"\"testapp\"\".wh_per_ledger__store (created_at)$wbix$);",
+      "SELECT \"\"testapp\"\".wh_ensure_index($wbix$CREATE INDEX IF NOT EXISTS idx_ledger_scope_gin ON \"\"testapp\"\".wh_per_ledger__store USING gin (scope)$wbix$);",
+      "SELECT \"\"testapp\"\".wh_ensure_index($wbix$CREATE INDEX IF NOT EXISTS idx_ledger_scope_tenant ON \"\"testapp\"\".wh_per_ledger__store ((scope->>'t'))$wbix$);",
+      "SELECT \"\"testapp\"\".wh_ensure_index($wbix$CREATE INDEX IF NOT EXISTS idx_ledger_status_json ON \"\"testapp\"\".wh_per_ledger__store ((data ->> 'Status'))$wbix$);",
+      "CREATE INDEX IF NOT EXISTS idx_ledger_memo_trgm ON \"\"testapp\"\".wh_per_ledger__store USING gin ((data ->> 'Memo') gin_trgm_ops);",
     ];
 
     await Assert.That(lines).IsEquivalentTo(expected);
@@ -141,14 +141,14 @@ public class PerspectiveDocumentIndexGenerationTests {
   [Test]
   public async Task Undeclared_TheFallbackScriptMatchesTheTrackedOneAsync() {
     var schema = await _schemaAsync("");
-    var fallback = schema[..schema.IndexOf("(\"wh_per_ledger\", @\"", StringComparison.Ordinal)];
+    var fallback = schema[..schema.IndexOf("(\"wh_per_ledger\", global::System.Text.Encoding.UTF8.GetString(@\"", StringComparison.Ordinal)];
 
     await Assert.That(fallback).DoesNotContain("idx_ledger_data_gin", StringComparison.Ordinal);
     await Assert.That(fallback).Contains(
-      "wh_ensure_index($wbix$CREATE INDEX IF NOT EXISTS idx_ledger_scope_tenant ON \"\"testapp\"\".wh_per_ledger ((scope->>'t'))$wbix$);",
+      "wh_ensure_index($wbix$CREATE INDEX IF NOT EXISTS idx_ledger_scope_tenant ON \"\"testapp\"\".wh_per_ledger__store ((scope->>'t'))$wbix$);",
       StringComparison.Ordinal);
     await Assert.That(fallback).Contains(
-      "wh_ensure_index($wbix$CREATE INDEX IF NOT EXISTS idx_ledger_status_json ON \"\"testapp\"\".wh_per_ledger ((data ->> 'Status'))$wbix$);",
+      "wh_ensure_index($wbix$CREATE INDEX IF NOT EXISTS idx_ledger_status_json ON \"\"testapp\"\".wh_per_ledger__store ((data ->> 'Status'))$wbix$);",
       StringComparison.Ordinal);
   }
 
@@ -174,7 +174,7 @@ public class PerspectiveDocumentIndexGenerationTests {
     var lines = _entryIndexLines(await _schemaAsync("[PerspectiveQueries(MatchOnAnyField = true)]"));
 
     await Assert.That(lines).Contains(
-      "SELECT \"\"testapp\"\".wh_ensure_index($wbix$CREATE INDEX IF NOT EXISTS idx_ledger_data_gin ON \"\"testapp\"\".wh_per_ledger USING gin (data)$wbix$);");
+      "SELECT \"\"testapp\"\".wh_ensure_index($wbix$CREATE INDEX IF NOT EXISTS idx_ledger_data_gin ON \"\"testapp\"\".wh_per_ledger__store USING gin (data)$wbix$);");
     await Assert.That(lines.Any(static l => l.Contains("_metadata_gin", StringComparison.Ordinal))).IsFalse();
   }
 
@@ -185,7 +185,7 @@ public class PerspectiveDocumentIndexGenerationTests {
     var lines = _entryIndexLines(schema);
 
     await Assert.That(lines).Contains(
-      "SELECT \"\"testapp\"\".wh_ensure_index($wbix$CREATE INDEX IF NOT EXISTS idx_ledger_metadata_gin ON \"\"testapp\"\".wh_per_ledger USING gin (metadata)$wbix$);");
+      "SELECT \"\"testapp\"\".wh_ensure_index($wbix$CREATE INDEX IF NOT EXISTS idx_ledger_metadata_gin ON \"\"testapp\"\".wh_per_ledger__store USING gin (metadata)$wbix$);");
     await Assert.That(lines.Any(static l => l.Contains("_data_gin", StringComparison.Ordinal))).IsFalse()
       .Because("leaving MatchOnAnyField out means off, whatever else is declared");
   }

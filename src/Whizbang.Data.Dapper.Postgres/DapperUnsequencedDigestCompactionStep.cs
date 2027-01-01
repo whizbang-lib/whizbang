@@ -32,10 +32,14 @@ public sealed class DapperUnsequencedDigestCompactionStep(
   public string Name => UnsequencedDigestCompaction.STEP_NAME;
 
   /// <inheritdoc />
-  public async Task RunAsync(IServiceProvider services, CancellationToken cancellationToken) {
+  public Task RunAsync(MaintenanceRunContext context) {
+    ArgumentNullException.ThrowIfNull(context);
+    return _runStepAsync(context.Services, context.CancellationToken);
+  }
+
+  private async Task _runStepAsync(IServiceProvider services, CancellationToken cancellationToken) {
     ArgumentNullException.ThrowIfNull(services);
-    await using var connection = new NpgsqlConnection(_connectionString);
-    await connection.OpenAsync(cancellationToken).ConfigureAwait(false);
+    await using var connection = await DapperConnections.OpenAsync(_connectionString, cancellationToken).ConfigureAwait(false);
     // The schema the coordinator writes to: the connection string's Search Path, else the server's answer (#1508).
     var schema = DapperCoordinatorSchema.FromConnectionString(_connectionString)
       ?? await DapperCoordinatorSchema.CurrentAsync(connection, cancellationToken).ConfigureAwait(false);

@@ -45,7 +45,7 @@ public class ReplayFloorTests {
   public async Task Qualifies_WhenTheOriginOrderPutsAnEventAboveTheSnapshotBeforeOneItHolds_IsFalseAsync() {
     var stream = _deployedShape();
 
-    await Assert.That(ReplayFloor.Qualifies(stream, snapshotVersion: 1, triggeringEventId: _id(1))).IsFalse()
+    await Assert.That(ReplayFloor.Qualifies(stream, snapshotVersion: 1, triggeringEventId: _id(1), StreamOrderRule.SequenceFirst)).IsFalse()
       .Because("the producer's Started events come before the Completed event the snapshot at version 1 holds");
   }
 
@@ -53,16 +53,16 @@ public class ReplayFloorTests {
   public async Task Qualifies_WhenTheHeldEventsComeFirstInReplayOrder_IsTrueAsync() {
     MessageEnvelope<IEvent>[] stream = [_event(3, version: 1), _event(1, version: 2), _event(2, version: 3), _event(4, version: 4)];
 
-    await Assert.That(ReplayFloor.Qualifies(stream, snapshotVersion: 2, triggeringEventId: _id(2))).IsTrue();
+    await Assert.That(ReplayFloor.Qualifies(stream, snapshotVersion: 2, triggeringEventId: _id(2), StreamOrderRule.SequenceFirst)).IsTrue();
   }
 
   [Test]
   public async Task Qualifies_ATriggerTheSnapshotHolds_OrOneTheStreamDoesNotHold_IsFalseAsync() {
     MessageEnvelope<IEvent>[] stream = [_event(1, version: 1), _event(2, version: 2), _event(3, version: 3)];
 
-    await Assert.That(ReplayFloor.Qualifies(stream, snapshotVersion: 2, triggeringEventId: _id(2))).IsFalse()
+    await Assert.That(ReplayFloor.Qualifies(stream, snapshotVersion: 2, triggeringEventId: _id(2), StreamOrderRule.SequenceFirst)).IsFalse()
       .Because("the snapshot holds the trigger, so restoring it would not fold the trigger again");
-    await Assert.That(ReplayFloor.Qualifies(stream, snapshotVersion: 1, triggeringEventId: _id(9))).IsFalse()
+    await Assert.That(ReplayFloor.Qualifies(stream, snapshotVersion: 1, triggeringEventId: _id(9), StreamOrderRule.SequenceFirst)).IsFalse()
       .Because("a trigger the stream does not hold cannot be placed");
   }
 
@@ -71,9 +71,9 @@ public class ReplayFloorTests {
     MessageEnvelope<IEvent>[] stream = [_event(1, version: 1), _event(2, version: 2)];
     MessageEnvelope<IEvent>[] unversioned = [_event(1, version: 1), _event(2, version: null)];
 
-    await Assert.That(ReplayFloor.Qualifies(stream, snapshotVersion: null, triggeringEventId: _id(2))).IsFalse();
-    await Assert.That(ReplayFloor.Qualifies(unversioned, snapshotVersion: 1, triggeringEventId: _id(2))).IsFalse();
-    await Assert.That(() => ReplayFloor.Qualifies(null!, 1, _id(1))).Throws<ArgumentNullException>();
+    await Assert.That(ReplayFloor.Qualifies(stream, snapshotVersion: null, triggeringEventId: _id(2), StreamOrderRule.SequenceFirst)).IsFalse();
+    await Assert.That(ReplayFloor.Qualifies(unversioned, snapshotVersion: 1, triggeringEventId: _id(2), StreamOrderRule.SequenceFirst)).IsFalse();
+    await Assert.That(() => ReplayFloor.Qualifies(null!, 1, _id(1), StreamOrderRule.SequenceFirst)).Throws<ArgumentNullException>();
   }
 
   /// <summary>
@@ -100,14 +100,14 @@ public class ReplayFloorTests {
       }
       var snapshotVersion = random.Next(1, count);
       var trigger = stream[random.Next(count)].MessageId.Value;
-      if (!ReplayFloor.Qualifies(stream, snapshotVersion, trigger)) {
+      if (!ReplayFloor.Qualifies(stream, snapshotVersion, trigger, StreamOrderRule.SequenceFirst)) {
         refused++;
         continue;
       }
       qualified++;
-      var full = ReplayEventOrder.Order(stream).Select(e => e.MessageId.Value).ToArray();
+      var full = ReplayEventOrder.Order(stream, StreamOrderRule.SequenceFirst).Select(e => e.MessageId.Value).ToArray();
       var held = stream.Where(e => e.LocalStreamVersion <= snapshotVersion).Select(e => e.MessageId.Value).ToHashSet();
-      var above = ReplayEventOrder.Order([.. stream.Where(e => e.LocalStreamVersion > snapshotVersion)])
+      var above = ReplayEventOrder.Order([.. stream.Where(e => e.LocalStreamVersion > snapshotVersion)], StreamOrderRule.SequenceFirst)
         .Select(e => e.MessageId.Value).ToArray();
       await Assert.That(full.Take(held.Count).ToHashSet().SetEquals(held)).IsTrue()
         .Because($"round {round}: the events the snapshot holds come first in the full replay");

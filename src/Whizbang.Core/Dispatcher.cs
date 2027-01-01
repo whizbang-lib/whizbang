@@ -135,6 +135,57 @@ public abstract partial class Dispatcher(
     _throwIfLocalDispatchTypeNeedsContext(message.GetType());
   }
 
+  /// <summary>
+  /// Refuses a send handled nowhere in this process when the caller has no security context and the policy requires one
+  /// (#3079): message security is registered, <see cref="Security.MessageSecurityOptions.AllowAnonymous"/> is false and
+  /// <see cref="Security.MessageSecurityOptions.RefuseRemoteSendsWithoutContext"/> is true. Every receiver under that policy
+  /// would refuse it, so the caller is told instead. The scope the message would carry decides: the caller's context, the
+  /// ambient one, or the marker a control-plane message or an exempt type gets; a system event is never refused.
+  /// </summary>
+  /// <param name="messageType">The message's type.</param>
+  /// <param name="context">The message context the send runs under.</param>
+  /// <param name="writesOutbox">Whether the send writes an outbox copy for another service.</param>
+  /// <param name="hasLocalHandler">Whether this process has a handler for it.</param>
+  /// <param name="localRun">When the local handler runs, if at all.</param>
+  /// <exception cref="SecurityContextRequiredException">The send carries no context and one is required.</exception>
+  /// <docs>fundamentals/security/message-security#remote-sends</docs>
+  /// <tests>tests/Whizbang.Core.Component.Tests/Dispatcher/RemoteSendSecurityComponentTests.cs:ARemoteOnlySend_WithoutACallerContext_IsRefusedBeforeAnythingIsWrittenAsync</tests>
+  /// <tests>tests/Whizbang.Core.Component.Tests/Dispatcher/RemoteSendSecurityComponentTests.cs:ARemoteOnlySend_WithACallerContext_IsSentAsync</tests>
+  /// <tests>tests/Whizbang.Core.Component.Tests/Dispatcher/RemoteSendSecurityComponentTests.cs:ARemoteOnlySend_WithoutACallerContext_IsSent_WhenNothingRequiresAContextAsync</tests>
+  private void _throwIfRemoteOnlySendNeedsContext(
+      Type messageType, IMessageContext context, bool writesOutbox, bool hasLocalHandler, LocalRun localRun) {
+    var handledHere = hasLocalHandler && localRun != LocalRun.None;
+    if (!writesOutbox || handledHere || !_remoteSendRequiresContext || _getScopeDeltaForHop(context, messageType) is not null
+        || typeof(SystemEvents.ISystemEvent).IsAssignableFrom(messageType)) {
+      return;
+    }
+    throw new SecurityContextRequiredException(messageType,
+      $"Message type '{TypeNameFormatter.DisplayName(messageType)}' is sent to another service with no caller context, and this "
+      + "service's security policy requires one (MessageSecurityOptions.AllowAnonymous is false), so every receiver would refuse it. "
+      + "Send it with a context (AsSystem(), a tenant, or the caller's own), exempt the type, or set "
+      + "MessageSecurityOptions.RefuseRemoteSendsWithoutContext to false when the receivers establish the context from the payload.");
+  }
+
+  /// <summary>
+  /// The batch form of <see cref="_throwIfRemoteOnlySendNeedsContext"/> (#3079): a send batch is checked whole, before any
+  /// of its messages runs or is written, and refused whole when any message it sends is handled nowhere here and lacks a
+  /// required context, so nothing is left half sent. Only send batches: a published batch is not a send. Each decision
+  /// already says whether its message runs here, now or at its scheduled time.
+  /// </summary>
+  /// <docs>fundamentals/security/message-security#remote-sends</docs>
+  /// <tests>tests/Whizbang.Core.Component.Tests/Dispatcher/RemoteSendSecurityComponentTests.cs:ABatchWithARemoteOnlySend_WithoutACallerContext_IsRefusedWhole_BeforeAnythingRunsOrIsWrittenAsync</tests>
+  /// <tests>tests/Whizbang.Core.Component.Tests/Dispatcher/RemoteSendSecurityComponentTests.cs:ATypedBatchOfRemoteOnlySends_WithoutACallerContext_IsRefusedAsync</tests>
+  /// <tests>tests/Whizbang.Core.Component.Tests/Dispatcher/RemoteSendSecurityComponentTests.cs:APublishedBatch_WithoutACallerContext_IsNotASendAndRunsAsBeforeAsync</tests>
+  private void _throwIfABatchedRemoteOnlySendNeedsContext(DispatchPolicy callPolicy, Type[] types, DispatchDecision[] decisions) {
+    if (!ReferenceEquals(callPolicy, DispatchPolicies.SendMany)) {
+      return;
+    }
+    var context = MessageContext.Create(_cascadeContextFactory.NewRoot());
+    for (var i = 0; i < types.Length; i++) {
+      _throwIfRemoteOnlySendNeedsContext(types[i], context, decisions[i].WriteOutbox, hasLocalHandler: true, decisions[i].Local);
+    }
+  }
+
   /// <summary>The check of <see cref="_throwIfLocalDispatchNeedsContext{TMessage}"/>, for a caller that holds only the type.</summary>
   private void _throwIfLocalDispatchTypeNeedsContext(Type messageType) {
     if (!_localDispatchRequiresContext || ScopeContextAccessor.CurrentContext is not null) {
@@ -267,11 +318,11 @@ public abstract partial class Dispatcher(
   private ReceptorInvoker<TResult>? _lookupReceptorInvoker<TResult>(object message, Type messageType) {
     var own = GetReceptorInvoker<TResult>(message, messageType);
     if (own is not null) {
-      return own;
+      return _holdingResult(own);
     }
     foreach (var lookup in _foreignLookups()) {
       if (lookup.LookupReceptorInvoker<TResult>(message, messageType) is { } foreign) {
-        return foreign;
+        return _holdingResult(foreign);
       }
     }
     return null;
@@ -284,11 +335,11 @@ public abstract partial class Dispatcher(
     }
     var own = GetVoidReceptorInvoker(message, messageType);
     if (own is not null) {
-      return own;
+      return _holdingVoid(own);
     }
     foreach (var lookup in _foreignLookups()) {
       if (lookup.LookupVoidReceptorInvoker(message, messageType) is { } foreign) {
-        return foreign;
+        return _holdingVoid(foreign);
       }
     }
     return null;
@@ -387,11 +438,11 @@ public abstract partial class Dispatcher(
     if (receptor is null) {
       return null;
     }
-    return async message => {
+    return _holdingAny(async message => {
       await using var scope = _scopeFactory.CreateAsyncScope();
       SecurityContextHelper.EstablishMessageContextForCascade(scope.ServiceProvider);
       var envelope = new MessageEnvelope<object> {
-        MessageId = MessageId.New(),
+        MessageId = _newMessageIdFor(message),
         Payload = message,
         Hops = [],
         DispatchContext = new MessageDispatchContext { Mode = DispatchModes.Local, Source = MessageSource.Local }
@@ -399,8 +450,11 @@ public abstract partial class Dispatcher(
       if (!await _admitRuntimeReceptorAsync(receptor, message, envelope, scope.ServiceProvider, CancellationToken.None).ConfigureAwait(false)) {
         return null;
       }
-      return await receptor.InvokeAsync(scope.ServiceProvider, message, envelope, receptor.CallerInfo, CancellationToken.None).ConfigureAwait(false);
-    };
+      // The body runs in a handling of its own when an outer handling is active, as a generated receptor's does (#2633)
+      using (EnterLocalReceptorHandling(receptor.ReceptorId)) {
+        return await receptor.InvokeAsync(scope.ServiceProvider, message, envelope, receptor.CallerInfo, CancellationToken.None).ConfigureAwait(false);
+      }
+    });
   }
 
   /// <summary>
@@ -458,12 +512,14 @@ public abstract partial class Dispatcher(
   /// </summary>
   private async ValueTask<TResult> _invokeAndCascadeAsync<TResult>(ReceptorInvoker<TResult> invoker, object message, Type messageType,
       IMessageEnvelope envelope, CancellationToken cancellationToken) {
+    // #2659: the handling's reads span the receptor and the cascade of what it returns
+    using var reads = StreamReads.Begin();
     TResult result;
     try {
       result = await invoker(message);
     } catch (ReceptorResultMismatchException mismatch) {
       if (CascadeLogger.IsEnabled(LogLevel.Debug)) {
-#pragma warning disable CA1873 // TypeNameFormatter.ForLog reads Type.Name: no cost to defer (#2267)
+#pragma warning disable CA1873 // guarded by the IsEnabled check above, which the rule does not see through
         Log.ExtractingResponse(CascadeLogger, TypeNameFormatter.ForLog(messageType), TypeNameFormatter.ForLog(mismatch.Result.GetType()), TypeNameFormatter.ForLog(typeof(TResult)));
 #pragma warning restore CA1873
       }
@@ -486,7 +542,7 @@ public abstract partial class Dispatcher(
   /// <summary>Expands an owned composite here, as part of its local run; anything else is left alone.</summary>
   private Task _expandIfOwnedCompositeAsync(object message, Type messageType, MessageId? copyId) =>
     _expandsHere(messageType)
-      ? FanOutCompositeLocallyAtPublishAsync(message, messageType, copyId ?? MessageId.New())
+      ? FanOutCompositeLocallyAtPublishAsync(message, messageType, copyId ?? _newMessageIdFor(message))
       : Task.CompletedTask;
 
   private static ReceptorInfo? _firstRuntimeReceptor(IReadOnlyList<ReceptorInfo> registered) =>
@@ -544,7 +600,7 @@ public abstract partial class Dispatcher(
       await using var scope = _scopeFactory.CreateAsyncScope();
       SecurityContextHelper.EstablishMessageContextForCascade(scope.ServiceProvider);
       var envelope = new MessageEnvelope<object> {
-        MessageId = MessageId.New(),
+        MessageId = _newMessageIdFor(message),
         Payload = message,
         Hops = [],
         DispatchContext = new MessageDispatchContext { Mode = DispatchModes.Local, Source = MessageSource.Local }
@@ -552,6 +608,8 @@ public abstract partial class Dispatcher(
       if (!await _admitRuntimeReceptorAsync(receptor, message, envelope, scope.ServiceProvider, cancellationToken).ConfigureAwait(false)) {
         continue;
       }
+      // #2659: the handling's reads span the receptor and the cascade of what it returns
+      using var reads = StreamReads.Begin();
       var result = await receptor.InvokeAsync(scope.ServiceProvider, message, envelope, receptor.CallerInfo, cancellationToken).ConfigureAwait(false);
       // A result-returning runtime receptor's result cascades, as it does on a send (#1410 follow-up)
       await CascadeLocalResultAsync(result, message, messageType, envelope, cancellationToken).ConfigureAwait(false);
@@ -671,6 +729,11 @@ public abstract partial class Dispatcher(
       case DispatchRejection.NotAnEventCannotBeStoreOnly:
         throw new DispatchRejectedException(decision.Reject, messageType,
           $"{TypeNameFormatter.ForLog(messageType)} is not an event and is routed to the event store only; only events are stored. Route it Local, Outbox or Both.");
+      case DispatchRejection.CommandsNotAccepted:
+        throw new Whizbang.Core.OperatingMode.CapabilityDeniedException(
+          Whizbang.Core.OperatingMode.OperatingCapabilities.COMMANDS_ACCEPT,
+          $"{TypeNameFormatter.ForLog(messageType)} is a new command, and the operating state does not accept new commands now "
+          + "(whizbang.commands.accept is not allowed). Reads still serve, and messages already received are still processed.");
       case DispatchRejection.CannotScheduleInProcess:
         throw new DispatchRejectedException(decision.Reject, messageType,
           $"{TypeNameFormatter.ForLog(messageType)} is scheduled for later but never leaves this service, so nothing can deliver it later. Send it through the outbox or drop the schedule.");
@@ -732,8 +795,8 @@ public abstract partial class Dispatcher(
   }
 
   /// <summary>The receipt of a dispatch the policy let through without running or sending anything.</summary>
-  private static DeliveryReceipt _nothingToDoReceipt(Type messageType, IMessageContext context) =>
-    DeliveryReceipt.Accepted(MessageId.New(), TypeNameFormatter.SimpleName(messageType), context.CorrelationId, context.CausationId);
+  private DeliveryReceipt _nothingToDoReceipt(object message, Type messageType, IMessageContext context) =>
+    DeliveryReceipt.Accepted(_newMessageIdFor(message), TypeNameFormatter.SimpleName(messageType), context.CorrelationId, context.CausationId);
 
 
   /// <summary>
@@ -747,11 +810,11 @@ public abstract partial class Dispatcher(
   private Func<object, ValueTask<object?>>? _lookupReceptorInvokerAny(object message, Type messageType) {
     var own = GetReceptorInvokerAny(message, messageType);
     if (own is not null) {
-      return own;
+      return _holdingAny(own);
     }
     foreach (var lookup in _foreignLookups()) {
       if (lookup.LookupReceptorInvokerAny(message, messageType) is { } foreign) {
-        return foreign;
+        return _holdingAny(foreign);
       }
     }
     // A result-returning sync receptor, which the generated any-invoker leaves out: without it a void
@@ -810,6 +873,7 @@ public abstract partial class Dispatcher(
     }
   }
 
+  private const string ACTIVITY_DISPATCH = "Dispatch";
   private const string TAG_MESSAGE_TYPE = "whizbang.message.type";
   private const string TAG_MESSAGE_ID = "whizbang.message.id";
   private const string TAG_CORRELATION_ID = "whizbang.correlation.id";
@@ -838,11 +902,13 @@ public abstract partial class Dispatcher(
     return _reEmissionDiagnostic;
   }
   private readonly IServiceScopeFactory _scopeFactory = serviceProvider.GetRequiredService<IServiceScopeFactory>();
-  // The receptor interceptors (#1996), resolved once: null when none is registered, so a receptor invocation then
-  // costs one null check and no service resolution
-  private readonly Security.ReceptorInterceptorPipeline? _receptorInterceptors = Security.ReceptorInterceptorGate.Active(serviceProvider);
+  // The receptor interceptors (#1996) and admission recorders (#2470), resolved once: null when neither is
+  // registered, so a receptor invocation then costs one null check and no service resolution
+  private readonly Security.ReceptorInterceptorPipeline? _receptorInterceptors = Security.ReceptorInterceptorGate.ForInvocation(serviceProvider);
+  // #1390: the named-lock engine, resolved once: a message that takes or requires a lock is gated after admission
+  private readonly Locks.NamedLocks? _namedLocks = serviceProvider.GetService<Locks.NamedLocks>();
 
-  /// <summary>Whether any receptor interceptor is registered, so receptor invocations are gated (#1996).</summary>
+  /// <summary>Whether any receptor interceptor (#1996) or admission recorder (#2470) is registered, so receptor invocations pass the gate.</summary>
   internal bool HasReceptorInterceptors => _receptorInterceptors is not null;
   // Where the detached stages this dispatcher starts are recorded, so a stopping host waits for them before it disposes
   // the provider they resolve their receptors from (#1721). A container that never ran TryAddWhizbangDefaults has no
@@ -868,6 +934,9 @@ public abstract partial class Dispatcher(
   private readonly ITrackedEventTypeRegistry? _trackedEventTypeRegistry = trackedEventTypeRegistry ?? serviceProvider.GetService<ITrackedEventTypeRegistry>();
   // Resolve from service provider if not injected (for backwards compatibility with generated code)
   private readonly IEnvelopeSerializer? _envelopeSerializer = envelopeSerializer ?? serviceProvider.GetService<IEnvelopeSerializer>();
+  // #2850: resolves the keys of a protected payload before the runtime-typed path serializes it.
+  private readonly DataProtection.ProtectedPayloadLeases _protectedPayloads =
+    DataProtection.ProtectedPayloadLeases.From(serviceProvider);
   // Resolve from service provider if not injected (for backwards compatibility with generated code)
   private readonly IEnvelopeRegistry? _envelopeRegistry = envelopeRegistry ?? serviceProvider.GetService<IEnvelopeRegistry>();
   // Ephemeral-mode resolver: stamps EventFlags.Ephemeral for [Ephemeral] events so the emit chain
@@ -883,6 +952,11 @@ public abstract partial class Dispatcher(
   // Whizbang options for runtime configuration (auto-generate StreamIds, etc.)
 #pragma warning disable S4487, S1144 // Pre-resolved for use by subclasses and future features
   private readonly WhizbangOptions _whizbangOptions = serviceProvider.GetService<Microsoft.Extensions.Options.IOptions<WhizbangOptions>>()?.Value ?? new WhizbangOptions();
+#pragma warning restore S4487, S1144
+  // #2528: the time-ordering check for the ids a caller can hand the dispatcher (a cascade's source, a composite's carried
+  // child ids, a subclass's emission id) and the report for the stream ids it writes.
+  private readonly Whizbang.Core.Validation.GuidOrderingValidator _guidOrdering = serviceProvider.GetService<Whizbang.Core.Validation.GuidOrderingValidator>() ?? Whizbang.Core.Validation.GuidOrderingValidator.Default;
+#pragma warning disable S4487, S1144
 
   // The application author's own declaration that a message type carries no authority (a
   // pre-authentication event, a health check). Stamped so those stay distinguishable from an event
@@ -890,6 +964,11 @@ public abstract partial class Dispatcher(
   private readonly HashSet<Type>? _declaredUnscopedTypes = _messageSecurityOptions(serviceProvider)?.ExemptMessageTypes;
   // Whether a dispatch handled here must have a caller context (#1419); false, the default, trusts it
   private readonly bool _localDispatchRequiresContext = _messageSecurityOptions(serviceProvider)?.RequireContextForLocalDispatch ?? false;
+  // Whether a send handled nowhere here must carry a context (#3079): message security registered, anonymous refused,
+  // and the refusal not opted out of
+  private readonly bool _remoteSendRequiresContext =
+    _messageSecurityOptions(serviceProvider) is { AllowAnonymous: false, RefuseRemoteSendsWithoutContext: true }
+    && serviceProvider.GetService<Microsoft.Extensions.DependencyInjection.IServiceProviderIsService>()?.IsService(typeof(Security.IMessageSecurityContextProvider)) == true;
   // The types the application exempts from that requirement; empty when no security options are configured
   private readonly HashSet<Type> _localDispatchExemptTypes = _messageSecurityOptions(serviceProvider)?.ExemptMessageTypes ?? [];
 
@@ -906,6 +985,8 @@ public abstract partial class Dispatcher(
   // The message payload limit, checked where each message is serialized for the outbox. Built from the host's
   // options when the host did not register it, so the limit holds either way.
   private readonly MessagePayloadLimits _payloadLimits = MessagePayloadLimits.Resolve(serviceProvider);
+  // Sequence integrity (#2542): how long each outgoing event is held for its commit-order stamp, decided here at the origin.
+  private readonly SequenceIntegrityPolicy _sequenceIntegrity = SequenceIntegrityPolicy.Resolve(serviceProvider);
   // Message tag processor - invoked after successful receptor completion
   private readonly IMessageTagProcessor? _messageTagProcessor = serviceProvider.GetService<IMessageTagProcessor>();
 
@@ -917,6 +998,17 @@ public abstract partial class Dispatcher(
     _messageTagProcessor is not null
     && _coreOptions.EnableTagProcessing
     && _coreOptions.TagProcessingMode == TagProcessingMode.AfterReceptorCompletion;
+
+  /// <summary>
+  /// Whether tag processing can actually run after a receptor for <paramref name="messageType"/> (#3006).
+  /// When the built-in <see cref="Tags.MessageTagProcessor"/> is registered (the default), a message type with no
+  /// entries in <see cref="Tags.MessageTagRegistry"/> skips the traced path so void local invokes keep their fast path;
+  /// custom <see cref="Tags.IMessageTagProcessor"/> implementations are always invoked because they may act without
+  /// registry entries.
+  /// </summary>
+  private bool _processesTagsAfterReceptorFor(Type messageType) =>
+    _processesTagsAfterReceptor
+    && (_messageTagProcessor is not Tags.MessageTagProcessor || Tags.MessageTagRegistry.HasTagsFor(messageType));
   // Lifecycle coordinator - centralized stage transitions
   private readonly ILifecycleCoordinator? _lifecycleCoordinator = serviceProvider.GetService<ILifecycleCoordinator>();
   // Auto-populate processor - populates message properties from envelope context
@@ -940,6 +1032,10 @@ public abstract partial class Dispatcher(
   // still resolved per write, and a registration that resolves to nothing is handled there.
   private readonly bool _outboxRegistered =
     serviceProvider.GetService<IServiceProviderIsService>()?.IsService(typeof(IWorkCoordinatorStrategy)) ?? true;
+  // The watch a local handler's hold of its writes is measured on (#2782), made the first time a handler holds its writes.
+  private HeldWritesWatch? _heldWritesWatchInstance;
+  private HeldWritesWatch _heldWritesWatch => _heldWritesWatchInstance ??=
+    new(_timeProvider, _whizbangOptions.Guardrails.HeldWritesWarningThreshold, _dispatcherMetrics, _internalServiceProvider);
   // The namespace-derived traits of each message type (owned, system command), computed once per type.
   private readonly System.Collections.Concurrent.ConcurrentDictionary<Type, MessageTraits> _namespaceTraits = new();
 
@@ -1006,7 +1102,7 @@ public abstract partial class Dispatcher(
   private MessageEnvelope<object> _createLocalRunEnvelope(object message, CascadeContext cascade, MessageId? copyId, bool stampMessage) =>
     _createEnvelope(message, MessageContext.Create(cascade),
       new MessageDispatchContext { Mode = DispatchModes.Local, Source = MessageSource.Local },
-      new CallerLocation(nameof(_registerLocalRunEnvelope), string.Empty, 0), copyId ?? MessageId.New(), stampMessage);
+      new CallerLocation(nameof(_registerLocalRunEnvelope), string.Empty, 0), copyId ?? _newMessageIdFor(message), stampMessage);
 
   /// <summary>
   /// Fires PostLifecycle for a message this service just handled in-process, as a local invoke does, so a
@@ -1022,7 +1118,7 @@ public abstract partial class Dispatcher(
   /// <param name="cancellationToken">The dispatch's token.</param>
   private ValueTask _invokeLocalRunPostLifecycleAsync(object message, Type messageType, IMessageEnvelope? envelope,
       IMessageEnvelope? sourceEnvelope, MessageId? storedId, CancellationToken cancellationToken) {
-    if (!_hasPostLifecycleReceptors(messageType) && !_processesTagsAfterReceptor) {
+    if (!_hasPostLifecycleReceptors(messageType) && !_processesTagsAfterReceptorFor(messageType)) {
       return ValueTask.CompletedTask;
     }
     // Stored means a copy is written and something can write it: with no outbox registered the copy is
@@ -1050,6 +1146,8 @@ public abstract partial class Dispatcher(
   /// The event types a perspective on this service applies, read once from the perspective registry. The
   /// perspective worker fires PostLifecycle for these once they are stored.
   /// </summary>
+  /// <tests>tests/Whizbang.Core.Component.Tests/Dispatcher/PostLifecycleOncePerHandlingServiceComponentTests.cs:ThePerspectiveEventTypes_AreReadFromTheRegistryOnce_ForEveryLaterDispatchAsync</tests>
+  /// <tests>tests/Whizbang.Core.Component.Tests/Dispatcher/PostLifecycleOncePerHandlingServiceComponentTests.cs:APerspectiveRegistryDisposedAtShutdown_LeavesPostLifecycleToTheLocalRunAsync</tests>
   private HashSet<Type> _perspectiveEventTypes {
     get {
       if (_perspectiveEventTypesCache is not null) {
@@ -1276,6 +1374,22 @@ public abstract partial class Dispatcher(
     if (context is not null) {
       SyncContextAccessor.CurrentContext = context;
     }
+  }
+
+  /// <summary>Whether any local receptor for <paramref name="messageType"/> declares <c>[AwaitPerspectiveSync]</c>, without allocating.</summary>
+  private bool _hasSyncAttributes(Type messageType) {
+    if (_receptorRegistry is null) {
+      return false;
+    }
+    foreach (var stage in _localStages) {
+      var receptors = _receptorRegistry.GetReceptorsFor(messageType, stage);
+      for (var i = 0; i < receptors.Count; i++) {
+        if (receptors[i].SyncAttributes is { Count: > 0 }) {
+          return true;
+        }
+      }
+    }
+    return false;
   }
 
   /// <summary>Every receptor registered at a local stage for a message type, each once.</summary>
@@ -1563,7 +1677,7 @@ public abstract partial class Dispatcher(
       string callerMemberName, string callerFilePath, int callerLineNumber, MessageId? presetMessageId = null) where TMessage : notnull =>
     typeof(TMessage) == typeof(object)
       ? (MessageEnvelope<TMessage>)(object)_createEnvelope((object)message, context, dispatchContext,
-          new CallerLocation(callerMemberName, callerFilePath, callerLineNumber), presetMessageId ?? MessageId.New())
+          new CallerLocation(callerMemberName, callerFilePath, callerLineNumber), presetMessageId ?? _newMessageIdFor(message))
       : _createEnvelope(message, context, dispatchContext, callerMemberName, callerFilePath, callerLineNumber, presetMessageId);
 
   /// <summary>
@@ -1580,7 +1694,7 @@ public abstract partial class Dispatcher(
     // Start dispatch activity to serve as parent for handler traces
     // Handler traces created via ITracer.BeginHandlerTrace will link to this activity
     var parentActivity = Activity.Current;
-    using var dispatchActivity = WhizbangActivitySource.Execution.StartActivity($"Dispatch {TypeNameFormatter.ForLog(messageType)}", ActivityKind.Internal);
+    using var dispatchActivity = WhizbangActivitySource.StartForType(WhizbangActivitySource.Execution, ACTIVITY_DISPATCH, messageType);
     if (dispatchActivity != null) {
       dispatchActivity.SetTag(TAG_MESSAGE_TYPE, TypeNameFormatter.DisplayName(messageType));
       dispatchActivity.SetTag(TAG_MESSAGE_ID, envelope.MessageId.ToString());
@@ -1592,7 +1706,10 @@ public abstract partial class Dispatcher(
     // Await perspective sync if receptor has [AwaitPerspectiveSync] attributes
     SetSyncContext(await _awaitPerspectiveSyncIfNeededAsync(message, messageType, cancellationToken));
 
-    // Invoke using delegate - zero reflection, strongly typed
+    // Invoke using delegate - zero reflection, strongly typed. The invoker holds the handler's outbox writes, so a
+    // refusal drops them and reaches the caller as its exception (#2653). #2659: the handling's reads span the receptor
+    // and the cascade of what it returns, so a returned event names the stream version the receptor read.
+    using var reads = StreamReads.Begin();
     var result = await invoker(message);
 
     // Auto-cascade: Extract and publish any IEvent instances from result (tuples, arrays, etc.)
@@ -1600,6 +1717,19 @@ public abstract partial class Dispatcher(
     await ProcessTagsIfEnabledAsync(message, messageType, cancellationToken);
     await _invokeLocalRunPostLifecycleAsync(message, messageType, envelope, sourceEnvelope: null, storedId, cancellationToken);
     await _invokeImmediateDetachedReceptorsAsync(envelope, messageType);
+  }
+
+  /// <summary>Queues and flushes a local handler's held writes through a scope of their own, as an outbox write is.</summary>
+  private async ValueTask _releaseHeldWritesAsync(IReadOnlyList<OutboxMessage> held, CancellationToken cancellationToken) {
+    var scope = _scopeFactory.CreateAsyncScope();
+    try {
+      var strategy = scope.ServiceProvider.GetService<IWorkCoordinatorStrategy>()
+        ?? throw new InvalidOperationException(
+          "IWorkCoordinatorStrategy is registered but resolved to nothing, so the outbox writes of a local handler cannot be queued.");
+      await CommandRefusal.QueueAndFlushAsync(strategy, held, cancellationToken).ConfigureAwait(false);
+    } finally {
+      await scope.DisposeAsync().ConfigureAwait(false);
+    }
   }
 
   /// <summary>
@@ -1641,6 +1771,7 @@ public abstract partial class Dispatcher(
       options = _withTimeout(options, out timeoutScope);
     }
     using var timeoutDisposal = timeoutScope;
+    using var sequenceIntegrityScope = SequenceIntegrityContext.EnterFor(options);   // #2566: what the handling produces inherits an explicit setting
     var cancellationToken = options?.CancellationToken ?? CancellationToken.None;
     await _awaitSchemaReadyAsync(cancellationToken).ConfigureAwait(false);
     _throwIfLocalDispatchTypeNeedsContext(messageType);
@@ -1657,15 +1788,18 @@ public abstract partial class Dispatcher(
       // An event sent with a Local or EventStoreOnly route is stored without being sent (#1410 follow-up)
       var writeCopy = writeOutbox || (decision.WriteEventStoreOnly && ownsOutboxWrite);
       if (decision.Local != LocalRun.Now || invoker == null) {
+        // #3079: a send handled nowhere here, with no caller context under a policy that requires one, is refused before
+        // anything is written; a send also handled here (deferred to its scheduled time) keeps #1419's behavior.
+        _throwIfRemoteOnlySendNeedsContext(messageType, context, writeOutbox, hasLocalHandler: invoker != null, decision.Local);
         return writeCopy
           ? await _sendToOutboxViaScopeAsync(message, messageType, context, callerMemberName, callerFilePath, callerLineNumber, options,
               scheduledFor: decision.DeferUntil, localDeferred: decision.Local == LocalRun.AtScheduledTime, eventStoreOnly: !writeOutbox)
-          : _nothingToDoReceipt(messageType, context);
+          : _nothingToDoReceipt(message, messageType, context);
       }
 
-      // The id the message is stored under: a batch's recorded copy, or minted here for the copy this send
-      // writes below. Minted before the local envelope, whose own id must sort after it (see below).
-      var storedId = copyId ?? (writeCopy ? MessageId.New() : null);
+      // The id the message is stored under: a batch's recorded copy, or created here for the copy this send
+      // writes below (derived inside a handling, #2543). Created before the local envelope, whose own id must sort after it (see below).
+      var storedId = copyId ?? (writeCopy ? _newMessageIdFor(message) : null);
       // What the handlers emit derives its ids from this envelope, and a derived id sorts just before the
       // id it derives from, so this envelope keeps an id of its own, minted after the copy's: an emitted
       // event then sorts after its cause when both are stored in one write (#1464)
@@ -1886,7 +2020,7 @@ public abstract partial class Dispatcher(
 
     var messageType = message.GetType();
     // A [GenerateStreamId] message gets its stream id before the receptor sees it, as on a publish (#1410 follow-up)
-    _autoGenerateStreamIdIfNeeded(message, messageType);
+    AutoGenerateStreamIdIfNeeded(message, messageType);
 
     // One lookup for every result overload; a receptor returning a tuple that holds the response is
     // run once and the response extracted from its result
@@ -1988,10 +2122,10 @@ public abstract partial class Dispatcher(
 
     var messageType = message.GetType();
     // A [GenerateStreamId] message gets its stream id before the receptor sees it, as on a publish (#1410 follow-up)
-    _autoGenerateStreamIdIfNeeded(message, messageType);
+    AutoGenerateStreamIdIfNeeded(message, messageType);
 
     // Check if receptor has [AwaitPerspectiveSync] attributes - requires async path
-    var hasSyncAttributes = _receptorRegistry is not null && _localReceptorsFor(messageType).Exists(r => r.SyncAttributes is { Count: > 0 });
+    var hasSyncAttributes = _hasSyncAttributes(messageType);
 
     // Check if there are ImmediateDetached or PostLifecycle receptors — if so, must go through async path
     var hasImmediateDetached = _hasImmediateDetachedReceptors(messageType);
@@ -2000,12 +2134,12 @@ public abstract partial class Dispatcher(
     // Try async receptor first (async takes precedence)
     var asyncInvoker = _lookupVoidReceptorInvoker(message, messageType);
     if (asyncInvoker != null) {
-      // If sync attributes, tracing, ImmediateDetached, or PostLifecycle exist, go through async path
-      if (_traceStore != null || hasSyncAttributes || hasImmediateDetached || hasPostLifecycle || _processesTagsAfterReceptor) {
+      // If sync attributes, tracing, ImmediateDetached, PostLifecycle, or tags exist, go through async path
+      if (_traceStore != null || hasSyncAttributes || hasImmediateDetached || hasPostLifecycle || _processesTagsAfterReceptorFor(messageType)) {
         return _localInvokeVoidWithSyncAndTracingAsync(message, messageType, context, asyncInvoker, callerMemberName, callerFilePath, callerLineNumber);
       }
 
-      // FAST PATH: Zero allocation when no tracing, sync attributes, ImmediateDetached, or PostLifecycle
+      // FAST PATH: Zero allocation when no tracing, sync attributes, ImmediateDetached, PostLifecycle, or tags
       // Invoke using delegate - zero reflection, strongly typed
       // Avoid async/await state machine allocation by returning task directly
       return asyncInvoker(message);
@@ -2014,8 +2148,8 @@ public abstract partial class Dispatcher(
     // Fallback to void sync receptor
     var syncInvoker = _lookupVoidSyncReceptorInvoker(message, messageType);
     if (syncInvoker != null) {
-      // If sync attributes, ImmediateDetached, or PostLifecycle exist, must go through async path
-      if (hasSyncAttributes || hasImmediateDetached || hasPostLifecycle || _processesTagsAfterReceptor) {
+      // If sync attributes, ImmediateDetached, PostLifecycle, or tags exist, must go through async path
+      if (hasSyncAttributes || hasImmediateDetached || hasPostLifecycle || _processesTagsAfterReceptorFor(messageType)) {
         return _localInvokeVoidSyncWithSyncCheckAsync(syncInvoker, message, messageType);
       }
       // Invoke synchronously - returns pre-completed ValueTask
@@ -2134,7 +2268,7 @@ public abstract partial class Dispatcher(
 
       // Start dispatch activity to serve as parent for handler traces
       // Handler traces created via ITracer.BeginHandlerTrace will link to this activity
-      using var dispatchActivity = WhizbangActivitySource.Execution.StartActivity($"Dispatch {TypeNameFormatter.ForLog(messageType)}");
+      using var dispatchActivity = WhizbangActivitySource.StartForType(WhizbangActivitySource.Execution, ACTIVITY_DISPATCH, messageType);
       dispatchActivity?.SetTag(TAG_MESSAGE_TYPE, TypeNameFormatter.DisplayName(messageType));
       dispatchActivity?.SetTag(TAG_MESSAGE_ID, envelope.MessageId.ToString());
       dispatchActivity?.SetTag(TAG_CORRELATION_ID, context.CorrelationId.ToString());
@@ -2144,6 +2278,8 @@ public abstract partial class Dispatcher(
         var msgTypeName = TypeNameFormatter.SimpleName(messageType);
         CascadeLogger.LogDebug("[CASCADE] VoidWithAnyInvoker: Invoking receptor for {MessageType}", msgTypeName);
       }
+      // #2659: the handling's reads span the receptor and the cascade of what it returns
+      using var reads = StreamReads.Begin();
       var result = await invoker(message);
       if (CascadeLogger.IsEnabled(LogLevel.Debug)) {
         var resultTypeName = result is null ? "null" : TypeNameFormatter.SimpleName(result.GetType());
@@ -2196,7 +2332,7 @@ public abstract partial class Dispatcher(
 
       // Start dispatch activity to serve as parent for handler traces
       // Handler traces created via ITracer.BeginHandlerTrace will link to this activity
-      using var dispatchActivity = WhizbangActivitySource.Execution.StartActivity($"Dispatch {TypeNameFormatter.ForLog(messageType)}");
+      using var dispatchActivity = WhizbangActivitySource.StartForType(WhizbangActivitySource.Execution, ACTIVITY_DISPATCH, messageType);
       dispatchActivity?.SetTag(TAG_MESSAGE_TYPE, TypeNameFormatter.DisplayName(messageType));
       dispatchActivity?.SetTag(TAG_MESSAGE_ID, envelope.MessageId.ToString());
       dispatchActivity?.SetTag(TAG_CORRELATION_ID, context.CorrelationId.ToString());
@@ -2266,7 +2402,7 @@ public abstract partial class Dispatcher(
 
     var messageType = actualMessage.GetType();
     // A [GenerateStreamId] message gets its stream id before the receptor sees it, as on a publish (#1410 follow-up)
-    _autoGenerateStreamIdIfNeeded(actualMessage, messageType);
+    AutoGenerateStreamIdIfNeeded(actualMessage, messageType);
 
     // Get strongly-typed delegate from generated code
     var invoker = _lookupResultInvoker<TResult>(actualMessage, messageType)
@@ -2314,13 +2450,13 @@ public abstract partial class Dispatcher(
 
     var messageType = actualMessage.GetType();
     // A [GenerateStreamId] message gets its stream id before the receptor sees it, as on a publish (#1410 follow-up)
-    _autoGenerateStreamIdIfNeeded(actualMessage, messageType);
+    AutoGenerateStreamIdIfNeeded(actualMessage, messageType);
 
     // Check if receptor has [AwaitPerspectiveSync] attributes - requires async path
-    var hasSyncAttributes = _receptorRegistry is not null && _localReceptorsFor(messageType).Exists(r => r.SyncAttributes is { Count: > 0 });
+    var hasSyncAttributes = _hasSyncAttributes(messageType);
 
     // Try async receptor first (async takes precedence); two or more local receptors all run (#1412)
-    var asyncInvoker = _runnerAsVoid(messageType) ?? GetVoidReceptorInvoker(actualMessage, messageType);
+    var asyncInvoker = _runnerAsVoid(messageType) ?? (GetVoidReceptorInvoker(actualMessage, messageType) is { } own ? _holdingVoid(own) : null);
     if (asyncInvoker != null) {
       return _localInvokeVoidWithTracingAsyncInternalAsync<TMessage>(message, actualMessage, messageType, context, asyncInvoker, new CallerLocation(callerMemberName, callerFilePath, callerLineNumber));
     }
@@ -2332,8 +2468,8 @@ public abstract partial class Dispatcher(
     // Fallback to void sync receptor
     var syncInvoker = GetVoidSyncReceptorInvoker(actualMessage, messageType);
     if (syncInvoker != null) {
-      // If sync attributes, ImmediateDetached, or PostLifecycle exist, must go through async path
-      if (hasSyncAttributes || hasImmediateDetached || hasPostLifecycle || _processesTagsAfterReceptor) {
+      // If sync attributes, ImmediateDetached, PostLifecycle, or tags exist, must go through async path
+      if (hasSyncAttributes || hasImmediateDetached || hasPostLifecycle || _processesTagsAfterReceptorFor(messageType)) {
         return _localInvokeVoidSyncWithSyncCheckAsync(syncInvoker, actualMessage, messageType);
       }
       // Invoke synchronously - returns pre-completed ValueTask
@@ -2384,7 +2520,7 @@ public abstract partial class Dispatcher(
         // Start dispatch activity to serve as parent for handler traces
         // Handler traces created via ITracer.BeginHandlerTrace will link to this activity
         var parentActivity = Activity.Current;
-        using var dispatchActivity = WhizbangActivitySource.Execution.StartActivity($"Dispatch {TypeNameFormatter.ForLog(messageType)}", ActivityKind.Internal);
+        using var dispatchActivity = WhizbangActivitySource.StartForType(WhizbangActivitySource.Execution, ACTIVITY_DISPATCH, messageType);
         if (dispatchActivity != null) {
           dispatchActivity.SetTag(TAG_MESSAGE_TYPE, TypeNameFormatter.DisplayName(messageType));
           dispatchActivity.SetTag(TAG_MESSAGE_ID, envelope.MessageId.ToString());
@@ -2461,7 +2597,7 @@ public abstract partial class Dispatcher(
 
         // Start dispatch activity to serve as parent for handler traces
         // Handler traces created via ITracer.BeginHandlerTrace will link to this activity
-        using var dispatchActivity = WhizbangActivitySource.Execution.StartActivity($"Dispatch {TypeNameFormatter.ForLog(messageType)}");
+        using var dispatchActivity = WhizbangActivitySource.StartForType(WhizbangActivitySource.Execution, ACTIVITY_DISPATCH, messageType);
         dispatchActivity?.SetTag(TAG_MESSAGE_TYPE, TypeNameFormatter.DisplayName(messageType));
         dispatchActivity?.SetTag(TAG_MESSAGE_ID, envelope.MessageId.ToString());
         dispatchActivity?.SetTag(TAG_CORRELATION_ID, context.CorrelationId.ToString());
@@ -2508,7 +2644,7 @@ public abstract partial class Dispatcher(
 
     // Start dispatch activity to serve as parent for handler traces
     // Handler traces created via ITracer.BeginHandlerTrace will link to this activity
-    using var dispatchActivity = WhizbangActivitySource.Execution.StartActivity($"Dispatch {TypeNameFormatter.ForLog(messageType)}");
+    using var dispatchActivity = WhizbangActivitySource.StartForType(WhizbangActivitySource.Execution, ACTIVITY_DISPATCH, messageType);
     dispatchActivity?.SetTag(TAG_MESSAGE_TYPE, TypeNameFormatter.DisplayName(messageType));
 
     // Invoke synchronously, with the message's envelope registered for a receptor that looks it up
@@ -2562,7 +2698,7 @@ public abstract partial class Dispatcher(
 
         // Start dispatch activity to serve as parent for handler traces
         // Handler traces created via ITracer.BeginHandlerTrace will link to this activity
-        using var dispatchActivity = WhizbangActivitySource.Execution.StartActivity($"Dispatch {TypeNameFormatter.ForLog(messageType)}");
+        using var dispatchActivity = WhizbangActivitySource.StartForType(WhizbangActivitySource.Execution, ACTIVITY_DISPATCH, messageType);
         dispatchActivity?.SetTag(TAG_MESSAGE_TYPE, TypeNameFormatter.DisplayName(messageType));
         dispatchActivity?.SetTag(TAG_MESSAGE_ID, envelope.MessageId.ToString());
         dispatchActivity?.SetTag(TAG_CORRELATION_ID, context.CorrelationId.ToString());
@@ -2617,6 +2753,7 @@ public abstract partial class Dispatcher(
 
     options = _withTimeout(options, out var timeoutScope);
     using var timeoutDisposal = timeoutScope;
+    using var sequenceIntegrityScope = SequenceIntegrityContext.EnterFor(options);   // #2566: what the handling produces inherits an explicit setting
     // A Routed<T> is unwrapped and its route reaches the decision: the LocalInvoke policy ignores it,
     // a policy the caller selects may not (#1410 follow-up)
     DispatchModes? route = null;
@@ -2626,7 +2763,7 @@ public abstract partial class Dispatcher(
 
     var messageType = message.GetType();
     // A [GenerateStreamId] message gets its stream id before the receptor sees it, as on a publish (#1410 follow-up)
-    _autoGenerateStreamIdIfNeeded(message, messageType);
+    AutoGenerateStreamIdIfNeeded(message, messageType);
     TResult result;
     var caller = new CallerLocation(callerMemberName, callerFilePath, callerLineNumber);
 
@@ -2666,6 +2803,7 @@ public abstract partial class Dispatcher(
 
     options = _withTimeout(options, out var timeoutScope);
     using var timeoutDisposal = timeoutScope;
+    using var sequenceIntegrityScope = SequenceIntegrityContext.EnterFor(options);   // #2566: what the handling produces inherits an explicit setting
     // A Routed<T> is unwrapped and its route reaches the decision: the LocalInvoke policy ignores it,
     // a policy the caller selects may not (#1410 follow-up)
     DispatchModes? route = null;
@@ -2675,7 +2813,7 @@ public abstract partial class Dispatcher(
 
     var messageType = message.GetType();
     // A [GenerateStreamId] message gets its stream id before the receptor sees it, as on a publish (#1410 follow-up)
-    _autoGenerateStreamIdIfNeeded(message, messageType);
+    AutoGenerateStreamIdIfNeeded(message, messageType);
     var asyncInvoker = _lookupVoidReceptorInvoker(message, messageType);
     var caller = new CallerLocation(callerMemberName, callerFilePath, callerLineNumber);
 
@@ -2717,7 +2855,7 @@ public abstract partial class Dispatcher(
       return;
     }
     var handledHere = decision.Local == LocalRun.Now
-      ? DeliveryReceipt.Delivered(MessageId.New(), TypeNameFormatter.SimpleName(messageType), context.CorrelationId, context.CausationId,
+      ? DeliveryReceipt.Delivered(_newMessageIdFor(message), TypeNameFormatter.SimpleName(messageType), context.CorrelationId, context.CausationId,
           _streamIdExtractor?.ExtractStreamId(message, messageType))
       : null;
     await _sendToOutboxViaScopeAsync(message, messageType, context, caller.MemberName, caller.FilePath, caller.LineNumber, options,
@@ -2816,7 +2954,7 @@ public abstract partial class Dispatcher(
 
       // Start dispatch activity to serve as parent for handler traces
       // Handler traces created via ITracer.BeginHandlerTrace will link to this activity
-      using var dispatchActivity = WhizbangActivitySource.Execution.StartActivity($"Dispatch {TypeNameFormatter.ForLog(messageType)}");
+      using var dispatchActivity = WhizbangActivitySource.StartForType(WhizbangActivitySource.Execution, ACTIVITY_DISPATCH, messageType);
       dispatchActivity?.SetTag(TAG_MESSAGE_TYPE, TypeNameFormatter.DisplayName(messageType));
       dispatchActivity?.SetTag(TAG_MESSAGE_ID, envelope.MessageId.ToString());
       dispatchActivity?.SetTag(TAG_CORRELATION_ID, context.CorrelationId.ToString());
@@ -2869,7 +3007,7 @@ public abstract partial class Dispatcher(
 
       // Start dispatch activity to serve as parent for handler traces
       // Handler traces created via ITracer.BeginHandlerTrace will link to this activity
-      using var dispatchActivity = WhizbangActivitySource.Execution.StartActivity($"Dispatch {TypeNameFormatter.ForLog(messageType)}");
+      using var dispatchActivity = WhizbangActivitySource.StartForType(WhizbangActivitySource.Execution, ACTIVITY_DISPATCH, messageType);
       dispatchActivity?.SetTag(TAG_MESSAGE_TYPE, TypeNameFormatter.DisplayName(messageType));
       dispatchActivity?.SetTag(TAG_MESSAGE_ID, envelope.MessageId.ToString());
       dispatchActivity?.SetTag(TAG_CORRELATION_ID, context.CorrelationId.ToString());
@@ -2973,7 +3111,7 @@ public abstract partial class Dispatcher(
 
     var messageType = message.GetType();
     // A [GenerateStreamId] message gets its stream id before the receptor sees it, as on a publish (#1410 follow-up)
-    _autoGenerateStreamIdIfNeeded(message, messageType);
+    AutoGenerateStreamIdIfNeeded(message, messageType);
 
     var invoker = _lookupResultInvoker<TResult>(message, messageType) ?? throw new ReceptorNotFoundException(messageType);
     return _localInvokeWithTracingAndReceiptAsync(message, messageType, context, invoker, callerMemberName, callerFilePath, callerLineNumber);
@@ -3007,9 +3145,10 @@ public abstract partial class Dispatcher(
 
     var messageType = message.GetType();
     // A [GenerateStreamId] message gets its stream id before the receptor sees it, as on a publish (#1410 follow-up)
-    _autoGenerateStreamIdIfNeeded(message, messageType);
+    AutoGenerateStreamIdIfNeeded(message, messageType);
 
     var invoker = _lookupResultInvoker<TResult>(message, messageType) ?? throw new ReceptorNotFoundException(messageType);
+    using var sequenceIntegrityScope = SequenceIntegrityContext.EnterFor(options);   // #2566: what the handling produces inherits an explicit setting
     var invokeResult = await _localInvokeWithTracingAndReceiptAndOptionsAsync(message, messageType, context, invoker, options);
     await _waitForPerspectivesIfNeededAsync(options);
     return invokeResult;
@@ -3037,7 +3176,7 @@ public abstract partial class Dispatcher(
         await _traceStore.StoreAsync(envelope);
       }
 
-      using var dispatchActivity = WhizbangActivitySource.Execution.StartActivity($"Dispatch {TypeNameFormatter.ForLog(messageType)}");
+      using var dispatchActivity = WhizbangActivitySource.StartForType(WhizbangActivitySource.Execution, ACTIVITY_DISPATCH, messageType);
       dispatchActivity?.SetTag(TAG_MESSAGE_TYPE, TypeNameFormatter.DisplayName(messageType));
       dispatchActivity?.SetTag(TAG_MESSAGE_ID, envelope.MessageId.ToString());
       dispatchActivity?.SetTag(TAG_CORRELATION_ID, context.CorrelationId.ToString());
@@ -3096,7 +3235,7 @@ public abstract partial class Dispatcher(
         await _traceStore.StoreAsync(envelope, options.CancellationToken);
       }
 
-      using var dispatchActivity = WhizbangActivitySource.Execution.StartActivity($"Dispatch {TypeNameFormatter.ForLog(messageType)}");
+      using var dispatchActivity = WhizbangActivitySource.StartForType(WhizbangActivitySource.Execution, ACTIVITY_DISPATCH, messageType);
       dispatchActivity?.SetTag(TAG_MESSAGE_TYPE, TypeNameFormatter.DisplayName(messageType));
       dispatchActivity?.SetTag(TAG_MESSAGE_ID, envelope.MessageId.ToString());
       dispatchActivity?.SetTag(TAG_CORRELATION_ID, context.CorrelationId.ToString());
@@ -3164,11 +3303,11 @@ public abstract partial class Dispatcher(
     int callerLineNumber,
     MessageId? presetMessageId = null
   ) {
-    var messageId = presetMessageId ?? MessageId.New();
+    var messageId = presetMessageId ?? _newMessageIdFor(message!);
 
     // Auto-generate StreamId for messages with [GenerateStreamId] attribute during envelope creation
     // Must run BEFORE _createHopMetadata so the hop captures the generated StreamId
-    _autoGenerateStreamIdIfNeeded(message!, typeof(TMessage));
+    AutoGenerateStreamIdIfNeeded(message!, typeof(TMessage));
 
     // Extract aggregate ID and add to hop metadata (for streamId extraction)
     var hopMetadata = _createHopMetadata(message!, typeof(TMessage));
@@ -3218,7 +3357,7 @@ public abstract partial class Dispatcher(
     string callerMemberName,
     string callerFilePath,
     int callerLineNumber
-  ) => _createEnvelope(message, context, dispatchContext, new CallerLocation(callerMemberName, callerFilePath, callerLineNumber), MessageId.New());
+  ) => _createEnvelope(message, context, dispatchContext, new CallerLocation(callerMemberName, callerFilePath, callerLineNumber), _newMessageIdFor(message));
 
   /// <summary>
   /// As the overload above, under an id the caller minted: a batch mints its copies' ids before their
@@ -3238,7 +3377,7 @@ public abstract partial class Dispatcher(
     // Auto-generate StreamId for messages with [GenerateStreamId] attribute during envelope creation
     // Must run BEFORE _createHopMetadata so the hop captures the generated StreamId
     var messageType = message.GetType();
-    _autoGenerateStreamIdIfNeeded(message, messageType);
+    AutoGenerateStreamIdIfNeeded(message, messageType);
 
     // Extract aggregate ID and add to hop metadata (for streamId extraction)
     var hopMetadata = _createHopMetadata(message, messageType);
@@ -3375,11 +3514,11 @@ public abstract partial class Dispatcher(
   /// </summary>
   private Guid _generateEventIdAndTrack(object msg, Type messageType, IMessageEnvelope? sourceEnvelope, bool track = true) {
 #pragma warning disable CA1848 // Diagnostic logging - performance not critical
-    var eventId = _mintEmissionId(sourceEnvelope, messageType);
+    var eventId = _mintEmissionId(sourceEnvelope, messageType, msg);
     var streamId = _streamIdExtractor?.ExtractStreamId(msg, messageType) ?? Guid.Empty;
 
-    // Auto-generate StreamId based on [GenerateStreamId] attribute policy
-    streamId = _autoGenerateStreamIdIfNeeded(msg, messageType, streamId);
+    // Auto-generate StreamId based on [GenerateStreamId] attribute policy, derived from the event's own id (#2274)
+    streamId = _autoGenerateStreamIdIfNeeded(msg, messageType, streamId, startedBy: eventId);
 
     // Cascade StreamId propagation: inherit from source command when event's StreamId is still empty
     streamId = _cascadeStreamIdFromSourceIfNeeded(msg, messageType, streamId, sourceEnvelope);
@@ -3406,18 +3545,19 @@ public abstract partial class Dispatcher(
   /// re-derives the same ids and the store's primary keys turn the second copy into a counted no-op
   /// instead of a republish. A root emission with no source keeps a fresh time-ordered id.
   /// </summary>
-  /// <docs>fundamentals/dispatcher/message-cascade#emission-identity</docs>
+  /// <docs>fundamentals/dispatcher/message-cascade#every-dispatch-path-derives</docs>
   /// <tests>tests/Whizbang.Core.Unit.Dispatcher.Tests/Dispatcher/DispatcherEmissionIdentityTests.cs</tests>
-  private Guid _mintEmissionId(IMessageEnvelope? sourceEnvelope, Type emittedType) {
+  /// <remarks>
+  /// A derived id is recorded against <paramref name="message"/> with the fingerprint of its inputs (#2832), so the
+  /// envelope that stores or sends it carries the fingerprint; null for an id that names no message (an emission anchor).
+  /// </remarks>
+  private Guid _mintEmissionId(IMessageEnvelope? sourceEnvelope, Type emittedType, object? message) {
+    // With no source envelope, an emission made inside a receptor's handling is that handling's (#2543)
+    sourceEnvelope ??= ReceptorHandling.Current;
     if (sourceEnvelope is null) {
       return ValueObjects.TrackedGuid.New();
     }
-    // A nested local cascade hands receptors a wrapper that reports the inbound message's id and handler.
-    // Their emissions anchor on the cascaded message that caused them (carried by the wrapper) so they
-    // cannot collide with the top-level handler's emissions of the same type.
-    var anchor = sourceEnvelope is CascadeEnvelopeWrapper { EmissionAnchor: { } nestedAnchor }
-      ? nestedAnchor
-      : sourceEnvelope.MessageId.Value;
+    var anchor = _emissionAnchor(sourceEnvelope);
     if (anchor == Guid.Empty) {
       return ValueObjects.TrackedGuid.New();
     }
@@ -3427,7 +3567,11 @@ public abstract partial class Dispatcher(
       _instanceProvider.ServiceName,
       sourceEnvelope.DispatchContext?.HandlerName,
       TypeNameFormatter.Format(emittedType),
-      ordinal);
+      ordinal,
+      out var fingerprint);
+    if (message is not null) {
+      DerivationFingerprints.Record(message, eventId, fingerprint);
+    }
 #pragma warning disable CA1848 // Diagnostic logging - performance not critical
     if (CascadeLogger.IsEnabled(LogLevel.Debug)) {
       CascadeLogger.LogDebug("[CASCADE] Emission id derived from source {SourceMessageId} ordinal {Ordinal}: {EventId}",
@@ -3438,15 +3582,120 @@ public abstract partial class Dispatcher(
   }
 
   /// <summary>
-  /// Auto-generates a StreamId based on [GenerateStreamId] attribute policy if applicable.
+  /// The message a handling's derived ids anchor on. A nested local cascade hands receptors a wrapper that reports the
+  /// inbound message's id and handler; their emissions anchor on the cascaded message that caused them (carried by the
+  /// wrapper) so they cannot collide with the top-level handler's emissions of the same type. Empty when the handling's
+  /// envelope carries no id.
+  /// </summary>
+  private static Guid _emissionAnchor(IMessageEnvelope handling) => ReceptorHandling.AnchorOf(handling);
+
+  /// <summary>
+  /// The stream a <c>[GenerateStreamId]</c> message starts when nothing it carries derives one: the one path every
+  /// generation without a message id takes. Inside a receptor's handling (<see cref="ReceptorHandling"/>) it derives
+  /// from the handling (<see cref="GeneratedStreamIdentity.DeriveInHandling"/>) at the handling's next ordinal for this
+  /// purpose, once per message (<see cref="GeneratedStreamAssignments"/>), so a redelivered handling sends commands on the
+  /// streams its first run started (#2537) and invokes events on them (#2552): a locally invoked event's void path builds
+  /// no envelope, so the event has no id to derive from when its stream is generated. A stream a publish or cascade
+  /// already derived from the message's own id (<see cref="_streamStartedBy"/>) is returned as it is. Outside a
+  /// handling, and for a handling with no message id, a fresh stream is minted, once per message instance: the
+  /// envelopes one send builds (the local run's, the stored copy's, the one a local run of the copy is registered
+  /// under) all name the stream the first of them minted (#2539). That path reads one ambient value and one table
+  /// entry and allocates nothing, so generating the stream costs the void local invoke nothing.
+  /// </summary>
+  /// <docs>fundamentals/dispatcher/message-cascade#every-dispatch-path-derives</docs>
+  /// <tests>tests/Whizbang.Core.Unit.Dispatcher.Tests/Dispatcher/DispatcherDerivedIdentityInHandlingTests.cs</tests>
+  /// <tests>tests/Whizbang.Core.Unit.Dispatcher.Tests/Dispatcher/DispatcherLocalInvokeGeneratedStreamAllocationTests.cs</tests>
+  /// <tests>tests/Whizbang.Core.Component.Tests/Dispatcher/DispatchTangentialParityComponentTests.cs</tests>
+  private Guid _generatedStreamOf(object message, Type messageType) =>
+    _streamAssigningHandling() is { } handling
+      ? _generatedStreamInHandling(handling, message, messageType)
+      : GeneratedStreamAssignments.GetOrMint(message);
+
+  /// <summary>
+  /// The stream <paramref name="message"/> starts in <paramref name="handling"/>, derived at the handling's next ordinal
+  /// once per message. A method of its own because the derivation's closure is allocated where its captured locals are
+  /// declared: inline, the compiler allocated it on entry to <see cref="_generatedStreamOf"/>, so the void local invoke
+  /// paid 56 bytes for it outside a handling, where it is never used.
+  /// </summary>
+  private Guid _generatedStreamInHandling(IMessageEnvelope handling, object message, Type messageType) {
+    var cause = _emissionAnchor(handling);
+    var serviceName = _instanceProvider.ServiceName;
+    var handlerName = handling.DispatchContext.HandlerName;
+    var typeName = TypeNameFormatter.Format(messageType);
+    return GeneratedStreamAssignments.GetOrAdd(handling, message,
+      ordinal => GeneratedStreamIdentity.DeriveInHandling(cause, serviceName, handlerName, typeName, ordinal));
+  }
+
+  /// <summary>
+  /// The stream a <c>[GenerateStreamId]</c> message starts when it has just been given the id
+  /// <paramref name="startedBy"/> (a publish, a cascade, #2274): derived from that id, and recorded as the stream the
+  /// instance names where <see cref="_generatedStreamOf"/> looks, so the envelope the same dispatch's local run builds
+  /// afterwards names it too instead of generating a second stream (#2552).
+  /// </summary>
+  /// <tests>tests/Whizbang.Core.Unit.Dispatcher.Tests/Dispatcher/DispatcherDerivedIdentityInHandlingTests.cs</tests>
+  private static Guid _streamStartedBy(object message, Guid startedBy) {
+    var stream = GeneratedStreamIdentity.Derive(startedBy);
+    GeneratedStreamAssignments.Assign(_streamAssigningHandling(), message, stream);
+    return stream;
+  }
+
+  /// <summary>
+  /// The handling a generated stream is kept with: the ambient receptor handling when its envelope carries a message id
+  /// to derive from, otherwise null (outside a handling, or one with no message id), where a stream is minted.
+  /// </summary>
+  private static IMessageEnvelope? _streamAssigningHandling() =>
+    ReceptorHandling.Current is { } handling && _emissionAnchor(handling) != Guid.Empty ? handling : null;
+
+  /// <summary>
+  /// The id of every message a dispatch path creates: the one place the dispatcher makes a message id (#2543). Inside a
+  /// receptor's handling (<paramref name="handling"/>, or the ambient <see cref="ReceptorHandling"/>) it derives from
+  /// the handling, so a redelivery dispatches under the ids of its first run and the stored copies absorb it: an event
+  /// through <see cref="_mintEmissionId"/>, on the same ordinals as what the receptor returns (#2274); any other message
+  /// (a command sent or invoked locally) through <see cref="_mintSentMessageId"/>, on ordinals of its own, so sending
+  /// does not shift the handling's event ids. A batch creates its items' ids in item order, so each item derives at its
+  /// own position. Outside a handling it is minted, as before.
+  /// </summary>
+  /// <docs>fundamentals/dispatcher/message-cascade#every-dispatch-path-derives</docs>
+  /// <tests>tests/Whizbang.Core.Unit.Dispatcher.Tests/Dispatcher/DispatcherDerivedIdentityInHandlingTests.cs</tests>
+  /// <tests>tests/Whizbang.Core.Unit.Dispatcher.Tests/Dispatcher/DispatcherSendPathsDerivedIdentityTests.cs</tests>
+  /// <tests>tests/Whizbang.Core.Component.Tests/Dispatcher/DispatchSurfaceDerivedIdentityComponentTests.cs</tests>
+  /// <tests>tests/Whizbang.Core.Component.Tests/Dispatcher/DispatcherMessageIdSourceGuardTests.cs</tests>
+  private MessageId _newMessageIdFor(object message, IMessageEnvelope? handling = null) {
+    handling ??= ReceptorHandling.Current;
+    if (handling is null) {
+      return MessageId.New();
+    }
+    var messageType = message.GetType();
+    return new MessageId(message is IEvent ? _mintEmissionId(handling, messageType, message) : _mintSentMessageId(handling, message, messageType));
+  }
+
+  /// <summary>
+  /// The id of a message other than an event created inside <paramref name="handling"/>: derived from the handling at its
+  /// next send ordinal (<see cref="SentMessageIdentity"/>), or minted when the handling's envelope carries no message id.
+  /// </summary>
+  private Guid _mintSentMessageId(IMessageEnvelope handling, object message, Type messageType) {
+    var cause = _emissionAnchor(handling);
+    if (cause == Guid.Empty) {
+      return ValueObjects.TrackedGuid.New();
+    }
+    var id = SentMessageIdentity.Derive(cause, _instanceProvider.ServiceName, handling.DispatchContext.HandlerName,
+      TypeNameFormatter.Format(messageType), SentMessageIdentity.NextOrdinal(handling), out var fingerprint);
+    // #2832: the envelope that stores or sends it carries the fingerprint of what the id was derived from.
+    DerivationFingerprints.Record(message, id, fingerprint);
+    return id;
+  }
+
+  /// <summary>
+  /// Auto-generates a StreamId based on [GenerateStreamId] attribute policy if applicable, derived from
+  /// <paramref name="startedBy"/>, the id of the message that starts the stream (#2274).
   /// Returns the (potentially updated) streamId.
   /// </summary>
-  private Guid _autoGenerateStreamIdIfNeeded(object msg, Type messageType, Guid streamId) {
+  private Guid _autoGenerateStreamIdIfNeeded(object msg, Type messageType, Guid streamId, Guid startedBy) {
 #pragma warning disable CA1848 // Diagnostic logging - performance not critical
     if (_streamIdExtractor is not null) {
       var (shouldGenerate, onlyIfEmpty) = _streamIdExtractor.GetGenerationPolicy(msg);
       if (shouldGenerate && (!onlyIfEmpty || streamId == Guid.Empty)) {
-        var minted = ValueObjects.TrackedGuid.New();
+        var minted = _streamStartedBy(msg, startedBy);
         // A [StreamId] property as well as IHasStreamId, as the publish path sets it (#1410 follow-up)
         if (msg is IHasStreamId hasStreamId) {
           hasStreamId.StreamId = minted;
@@ -3470,9 +3719,11 @@ public abstract partial class Dispatcher(
   /// Auto-generates StreamId for messages with [GenerateStreamId] attribute during envelope creation.
   /// This ensures commands (and any IMessage) get their StreamId populated before dispatch,
   /// using the same plumbing as [Populate*] attributes.
-  /// Events cascaded from receptors are handled separately in the cascade path.
+  /// Events cascaded from receptors are handled separately in the cascade path. With <paramref name="startedBy"/>,
+  /// the id of the message that starts the stream, the stream id derives from it (#2274); without it the stream comes
+  /// from <see cref="_generatedStreamOf"/>, derived from the handling for a command sent inside one (#2537).
   /// </summary>
-  private void _autoGenerateStreamIdIfNeeded(object message, Type messageType) {
+  internal void AutoGenerateStreamIdIfNeeded(object message, Type messageType, Guid? startedBy = null) {
     if (_streamIdExtractor is null) {
       return;
     }
@@ -3484,7 +3735,7 @@ public abstract partial class Dispatcher(
 
     var streamId = _streamIdExtractor.ExtractStreamId(message, messageType) ?? Guid.Empty;
     if (!onlyIfEmpty || streamId == Guid.Empty) {
-      var newStreamId = ValueObjects.TrackedGuid.New();
+      var newStreamId = startedBy is { } messageId ? _streamStartedBy(message, messageId) : _generatedStreamOf(message, messageType);
 
       // Try IHasStreamId first (direct interface), then fall back to generated setter
       if (message is IHasStreamId hasStreamId) {
@@ -3493,9 +3744,13 @@ public abstract partial class Dispatcher(
         _streamIdExtractor.SetStreamId(message, newStreamId);
       }
 
-#pragma warning disable CA1873 // TypeNameFormatter.ForLog reads Type.Name: no cost to defer (#2267)
-      Log.StreamIdAutoGenerated(CascadeLogger, newStreamId, TypeNameFormatter.ForLog(messageType), onlyIfEmpty);
+      // The type's name only with debug on: the runtime caches it behind a weak handle, so reading it with debug off
+      // allocated after every collection on every dispatch of a message that generates its stream (#2548)
+      if (CascadeLogger.IsEnabled(LogLevel.Debug)) {
+#pragma warning disable CA1873 // guarded by the IsEnabled check above, which the rule does not see through
+        Log.StreamIdAutoGenerated(CascadeLogger, newStreamId, TypeNameFormatter.ForLog(messageType), onlyIfEmpty);
 #pragma warning restore CA1873
+      }
     }
   }
 
@@ -3504,7 +3759,7 @@ public abstract partial class Dispatcher(
   /// Returns the (potentially updated) streamId.
   /// </summary>
   private Guid _cascadeStreamIdFromSourceIfNeeded(object msg, Type messageType, Guid streamId, IMessageEnvelope? sourceEnvelope) =>
-    streamId == Guid.Empty ? _inheritSourceStreamId(msg, messageType, sourceEnvelope) ?? streamId : streamId;
+    streamId == Guid.Empty ? InheritSourceStreamId(msg, messageType, sourceEnvelope) ?? streamId : streamId;
 
   /// <summary>
   /// The one rule by which a cascaded message that names no stream takes the stream of the message that caused it:
@@ -3521,7 +3776,7 @@ public abstract partial class Dispatcher(
   /// </remarks>
   /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/StreamResolutionParityTests.cs</tests>
   /// <tests>tests/Whizbang.Core.Unit.Dispatcher.Tests/Dispatcher/DispatcherStrongIdStreamInheritanceTests.cs</tests>
-  private Guid? _inheritSourceStreamId(object message, Type messageType, IMessageEnvelope? sourceEnvelope) {
+  internal Guid? InheritSourceStreamId(object message, Type messageType, IMessageEnvelope? sourceEnvelope) {
     if (sourceEnvelope is null || _streamIdExtractor is null) {
       return null;
     }
@@ -3537,9 +3792,12 @@ public abstract partial class Dispatcher(
       _logRefusedInheritanceOnce(sourceType, messageType);
       return null;
     }
-#pragma warning disable CA1873 // TypeNameFormatter.ForLog reads Type.Name: no cost to defer (#2267)
-    Log.StreamIdPropagatedFromSource(CascadeLogger, inherited, TypeNameFormatter.ForLog(sourceType), TypeNameFormatter.ForLog(messageType));
+    // Both names only with debug on: every cascade that inherits its stream passes here (#2548)
+    if (CascadeLogger.IsEnabled(LogLevel.Debug)) {
+#pragma warning disable CA1873 // guarded by the IsEnabled check above, which the rule does not see through
+      Log.StreamIdPropagatedFromSource(CascadeLogger, inherited, TypeNameFormatter.ForLog(sourceType), TypeNameFormatter.ForLog(messageType));
 #pragma warning restore CA1873
+    }
     return inherited;
   }
 
@@ -3557,7 +3815,7 @@ public abstract partial class Dispatcher(
   /// <tests>tests/Whizbang.Core.Unit.Dispatcher.Tests/Dispatcher/DispatcherStrongIdStreamInheritanceTests.cs:EachRefusedPairOfTypes_IsLoggedOnceAsync</tests>
   private void _logRefusedInheritanceOnce(Type sourceType, Type messageType) {
     if (_refusedStreamInheritances.TryAdd((sourceType, messageType), 0)) {
-#pragma warning disable CA1873 // TypeNameFormatter.ForLog reads Type.Name: no cost to defer (#2267)
+#pragma warning disable CA1873 // a warning logged once per pair of types, not per message
       Log.StreamIdInheritanceRefused(CascadeLogger, TypeNameFormatter.ForLog(sourceType), TypeNameFormatter.ForLog(messageType));
 #pragma warning restore CA1873
     }
@@ -3651,7 +3909,7 @@ public abstract partial class Dispatcher(
 
     // The copy's id is minted here when the caller did not give one, so the local run's envelope carries
     // the id the copy is stored under (#1464)
-    var copyId = _writesCopy(in decision) ? eventId ?? MessageId.New().Value : eventId;
+    var copyId = _writesCopy(in decision) ? eventId ?? _newMessageIdFor(message, sourceEnvelope).Value : eventId;
     if (decision.WriteEventStoreOnly && message is IEvent) {
       await CascadeToEventStoreOnlyAsync(message, messageType, sourceEnvelope, copyId);
     }
@@ -3788,11 +4046,15 @@ public abstract partial class Dispatcher(
   internal ValueTask ProcessTagsIfEnabledAsync(object message, Type messageType, CancellationToken ct = default) {
     // Runs after every dispatch, so it allocates nothing while debug is off (#1756): the log calls are
     // source-generated and check the level before building anything, and the step completes synchronously unless
-    // the processor does not, so no async state machine is created on the common paths
+    // the processor does not, so no async state machine is created on the common paths. The type's name is read
+    // only when debug is on: the runtime caches Type.Name behind a weak handle, so after a collection the read
+    // allocates again (#2528)
     var logger = DispatcherLogger;
-#pragma warning disable CA1873 // TypeNameFormatter.ForLog reads Type.Name: no cost to defer (#2267)
-    Log.TagProcessingEntered(logger, TypeNameFormatter.ForLog(messageType));
+    if (logger.IsEnabled(LogLevel.Debug)) {
+#pragma warning disable CA1873 // guarded by the IsEnabled check above, which the rule does not see through
+      Log.TagProcessingEntered(logger, TypeNameFormatter.ForLog(messageType));
 #pragma warning restore CA1873
+    }
 
     // Skip if tag processing is disabled
     if (!_coreOptions.EnableTagProcessing) {
@@ -3880,6 +4142,8 @@ public abstract partial class Dispatcher(
 
   private Task _runDetachedStagesAsync(IMessageEnvelope envelope, LifecycleStage[] stages) =>
     Task.Run(async () => {
+      // Flows the caller's security context and admission mark, but not its unit of work (#2944)
+      DispatchOutboxCollector.ClearForDetachedWork();
       try {
         // Dispatcher is a singleton: the scoped IReceptorInvoker comes from a scope of the stage's own
         await using var scope = _scopeFactory.CreateAsyncScope();
@@ -4092,11 +4356,12 @@ public abstract partial class Dispatcher(
     _resolveReEmissionDiagnostic()?.RecordEmission(TypeNameFormatter.Format(eventType));
     try {
 
-      // Auto-generate StreamId for events with [GenerateStreamId] attribute
-      _autoGenerateStreamIdIfNeeded(eventData, eventType);
+      // Create MessageId once - used for the outbox row and, for an event, as its event store event_id (store_outbox_messages -> _emit_event_store_chain).
+      // Inside a receptor's handling it derives from the handling, as a returned event's does (#2274)
+      var messageId = _newMessageIdFor(eventData);
 
-      // Create MessageId once - used for the outbox row and, for an event, as its event store event_id (store_outbox_messages -> _emit_event_store_chain)
-      var messageId = MessageId.New();
+      // Auto-generate StreamId for events with [GenerateStreamId] attribute, derived from the event's id (#2274)
+      AutoGenerateStreamIdIfNeeded(eventData, eventType, startedBy: messageId.Value);
 
       // Extract stream ID early — needed for both sync tracking and delivery receipt
       var streamId = _streamIdExtractor?.ExtractStreamId(eventData, eventType);
@@ -4199,6 +4464,7 @@ public abstract partial class Dispatcher(
 
     options = _withTimeout(options, out var timeoutScope);
     using var timeoutDisposal = timeoutScope;
+    using var sequenceIntegrityScope = SequenceIntegrityContext.EnterFor(options);   // #2566: what the handling produces inherits an explicit setting
     options.CancellationToken.ThrowIfCancellationRequested();
 
     await _awaitSchemaReadyAsync(options.CancellationToken).ConfigureAwait(false);
@@ -4212,10 +4478,11 @@ public abstract partial class Dispatcher(
     _resolveReEmissionDiagnostic()?.RecordEmission(TypeNameFormatter.Format(eventType));
     try {
 
-      // Auto-generate StreamId for events with [GenerateStreamId] attribute
-      _autoGenerateStreamIdIfNeeded(eventData, eventType);
+      // Inside a receptor's handling the id derives from the handling, as a returned event's does (#2274)
+      var messageId = _newMessageIdFor(eventData);
 
-      var messageId = MessageId.New();
+      // Auto-generate StreamId for events with [GenerateStreamId] attribute, derived from the event's id (#2274)
+      AutoGenerateStreamIdIfNeeded(eventData, eventType, startedBy: messageId.Value);
 
       // Tracked for perspective sync as the plain overload tracks it (#1410 follow-up)
       if (_streamIdExtractor?.ExtractStreamId(eventData, eventType) is { } trackedStreamId) {
@@ -4289,7 +4556,21 @@ public abstract partial class Dispatcher(
   [DebuggerStepThrough]
   [StackTraceHidden]
 #endif
-  public async Task<bool> PublishOnceAsync<TEvent>(string claimKey, TEvent eventData, CancellationToken cancellationToken = default) {
+  public Task<bool> PublishOnceAsync<TEvent>(string claimKey, TEvent eventData, CancellationToken cancellationToken = default)
+    => PublishOnceAsync(claimKey, eventData, TrackedGuid.New(), cancellationToken);
+
+  /// <summary>
+  /// <see cref="PublishOnceAsync{TEvent}(string, TEvent, CancellationToken)"/>, claiming under
+  /// <paramref name="claimedById"/> so the holder can be read back through
+  /// <see cref="IClaimedEmissionStore.GetClaimedByAsync"/>.
+  /// </summary>
+  /// <tests>tests/Whizbang.Core.Unit.Dispatcher.Tests/Dispatcher/DispatcherPublishOnceTests.cs:PublishOnceAsync_WithAHolder_ClaimsUnderThatHolderAsync</tests>
+  /// <docs>fundamentals/dispatcher/publish-once#claim-holders</docs>
+#if !WHIZBANG_ENABLE_FRAMEWORK_DEBUGGING
+  [DebuggerStepThrough]
+  [StackTraceHidden]
+#endif
+  public async Task<bool> PublishOnceAsync<TEvent>(string claimKey, TEvent eventData, Guid claimedById, CancellationToken cancellationToken = default) {
     ArgumentException.ThrowIfNullOrWhiteSpace(claimKey);
 #pragma warning disable S2955 // Generic parameters not constrained to reference types should not be compared to 'null'
     if (eventData == null) {
@@ -4309,7 +4590,7 @@ public abstract partial class Dispatcher(
 
     var eventTypeName = TypeNameFormatter.SimpleName(eventData.GetType());
 
-    var claimed = await claimStore.TryClaimAsync(claimKey, TrackedGuid.New(), cancellationToken).ConfigureAwait(false);
+    var claimed = await claimStore.TryClaimAsync(claimKey, claimedById, cancellationToken).ConfigureAwait(false);
     if (!claimed) {
       _dispatcherMetrics?.PublishOnceClaimsLost.Add(1,
         new KeyValuePair<string, object?>(METRIC_MESSAGE_TYPE, eventTypeName));
@@ -4352,8 +4633,14 @@ public abstract partial class Dispatcher(
   /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/DispatchExecutionIntegrationTests.cs:MessageWithALocalHandler_TheHandlerSeesTheSentTimeAndCorrelationTheStoredRowCarriesAsync</tests>
   // S3776: Multi-mode cascade dispatch — complexity from conditional logging + Local/EventStore/Outbox routing paths
 #pragma warning disable S3776
-  public Task CascadeMessageAsync(IMessage message, IMessageEnvelope? sourceEnvelope, Dispatch.DispatchModes mode, CancellationToken cancellationToken = default) =>
-    _cascadeMessageAsync(message, sourceEnvelope, mode, presetEventId: null, cancellationToken);
+  public Task CascadeMessageAsync(IMessage message, IMessageEnvelope? sourceEnvelope, Dispatch.DispatchModes mode, CancellationToken cancellationToken = default) {
+    // The source's id anchors every id derived for what the cascade emits, and a derived id is stamped v7 whatever its
+    // anchor, so the anchor is checked here (#2528). A source without an id anchors nothing: fresh ids are minted.
+    if (sourceEnvelope is not null && sourceEnvelope.MessageId.Value != Guid.Empty) {
+      _guidOrdering.ValidateMessageId(sourceEnvelope.MessageId.Value, message.GetType(), "Dispatcher.Cascade");
+    }
+    return _cascadeMessageAsync(message, sourceEnvelope, mode, presetEventId: null, cancellationToken);
+  }
 
   /// <summary>
   /// Cascades a message; <paramref name="presetEventId"/>, when given, is the id an event is stored under instead of
@@ -4389,8 +4676,8 @@ public abstract partial class Dispatcher(
     // Track event for perspective sync - enables cross-scope sync via singleton tracker
     // CRITICAL: This is the primary path for receptor event cascading via DispatcherEventCascader
     if (message is IEvent) {
-      eventId = presetEventId ?? _mintEmissionId(sourceEnvelope, messageType);
-      var streamId = _resolveStreamId(message, messageType, sourceEnvelope);
+      eventId = presetEventId ?? _mintEmissionId(sourceEnvelope, messageType, message);
+      var streamId = _resolveStreamId(message, messageType, sourceEnvelope, eventId.Value);
       if (_persists(mode)) {
         _trackEventForSync(messageType, eventId.Value, streamId);
       }
@@ -4409,7 +4696,7 @@ public abstract partial class Dispatcher(
     // refused it as a null payload (#1410 follow-up)
     IMessageEnvelope? cascadeEnvelopeFor() =>
       (sourceEnvelope ?? _captureAmbientSourceEnvelope()) is { } cascadeSource
-        ? new CascadeEnvelopeWrapper(cascadeSource) { EmissionAnchor = eventId ?? _mintEmissionId(sourceEnvelope, messageType) }
+        ? new CascadeEnvelopeWrapper(cascadeSource) { EmissionAnchor = eventId ?? _mintEmissionId(sourceEnvelope, messageType, message: null) }
         : null;
     await _carryOutCascadeAsync(message, messageType, mode, cascadeEnvelopeFor, sourceEnvelope, eventId, cancellationToken).ConfigureAwait(false);
 
@@ -4422,9 +4709,9 @@ public abstract partial class Dispatcher(
 
   /// <summary>
   /// Resolves the StreamId for a cascaded event, including inheritance from source command
-  /// and auto-generation based on [GenerateStreamId] attribute policy.
+  /// and auto-generation based on [GenerateStreamId] attribute policy, derived from the event's own id (#2274).
   /// </summary>
-  private Guid _resolveStreamId(IMessage message, Type messageType, IMessageEnvelope? sourceEnvelope) {
+  private Guid _resolveStreamId(IMessage message, Type messageType, IMessageEnvelope? sourceEnvelope, Guid eventId) {
     var streamId = _streamIdExtractor?.ExtractStreamId(message, messageType) ?? Guid.Empty;
 
     // Cascade StreamId propagation: inherit from source command when event's StreamId is empty
@@ -4433,7 +4720,7 @@ public abstract partial class Dispatcher(
     // Auto-generate StreamId based on [GenerateStreamId] attribute policy, for a [StreamId] property as well
     // as IHasStreamId: the cascade used to leave a plain property empty (#1410 follow-up)
     if (streamId == Guid.Empty) {
-      streamId = _autoGenerateStreamIdIfNeeded(message, messageType, streamId);
+      streamId = _autoGenerateStreamIdIfNeeded(message, messageType, streamId, startedBy: eventId);
     }
 
     return streamId;
@@ -4538,6 +4825,8 @@ public abstract partial class Dispatcher(
       var envelope = _createOutboxEnvelopeWithHop(eventData, eventType, messageId, sourceEnvelope, destination);
       _stampExplicitPriority(envelope, priority);   // an explicit number on the options is the caller's declaration
       envelope.PayloadLimitOverride = options?.MaxPayloadBytes;
+      envelope.SequenceIntegrityOverride = options?.SequenceIntegrity;
+      envelope.SequenceHoldTimeOverride = options?.SequenceHoldTime;
       // A copy marked handled here (a cascade that ran the event's receptors, which reaches this through
       // the generated outbox cascade) records it as a publish does (#1410 follow-up)
       if (recordLocalDispatch || _outboxCopyMark.Value == OutboxCopyMark.HandledLocally) {
@@ -4734,7 +5023,9 @@ public abstract partial class Dispatcher(
       }
       var childId = carriedIds is not null
         ? carriedIds[ordinal]
-        : CompositeChildIdentity.ForChild(messageId.Value, ordinal, inner.GetType());
+        : _deriveCompositeChildId(inner, messageId.Value, ordinal);
+      // A composite that carries its children's ids hands them in as plain Guids (#2528).
+      _guidOrdering.ValidateMessageId(childId, inner.GetType(), "Dispatcher.CompositeFanOut");
       try {
         await _cascadeMessageAsync(inner, sourceEnvelope, DispatchModes.Local, childId, CancellationToken.None).ConfigureAwait(false);
       } catch (Exception ex) when (!atomic) {
@@ -4747,6 +5038,17 @@ public abstract partial class Dispatcher(
     }
   }
 #pragma warning restore S3776
+
+  /// <summary>
+  /// The id a composite's child is stored under when the composite carries none: derived from the composite, the child's
+  /// position and its type, as every receiver derives it, and recorded with the fingerprint of those inputs (#2832) so the
+  /// local copy carries the fingerprint every receiver's copy does.
+  /// </summary>
+  private static Guid _deriveCompositeChildId(IMessage inner, Guid compositeId, int ordinal) {
+    var childId = CompositeChildIdentity.ForChild(compositeId, ordinal, inner.GetType(), out var fingerprint);
+    DerivationFingerprints.Record(inner, childId, fingerprint);
+    return childId;
+  }
 
   // Hop-first identity/scope resolution now lives in CascadeContext (CascadeContext.ResolveHopFirstIdentity /
   // ResolveHopFirstScope) so every hop builder — here AND in other classes (e.g. SecurityContextEventStoreDecorator)
@@ -4793,7 +5095,7 @@ public abstract partial class Dispatcher(
   /// </summary>
   private MessageEnvelope<TEvent> _createOutboxEnvelopeWithHop<TEvent>(TEvent eventData, Type eventType, MessageId messageId, IMessageEnvelope? sourceEnvelope, string? destination) {
     // Extract aggregate ID and add to hop metadata (for streamId extraction)
-    var hopMetadata = _createHopMetadata(eventData!, eventType);
+    var hopMetadata = _createHopMetadata(eventData!, eventType, sourceEnvelope);
 
     // Scope + identity are carried on the SOURCE HOP captured at the calling site — hop-FIRST — falling back to
     // ambient only when no source hop was threaded (see CascadeContext.ResolveHopFirstScope /
@@ -4865,8 +5167,9 @@ public abstract partial class Dispatcher(
     // Composite pre-fanout hook (plans/composite-events-turnkey.md, Phase B): when a dispatch step has
     // opened an ambient outbox collector, divert this message into it instead of the work-coordinator so
     // it can be committed atomically with that step's other effects. AsyncLocal-gated — null off the path.
-    if (DispatchOutboxCollector.Current is { } collector) {
-      collector.Add(newOutboxMessage);
+    // A write from work a receptor started that outlived it is written through, never into its released collector (#2944)
+    var stamped = StreamReads.Stamped(newOutboxMessage);
+    if (_holdInOpenWork(stamped)) {
       return;
     }
 
@@ -4875,7 +5178,7 @@ public abstract partial class Dispatcher(
     // Guard against ObjectDisposedException — the singleton IntervalWorkCoordinatorStrategy
     // may be disposed during host shutdown while in-flight receptors are still publishing.
     try {
-      await strategy.QueueOutboxMessageAsync(newOutboxMessage, cancellationToken).ConfigureAwait(false);
+      await strategy.QueueOutboxMessageAsync(stamped, cancellationToken).ConfigureAwait(false);
     } catch (ObjectDisposedException ex) {
 #pragma warning disable CA1848 // Diagnostic logging - performance not critical
       if (CascadeLogger.IsEnabled(LogLevel.Warning)) {
@@ -4947,7 +5250,13 @@ public abstract partial class Dispatcher(
       // Serialize and create envelope
       // Marked as the typed path marks a copy: handled here only when the decision ran it here, deferred
       // when its local handling waits for the schedule (#1410 follow-up)
-      var jsonEnvelope = _serializeToJsonEnvelope(eventData, eventType, messageId, _outboxCopyDispatchContext());
+      // #2850: a protected payload is sealed under its keys, resolved (created on first use) before it is serialized.
+      MessageEnvelope<JsonElement> jsonEnvelope;
+      await using (var keys = await _protectedPayloads.AcquireForWriteAsync(eventData).ConfigureAwait(false)) {
+        using (keys.Enter()) {
+          jsonEnvelope = _serializeToJsonEnvelope(eventData, eventType, messageId, _outboxCopyDispatchContext());
+        }
+      }
       // Priority step 1: a cascade emission is declared like any other send; the ambient parent supplies inheritance,
       // and an explicit number on the options is kept.
       _stampExplicitPriority(jsonEnvelope, priority);
@@ -4956,8 +5265,10 @@ public abstract partial class Dispatcher(
 #pragma warning restore RS0030
 
       // Add hop with metadata and scope
-      var hopMetadata = _createHopMetadata(eventData, eventType);
+      var hopMetadata = _createHopMetadata(eventData, eventType, sourceEnvelope);
       _addOutboxHop(jsonEnvelope, destination, hopMetadata, sourceEnvelope, eventType);
+      // #3078: an event only its publisher acts on is addressed to this service, so other services store it settled.
+      _addressToPublisher(jsonEnvelope, eventType);
 
       // Build and queue the outbox message
       // The stream its first hop names, or its message id: the rule the typed outbox path and every receiver use. The
@@ -4965,17 +5276,18 @@ public abstract partial class Dispatcher(
       var streamId = StreamIdentity.Of(jsonEnvelope);
       _payloadLimits.Enforce(jsonEnvelope.Payload, eventType, messageId.Value, streamId);
 
-      var newOutboxMessage = _buildOutboxMessage(jsonEnvelope, destination, eventType, eventData, streamId, _ephemeralModeResolver);
+      var newOutboxMessage = _buildOutboxMessage(jsonEnvelope, destination, eventType, eventData, streamId, _ephemeralModeResolver)
+        with { SequenceHoldMilliseconds = _sequenceHoldMilliseconds(eventData, eventType, destination, null, null) };
       // An effect is queued after its cause (#1410 follow-up)
       await _afterCauseCopyWriteAsync().ConfigureAwait(false);
       // Composite pre-fanout hook (Phase B): divert into the ambient collector when one is open.
-      if (DispatchOutboxCollector.Current is { } collector) {
-        collector.Add(newOutboxMessage);
+      var stamped = StreamReads.Stamped(newOutboxMessage);
+      if (_holdInOpenWork(stamped)) {
         return;
       }
       // The cascade's token reaches the queue and the flush (#1410 follow-up)
       var cancellationToken = _ambientCopyWriteToken();
-      await strategy.QueueOutboxMessageAsync(newOutboxMessage, cancellationToken).ConfigureAwait(false);
+      await strategy.QueueOutboxMessageAsync(stamped, cancellationToken).ConfigureAwait(false);
       await strategy.FlushAsync(WorkBatchOptions.SkipInboxClaiming, cancellationToken);
     } finally {
       if (scope is IAsyncDisposable asyncDisposable) {
@@ -4995,7 +5307,7 @@ public abstract partial class Dispatcher(
         || (_streamIdExtractor.ExtractStreamId(eventData, eventType) is { } own && own != Guid.Empty)) {
       return;
     }
-    _inheritSourceStreamId(eventData, eventType, sourceEnvelope);
+    InheritSourceStreamId(eventData, eventType, sourceEnvelope);
   }
 
   /// <summary>
@@ -5014,7 +5326,9 @@ public abstract partial class Dispatcher(
       MessageId = messageId,
       Payload = payloadJson,
       Hops = [],
-      DispatchContext = dispatchContext
+      DispatchContext = dispatchContext,
+      // #2832: the fingerprint of the inputs the id was derived from, as EnvelopeSerializer stamps it on the typed path.
+      DerivationFingerprint = DerivationFingerprints.Of(eventData, messageId.Value),
     };
   }
 
@@ -5073,6 +5387,17 @@ public abstract partial class Dispatcher(
   }
 
   /// <summary>
+  /// Sequence integrity (#2542): how long the outbox holds an outgoing message for its commit-order stamp, in the stored
+  /// form. Only an event that is published is stamped and held; a command, and an event that is only stored, never is.
+  /// </summary>
+  /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/DispatcherSequenceIntegrityTests.cs</tests>
+  private int _sequenceHoldMilliseconds(object? payload, Type payloadType, string? destination,
+      SequenceIntegrity? callMode, TimeSpan? callHoldTime) =>
+    payload is IEvent && destination is not null
+      ? _sequenceIntegrity.For(payloadType, callMode, callHoldTime).HoldMilliseconds
+      : 0;
+
+  /// <summary>
   /// Builds an OutboxMessage from the serialized envelope and metadata.
   /// </summary>
   private static OutboxMessage _buildOutboxMessage(
@@ -5092,7 +5417,9 @@ public abstract partial class Dispatcher(
         EphemeralTtlSeconds = Whizbang.Core.Messaging.EphemeralTtlDeriver.Derive(eventData, ephemeralModeResolver),
         // #1729: the key the emit chain stamps on a superseding event, and (#2124) the group it supersedes within.
         SupersedingKey = Whizbang.Core.Lifecycle.SupersedingEvents.KeyOf(eventData),
-        SupersedingGroup = Whizbang.Core.Lifecycle.SupersedingEvents.GroupOf(eventData)
+        SupersedingGroup = Whizbang.Core.Lifecycle.SupersedingEvents.GroupOf(eventData),
+        // #2850: the subjects a protected event's values belong to, which the emit chain copies to the row.
+        SubjectIds = Whizbang.Core.DataProtection.ProtectedTypes.SubjectIdsOf(eventData)
       },
 #pragma warning disable RS0030 // versioned on purpose: an envelope type a receiver resolves the envelope from (#2267)
       EnvelopeType = Whizbang.Core.Messaging.EnvelopeTypeNameHelper.Format(TypeNameFormatter.AssemblyQualifiedName(eventType)),
@@ -5153,6 +5480,22 @@ public abstract partial class Dispatcher(
   }
 
   /// <summary>
+  /// The id generated cascade code writes a cascaded message's copy under (#2543): <paramref name="eventId"/> when the
+  /// dispatcher gave one, which it always does on its own paths; otherwise the id <see cref="_newMessageIdFor"/>
+  /// creates, derived from <paramref name="sourceEnvelope"/> or the receptor handling the cascade runs in, so generated
+  /// code never mints a message id of its own.
+  /// </summary>
+  /// <param name="message">The cascaded message.</param>
+  /// <param name="sourceEnvelope">The cascade's source envelope, or null.</param>
+  /// <param name="eventId">The id the dispatcher gave the cascade, or null.</param>
+  /// <returns>The id to write the copy under.</returns>
+  /// <docs>fundamentals/dispatcher/message-cascade#every-dispatch-path-derives</docs>
+  /// <tests>tests/Whizbang.Core.Unit.Dispatcher.Tests/Dispatcher/DispatcherCoverageSweepOutboxTests.cs:CascadeMessageIdFor_TakesTheGivenIdOrDerivesFromTheSourceOrTheHandlingAsync</tests>
+  /// <tests>tests/Whizbang.Generators.Tests/ReceptorDiscoveryGeneratorTests.cs:Generator_CascadeToOutbox_CallsPublishToOutboxWithMessageIdAsync</tests>
+  protected MessageId CascadeMessageIdFor(IMessage message, IMessageEnvelope? sourceEnvelope, Guid? eventId) =>
+    eventId.HasValue ? new MessageId(eventId.Value) : _newMessageIdFor(message, sourceEnvelope);
+
+  /// <summary>
   /// Writes a cascaded message whose type no generated cascade arm names to the outbox by its runtime
   /// type, instead of dropping it (#1410 follow-up). The generated cascade switch falls through to this.
   /// </summary>
@@ -5165,7 +5508,10 @@ public abstract partial class Dispatcher(
   /// <tests>tests/Whizbang.Core.Component.Tests/Dispatcher/DispatchExecutorShapeComponentTests.cs</tests>
   protected Task CascadeByRuntimeTypeAsync(IMessage message, Type messageType, IMessageEnvelope? sourceEnvelope, Guid? eventId,
       bool eventStoreOnly) {
-    var messageId = eventId.HasValue ? new MessageId(eventId.Value) : MessageId.New();
+    if (eventId is Guid preset) {
+      _guidOrdering.ValidateMessageId(preset, messageType, "Dispatcher.CascadeByRuntimeType");
+    }
+    var messageId = CascadeMessageIdFor(message, sourceEnvelope, eventId);
     return PublishToOutboxDynamicAsync(message, messageType, messageId, sourceEnvelope, eventStoreOnly);
   }
 
@@ -5313,11 +5659,13 @@ public abstract partial class Dispatcher(
       var envelope = _createSendEnvelope(message, context, new MessageDispatchContext { Mode = _outboxModeFor(handledLocallyReceipt), Source = MessageSource.Local, LocalDeferred = localDeferred }, callerMemberName, callerFilePath, callerLineNumber, copyId);
       _stampExplicitPriority(envelope, options?.Priority ?? Whizbang.Core.Priority.WorkPriority.UNDECLARED);
       envelope.PayloadLimitOverride = options?.MaxPayloadBytes;
+      envelope.SequenceIntegrityOverride = options?.SequenceIntegrity;
+      envelope.SequenceHoldTimeOverride = options?.SequenceHoldTime;
 
       // Start dispatch activity to serve as parent for handler traces (on receiving end)
       // The activity context will be propagated through the outbox message
       var parentActivity = Activity.Current;
-      using var dispatchActivity = WhizbangActivitySource.Execution.StartActivity($"Dispatch {TypeNameFormatter.ForLog(messageType)} (Outbox)", ActivityKind.Internal);
+      using var dispatchActivity = WhizbangActivitySource.StartForType(WhizbangActivitySource.Execution, ACTIVITY_DISPATCH, messageType, "(Outbox)");
       if (dispatchActivity != null) {
         dispatchActivity.SetTag(TAG_MESSAGE_TYPE, TypeNameFormatter.DisplayName(messageType));
         dispatchActivity.SetTag(TAG_MESSAGE_ID, envelope.MessageId.ToString());
@@ -5332,13 +5680,12 @@ public abstract partial class Dispatcher(
 
       // An effect is queued after its cause (#1410 follow-up)
       await _afterCauseCopyWriteAsync().ConfigureAwait(false);
-      if (collector is not null) {
-        collector.Add(newOutboxMessage);
-      } else {
+      var stamped = StreamReads.Stamped(newOutboxMessage);
+      if (!_holdInOpenWork(stamped)) {
         // Queue message for batched processing; the async path routes through the per-stream batcher. The
         // caller's cancellation, when it dispatched with options, reaches the queue and the flush.
         var cancellationToken = options?.CancellationToken ?? CancellationToken.None;
-        await strategy!.QueueOutboxMessageAsync(newOutboxMessage, cancellationToken).ConfigureAwait(false);
+        await strategy!.QueueOutboxMessageAsync(stamped, cancellationToken).ConfigureAwait(false);
 
         // Flush strategy to execute the batch (strategy determines when to actually flush)
         await strategy.FlushAsync(WorkBatchOptions.SkipInboxClaiming, cancellationToken);
@@ -5382,26 +5729,30 @@ public abstract partial class Dispatcher(
     try {
       // A dispatch step that opened an outbox collector commits these copies with its other effects
       var collector = DispatchOutboxCollector.Current;
-      var strategy = collector is not null ? null : scope.ServiceProvider.GetService<IWorkCoordinatorStrategy>();
+      var strategy = scope.ServiceProvider.GetService<IWorkCoordinatorStrategy>();
       if (collector is null && strategy is null) {
         return await _writeBatchWithNoOutboxAsync(messages, copyDecisions, heldEffects, scope).ConfigureAwait(false);
       }
 
       // Queue ALL messages to the strategy
+      var queued = false;
       for (var i = 0; i < messages.Count; i++) {
         var (copy, receipt) = _buildBatchCopy(messages[i], copyDecisions[i], options);
-        await _addOrQueueCopyAsync(collector, strategy, copy, options.CancellationToken).ConfigureAwait(false);
+        queued |= await _addOrQueueCopyAsync(strategy, copy, options.CancellationToken).ConfigureAwait(false);
         receipts.Add(receipt);
       }
 
       // What the batch's handlers emitted, after the batch's own copies (#1410 follow-up)
       foreach (var effect in heldEffects ?? []) {
-        await _addOrQueueCopyAsync(collector, strategy, effect, options.CancellationToken).ConfigureAwait(false);
+        queued |= await _addOrQueueCopyAsync(strategy, effect, options.CancellationToken).ConfigureAwait(false);
       }
 
-      // Flush ONCE for all messages (a collector's step commits them instead)
-      if (strategy is not null) {
+      // Flush ONCE for all messages (a collector's step commits what it holds instead)
+      if (queued) {
+        // Something was queued, so there is a strategy: only a write no open unit held reaches the queue
+#pragma warning disable CS8602
         await strategy.FlushAsync(WorkBatchOptions.SkipInboxClaiming, options.CancellationToken);
+#pragma warning restore CS8602
       }
 
     } finally {
@@ -5449,20 +5800,44 @@ public abstract partial class Dispatcher(
     var destination = decision.WriteOutbox ? _resolveDestination(message, messageType) : null;
     _stampExplicitPriority(envelope, options.Priority);
     envelope.PayloadLimitOverride = options.MaxPayloadBytes;
+    envelope.SequenceIntegrityOverride = options.SequenceIntegrity;
+    envelope.SequenceHoldTimeOverride = options.SequenceHoldTime;
     var copy = _serializeToNewOutboxMessage(envelope, message, messageType, destination, decision.DeferUntil);
     var receipt = DeliveryReceipt.Accepted(envelope.MessageId, destination ?? TypeNameFormatter.SimpleName(messageType), context.CorrelationId, context.CausationId,
       _streamIdExtractor?.ExtractStreamId(message, messageType));
     return (copy, receipt);
   }
 
-  /// <summary>Hands a built copy to the open unit of work, or queues it on the strategy.</summary>
-  private static async ValueTask _addOrQueueCopyAsync(DispatchOutboxCollector? collector, IWorkCoordinatorStrategy? strategy,
-      OutboxMessage copy, CancellationToken cancellationToken) {
-    if (collector is not null) {
-      collector.Add(copy);
-    } else {
-      await strategy!.QueueOutboxMessageAsync(copy, cancellationToken).ConfigureAwait(false);
+  /// <summary>Hands a built copy to the open unit of work, or queues it on the strategy; true when it was queued.</summary>
+  private async ValueTask<bool> _addOrQueueCopyAsync(IWorkCoordinatorStrategy? strategy, OutboxMessage copy, CancellationToken cancellationToken) {
+    var stamped = StreamReads.Stamped(copy);
+    if (_holdInOpenWork(stamped)) {
+      return false;
     }
+    await strategy!.QueueOutboxMessageAsync(stamped, cancellationToken).ConfigureAwait(false);
+    return true;
+  }
+
+  /// <summary>
+  /// Holds a built outbox write in the open unit of work on this flow, if any (#2944). A write made under a collector
+  /// whose handling already ended (work a receptor started that outlived it) is written through instead: to the nearest
+  /// unit still open, or, with none, back to the caller for the outbox. Every such write is counted, and the first from
+  /// each ended handling is logged at Debug, naming the handling.
+  /// </summary>
+  /// <param name="message">The stamped write.</param>
+  /// <returns>Whether an open unit holds it; when not, the caller writes it to the outbox.</returns>
+  /// <docs>fundamentals/receptors/command-refusal#work-that-outlives-the-receptor</docs>
+  /// <tests>tests/Whizbang.Core.Component.Tests/Dispatcher/DispatcherWriteAfterReleaseTests.cs</tests>
+  private bool _holdInOpenWork(OutboxMessage message) {
+    var (held, released) = DispatchOutboxCollector.Hold(message);
+    if (released is not null) {
+      var holder = released.DescribeHolder();
+      _dispatcherMetrics?.WritesAfterRelease.Add(1, new KeyValuePair<string, object?>("holder", holder));
+      if (released.FirstLateWrite()) {
+        Log.WriteAfterRelease(DispatcherLogger, message.MessageType, holder, held ? "the open unit of work around it" : "the outbox");
+      }
+    }
+    return held;
   }
 
   /// <summary>
@@ -5534,6 +5909,7 @@ public abstract partial class Dispatcher(
     // The caller's token and timeout cover the whole batch, as they cover a single dispatch
     options = _withTimeout(options, out var timeoutScope);
     using var timeoutDisposal = timeoutScope;
+    using var sequenceIntegrityScope = SequenceIntegrityContext.EnterFor(options);   // #2566: what the handling produces inherits an explicit setting
     var cancellationToken = options.CancellationToken;
     cancellationToken.ThrowIfCancellationRequested();
     // Dispatch writes, so every entry waits for the migration while the schema is not ready (#1877)
@@ -5545,6 +5921,7 @@ public abstract partial class Dispatcher(
     foreach (var type in types) {
       _throwIfLocalDispatchTypeNeedsContext(type);
     }
+    _throwIfABatchedRemoteOnlySendNeedsContext(callPolicy, types, decisions);
 
     var batch = new BatchRun(messages, routes, types, decisions);
     var stopAtFirstFailure = options.BatchFailure == BatchFailureMode.Stop;
@@ -5680,7 +6057,7 @@ public abstract partial class Dispatcher(
   /// this assembly and others, and runtime registrations at a local stage.
   /// </summary>
   private async Task<IDeliveryReceipt> _publishLocallyAsync(object eventData, Type eventType, MessageId? copyId, CancellationToken cancellationToken) {
-    _autoGenerateStreamIdIfNeeded(eventData, eventType);
+    AutoGenerateStreamIdIfNeeded(eventData, eventType);
     var publisher = GetReceptorPublisher(eventData, eventType);
     var registered = _registerLocalRunEnvelope(eventData, sourceEnvelope: null, stampMessage: copyId is null, copyId);
     try {
@@ -5696,7 +6073,7 @@ public abstract partial class Dispatcher(
     await ProcessTagsIfEnabledAsync(eventData, eventType, cancellationToken);
     await _invokeLocalRunPostLifecycleAsync(eventData, eventType, registered, sourceEnvelope: null, copyId, cancellationToken);
     await _startLocalRunDetachedHooksAsync(eventData, eventType, registered, sourceEnvelope: null, copyId);
-    return DeliveryReceipt.Delivered(MessageId.New(), TypeNameFormatter.SimpleName(eventType), correlationId: null, causationId: null,
+    return DeliveryReceipt.Delivered(_newMessageIdFor(eventData), TypeNameFormatter.SimpleName(eventType), correlationId: null, causationId: null,
       streamId: _streamIdExtractor?.ExtractStreamId(eventData, eventType));
   }
 
@@ -6277,7 +6654,7 @@ public abstract partial class Dispatcher(
     string? destination = eventStoreOnly ? null : _resolveDestination(eventData, eventType);
 
     // 2. Extract aggregate ID and add to hop metadata
-    var hopMetadata = _createHopMetadata(eventData!, eventType);
+    var hopMetadata = _createHopMetadata(eventData!, eventType, sourceEnvelope);
 
     // 3. Add hop indicating message is being deferred. Scope + identity ride the SOURCE HOP captured at the
     // calling site — hop-FIRST — via the SAME shared helpers as _createOutboxEnvelopeWithHop/_addOutboxHop, so the
@@ -6329,6 +6706,28 @@ public abstract partial class Dispatcher(
   private static string _hopTopic(string? destination) => destination ?? "(event-store)";
 
   /// <summary>
+  /// Addresses an event only its publisher acts on (<see cref="ISelfAddressedEvent"/>) to this service (#3078), unless the
+  /// envelope already names a target or this service cannot name itself: a target it cannot name would make every
+  /// receiver, itself included, store the event settled.
+  /// </summary>
+  /// <docs>fundamentals/messaging/directed-messages#self-addressed-events</docs>
+  /// <tests>tests/Whizbang.Core.Component.Tests/Dispatcher/SelfAddressedEventComponentTests.cs:ASelfAddressedEvent_IsWrittenAddressedToThePublishingServiceAsync</tests>
+  /// <tests>tests/Whizbang.Core.Component.Tests/Dispatcher/SelfAddressedEventComponentTests.cs:AnOrdinaryEvent_StaysABroadcastAsync</tests>
+  /// <tests>tests/Whizbang.Core.Component.Tests/Dispatcher/SelfAddressedEventComponentTests.cs:ASelfAddressedEvent_OfAServiceThatDoesNotKnowItsName_StaysABroadcastAsync</tests>
+  private void _addressToPublisher<TMessage>(MessageEnvelope<TMessage> envelope, Type? payloadType) {
+    if (envelope.Target is null && payloadType is not null && typeof(ISelfAddressedEvent).IsAssignableFrom(payloadType)
+        && _ownServiceName is { } serviceName) {
+      envelope.Target = serviceName;
+    }
+  }
+
+  // This service's name for addressing, or null when it cannot name itself (#3078).
+  private string? _ownServiceName => _instanceProvider.ServiceName is { Length: > 0 } name
+      && !string.Equals(name, ServiceInstanceInfo.Unknown.ServiceName, StringComparison.Ordinal)
+    ? name
+    : null;
+
+  /// <summary>
   /// Creates an OutboxMessage for work coordinator pattern.
   /// Extracts stream_id from aggregate ID or falls back to message ID.
   /// Type information is preserved in the MessageEnvelope&lt;TMessage&gt; instance itself.
@@ -6356,6 +6755,9 @@ public abstract partial class Dispatcher(
     // stores and sends, from the injected clock. A message with no QueuedAt property is returned as is.
     envelope.Payload = (TMessage)AutoPopulatePopulatorRegistry.PopulateQueued(envelope.Payload!, _timeProvider.GetUtcNow());
 
+    // #3078: an event only its publisher acts on is addressed to this service, so other services store it settled.
+    _addressToPublisher(envelope, payloadType);
+
     // The stream its first hop names, or its message id: read the way every receiver reads it, so a consumer stores
     // the message on the stream this producer stores it on (#1798).
     var streamId = StreamIdentity.Of(envelope);
@@ -6364,6 +6766,9 @@ public abstract partial class Dispatcher(
     if (payload is IEvent) {
       StreamIdGuard.ThrowIfEmpty(streamId, envelope.MessageId.Value, "Dispatcher.Outbox", TypeNameFormatter.DisplayName(payload.GetType()));
     }
+    // #2528: a stream id that is not v7 costs index locality only, so it is reported, not refused (unless configured).
+    var reportedType = payload?.GetType() ?? typeof(TMessage);
+    _guidOrdering.ReportStreamId(streamId, _streamIdExtractor?.GetStreamIdType(reportedType), reportedType, "Dispatcher.Outbox");
 
     // Priority step 1: declared before the row is built so the number travels inside the stored envelope
     // and sits on the row for the store. The message type is rendered by the shared helper.
@@ -6408,7 +6813,9 @@ public abstract partial class Dispatcher(
         EphemeralTtlSeconds = Whizbang.Core.Messaging.EphemeralTtlDeriver.Derive(payload, _ephemeralModeResolver),
         // #1729: the key the emit chain stamps on a superseding event, and (#2124) the group it supersedes within.
         SupersedingKey = Whizbang.Core.Lifecycle.SupersedingEvents.KeyOf(payload),
-        SupersedingGroup = Whizbang.Core.Lifecycle.SupersedingEvents.GroupOf(payload)
+        SupersedingGroup = Whizbang.Core.Lifecycle.SupersedingEvents.GroupOf(payload),
+        // #2850: the subjects a protected event's values belong to, which the emit chain copies to the row.
+        SubjectIds = Whizbang.Core.DataProtection.ProtectedTypes.SubjectIdsOf(payload)
       },
       EnvelopeType = serialized.EnvelopeType,
       StreamId = streamId,
@@ -6418,6 +6825,8 @@ public abstract partial class Dispatcher(
       MessageType = serialized.MessageType,
       ScheduledFor = scheduledFor,
       Priority = declaredPriority,
+      SequenceHoldMilliseconds = _sequenceHoldMilliseconds(payload, payloadType, destination,
+        envelope.SequenceIntegrityOverride, envelope.SequenceHoldTimeOverride),
       CollectiveLinkType = CollectivePredecessorLink.TypeFor(payload)
     };
 
@@ -6441,21 +6850,15 @@ public abstract partial class Dispatcher(
   }
 
   /// <summary>
-  /// Creates hop metadata with StreamId extracted from the message using [StreamId] attribute.
-  /// Returns null if no stream ID extractor is configured or no ID found.
+  /// Creates hop metadata with StreamId extracted from the message using [StreamId] attribute, and the lock grants the
+  /// message's cause holds or carries (#1390, D4: the running body's, and its source envelope's). Returns null when there
+  /// is neither.
   /// </summary>
-  private Dictionary<string, JsonElement>? _createHopMetadata(object message, Type messageType) {
-    if (_streamIdExtractor == null) {
-      return null;
-    }
-
-    var streamId = _streamIdExtractor.ExtractStreamId(message, messageType);
-    if (streamId == null) {
-      return null;
-    }
-
+  private Dictionary<string, JsonElement>? _createHopMetadata(object message, Type messageType, IMessageEnvelope? source = null) {
+    var streamId = _streamIdExtractor?.ExtractStreamId(message, messageType);
     // The one writer of the hop's stream key; StreamIdentity reads it back on every storing site (#1798).
-    return StreamIdentity.HopMetadata(streamId.Value);
+    var metadata = streamId is { } id ? StreamIdentity.HopMetadata(id) : null;
+    return Locks.LockGrantCarrier.StampFrom(metadata, source);
   }
 
   /// <summary>
@@ -6476,11 +6879,47 @@ public abstract partial class Dispatcher(
   /// <docs>fundamentals/security/security#receptor-permission-gate</docs>
   /// <tests>tests/Whizbang.Core.Unit.Dispatcher.Tests/Security/ReceptorInterceptorDispatchTests.cs</tests>
   protected ValueTask<bool> AdmitReceptorAsync<TMessage>(Type receptorType, TMessage message, IServiceProvider scopedProvider,
-      IMessageEnvelope? envelope, CancellationToken cancellationToken) where TMessage : notnull =>
-    _receptorInterceptors is null
+      IMessageEnvelope? envelope, CancellationToken cancellationToken) where TMessage : notnull {
+    var admitted = _receptorInterceptors is null
       ? new ValueTask<bool>(true)
       : Security.ReceptorInterceptorGate.AdmitAsync(_receptorInterceptors, receptorType, _envelopeForAdmission(message, envelope),
           Security.ReceptorInterceptorGate.ReceptorScopeContext(scopedProvider), scopedProvider, cancellationToken);
+    // #1390: a message that takes or requires a lock is gated once admitted (a denied one never acquires)
+    return _namedLocks is null || Locks.LockUseRegistry.For(message.GetType()) is null
+      ? admitted
+      : _admitAndLockAsync(admitted, message, scopedProvider, envelope, cancellationToken);
+  }
+
+  /// <summary>
+  /// After admission, acquires the locks the message takes (7.1) and checks the ones it requires (7.5), keeping what it
+  /// holds on the invocation's scope until <see cref="EnterReceptorLocks"/> runs the body under it. A refusal throws.
+  /// </summary>
+  private async ValueTask<bool> _admitAndLockAsync(ValueTask<bool> admitted, object message, IServiceProvider scopedProvider,
+      IMessageEnvelope? envelope, CancellationToken cancellationToken) {
+    if (!await admitted.ConfigureAwait(false)) {
+      return false;
+    }
+    var held = await _namedLocks!.EnterAsync(message, envelope ?? _envelopeRegistry?.TryGetEnvelope(message), cancellationToken).ConfigureAwait(false);
+    if (held is not null && scopedProvider.GetService<Locks.LockInvocationFrame>() is { } frame) {
+      frame.Held = held;
+    }
+    return true;
+  }
+
+  /// <summary>
+  /// Runs a locally invoked receptor's body under the locks its admission acquired (#1390): the generated invocation
+  /// enters it around the body and completes it when the body returns, so a body that throws gives back what was
+  /// acquired for it (acquire, then compensate), and what the body causes carries its grants (D4). With no lock in play
+  /// it is an empty scope that allocates nothing.
+  /// </summary>
+  /// <param name="scopedProvider">The invocation's scoped provider.</param>
+  /// <returns>The scope; complete it after the body, then dispose it.</returns>
+  /// <docs>fundamentals/locks/named-locks#acquire-then-compensate</docs>
+  /// <tests>tests/Whizbang.Core.Unit.Dispatcher.Tests/Locks/DispatcherLockGateTests.cs</tests>
+  protected Locks.ReceptorLockScope EnterReceptorLocks(IServiceProvider scopedProvider) =>
+    _namedLocks is not null && scopedProvider.GetService<Locks.LockInvocationFrame>() is { Held: not null } frame
+      ? new Locks.ReceptorLockScope(frame, _namedLocks)
+      : default;
 
   /// <summary>
   /// <see cref="AdmitReceptorAsync"/> for a synchronous receptor, which runs on the caller's thread: every interceptor
@@ -6493,10 +6932,19 @@ public abstract partial class Dispatcher(
   /// <returns>True to invoke the receptor; false when an interceptor dropped it quietly.</returns>
   /// <docs>fundamentals/security/security#receptor-permission-gate</docs>
   /// <tests>tests/Whizbang.Core.Unit.Dispatcher.Tests/Security/ReceptorInterceptorDispatchTests.cs:LocalInvoke_DeniedSyncReceptor_DoesNotRunAsync</tests>
-  protected bool AdmitReceptor<TMessage>(Type receptorType, TMessage message, IServiceProvider scopedProvider) where TMessage : notnull =>
-    _receptorInterceptors is null
+  /// <exception cref="InvalidOperationException">The message takes or requires a named lock (#1390): acquiring one waits on
+  /// the database, which a synchronous receptor on the caller's thread cannot; make the receptor asynchronous.</exception>
+  protected bool AdmitReceptor<TMessage>(Type receptorType, TMessage message, IServiceProvider scopedProvider) where TMessage : notnull {
+    if (_namedLocks is not null && Locks.LockUseRegistry.For(message.GetType()) is { } uses && (uses.Takes.Count > 0 || uses.Requires.Count > 0)) {
+      throw new InvalidOperationException(
+        TypeNameFormatter.DisplayName(receptorType) + " is a synchronous receptor of " + TypeNameFormatter.DisplayName(message.GetType())
+        + ", which takes or requires a named lock; acquiring one waits on the lock store, which a synchronous receptor cannot. "
+        + "Make the receptor asynchronous.");
+    }
+    return _receptorInterceptors is null
       || Security.ReceptorInterceptorGate.Admit(_receptorInterceptors, receptorType, _envelopeForAdmission(message, null),
           Security.ReceptorInterceptorGate.ReceptorScopeContext(scopedProvider), scopedProvider);
+  }
 
   /// <summary>
   /// The envelope an interceptor is shown: the one in hand when it carries this message, else the one the dispatcher
@@ -6511,11 +6959,31 @@ public abstract partial class Dispatcher(
       return registered;
     }
     return new MessageEnvelope<TMessage> {
-      MessageId = MessageId.New(),
+      MessageId = _newMessageIdFor(message),
       Payload = message,
       Hops = envelope is null ? [] : [.. envelope.Hops],
       DispatchContext = new MessageDispatchContext { Mode = DispatchModes.Local, Source = MessageSource.Local }
     };
+  }
+
+  /// <summary>
+  /// Enters the handling a receptor's body runs in when generated local dispatch reaches it (#2633): every generated
+  /// local receptor invocation (send, void, sync, void sync, any, the local runner and publish) wraps the body in it,
+  /// naming the receptor by its registry id, so no hand-written path has to remember to. Inside an active handling the
+  /// receptor runs in a handling of its own (its id, this service), anchored on the outer handling's next local
+  /// invocation, and derives, sends and emits under its own identity and counters. At top level it enters nothing and
+  /// allocates nothing.
+  /// </summary>
+  /// <param name="receptorId">The receptor's registry id, the id the receptor invoker names it by.</param>
+  /// <returns>The scope to dispose when the body returns.</returns>
+  /// <docs>fundamentals/identity/whizbang-ids#a-receptor-invoked-locally</docs>
+  /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/LocalInvokeDeriveFromTests.cs</tests>
+  protected LocalReceptorHandlingScope EnterLocalReceptorHandling(string receptorId) {
+    // #2782, #2783: the unit of work this body holds its writes in is named after it
+    if (DispatchOutboxCollector.Current is { } holding) {
+      holding.ReceptorId = receptorId;
+    }
+    return ReceptorHandling.EnterLocalInvocation(_instanceProvider.ServiceName, receptorId);
   }
 
   /// <summary>
@@ -6658,15 +7126,79 @@ public abstract partial class Dispatcher(
     return false;
   }
 
-  private VoidReceptorInvoker? _runnerAsVoid(Type messageType) =>
-    GetLocalReceptorRunner<object>(messageType, wantsAnswer: false) is { } runner
-      ? msg => new ValueTask(runner(msg, null, CancellationToken.None))
-      : null;
+  private VoidReceptorInvoker? _runnerAsVoid(Type messageType) {
+    var runner = GetLocalReceptorRunner<object>(messageType, wantsAnswer: false);
+    return runner is null ? null : _wrapRunnerAsVoid(runner);
+  }
 
-  private ReceptorInvoker<TResult>? _runnerAsResult<TResult>(Type messageType) =>
-    GetLocalReceptorRunner<TResult>(messageType, wantsAnswer: true) is { } runner
-      ? async msg => (await runner(msg, null, CancellationToken.None).ConfigureAwait(false))!
-      : null;
+  private VoidReceptorInvoker _wrapRunnerAsVoid(Func<object, IMessageEnvelope?, CancellationToken, Task<object?>> runner) =>
+    _holdingVoid(msg => new ValueTask(runner(msg, null, CancellationToken.None)));
+
+  private ReceptorInvoker<TResult>? _runnerAsResult<TResult>(Type messageType) {
+    var runner = GetLocalReceptorRunner<TResult>(messageType, wantsAnswer: true);
+    return runner is null ? null : _wrapRunnerAsResult(runner);
+  }
+
+  private ReceptorInvoker<TResult> _wrapRunnerAsResult<TResult>(Func<object, IMessageEnvelope?, CancellationToken, Task<TResult?>> runner) =>
+    _holdingResult<TResult>(async msg => (await runner(msg, null, CancellationToken.None).ConfigureAwait(false))!);
+
+  // ============================================================
+  // Held writes (#2653): every async local invoker the dispatcher obtains passes through one of these, so its
+  // handler's outbox writes are held until it returns and a refusal drops them. A sync receptor's body has no
+  // awaitable dispatch to queue through, so the sync invokers are not wrapped.
+  //
+  // Each wrapper builds its closure in a helper called only when _outboxRegistered is true (same for _runnerAs*
+  // above), because Roslyn otherwise hoists the display-class allocation into the outer method's entry block
+  // even when the fast branch returns early (#3006).
+  // ============================================================
+
+  /// <summary>
+  /// <paramref name="inner"/> with its handler's outbox writes held until it returns (#2653): a refusal
+  /// (<see cref="CommandRefusedException"/>) drops them and reaches the caller; success or any other failure sends them
+  /// as before. A host without an outbox gets <paramref name="inner"/> itself, so its local invoke stays allocation-free.
+  /// </summary>
+  /// <docs>fundamentals/receptors/command-refusal#a-local-caller</docs>
+  /// <tests>tests/Whizbang.Core.Unit.Dispatcher.Tests/Dispatcher/DispatcherCommandRefusalTests.cs</tests>
+  private ReceptorInvoker<TResult> _holdingResult<TResult>(ReceptorInvoker<TResult> inner) =>
+    !_outboxRegistered ? inner : _wrapHoldingResult(inner);
+
+  private ReceptorInvoker<TResult> _wrapHoldingResult<TResult>(ReceptorInvoker<TResult> inner) =>
+    msg => CommandRefusal.HoldingWritesAsync(
+      (Dispatcher: this, Inner: inner, Message: msg),
+      static s => s.Inner(s.Message),
+      static (s, held) => s.Dispatcher._releaseHeldWritesAsync(held, CancellationToken.None),
+      _heldHandlingOf(msg));
+
+  /// <inheritdoc cref="_holdingResult{TResult}(ReceptorInvoker{TResult})"/>
+  private VoidReceptorInvoker _holdingVoid(VoidReceptorInvoker inner) =>
+    !_outboxRegistered ? inner : _wrapHoldingVoid(inner);
+
+  private VoidReceptorInvoker _wrapHoldingVoid(VoidReceptorInvoker inner) =>
+    msg => new ValueTask(CommandRefusal.HoldingWritesAsync(
+      (Dispatcher: this, Inner: inner, Message: msg),
+      static async s => {
+        await s.Inner(s.Message).ConfigureAwait(false);
+        return true;
+      },
+      static (s, held) => s.Dispatcher._releaseHeldWritesAsync(held, CancellationToken.None),
+      _heldHandlingOf(msg)).AsTask());
+
+  /// <inheritdoc cref="_holdingResult{TResult}(ReceptorInvoker{TResult})"/>
+  private Func<object, ValueTask<object?>> _holdingAny(Func<object, ValueTask<object?>> inner) =>
+    !_outboxRegistered ? inner : _wrapHoldingAny(inner);
+
+  private Func<object, ValueTask<object?>> _wrapHoldingAny(Func<object, ValueTask<object?>> inner) =>
+    msg => CommandRefusal.HoldingWritesAsync(
+      (Dispatcher: this, Inner: inner, Message: msg),
+      static s => s.Inner(s.Message),
+      static (s, held) => s.Dispatcher._releaseHeldWritesAsync(held, CancellationToken.None),
+      _heldHandlingOf(msg));
+
+  /// <summary>
+  /// The handling a local handler's hold is reported against (#2782): the message it handles. The receptor is named by
+  /// generated local dispatch as it enters the body, and a local invoke has no handled message id.
+  /// </summary>
+  private HeldHandling _heldHandlingOf(object message) => new(_heldWritesWatch, null, message.GetType(), null);
 
   /// <summary>
   /// Implemented by generated code - returns a sync delegate for invoking a sync receptor.
@@ -6721,6 +7253,15 @@ public abstract partial class Dispatcher(
   /// Uses compile-time LoggerMessage source generator for zero-allocation, high-performance logging.
   /// </summary>
   private static partial class Log {
+    /// <summary>Logs, once per ended handling, that work it started wrote after its held writes were released (#2944).</summary>
+    [LoggerMessage(
+      EventId = 16,
+      Level = LogLevel.Debug,
+      Message = "A write of {MessageType} arrived after the handling of {Holder} had released its held writes, from work it " +
+                "started that outlived it; the write is not part of that handling and goes to {Target}. Logged once per " +
+                "handling; every such write is counted on whizbang.dispatcher.writes_after_release.")]
+    public static partial void WriteAfterRelease(ILogger logger, string messageType, string holder, string target);
+
     /// <summary>Logs a warning when security context propagates with an empty GUID UserId.</summary>
     [LoggerMessage(
       EventId = 1,

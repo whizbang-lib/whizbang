@@ -49,6 +49,21 @@ public static class PerspectiveTableNaming {
   /// <summary>PostgreSQL's identifier limit, in bytes.</summary>
   public const int POSTGRES_MAX_IDENTIFIER_BYTES = 63;
 
+  /// <summary>The suffix of the table that holds a read model's rows, behind its read contract (#2773).</summary>
+  public const string STORE_SUFFIX = "__store";
+
+  /// <summary>
+  /// The table that holds a read model's rows (#2773): its contract name (the name this rule gives the model) followed
+  /// by <see cref="STORE_SUFFIX"/>, within PostgreSQL's identifier limit. The contract name is a view over it, and every
+  /// statement of the framework's own addresses the store; every index, constraint and side table keeps the contract's
+  /// name, which is the name an earlier release gave it.
+  /// </summary>
+  /// <param name="contractName">The read model's name, as this rule gives it.</param>
+  /// <returns>The store's name.</returns>
+  /// <docs>fundamentals/perspectives/read-contract</docs>
+  /// <tests>tests/Whizbang.Generators.Tests/Utilities/PerspectiveTableNamingTests.cs:StoreName_IsTheContractNameWithTheStoreSuffix_WithinTheLimitAsync</tests>
+  public static string StoreName(string contractName) => PostgresIdentifiers.WithinLimit(contractName + STORE_SUFFIX);
+
   /// <summary>Reads where the model's table name comes from.</summary>
   /// <param name="modelType">The perspective's model type.</param>
   /// <returns>The base name and the manual name, if any.</returns>

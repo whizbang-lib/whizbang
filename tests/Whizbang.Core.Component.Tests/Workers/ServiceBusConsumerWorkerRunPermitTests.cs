@@ -42,6 +42,7 @@ public class ServiceBusConsumerWorkerRunPermitTests {
       runtimeReceptorRegistry: NullReceptorRegistry.Instance,
       eventMarkerResolver: new EventMarkerResolver(NullMessageTypeCatalog.Instance),
       ephemeralModeResolver: new EphemeralModeResolver(NullMessageTypeCatalog.Instance),
+      routingOptions: Microsoft.Extensions.Options.Options.Create(new Whizbang.Core.Routing.RoutingOptions()),
       options: new ServiceBusConsumerOptions {
         Subscriptions = [new TopicSubscription("topic-1", "sub-1"), new TopicSubscription("topic-2", "sub-2")],
       },

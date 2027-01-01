@@ -1,0 +1,53 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Project>
+  <!--
+    Custom ILRepack configuration for Whizbang.Generators.FrameworkPackage
+    Merges Whizbang.Generators.Shared.dll into Whizbang.Generators.FrameworkPackage.dll
+    Runs in ALL configurations (Debug and Release) since generators need this during development
+  -->
+  <!-- Merges into the intermediate assembly, after compile and before the copy to the output folder, and only
+       when the compiled assembly or the shared one changed. Merging in place in the output folder on every
+       build rewrote the generator DLL each time, so every project that loads the generator recompiled on a
+       build with nothing changed (#1609); and the copy from obj/ put the unmerged DLL back every time. -->
+  <Target Name="MergeSharedAssembly" AfterTargets="CoreCompile" BeforeTargets="CopyFilesToOutputDirectory"
+          Inputs="@(IntermediateAssembly);@(ReferencePath->WithMetadataValue('Filename','Whizbang.Generators.Shared'))"
+          Outputs="$(IntermediateOutputPath)$(TargetName).merged.stamp">
+    <ItemGroup>
+      <!-- Main assembly (must be first) -->
+      <InputAssemblies Include="@(IntermediateAssembly->'%(FullPath)')" />
+      <!-- Shared libraries to merge -->
+      <InputAssemblies Include="@(ReferencePath->WithMetadataValue('Filename','Whizbang.Generators.Shared'))" />
+
+      <!-- Build list of search directories from reference paths -->
+      <_ILRepackSearchDir Include="@(ReferencePath->'%(RootDir)%(Directory)')" />
+    </ItemGroup>
+
+    <PropertyGroup>
+      <_ILRepackSearchDirs>@(_ILRepackSearchDir->Distinct(), ';')</_ILRepackSearchDirs>
+    </PropertyGroup>
+
+    <Message Text="ILRepack: Merging Whizbang.Generators.Shared.dll into $(TargetName)$(TargetExt)" Importance="High" />
+    <Message Text="ILRepack: Search directories = $(_ILRepackSearchDirs)" Importance="High" />
+
+    <!-- One merge, in place, with the symbols the project embeds (DebugType embedded): the tests and coverage load
+         this assembly and the package ships it. An embedded symbol file is written from memory, so the assembly records
+         only its file name rather than ILRepack's per-run temp folder, and two builds of one commit match (#2484). -->
+    <ILRepack
+      Parallel="true"
+      DebugInfo="true"
+      Internalize="true"
+      InputAssemblies="@(InputAssemblies)"
+      TargetKind="SameAsPrimaryAssembly"
+      OutputFile="@(IntermediateAssembly->'%(FullPath)')"
+      KeyFile="$(AssemblyOriginatorKeyFile)"
+      LibraryPath="$(OutputPath);$(_ILRepackSearchDirs)"
+    />
+    <Touch Files="$(IntermediateOutputPath)$(TargetName).merged.stamp" AlwaysCreate="true" />
+    <ItemGroup>
+      <FileWrites Include="$(IntermediateOutputPath)$(TargetName).merged.stamp" />
+    </ItemGroup>
+  </Target>
+
+  <!-- Note: Cleanup disabled to prevent race conditions during parallel builds.
+       The merged Shared DLL remains in output but doesn't affect functionality. -->
+</Project>

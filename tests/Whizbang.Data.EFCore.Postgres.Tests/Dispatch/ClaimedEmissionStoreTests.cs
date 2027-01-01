@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Diagnostics;
 using Npgsql;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
@@ -91,8 +92,10 @@ public class ClaimedEmissionStoreTests : EFCoreTestBase {
       await ddl.ExecuteNonQueryAsync();
     }
 
+    // EF Core fails the 21st provider a process builds; ignore it so this result never depends on what shares the shard (#2748).
     var options = new DbContextOptionsBuilder<SchemaScopedDbContext>()
       .UseNpgsql(ConnectionString)
+      .ConfigureWarnings(w => w.Ignore(CoreEventId.ManyServiceProvidersCreatedWarning))
       .Options;
     await using var schemaScoped = new SchemaScopedDbContext(options);
     var store = new EFCoreClaimedEmissionStore(schemaScoped);
@@ -216,6 +219,25 @@ public class ClaimedEmissionStoreTests : EFCoreTestBase {
       .Because("The audit column records the winner's MessageId so on-call can identify which event won a contested race.");
   }
 
+  /// <summary>
+  /// The holder read back is the winner's, not a later loser's, and a key nobody holds has none: the saga
+  /// framework reads it to tell which ending won a run's finality claim.
+  /// </summary>
+  [Test]
+  public async Task GetClaimedBy_ReturnsTheWinningEventIdAsync() {
+    await using var ctx = CreateDbContext();
+    var store = new EFCoreClaimedEmissionStore(ctx);
+    var key = $"test:{Guid.NewGuid():N}";
+    var winner = TrackedGuid.New();
+
+    await store.TryClaimAsync(key, winner, CancellationToken.None);
+    await store.TryClaimAsync(key, TrackedGuid.New(), CancellationToken.None);
+
+    await Assert.That(await store.GetClaimedByAsync(key, CancellationToken.None)).IsEqualTo((Guid?)winner);
+    await Assert.That(await store.GetClaimedByAsync($"test:{Guid.NewGuid():N}:free", CancellationToken.None)).IsNull()
+      .Because("a key nobody holds has no holder");
+  }
+
   // ── Default expires_at lands inside the documented 30-minute TTL ─────
 
   [Test]
@@ -317,7 +339,8 @@ public class ClaimedEmissionStoreTests : EFCoreTestBase {
         );
         """, key: null);
     }
-    var options = new DbContextOptionsBuilder<SchemaScopedDbContext>().UseNpgsql(ConnectionString).Options;
+    // EF Core fails the 21st provider a process builds; ignore it so this result never depends on what shares the shard (#2748).
+    var options = new DbContextOptionsBuilder<SchemaScopedDbContext>().UseNpgsql(ConnectionString).ConfigureWarnings(w => w.Ignore(CoreEventId.ManyServiceProvidersCreatedWarning)).Options;
     await using var schemaScoped = new SchemaScopedDbContext(options);
     var store = new EFCoreClaimedEmissionStore(schemaScoped);
     var key = $"schema-scoped:{Guid.NewGuid():N}";

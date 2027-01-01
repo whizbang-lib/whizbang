@@ -65,10 +65,11 @@ public partial class LifecycleExceptionInvariantTests {
       leaseHandleOptions: Options.Create(new LeaseHandleOptions()),
       leaseRenewalOptions: Options.Create(new LeaseRenewalWorkerOptions()),
       receptorRegistry: new PermissiveReceptorRegistryQuery(),
-      discardPolicy: new MessageDiscardPolicy(new PermissiveReceptorRegistryQuery(), NullLogger<MessageDiscardPolicy>.Instance, new System.Diagnostics.Metrics.Meter("test"), Options.Create(new RoutingOptions()), new EventMarkerResolver(NullMessageTypeCatalog.Instance)),
+      discardPolicy: new MessageDiscardPolicy(new PermissiveReceptorRegistryQuery(), NullLogger<MessageDiscardPolicy>.Instance, new System.Diagnostics.Metrics.Meter("test"), Options.Create(new RoutingOptions()), new EventMarkerResolver(NullMessageTypeCatalog.Instance), global::Microsoft.Extensions.Options.Options.Create(new global::Whizbang.Core.Messaging.RetiredEventTypesOptions()), global::Whizbang.Core.NullMessageTypeCatalog.Instance),
       runtimeReceptorRegistry: NullReceptorRegistry.Instance,
       deadLetterStore: NullDeadLetterStore.Instance,
-      generationProvider: new DefaultGenerationProvider());
+      generationProvider: new DefaultGenerationProvider(),
+      claimOptions: Options.Create(new ClaimWorkerOptions()));
     var messageId = (Guid)TrackedGuid.New();
     var envelope = new MessageEnvelope<JsonElement> {
       MessageId = MessageId.From(messageId),
@@ -109,6 +110,37 @@ public partial class LifecycleExceptionInvariantTests {
     };
 
     await Assert.That(InboxDispatchWorker.ClassifyHandlerFailure(ex)).IsEqualTo(MessageFailureReason.MessagePayloadTooLarge);
+  }
+
+  [Test]
+  [Arguments("direct")]
+  [Arguments("inner")]
+  public async Task ClassifyHandlerFailure_AStreamThatMovedSinceItWasRead_IsAStreamVersionConflictAsync(string shape) {
+    // #2659: the attempt lost a race, so the row says so and is delivered again, which reads the stream again.
+    var cause = new StreamVersionConflictException("Stream x moved", Guid.NewGuid(), 1, 2);
+    Exception ex = shape == "direct" ? cause : new InvalidOperationException("handler failed", cause);
+
+    await Assert.That(InboxDispatchWorker.ClassifyHandlerFailure(ex)).IsEqualTo(MessageFailureReason.StreamVersionConflict);
+  }
+
+  [Test]
+  [Arguments("direct")]
+  [Arguments("inner")]
+  public async Task ClassifyHandlerFailure_AWriteRefusedAsADerivedIdCollision_IsADerivedIdCollisionAsync(string shape) {
+    // #2832: the handling's awaited write named an id another emission holds; the row says why it failed.
+    var cause = new DerivedIdCollisionException("Derived id x collided", Guid.NewGuid(), "A", "B", 1, 2);
+    Exception ex = shape == "direct" ? cause : new InvalidOperationException("handler failed", cause);
+
+    await Assert.That(InboxDispatchWorker.ClassifyHandlerFailure(ex)).IsEqualTo(MessageFailureReason.DerivedIdCollision);
+  }
+
+  [Test]
+  public async Task RecoveryPolicy_ADerivedIdCollision_IsHeldForReviewNotRetriedAsync() {
+    var policy = new DeadLetterRecoveryOptions().PolicyByReason[MessageFailureReason.DerivedIdCollision];
+
+    await Assert.That(policy.MaxRecoveryAttempts).IsEqualTo(0)
+      .Because("re-driving the refused emission derives the same id and collides with the same stored one (#2832)");
+    await Assert.That(policy.HoldForReviewAfterExhaustion).IsTrue();
   }
 
   [Test]

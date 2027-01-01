@@ -5,6 +5,7 @@ using System.Collections.Immutable;
 using System.Globalization;
 using System.Text.Json;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.Extensions.Logging;
 using Npgsql;
 using TUnit.Assertions;
@@ -37,7 +38,7 @@ namespace Whizbang.Data.EFCore.Postgres.Tests.Perspectives;
 /// <code-under-test>src/Whizbang.Data.EFCore.Postgres/Perspectives/CanonicalTemporalRewrite.cs</code-under-test>
 [Category("Integration")]
 [Category("Shard4")]
-public class CanonicalTemporalRewriteIntegrationTests : IAsyncDisposable {
+public class CanonicalTemporalRewriteIntegrationTests {
   private const long LOCK_ID = 192837465;
   private const int TIMEOUT_SECONDS = 60;
   private const string TABLE_COLUMNS =
@@ -67,11 +68,10 @@ public class CanonicalTemporalRewriteIntegrationTests : IAsyncDisposable {
   }
 
   [After(Test)]
-  public async ValueTask DisposeAsync() {
+  public async Task TeardownAsync() {
     if (_databaseName is not null) {
       await PerTestDatabaseFactory.DropAsync(_databaseName);
     }
-    GC.SuppressFinalize(this);
   }
 
   private async Task _executeAsync(string sql) {
@@ -99,9 +99,11 @@ public class CanonicalTemporalRewriteIntegrationTests : IAsyncDisposable {
     await command.ExecuteNonQueryAsync();
   }
 
+  // EF Core fails the 21st provider a process builds; ignore it so this result never depends on what shares the shard (#2748).
   private static RewriteContext _context() =>
     new(new DbContextOptionsBuilder<RewriteContext>()
       .UseNpgsql("Host=localhost;Database=probe;Username=u;Password=p", npgsql => npgsql.UseWhizbangFunctions())
+      .ConfigureWarnings(w => w.Ignore(CoreEventId.ManyServiceProvidersCreatedWarning))
       .Options);
 
   private static ImmutableArray<(string Name, string Sql)> _rewrites() {

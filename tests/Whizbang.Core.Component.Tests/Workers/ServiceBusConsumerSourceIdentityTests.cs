@@ -104,6 +104,26 @@ public class ServiceBusConsumerSourceIdentityTests {
   [Test]
   public async Task HandleMessage_StoresTheProducersServiceIdAndCommitSequence_FromTheEnvelopeAsync() {
     var producer = (Guid)TrackedGuid.New();
+
+    var stored = await _storedAsync(producer, receivedPayload: null);
+
+    await Assert.That(stored.SourceServiceId).IsEqualTo(producer)
+      .Because("the row names the service that emitted the message; a zero here is stamped with the consumer's own id by the store, and every consumer then reads as its own producer (#739)");
+    await Assert.That(stored.SourceCommitSequence).IsEqualTo(42L);
+  }
+
+  [Test]
+  public async Task HandleMessage_WithThePayloadAsSent_StoresItAndNotThisBuildsReadingOfItAsync() {
+    var producer = (Guid)TrackedGuid.New();
+
+    var stored = await _storedAsync(producer, JsonElement.Parse("""{"Value":"hi","Later":"kept"}"""));
+
+    await Assert.That(stored.Envelope.Payload.GetProperty("Later").GetString()).IsEqualTo("kept")
+      .Because("a field the sender's build has and this one does not is stored, as the transport consumer stores it (#3389)");
+    await Assert.That(stored.SourceServiceId).IsEqualTo(producer);
+  }
+
+  private static async Task<InboxMessage> _storedAsync(Guid producer, JsonElement? receivedPayload) {
     var transport = new CapturingTransport();
     var strategy = new RecordingStrategy();
     var services = new ServiceCollection();
@@ -122,6 +142,7 @@ public class ServiceBusConsumerSourceIdentityTests {
       runtimeReceptorRegistry: NullReceptorRegistry.Instance,
       eventMarkerResolver: new EventMarkerResolver(NullMessageTypeCatalog.Instance),
       ephemeralModeResolver: new EphemeralModeResolver(NullMessageTypeCatalog.Instance),
+      routingOptions: Microsoft.Extensions.Options.Options.Create(new Whizbang.Core.Routing.RoutingOptions()),
       options: new ServiceBusConsumerOptions { Subscriptions = [new TopicSubscription("test-topic", "test-sub")] });
 
     using var cts = new CancellationTokenSource();
@@ -136,13 +157,10 @@ public class ServiceBusConsumerSourceIdentityTests {
       SourceServiceId = producer,
       SourceCommitSequence = 42,
     };
-    await transport.BatchHandler!.Invoke([new TransportMessage(envelope, typeof(MessageEnvelope<SourceIdentityTestEvent>).AssemblyQualifiedName)], cts.Token);
+    await transport.BatchHandler!.Invoke([new TransportMessage(envelope, typeof(MessageEnvelope<SourceIdentityTestEvent>).AssemblyQualifiedName) { ReceivedPayload = receivedPayload }], cts.Token);
 
     var stored = await strategy.Stored.Task.WaitAsync(TimeSpan.FromSeconds(5));
-    await Assert.That(stored.SourceServiceId).IsEqualTo(producer)
-      .Because("the row names the service that emitted the message; a zero here is stamped with the consumer's own id by the store, and every consumer then reads as its own producer (#739)");
-    await Assert.That(stored.SourceCommitSequence).IsEqualTo(42L);
-
     await worker.StopAsync(CancellationToken.None);
+    return stored;
   }
 }

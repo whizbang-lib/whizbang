@@ -1,0 +1,10 @@
+perspective expired, EXISTS (today)|SELECT EXISTS (SELECT 1 FROM wh_perspective_events WHERE lease_expiry < $1 AND processed_at IS NULL AND instance_id IS NOT NULL LIMIT 1)
+perspective expired, min (proposed)|SELECT COALESCE((SELECT min(lease_expiry) FROM wh_perspective_events WHERE processed_at IS NULL AND instance_id IS NOT NULL) < $1, FALSE)
+inbox expired, EXISTS (today)|SELECT EXISTS (SELECT 1 FROM wh_inbox_state WHERE lease_expiry < $1 AND processed_at IS NULL AND instance_id IS NOT NULL LIMIT 1)
+inbox expired, min (proposed)|SELECT COALESCE((SELECT min(lease_expiry) FROM wh_inbox_state WHERE processed_at IS NULL AND instance_id IS NOT NULL) < $1, FALSE)
+outbox expired, EXISTS (today)|SELECT EXISTS (SELECT 1 FROM wh_outbox WHERE lease_expiry < $1 AND processed_at IS NULL AND coalesce_group IS NULL AND instance_id IS NOT NULL LIMIT 1)
+outbox expired, min (proposed)|SELECT COALESCE((SELECT min(lease_expiry) FROM wh_outbox WHERE processed_at IS NULL AND coalesce_group IS NULL AND instance_id IS NOT NULL) < $1, FALSE)
+inbox mine expired, EXISTS (today)|SELECT EXISTS (SELECT 1 FROM wh_inbox_state WHERE lease_expiry < $1 AND processed_at IS NULL AND instance_id IS NOT NULL AND instance_id = $2 LIMIT 1)
+inbox mine expired, ordered (proposed)|SELECT (SELECT TRUE FROM wh_inbox_state i WHERE i.lease_expiry < $1 AND i.processed_at IS NULL AND i.instance_id IS NOT NULL AND i.instance_id = $2 ORDER BY i.lease_expiry LIMIT 1)
+inbox mine expired, gated (proposed)|SELECT COALESCE((SELECT min(lease_expiry) FROM wh_inbox_state WHERE processed_at IS NULL AND instance_id IS NOT NULL) < $1, FALSE) AND EXISTS (SELECT 1 FROM wh_inbox_state WHERE lease_expiry < $1 AND processed_at IS NULL AND instance_id IS NOT NULL AND instance_id = $2 LIMIT 1)
+inbox renewal head (today)|SELECT i.ctid FROM wh_inbox_state i WHERE i.lease_expiry < $1 AND i.processed_at IS NULL AND i.instance_id IS NOT NULL AND i.instance_id = $2 ORDER BY i.lease_expiry, i.received_at, i.message_id LIMIT 800

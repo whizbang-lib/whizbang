@@ -5,6 +5,7 @@ using System.Runtime.ExceptionServices;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
+using Whizbang.Core.RunControl;
 
 namespace Whizbang.Core.Observability;
 
@@ -51,23 +52,33 @@ public sealed class UnobservedExceptionDiagnosticsWarmUp(UnobservedExceptionDiag
 /// silent failure — operationally identical to the cooperative-cancel hang.
 /// </para>
 /// <para>
-/// Registered as a singleton inside <c>AddWhizbangWorkers</c>; the constructor performs the
-/// process-wide hook subscription so consumers don't need to opt in. Multiple instances are
-/// guarded against by the static once-flag — the second instantiation is a no-op.
+/// Registered as a singleton inside <c>AddWhizbangWorkers</c>; the constructor subscribes to the
+/// process-wide events so consumers don't need to opt in.
+/// </para>
+/// <para>
+/// A process may run several hosts. The events are the process's, and say nothing about which host
+/// a task belonged to, so each live host's instance subscribes for itself: every host logs every
+/// exception the runtime reports while it is alive, through its own logger, and disposing one host
+/// ends its own logging only.
+/// </para>
+/// <para>
+/// It is its host's one listener for unobserved tasks (#3337): the exit path (<see cref="WhizbangInstanceExit"/>), which
+/// says them in a host without this diagnostic, leaves them to it, so each is one entry per host. The entry carries
+/// <see cref="WhizbangInstanceExit.UnobservedTaskEventId"/> from either.
 /// </para>
 /// </remarks>
 /// <docs>operations/dead-letter-queue/internal-dlq</docs>
+/// <tests>tests/Whizbang.Core.Component.Tests/Observability/UnobservedExceptionDiagnosticsTests.cs:UnobservedTaskException_WithTwoLiveHosts_IsLoggedByEachOnceAsync</tests>
+/// <tests>tests/Whizbang.Core.Component.Tests/Observability/UnobservedExceptionDiagnosticsTests.cs:Dispose_OfTheFirstHost_LeavesTheOthersLoggingAsync</tests>
+/// <tests>tests/Whizbang.Core.Component.Tests/RunControl/UnobservedTaskReportedOnceTests.cs:AHostWithBothListeners_SaysAnUnobservedTaskOnceAsync</tests>
 public sealed class UnobservedExceptionDiagnostics : IDisposable {
-  private static readonly Lock _gate = new();
-  private static UnobservedExceptionDiagnostics? _registered;
-
   private readonly ILogger<UnobservedExceptionDiagnostics> _logger;
   private readonly UnobservedExceptionDiagnosticsOptions _options;
   private readonly EventHandler<UnobservedTaskExceptionEventArgs> _unobservedHandler;
   private readonly EventHandler<FirstChanceExceptionEventArgs>? _firstChanceHandler;
-  private bool _disposed;
+  private volatile bool _disposed;
 
-  /// <summary>Constructor — subscribes the process-wide handlers on first instantiation.</summary>
+  /// <summary>Constructor: subscribes this instance to the process-wide events until it is disposed.</summary>
   public UnobservedExceptionDiagnostics(
       ILogger<UnobservedExceptionDiagnostics> logger,
       IOptions<UnobservedExceptionDiagnosticsOptions> options) {
@@ -77,36 +88,10 @@ public sealed class UnobservedExceptionDiagnostics : IDisposable {
 
     _unobservedHandler = (sender, args) => _onUnobservedTaskException(args);
 
-    if (!_claimRegistration(this)) {
-      // Another instance already owns the subscription. Wire null handlers so Dispose is a no-op.
-      return;
-    }
     TaskScheduler.UnobservedTaskException += _unobservedHandler;
     if (_options.EnableFirstChanceExceptionLogging) {
       _firstChanceHandler = (sender, args) => _onFirstChanceException(args);
       AppDomain.CurrentDomain.FirstChanceException += _firstChanceHandler;
-    }
-  }
-
-  /// <summary>Makes <paramref name="owner"/> the one instance holding the process-wide subscription, unless another already does.</summary>
-  private static bool _claimRegistration(UnobservedExceptionDiagnostics owner) {
-    lock (_gate) {
-      if (_registered is not null) {
-        return false;
-      }
-      _registered = owner;
-      return true;
-    }
-  }
-
-  /// <summary>Releases the process-wide subscription when <paramref name="owner"/> is the instance holding it.</summary>
-  private static bool _releaseRegistration(UnobservedExceptionDiagnostics owner) {
-    lock (_gate) {
-      if (_registered != owner) {
-        return false;
-      }
-      _registered = null;
-      return true;
     }
   }
 
@@ -116,11 +101,23 @@ public sealed class UnobservedExceptionDiagnostics : IDisposable {
     // calling it explicitly is documented behavior — we want the runtime to know the
     // exception was handled here, not left in a "needs attention" state.
     args.SetObserved();
-#pragma warning disable CA1848  // LoggerMessage source-gen — diagnostic path, low frequency
-    _logger.LogError(
-      args.Exception,
-      "UnobservedTaskException captured — a fire-and-forget Task threw an exception that escaped its registered catch. Inspect the stack to identify the abandoned operation.");
+    if (_disposed) {
+      // The event was already being delivered when this host was disposed; its logger may be gone.
+      return;
+    }
+#pragma warning disable CA1031, RCS1075 // raised on the finalizer thread, before the other hosts' handlers: nothing may escape
+    try {
+#pragma warning disable CA1848  // LoggerMessage source-gen: diagnostic path, low frequency
+      _logger.LogError(
+        WhizbangInstanceExit.UnobservedTaskEventId,
+        args.Exception,
+        "UnobservedTaskException captured: a fire-and-forget Task threw an exception that escaped its registered catch. Inspect the stack to identify the abandoned operation.");
 #pragma warning restore CA1848
+    } catch (Exception) {
+      // intentionally swallowed: this host's own logger is what failed, so there is nowhere to say it; an exception out
+      // of here would end the process and keep the exception from every other host's log
+    }
+#pragma warning restore CA1031, RCS1075
   }
 
   private void _onFirstChanceException(FirstChanceExceptionEventArgs args) {
@@ -129,7 +126,7 @@ public sealed class UnobservedExceptionDiagnostics : IDisposable {
     // signal-to-noise stays usable in a diagnostic deploy. Operators raise the level via
     // options to see specific cases.
     var ex = args.Exception;
-    if (ex is OperationCanceledException) {
+    if (_disposed || ex is OperationCanceledException) {
       return;
     }
     if (!_options.IncludeExceptionTypeInFirstChanceLog(TypeNameFormatter.DisplayName(ex.GetType()))) {
@@ -150,7 +147,6 @@ public sealed class UnobservedExceptionDiagnostics : IDisposable {
   public void Dispose() {
     if (_disposed) { return; }
     _disposed = true;
-    if (!_releaseRegistration(this)) { return; }
     TaskScheduler.UnobservedTaskException -= _unobservedHandler;
     if (_firstChanceHandler is not null) {
       AppDomain.CurrentDomain.FirstChanceException -= _firstChanceHandler;

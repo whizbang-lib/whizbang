@@ -46,7 +46,10 @@ public sealed class WhizbangManagedHealthCheck : IHealthCheck {
       data["startup_stage_name"] = stage.Name;
       data["startup_stage_message"] = stage.Message;
     }
-    var description = string.Join(", ", result.Components.Select(static c => $"{c.Component}={c.State}"));
+    var description = string.Join(", ", result.Components.Select(static c =>
+      c.Status != HealthStatus.Healthy && !string.IsNullOrEmpty(c.Detail)
+        ? $"{c.Component}={c.State} ({c.Detail})"
+        : $"{c.Component}={c.State}"));
     return result.Status switch {
       HealthStatus.Healthy => HealthCheckResult.Healthy(description, data),
       HealthStatus.Degraded => HealthCheckResult.Degraded(description, exception: null, data: data),

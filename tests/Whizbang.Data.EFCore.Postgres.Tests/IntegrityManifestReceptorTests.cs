@@ -55,7 +55,7 @@ public partial class IntegrityManifestReceptorTests {
       sp.GetRequiredService<IServiceScopeFactory>(), NullLogger<IntegrityManifestRequestReceptor>.Instance);
 
     await receptor.HandleAsync(new RequestIntegrityManifest {
-      RuleFingerprint = IntegrityPairGuard.Fallback.Stamp(null),
+      RuleFingerprint = RuleFingerprint.From(CatalogRuleFingerprintSource.Empty.RulesFor(null)),
       RequesterService = "auditor-svc",
       Topic = "inbox",
       EventTypes = ["Contracts.TypeX"]
@@ -84,7 +84,7 @@ public partial class IntegrityManifestReceptorTests {
     var receptor = new IntegrityManifestRequestReceptor(
       sp.GetRequiredService<IServiceScopeFactory>(), NullLogger<IntegrityManifestRequestReceptor>.Instance);
 
-    await receptor.HandleAsync(new RequestIntegrityManifest { RuleFingerprint = IntegrityPairGuard.Fallback.Stamp(null), RequesterService = "auditor-svc", Topic = "inbox" });
+    await receptor.HandleAsync(new RequestIntegrityManifest { RuleFingerprint = RuleFingerprint.From(CatalogRuleFingerprintSource.Empty.RulesFor(null)), RequesterService = "auditor-svc", Topic = "inbox" });
 
     await Assert.That(transport.Published).IsEmpty()
       .Because("comparison is per-bucket — absence means nothing to audit, not an empty manifest.");
@@ -362,7 +362,7 @@ public partial class IntegrityManifestReceptorTests {
       sp.GetRequiredService<IServiceScopeFactory>(), NullLogger<IntegrityManifestRequestReceptor>.Instance);
 
     await receptor.HandleAsync(new RequestIntegrityManifest {
-      RuleFingerprint = IntegrityPairGuard.Fallback.Stamp(null),
+      RuleFingerprint = RuleFingerprint.From(CatalogRuleFingerprintSource.Empty.RulesFor(null)),
       RequesterService = "auditor-svc",
       Topic = "inbox",
       EventTypes = ["Contracts.TypeX"],
@@ -399,7 +399,7 @@ public partial class IntegrityManifestReceptorTests {
       sp.GetRequiredService<IServiceScopeFactory>(), NullLogger<IntegrityManifestRequestReceptor>.Instance);
 
     await receptor.HandleAsync(new RequestIntegrityManifest {
-      RuleFingerprint = IntegrityPairGuard.Fallback.Stamp(null),
+      RuleFingerprint = RuleFingerprint.From(CatalogRuleFingerprintSource.Empty.RulesFor(null)),
       RequesterService = "auditor-svc",
       Topic = "inbox",
       EventTypes = ["Contracts.Consumed, Contracts"],
@@ -430,7 +430,7 @@ public partial class IntegrityManifestReceptorTests {
       sp.GetRequiredService<IServiceScopeFactory>(), NullLogger<IntegrityManifestRequestReceptor>.Instance);
 
     await receptor.HandleAsync(new RequestIntegrityManifest {
-      RuleFingerprint = IntegrityPairGuard.Fallback.Stamp(null),
+      RuleFingerprint = RuleFingerprint.From(CatalogRuleFingerprintSource.Empty.RulesFor(null)),
       RequesterService = "auditor-svc",
       Topic = "inbox",
       EventNamespaces = ["contracts.jobs"],
@@ -452,7 +452,7 @@ public partial class IntegrityManifestReceptorTests {
       sp.GetRequiredService<IServiceScopeFactory>(), NullLogger<IntegrityManifestRequestReceptor>.Instance);
 
     await receptor.HandleAsync(new RequestIntegrityManifest {
-      RuleFingerprint = IntegrityPairGuard.Fallback.Stamp(null),
+      RuleFingerprint = RuleFingerprint.From(CatalogRuleFingerprintSource.Empty.RulesFor(null)),
       RequesterService = "auditor-svc",
       Topic = "inbox",
       EventTypes = ["Contracts.TypeX"],
@@ -475,7 +475,7 @@ public partial class IntegrityManifestReceptorTests {
       sp.GetRequiredService<IServiceScopeFactory>(), NullLogger<IntegrityManifestRequestReceptor>.Instance);
 
     await receptor.HandleAsync(new RequestIntegrityManifest {
-      RuleFingerprint = IntegrityPairGuard.Fallback.Stamp(null),
+      RuleFingerprint = RuleFingerprint.From(CatalogRuleFingerprintSource.Empty.RulesFor(null)),
       RequesterService = "auditor-svc",
       Topic = "inbox",
       EventTypes = ["Contracts.TypeX"],
@@ -503,7 +503,7 @@ public partial class IntegrityManifestReceptorTests {
       sp.GetRequiredService<IServiceScopeFactory>(), NullLogger<IntegrityManifestRequestReceptor>.Instance);
 
     await receptor.HandleAsync(new RequestIntegrityManifest {
-      RuleFingerprint = IntegrityPairGuard.Fallback.Stamp(null),
+      RuleFingerprint = RuleFingerprint.From(CatalogRuleFingerprintSource.Empty.RulesFor(null)),
       RequesterService = "auditor-svc",
       Topic = "inbox",
       EventTypes = ["Contracts.TypeX"],
@@ -531,7 +531,7 @@ public partial class IntegrityManifestReceptorTests {
 
     // A enters its compute synchronously and parks INSIDE the answer.
     var taskA = receptor.HandleAsync(new RequestIntegrityManifest {
-      RuleFingerprint = IntegrityPairGuard.Fallback.Stamp(null),
+      RuleFingerprint = RuleFingerprint.From(CatalogRuleFingerprintSource.Empty.RulesFor(null)),
       RequesterService = "svc-a",
       Topic = "t",
       EventTypes = ["A"],
@@ -542,7 +542,7 @@ public partial class IntegrityManifestReceptorTests {
 
     // B starts while A holds the gate: without the gate it would enter its compute right here.
     var taskB = receptor.HandleAsync(new RequestIntegrityManifest {
-      RuleFingerprint = IntegrityPairGuard.Fallback.Stamp(null),
+      RuleFingerprint = RuleFingerprint.From(CatalogRuleFingerprintSource.Empty.RulesFor(null)),
       RequesterService = "svc-b",
       Topic = "t",
       EventTypes = ["B"],
@@ -571,7 +571,7 @@ public partial class IntegrityManifestReceptorTests {
       sp.GetRequiredService<IServiceScopeFactory>(), NullLogger<IntegrityManifestReceptor>.Instance);
 
     await receptor.HandleAsync(new IntegrityManifest {
-      RuleFingerprint = IntegrityPairGuard.Fallback.Stamp(null),
+      RuleFingerprint = RuleFingerprint.From(CatalogRuleFingerprintSource.Empty.RulesFor(null)),
       ManifestStreamId = coordinator.OriginId,
       OriginServiceId = coordinator.OriginId,
       OriginServiceName = "origin-svc",
@@ -603,7 +603,7 @@ public partial class IntegrityManifestReceptorTests {
     var receptor = new IntegrityManifestReceptor(
       sp.GetRequiredService<IServiceScopeFactory>(), NullLogger<IntegrityManifestReceptor>.Instance);
     IntegrityManifest manifest(string tag) => new() {
-      RuleFingerprint = IntegrityPairGuard.Fallback.Stamp(null),
+      RuleFingerprint = RuleFingerprint.From(CatalogRuleFingerprintSource.Empty.RulesFor(null)),
       ManifestStreamId = coordinator.OriginId,
       OriginServiceId = coordinator.OriginId,
       OriginServiceName = "origin-svc",
@@ -1120,11 +1120,14 @@ public partial class IntegrityManifestReceptorTests {
       .Because("a threshold-crossing type deficit escalates to ONE range-bounded bulk backfill");
     await Assert.That(redeliveries[0].StreamIds is null || redeliveries[0].StreamIds!.Count == 0).IsTrue()
       .Because("the bulk ask carries no stream list — the origin's WHERE covers the whole type window");
-    var drillDowns = transport.Published
+    var asks = transport.Published
       .Where(p => p.EnvelopeType?.Contains(nameof(RequestIntegrityManifest), StringComparison.Ordinal) == true)
+      .Select(p => _deserializeRequest(p.Envelope))
       .ToList();
-    await Assert.That(drillDowns).IsEmpty()
+    await Assert.That(asks.Where(r => r.Level == ManifestLevel.Streams)).IsEmpty()
       .Because("an escalated type leaves the drill-down list — drilling beside the bulk ask double-ships the window");
+    await Assert.That(asks.Single().NarrowingUntil).IsEqualTo(5000L)
+      .Because("#2865: the only ask narrows the window toward its first unproven position, so a prefix can still seal");
   }
 
   /// <summary>
@@ -1185,6 +1188,8 @@ public partial class IntegrityManifestReceptorTests {
       .Because("the exhausted lane stays denied — that part of the contract stands");
     var drillDowns = transport.Published
       .Where(p => p.EnvelopeType?.Contains(nameof(RequestIntegrityManifest), StringComparison.Ordinal) == true)
+      .Select(p => _deserializeRequest(p.Envelope))
+      .Where(r => r.Level == ManifestLevel.Streams)
       .ToList();
     await Assert.That(drillDowns.Count).IsEqualTo(1)
       .Because("a lane denied by EXHAUSTION (not in-flight) must fall back to the per-stream " +
@@ -1348,6 +1353,61 @@ public partial class IntegrityManifestReceptorTests {
     await Assert.That(mark.WindowFrom).IsEqualTo(100L);
     await Assert.That(mark.WindowUntil).IsEqualTo(5000L);
     await Assert.That(mark.Timeout).IsEqualTo(TimeSpan.FromMinutes(77));
+  }
+
+  [Test]
+  public async Task ManifestReceptor_ABulkBackfillThatCannotBeAddressed_SpendsNoAttemptAsync() {
+    // #2658: a grant whose send was then skipped spent an attempt and recorded no wait and no window, which left the type
+    // lane where nothing asked again. The ask is granted only once it can leave.
+    var coordinator = new AuditCoordinator {
+      WindowedTypeResult = new WindowedDigestResult { Digests = [], ComputedThrough = 5000 },
+    };
+    var ledger = new RecordingIntegrityRepairLedger();
+    var sp = _provider(coordinator, new CaptureTransport(),
+      new StreamIntegrityOptions { RepairMode = IntegrityRepairMode.AutoRepairCapped, PublishReportEvents = false, BulkBackfillThresholdEvents = 1000 },
+      tracker: new IntegrityGapTracker(), ledger: ledger);
+    var receptor = new IntegrityManifestReceptor(
+      sp.GetRequiredService<IServiceScopeFactory>(), NullLogger<IntegrityManifestReceptor>.Instance);
+
+    await receptor.HandleAsync(_manifest(coordinator, [_typeDigest("Contracts.BigType", 41, 42, 2500)], ManifestLevel.Types) with {
+      SinceSequence = 0,
+      ComputedThrough = 5000,
+      ChunkCount = 1,
+    });
+
+    await Assert.That(ledger.Grants).IsEmpty()
+      .Because("no checkpoint taught the origin's request topic, so no ask could leave and none may be counted");
+  }
+
+  [Test]
+  public async Task ManifestReceptor_ABulkBackfillWhoseSendFails_IsAlreadyRecordedAwaitingItsAnswer_OverItsWindowAsync() {
+    // #2658: recorded before it is sent, as the drain records (#2223), so a send that fails leaves the window on the
+    // type lane and the drain asks again over it once the wait lapses.
+    var coordinator = new AuditCoordinator {
+      WindowedTypeResult = new WindowedDigestResult { Digests = [], ComputedThrough = 5000 },
+    };
+    var transport = new CaptureTransport { Fail = new InvalidOperationException("broker refused the send") };
+    var tracker = new IntegrityGapTracker();
+    var ledger = new RecordingIntegrityRepairLedger();
+    var sp = _provider(coordinator, transport,
+      new StreamIntegrityOptions { RepairMode = IntegrityRepairMode.AutoRepairCapped, PublishReportEvents = false, BulkBackfillThresholdEvents = 1000 },
+      tracker: tracker, ledger: ledger);
+    tracker.RecordCheckpoint(coordinator.OriginId, "origin-svc", _fixedNow, "origin.requests");
+    var receptor = new IntegrityManifestReceptor(
+      sp.GetRequiredService<IServiceScopeFactory>(), NullLogger<IntegrityManifestReceptor>.Instance);
+
+    var failure = await Assert.ThrowsAsync<InvalidOperationException>(async () =>
+      await receptor.HandleAsync(_manifest(coordinator, [_typeDigest("Contracts.BigType", 41, 42, 2500)], ManifestLevel.Types) with {
+        SinceSequence = 100,
+        ComputedThrough = 5000,
+        ChunkCount = 1,
+      }));
+
+    await Assert.That(failure!.Message).IsEqualTo("broker refused the send").Because("precondition: the send itself failed");
+    var mark = ledger.PendingMarks.Single();
+    await Assert.That(mark.Keys.Single().StreamId).IsEqualTo(Guid.Empty);
+    await Assert.That(mark.WindowFrom).IsEqualTo(100L).Because("the type lane keeps the window its ask was for");
+    await Assert.That(mark.WindowUntil).IsEqualTo(5000L);
   }
 
   [Test]
@@ -1516,7 +1576,7 @@ public partial class IntegrityManifestReceptorTests {
     var receptor = new IntegrityManifestRequestReceptor(
       sp.GetRequiredService<IServiceScopeFactory>(), NullLogger<IntegrityManifestRequestReceptor>.Instance);
 
-    await receptor.HandleAsync(new RequestIntegrityManifest { RuleFingerprint = IntegrityPairGuard.Fallback.Stamp(null), RequesterService = "auditor-svc", Topic = "inbox" });
+    await receptor.HandleAsync(new RequestIntegrityManifest { RuleFingerprint = RuleFingerprint.From(CatalogRuleFingerprintSource.Empty.RulesFor(null)), RequesterService = "auditor-svc", Topic = "inbox" });
 
     var manifest = _deserializeManifest(transport.Published[0].Envelope);
     await Assert.That(manifest.OriginGeneration).IsEqualTo(7L)
@@ -1654,7 +1714,7 @@ public partial class IntegrityManifestReceptorTests {
       sp.GetRequiredService<IServiceScopeFactory>(), NullLogger<IntegrityManifestRequestReceptor>.Instance);
 
     await receptor.HandleAsync(new RequestIntegrityManifest {
-      RuleFingerprint = IntegrityPairGuard.Fallback.Stamp(null),
+      RuleFingerprint = RuleFingerprint.From(CatalogRuleFingerprintSource.Empty.RulesFor(null)),
       RequesterService = "auditor-svc",
       Topic = "inbox",
       KnownOriginGeneration = known,
@@ -1743,6 +1803,37 @@ public partial class IntegrityManifestReceptorTests {
     await Assert.That(transport.Published).IsEmpty()
       .Because("more-than-the-origin cannot be fixed by asking the origin for more");
     await Assert.That(dispatcher.Published.OfType<IntegrityDivergenceDetected>().Count()).IsEqualTo(1);
+  }
+
+  /// <summary>
+  /// #2865: one event above the origin is offered to the store as a key possibly counted twice (991), with the two folds'
+  /// difference. When the store does not recognize it, it is a local extra as before: alarmed, never repaired; when it
+  /// does, the bucket is healed with nothing reported.
+  /// </summary>
+  [Test]
+  [Arguments(false)]
+  [Arguments(true)]
+  public async Task ManifestReceptor_OneEventAboveTheOrigin_IsOfferedAsAKeyCountedTwice_AndReportedOnlyWhenItIsNotAsync(bool recognized) {
+    var coordinator = new AuditCoordinator { ResolvesDoubleCountedSlot = recognized };
+    var stream = TrackedGuid.New().Value;
+    coordinator.ReceivedDigests = [_digest(stream, 99, 98, 3)];   // 3 held, origin claims 2
+    var transport = new CaptureTransport();
+    var dispatcher = new CaptureDispatcher();
+    var tracker = new IntegrityGapTracker();
+    var sp = _provider(coordinator, transport,
+      new StreamIntegrityOptions { RepairMode = IntegrityRepairMode.AutoRepairCapped, PublishReportEvents = true },
+      dispatcher, tracker: tracker);
+    tracker.RecordCheckpoint(coordinator.OriginId, "origin-svc", DateTimeOffset.UnixEpoch, "origin.requests");
+    var receptor = new IntegrityManifestReceptor(
+      sp.GetRequiredService<IServiceScopeFactory>(), NullLogger<IntegrityManifestReceptor>.Instance);
+
+    await receptor.HandleAsync(_manifest(coordinator, [_digest(stream, 11, 21, 2)]));
+
+    await Assert.That(coordinator.DoubleCountedSlotsOffered).IsEquivalentTo([(stream, 11L ^ 99L, 21L ^ 98L)])
+      .Because("the store is handed the bucket and exactly the difference of the two folds");
+    await Assert.That(dispatcher.Published.OfType<IntegrityDivergenceDetected>().Count()).IsEqualTo(recognized ? 0 : 1)
+      .Because(recognized ? "a key counted twice and now counted once is no divergence" : "otherwise it is a local extra, as before");
+    await Assert.That(transport.Published).IsEmpty();
   }
 
   [Test]
@@ -1882,7 +1973,7 @@ public partial class IntegrityManifestReceptorTests {
   // ── #2107: one audit window is capped; the asker continues from where it stopped ───────────
 
   private static RequestIntegrityManifest _windowedAsk(long since, long? until = null, ManifestLevel level = ManifestLevel.Types) => new() {
-    RuleFingerprint = IntegrityPairGuard.Fallback.Stamp(null),
+    RuleFingerprint = RuleFingerprint.From(CatalogRuleFingerprintSource.Empty.RulesFor(null)),
     RequesterService = "auditor-svc",
     Topic = "inbox",
     EventTypes = ["Contracts.TypeX"],
@@ -1967,7 +2058,7 @@ public partial class IntegrityManifestReceptorTests {
   private static (AuditCoordinator Coordinator, CaptureTransport Transport, IntegrityManifestReceptor Receptor) _consumer(
       long seal, IReadOnlyList<StreamDigest> local, bool originTopicKnown = true, bool withTracker = true,
       bool withInstanceProvider = true, Whizbang.Core.Routing.RoutingOptions? routing = null,
-      StreamIntegrityOptions? options = null) {
+      StreamIntegrityOptions? options = null, IConsumerRegistry? consumers = null, TimeProvider? clock = null) {
     var coordinator = new AuditCoordinator {
       Seal = seal,
       WindowedTypeResult = new WindowedDigestResult { Digests = local, ComputedThrough = 1_100 },
@@ -1978,7 +2069,7 @@ public partial class IntegrityManifestReceptorTests {
       tracker.RecordCheckpoint(coordinator.OriginId, "origin-svc", _fixedNow, "origin.requests");
     }
     var sp = _provider(coordinator, transport, options, tracker: withTracker ? tracker : null, routing: routing,
-      consumers: new ConsumesOnly("Contracts.TypeX"), withInstanceProvider: withInstanceProvider);
+      consumers: consumers ?? new ConsumesOnly("Contracts.TypeX"), withInstanceProvider: withInstanceProvider, clock: clock);
     var receptor = new IntegrityManifestReceptor(
       sp.GetRequiredService<IServiceScopeFactory>(), NullLogger<IntegrityManifestReceptor>.Instance);
     return (coordinator, transport, receptor);
@@ -2037,10 +2128,13 @@ public partial class IntegrityManifestReceptorTests {
 
     await Assert.That(coordinator.SealAdvancedTo).IsNull()
       .Because("a window that did not verify is never sealed; the next audit starts again from it");
-    var next = _requests(transport).Single(r => r.Level == ManifestLevel.Types);
+    var next = _requests(transport).Single(r => r.Level == ManifestLevel.Types && r.NarrowingUntil is null);
     await Assert.That(next.SinceSequence).IsEqualTo(1_100L)
       .Because("the history behind a stuck difference is still compared in the same audit");
     await Assert.That(next.WindowNumber).IsEqualTo(2);
+    var narrowed = _requests(transport).Single(r => r.NarrowingUntil is not null);
+    await Assert.That((narrowed.SinceSequence, narrowed.UntilSequence)).IsEqualTo((100L, (long?)600L))
+      .Because("#2865: the stuck window's first half is asked for on its own, so its proven prefix can seal");
   }
 
   [Test]
@@ -2140,7 +2234,9 @@ public partial class IntegrityManifestReceptorTests {
 
     await Assert.That(coordinator.SealAdvancedTo).IsNull()
       .Because("zero origin buckets against local events in the window verifies nothing");
-    await Assert.That(_requests(transport).Single().SinceSequence).IsEqualTo(1_100L);
+    await Assert.That(_requests(transport).Single(r => r.NarrowingUntil is null).SinceSequence).IsEqualTo(1_100L);
+    await Assert.That(_requests(transport).Single(r => r.NarrowingUntil is not null).UntilSequence).IsEqualTo(600L)
+      .Because("#2865: the part of the window below what this service holds may still be proven");
   }
 
   [Test]
@@ -2231,7 +2327,7 @@ public partial class IntegrityManifestReceptorTests {
       sp.GetRequiredService<IServiceScopeFactory>(), NullLogger<IntegrityManifestRequestReceptor>.Instance);
 
     await receptor.HandleAsync(new RequestIntegrityManifest {
-      RuleFingerprint = IntegrityPairGuard.Fallback.Stamp(null),
+      RuleFingerprint = RuleFingerprint.From(CatalogRuleFingerprintSource.Empty.RulesFor(null)),
       RequesterService = "auditor-svc",
       Topic = "inbox",
       EventTypes = ["Contracts.TypeX"],
@@ -2265,7 +2361,7 @@ public partial class IntegrityManifestReceptorTests {
       sp.GetRequiredService<IServiceScopeFactory>(), NullLogger<IntegrityManifestRequestReceptor>.Instance);
 
     await receptor.HandleAsync(new RequestIntegrityManifest {
-      RuleFingerprint = IntegrityPairGuard.Fallback.Stamp(null),
+      RuleFingerprint = RuleFingerprint.From(CatalogRuleFingerprintSource.Empty.RulesFor(null)),
       RequesterService = "auditor-svc",
       Topic = "inbox",
       Level = ManifestLevel.Types,
@@ -2297,7 +2393,7 @@ public partial class IntegrityManifestReceptorTests {
       sp.GetRequiredService<IServiceScopeFactory>(), NullLogger<IntegrityManifestRequestReceptor>.Instance);
 
     await receptor.HandleAsync(new RequestIntegrityManifest {
-      RuleFingerprint = IntegrityPairGuard.Fallback.Stamp(null),
+      RuleFingerprint = RuleFingerprint.From(CatalogRuleFingerprintSource.Empty.RulesFor(null)),
       RequesterService = "auditor-svc",
       Topic = "inbox",
       Level = ManifestLevel.Streams,
@@ -2330,7 +2426,7 @@ public partial class IntegrityManifestReceptorTests {
       sp.GetRequiredService<IServiceScopeFactory>(), NullLogger<IntegrityManifestRequestReceptor>.Instance);
 
     await receptor.HandleAsync(new RequestIntegrityManifest {
-      RuleFingerprint = IntegrityPairGuard.Fallback.Stamp(null),
+      RuleFingerprint = RuleFingerprint.From(CatalogRuleFingerprintSource.Empty.RulesFor(null)),
       RequesterService = "auditor-svc",
       Topic = "inbox",
       EventTypes = ["Contracts.TypeX"],
@@ -2642,7 +2738,7 @@ public partial class IntegrityManifestReceptorTests {
     var logger = new CapturingLogger<IntegrityManifestRequestReceptor>();
     var receptor = new IntegrityManifestRequestReceptor(sp.GetRequiredService<IServiceScopeFactory>(), logger);
 
-    await receptor.HandleAsync(new RequestIntegrityManifest { RuleFingerprint = IntegrityPairGuard.Fallback.Stamp(null), RequesterService = "auditor-svc", Topic = "inbox" });
+    await receptor.HandleAsync(new RequestIntegrityManifest { RuleFingerprint = RuleFingerprint.From(CatalogRuleFingerprintSource.Empty.RulesFor(null)), RequesterService = "auditor-svc", Topic = "inbox" });
 
     await Assert.That(logger.Entries.Any(e => e.Message.Contains("required infrastructure is missing")))
       .IsTrue().Because("a request the origin cannot answer must be visibly dropped, not silently ignored");
@@ -2688,7 +2784,7 @@ public partial class IntegrityManifestReceptorTests {
     // manifest. Without the self-check this compares as a total deficit (nothing local is ever
     // recorded under an origin id nobody actually tracks) and alarms/repairs against itself.
     var selfManifest = new IntegrityManifest {
-      RuleFingerprint = IntegrityPairGuard.Fallback.Stamp(null),
+      RuleFingerprint = RuleFingerprint.From(CatalogRuleFingerprintSource.Empty.RulesFor(null)),
       ManifestStreamId = coordinator.LocalServiceId,
       OriginServiceId = coordinator.LocalServiceId,
       OriginServiceName = "self-svc",
@@ -2941,12 +3037,12 @@ public partial class IntegrityManifestReceptorTests {
       .Because("the repair cannot be addressed without a requester identity — sending nowhere would look identical to a healthy audit");
   }
 
-  // A GRANTED bulk backfill whose origin has not yet taught its request address must be withheld
-  // at the send, after the ledger has already recorded the attempt. Distinct from the drill-down
-  // withhold beside it: that one is a stream-page ask, this one is the whole window's redelivery,
-  // and only this path can put a range-bounded RequestRedeliveryCommand on the wire.
+  // A bulk backfill whose origin has not yet taught its request address must be withheld, and
+  // (#2658) before the ledger is asked for an attempt. Distinct from the drill-down withhold beside
+  // it: that one is a stream-page ask, this one is the whole window's redelivery, and only this
+  // path can put a range-bounded RequestRedeliveryCommand on the wire.
   [Test]
-  public async Task ManifestReceptor_GrantedBulkBackfill_WithNoOriginRequestAddress_WithholdsTheSendAsync() {
+  public async Task ManifestReceptor_BulkBackfill_WithNoOriginRequestAddress_WithholdsTheAskAsync() {
     var coordinator = new AuditCoordinator {
       WindowedTypeResult = new WindowedDigestResult {
         Digests = [_typeDigest("Contracts.TypeX", 99, 98, 100)],   // local holds 100 of 5000
@@ -2985,8 +3081,7 @@ public partial class IntegrityManifestReceptorTests {
         e.Message.Contains("Repair request to 'origin-svc' withheld (Contracts.TypeX, 0 stream(s))",
           StringComparison.Ordinal)))
       .IsTrue()
-      .Because("the ledger has already burned an attempt on this bucket, so a silent withhold "
-             + "would leave the deficit un-backfilled and the spent attempt unexplained");
+      .Because("a silent withhold would leave the deficit un-backfilled with nothing to say why");
   }
 
   // The stream-scoped repair has no infrastructure check before it is called — its own guard is
@@ -3069,7 +3164,7 @@ public partial class IntegrityManifestReceptorTests {
   private static IntegrityManifest _manifest(
       AuditCoordinator coordinator, List<StreamDigest> digests,
       ManifestLevel level = ManifestLevel.Streams, bool recomputed = false) => new() {
-        RuleFingerprint = IntegrityPairGuard.Fallback.Stamp(null),
+        RuleFingerprint = RuleFingerprint.From(CatalogRuleFingerprintSource.Empty.RulesFor(null)),
         ManifestStreamId = coordinator.OriginId,
         OriginServiceId = coordinator.OriginId,
         OriginServiceName = "origin-svc",
@@ -3104,8 +3199,11 @@ public partial class IntegrityManifestReceptorTests {
       StreamIntegrityOptions? options = null, CaptureDispatcher? dispatcher = null,
       IntegrityGapTracker? tracker = null, IIntegrityRepairLedger? ledger = null,
       Whizbang.Core.Routing.RoutingOptions? routing = null, IConsumerRegistry? consumers = null,
-      StreamIntegrityMetrics? metrics = null, bool withInstanceProvider = true) {
+      StreamIntegrityMetrics? metrics = null, bool withInstanceProvider = true, TimeProvider? clock = null) {
     var services = new ServiceCollection();
+    if (clock is not null) {
+      services.AddSingleton(clock);
+    }
     if (metrics is not null) {
       services.AddSingleton(metrics);
     }
@@ -3161,6 +3259,47 @@ public partial class IntegrityManifestReceptorTests {
   private sealed class AuditCoordinator : IWorkCoordinator {
     public Guid LocalServiceId { get; } = TrackedGuid.New().Value;
     public Guid OriginId { get; } = TrackedGuid.New().Value;
+
+    /// <summary>#2657: the (requester, event) pairs this store holds as received from that requester.</summary>
+    public Dictionary<(Guid Requester, Guid EventId), bool> HeldAsReceived { get; } = [];
+    public List<(Guid Requester, int Count)> HeldLookups { get; } = [];
+    public List<(Guid Origin, IReadOnlyList<Guid> Ids)> ProvenRestores { get; } = [];
+
+    public Task<IReadOnlyList<Guid>> IntegrityHeldAsReceivedFromAsync(
+        Guid requesterServiceId, IReadOnlyList<Guid> eventIds, CancellationToken cancellationToken = default) {
+      HeldLookups.Add((requesterServiceId, eventIds.Count));
+      return Task.FromResult<IReadOnlyList<Guid>>([.. eventIds.Where(e => HeldAsReceived.ContainsKey((requesterServiceId, e)))]);
+    }
+
+    /// <summary>#2943: the buckets this origin holds under a requester's lane, and the lane restores asked of it.</summary>
+    public List<StreamDigest> RequesterLanes { get; } = [];
+    public List<(Guid Requester, IReadOnlyList<string>? Types, IReadOnlyList<Guid> Streams)> LaneLookups { get; } = [];
+    public List<(Guid Origin, IReadOnlyList<Guid> Own, IReadOnlyList<StreamDigest> Buckets)> LaneRestores { get; } = [];
+    public List<IntegrityOwnEvent> OwnEvents { get; } = [];
+
+    public Task<IReadOnlyList<IntegrityOwnEvent>> IntegrityOwnEventIdsAsync(
+        IReadOnlyList<StreamDigest> buckets, CancellationToken cancellationToken = default) =>
+      Task.FromResult<IReadOnlyList<IntegrityOwnEvent>>([.. OwnEvents.Where(o => buckets.Any(b => b.StreamId == o.StreamId))]);
+
+    public Task<IReadOnlyList<StreamDigest>> IntegrityRequesterLaneDigestsAsync(
+        Guid requesterServiceId, IReadOnlyList<string>? eventTypes, IReadOnlyList<Guid> streamIds,
+        CancellationToken cancellationToken = default) {
+      LaneLookups.Add((requesterServiceId, eventTypes, streamIds));
+      return Task.FromResult<IReadOnlyList<StreamDigest>>([.. RequesterLanes.Where(b => streamIds.Contains(b.StreamId))]);
+    }
+
+    public Task<int> IntegrityRestoreWrittenHereByLaneAsync(
+        Guid originServiceId, IReadOnlyList<Guid> originOwn, IReadOnlyList<StreamDigest> buckets,
+        CancellationToken cancellationToken = default) {
+      LaneRestores.Add((originServiceId, originOwn, buckets));
+      return Task.FromResult(buckets.Count);
+    }
+
+    public Task<int> IntegrityRestoreProvenWrittenHereAsync(
+        Guid originServiceId, IReadOnlyList<Guid> eventIds, CancellationToken cancellationToken = default) {
+      ProvenRestores.Add((originServiceId, eventIds));
+      return Task.FromResult(eventIds.Count);
+    }
     public List<(Guid Origin, IReadOnlyList<IntegrityRepairLedger.DivergenceKey> Keys, long From, long Until)> StampedWindows { get; } = [];
 
     public Task IntegrityStampRepairWindowsAsync(
@@ -3168,6 +3307,17 @@ public partial class IntegrityManifestReceptorTests {
         long windowFrom, long windowUntil, CancellationToken cancellationToken = default) {
       StampedWindows.Add((originServiceId, keys, windowFrom, windowUntil));
       return Task.CompletedTask;
+    }
+
+    public List<IReadOnlyList<IntegrityReportObservation>> StampedDigests { get; } = [];
+    public List<DateTimeOffset?> StampedReportedAt { get; } = [];
+
+    public Task IntegrityStampRepairWindowDigestsAsync(
+        Guid originServiceId, IReadOnlyList<IntegrityReportObservation> observations,
+        long windowFrom, long windowUntil, DateTimeOffset? reportedAt = null, CancellationToken cancellationToken = default) {
+      StampedDigests.Add(observations);
+      StampedReportedAt.Add(reportedAt);
+      return IntegrityStampRepairWindowsAsync(originServiceId, [.. observations.Select(o => o.Key)], windowFrom, windowUntil, cancellationToken);
     }
     public IReadOnlyList<StreamDigest> OwnDigests { get; set; } = [];
     public IReadOnlyList<IntegrityDomainClaim> Claims { get; set; } = [];
@@ -3219,6 +3369,14 @@ public partial class IntegrityManifestReceptorTests {
 
     public Task<long> GetIntegritySealAsync(Guid originServiceId, CancellationToken cancellationToken = default) =>
       Task.FromResult(Seal);
+
+    /// <summary>#2816: each consumer seal this origin recorded, in order.</summary>
+    public List<(string Requester, long SealedThrough)> ConsumerSealsRecorded { get; } = [];
+
+    public Task RecordConsumerSealAsync(string requesterService, long sealedThrough, CancellationToken cancellationToken = default) {
+      ConsumerSealsRecorded.Add((requesterService, sealedThrough));
+      return Task.CompletedTask;
+    }
     public long OriginGeneration { get; set; }
     public bool SealGenerationCoherent { get; set; } = true;
 
@@ -3246,6 +3404,69 @@ public partial class IntegrityManifestReceptorTests {
     public Task AdvanceIntegritySealAsync(Guid originServiceId, long through, CancellationToken cancellationToken = default) {
       SealAdvancedOrigin = originServiceId;
       SealAdvancedTo = through;
+      // #3024: a seal that took kept ranges on its advance ends past the window advanced through.
+      Seal = SealAfterAdvance ?? Seal;
+      return Task.CompletedTask;
+    }
+
+    /// <summary>#3024: the seal an advance ends at (the advance took the kept ranges it reached); null leaves it.</summary>
+    public long? SealAfterAdvance { get; set; }
+
+    /// <summary>#3010: the equal-count buckets each call was given, and those recorded (seen before with the same digests).</summary>
+    public List<IntegrityRepairLedger.DivergenceKey> IdentityDifferencesRecorded { get; } = [];
+    public int IdentityDifferenceCalls { get; private set; }
+    private readonly Dictionary<IntegrityRepairLedger.DivergenceKey, (long, long, long, long)> _identitySeen = [];
+
+    public Task<IReadOnlyList<SettledIdentityDifference>> IntegrityRecordSettledIdentityDifferencesAsync(
+        Guid originServiceId, IReadOnlyList<StreamDigest> originDigests, IReadOnlyList<StreamDigest?> localDigests,
+        long windowSince, long windowUntil, DateTimeOffset now, CancellationToken cancellationToken = default) {
+      IdentityDifferenceCalls++;
+      var settled = new List<SettledIdentityDifference>();
+      for (var i = 0; i < originDigests.Count; i++) {
+        var d = originDigests[i];
+        var key = new IntegrityRepairLedger.DivergenceKey(originServiceId, d.TenantScope, d.EventType, d.StreamId);
+        var digests = (d.DigestLo, d.DigestHi, localDigests[i]?.DigestLo ?? 0, localDigests[i]?.DigestHi ?? 0);
+        if (_identitySeen.TryGetValue(key, out var seen) && seen == digests) {
+          var recordedNow = !IdentityDifferencesRecorded.Contains(key);
+          if (recordedNow) {
+            IdentityDifferencesRecorded.Add(key);
+          }
+          settled.Add(new SettledIdentityDifference(key, recordedNow));
+        }
+        _identitySeen[key] = digests;
+      }
+      return Task.FromResult<IReadOnlyList<SettledIdentityDifference>>(settled);
+    }
+
+    /// <summary>#3051: each position the per-stream ledger rows were healed through, in order.</summary>
+    public List<long> HealedStreamRowsThrough { get; } = [];
+
+    public Task<IReadOnlyList<double>?> IntegrityHealStreamRowsThroughAsync(
+        Guid originServiceId, long through, CancellationToken cancellationToken = default) {
+      HealedStreamRowsThrough.Add(through);
+      return Task.FromResult<IReadOnlyList<double>?>([]);
+    }
+
+    /// <summary>#3051: each window kept beside the seal, in order.</summary>
+    public List<(long Generation, long From, long Until)> KeptRanges { get; } = [];
+
+    public Task IntegrityKeepVerifiedRangeAsync(
+        Guid originServiceId, long generation, long from, long until, CancellationToken cancellationToken = default) {
+      KeptRanges.Add((generation, from, until));
+      return Task.CompletedTask;
+    }
+
+    /// <summary>#3051: where the store says a walk goes on; null: the later of the window's end and the seal.</summary>
+    public long? WalkFrom { get; set; }
+
+    public Task<long> IntegrityWalkFromAsync(Guid originServiceId, long from, CancellationToken cancellationToken = default) =>
+      Task.FromResult(WalkFrom ?? Math.Max(from, Seal));
+
+    /// <summary>#3051: each place a walk was recorded stopping (null: it reached the head), in order.</summary>
+    public List<long?> WalkStops { get; } = [];
+
+    public Task IntegrityRecordWalkStoppedAsync(Guid originServiceId, long? resumeFrom, CancellationToken cancellationToken = default) {
+      WalkStops.Add(resumeFrom);
       return Task.CompletedTask;
     }
 
@@ -3255,6 +3476,163 @@ public partial class IntegrityManifestReceptorTests {
     public Task IntegrityRecordCompareOutcomeAsync(Guid originServiceId, bool fullMatch, CancellationToken cancellationToken = default) {
       CompareOutcomes.Add((originServiceId, fullMatch));
       return Task.CompletedTask;
+    }
+
+    /// <summary>#2865: whether the store recognizes a key counted twice, and the buckets it was offered.</summary>
+    public bool ResolvesDoubleCountedSlot { get; set; }
+    public List<(Guid Stream, long Lo, long Hi)> DoubleCountedSlotsOffered { get; } = [];
+
+    public Task<bool> IntegrityResolveDoubleCountedSlotAsync(
+        Guid originServiceId, string? tenantScope, string eventType, Guid streamId, long slotLo, long slotHi, DateTimeOffset now,
+        CancellationToken cancellationToken = default) {
+      DoubleCountedSlotsOffered.Add((streamId, slotLo, slotHi));
+      return Task.FromResult(ResolvesDoubleCountedSlot);
+    }
+
+    /// <summary>#2865: the pin narrowing left, and each pin recorded, in order.</summary>
+    public IntegritySealPin? SealPin { get; set; }
+    public List<IntegritySealPin> SealPinsRecorded { get; } = [];
+
+    public Task<IntegritySealPin?> IntegrityGetSealPinAsync(Guid originServiceId, CancellationToken cancellationToken = default) =>
+      Task.FromResult(SealPin);
+
+    public Task IntegrityRecordSealPinAsync(Guid originServiceId, IntegritySealPin pin, CancellationToken cancellationToken = default) {
+      SealPinsRecorded.Add(pin);
+      SealPin = pin;
+      return Task.CompletedTask;
+    }
+
+    /// <summary>#2668: the floor of the lowest discrepancy repair gave up on, and the repair budgets it was asked with.</summary>
+    public long? UnresolvedFloor { get; set; }
+    public List<int> UnresolvedFloorBudgets { get; } = [];
+
+    public Task<long?> IntegrityLowestUnresolvedDiscrepancyAsync(
+        Guid originServiceId, int maxRepairAttempts, CancellationToken cancellationToken = default) {
+      UnresolvedFloorBudgets.Add(maxRepairAttempts);
+      return Task.FromResult(UnresolvedFloor);
+    }
+
+    /// <summary>#2722: this store's stored whole-stream digests (null: the engine cannot read them), and the reads made.</summary>
+    public IReadOnlyList<StreamDigest>? StoredDigests { get; set; } = [];
+    public int StoredDigestAsks { get; private set; }
+    public bool StoredDigestsAnswerOneShort { get; set; }
+
+    public Task<IReadOnlyList<bool>?> IntegrityStoredDigestsMatchAsync(
+        Guid originServiceId, IReadOnlyList<StreamDigest> originDigests, CancellationToken cancellationToken = default) {
+      StoredDigestAsks++;
+      if (StoredDigests is not { } stored) {
+        return Task.FromResult<IReadOnlyList<bool>?>(null);
+      }
+      if (StoredDigestsAnswerOneShort) {
+        return Task.FromResult<IReadOnlyList<bool>?>([.. originDigests.Skip(1).Select(_ => true)]);
+      }
+      return Task.FromResult<IReadOnlyList<bool>?>([.. originDigests.Select(o => stored.Any(s =>
+        s.TenantScope == o.TenantScope && s.EventType == o.EventType && s.StreamId == o.StreamId
+        && s.DigestLo == o.DigestLo && s.DigestHi == o.DigestHi))]);
+    }
+
+    /// <summary>#2723: each re-arm of type lanes for a reported window, and how many rows it answers re-armed.</summary>
+    public List<(Guid Origin, IReadOnlyList<IntegrityRepairLedger.DivergenceKey> Keys, long? From, long Until, int MaxAttempts)> Rearms { get; } = [];
+    public int RearmAnswer { get; set; }
+
+    public Task<int> IntegrityRearmTypeLanesForWindowAsync(
+        Guid originServiceId, IReadOnlyList<IntegrityRepairLedger.DivergenceKey> typeKeys, long? windowFrom, long windowUntil,
+        int maxRepairAttempts, DateTimeOffset now, CancellationToken cancellationToken = default) {
+      Rearms.Add((originServiceId, typeKeys, windowFrom, windowUntil, maxRepairAttempts));
+      return Task.FromResult(RearmAnswer);
+    }
+
+    /// <summary>#2699: each whole-surface type-lane heal asked for, and the ages it answers (null: unsupported).</summary>
+    public List<(Guid Origin, long Through)> TypeLaneHeals { get; } = [];
+    public IReadOnlyList<double>? TypeLaneHealAges { get; set; } = [];
+
+    public Task<IReadOnlyList<double>?> IntegrityHealTypeLanesThroughAsync(
+        Guid originServiceId, long through, CancellationToken cancellationToken = default) {
+      TypeLaneHeals.Add((originServiceId, through));
+      return Task.FromResult(TypeLaneHealAges);
+    }
+
+    /// <summary>#2927: the floors this origin announces, and each ask for them (the streams named, null for every one).</summary>
+    public IReadOnlyList<StreamCutFloor> CutFloors { get; set; } = [];
+    public List<IReadOnlyList<Guid>?> CutFloorAsks { get; } = [];
+
+    public Task<IReadOnlyList<StreamCutFloor>> IntegrityUncarriedCutFloorsAsync(
+        IReadOnlyList<Guid>? streamIds, int limit, CancellationToken cancellationToken = default) {
+      CutFloorAsks.Add(streamIds);
+      return Task.FromResult(CutFloors);
+    }
+
+    /// <summary>#3044: this origin's answers about stream starts, and each ask for them.</summary>
+    public IReadOnlyList<StreamStartAnswer> StreamStartAnswers { get; set; } = [];
+    public List<IReadOnlyList<Guid>> StreamStartAsks { get; } = [];
+
+    public Task<IReadOnlyList<StreamStartAnswer>> IntegrityStreamStartsAsync(
+        IReadOnlyList<Guid> streamIds, CancellationToken cancellationToken = default) {
+      StreamStartAsks.Add(streamIds);
+      return Task.FromResult(StreamStartAnswers);
+    }
+
+    /// <summary>#3044: what the asker settles from an answer, and each answer it was handed.</summary>
+    public IReadOnlyList<StreamStartSettlement> StreamStartSettlements { get; set; } = [];
+    public List<(Guid Origin, Guid Request, IReadOnlyList<StreamStartAnswer>? Answers)> StreamStartSettles { get; } = [];
+
+    public Task<IReadOnlyList<StreamStartSettlement>> IntegritySettleStreamStartsAsync(
+        Guid originServiceId, Guid requestId, IReadOnlyList<StreamStartAnswer>? answers, DateTimeOffset now,
+        CancellationToken cancellationToken = default) {
+      StreamStartSettles.Add((originServiceId, requestId, answers));
+      return Task.FromResult(StreamStartSettlements);
+    }
+
+    /// <summary>#2927: the cut prefix this service folds, and each fold asked for (null: unsupported).</summary>
+    public IntegrityCutPrefix? CutPrefix { get; set; }
+    public List<(Guid Origin, IReadOnlyList<StreamCutFloor> Floors, long? Since, long? Until)> CutPrefixAsks { get; } = [];
+
+    public Task<IntegrityCutPrefix?> ComputeCutPrefixDigestsAsync(
+        Guid originServiceId, IReadOnlyList<StreamCutFloor> floors, long? sinceSequence, long? untilSequence,
+        TimeSpan settleWindow, CancellationToken cancellationToken = default) {
+      CutPrefixAsks.Add((originServiceId, floors, sinceSequence, untilSequence));
+      return Task.FromResult(CutPrefix);
+    }
+
+    /// <summary>#2928: each heal of types neither side holds asked for, and the ages it answers.</summary>
+    public List<(Guid Origin, IReadOnlyList<string> Types)> AbsentTypeHeals { get; } = [];
+    public IReadOnlyList<double>? AbsentTypeHealAges { get; set; } = [];
+
+    public Task<IReadOnlyList<double>?> IntegrityHealTypesAbsentOnBothSidesAsync(
+        Guid originServiceId, IReadOnlyList<string> eventTypes, CancellationToken cancellationToken = default) {
+      AbsentTypeHeals.Add((originServiceId, eventTypes));
+      return Task.FromResult(AbsentTypeHealAges);
+    }
+
+    /// <summary>#2815: each re-check proof asked for, and what it answers (null: unsupported, as the default).</summary>
+    public List<(Guid Origin, long Since, long Through, IReadOnlyList<IntegrityRepairLedger.DivergenceKey> Keys)> UndecidedForgets { get; } = [];
+    public IReadOnlyList<double>? UndecidedForgetAges { get; set; }
+
+    public Task<IReadOnlyList<double>?> IntegrityForgetUndecidedWithinWindowAsync(
+        Guid originServiceId, long since, long through, IReadOnlyList<IntegrityRepairLedger.DivergenceKey> keys,
+        CancellationToken cancellationToken = default) {
+      UndecidedForgets.Add((originServiceId, since, through, keys));
+      return Task.FromResult(UndecidedForgetAges);
+    }
+
+    public List<IntegrityRecheckWindowProof> RecheckProofs { get; } = [];
+    public IntegrityRecheckWindowOutcome? RecheckProofOutcome { get; set; }
+
+    public Task<IntegrityRecheckWindowOutcome?> IntegrityProveRecheckWindowAsync(
+        IntegrityRecheckWindowProof proof, CancellationToken cancellationToken = default) {
+      RecheckProofs.Add(proof);
+      return Task.FromResult(RecheckProofOutcome);
+    }
+
+    /// <summary>#2702: each absent-on-both-sides heal asked for, and the ages it answers (null: unsupported).</summary>
+    public List<(Guid Origin, IReadOnlyList<string> Types, long? Since, long? Through, IReadOnlyList<Guid> Present)> AbsentHeals { get; } = [];
+    public IReadOnlyList<double>? AbsentHealAges { get; set; } = [];
+
+    public Task<IReadOnlyList<double>?> IntegrityHealBucketsAbsentOnBothSidesAsync(
+        Guid originServiceId, IReadOnlyList<string> eventTypes, long? since, long? through, IReadOnlyList<Guid> presentStreams,
+        CancellationToken cancellationToken = default) {
+      AbsentHeals.Add((originServiceId, eventTypes, since, through, presentStreams));
+      return Task.FromResult(AbsentHealAges);
     }
 
     public Task<long> GetIntegrityOriginGenerationAsync(CancellationToken cancellationToken = default) =>
@@ -3289,8 +3667,21 @@ public partial class IntegrityManifestReceptorTests {
       WindowedSinceSeen = sinceSequence;
       WindowedUntilSeen = untilSequence;
       WindowedTypesSeen = eventTypes;
-      return Task.FromResult(WindowedTypeResult);
+      WindowedTypeUntilsSeen.Add(untilSequence);
+      WindowedTypeSincesSeen.Add(sinceSequence);
+      return Task.FromResult(WindowedTypeFor is { } answer ? answer(sinceSequence, untilSequence) : WindowedTypeResult);
     }
+
+    /// <summary>#2927: the origin's epoch grid; null keeps none.</summary>
+    public IntegrityEpochGrid? EpochGrid { get; set; }
+    public List<long> WindowedTypeSincesSeen { get; } = [];
+
+    public Task<IntegrityEpochGrid?> GetIntegrityEpochGridAsync(CancellationToken cancellationToken = default) =>
+      Task.FromResult(EpochGrid);
+
+    /// <summary>#2813: when set, the windowed type fold answers per asked window instead of <see cref="WindowedTypeResult"/>.</summary>
+    public Func<long, long?, WindowedDigestResult?>? WindowedTypeFor { get; set; }
+    public List<long?> WindowedTypeUntilsSeen { get; } = [];
 
     public Task<WindowedDigestResult?> ComputeStreamDigestsWindowedAsync(
       Guid? originServiceId, IReadOnlyList<string>? eventTypes,
@@ -3300,6 +3691,17 @@ public partial class IntegrityManifestReceptorTests {
       WindowedUntilSeen = untilSequence;
       WindowedMaxSeen = maxDigests;
       return Task.FromResult(WindowedStreamResult);
+    }
+
+    /// <summary>#2815: the by-stream window fold's answer (null: unsupported, as the default), and what it was asked.</summary>
+    public WindowedDigestResult? ForStreamsResult { get; set; }
+    public List<(long Since, long? Until, IReadOnlyList<Guid> Streams)> ForStreamsAsks { get; } = [];
+
+    public Task<WindowedDigestResult?> ComputeStreamDigestsWindowedForStreamsAsync(
+        IReadOnlyList<string>? eventTypes, long sinceSequence, long? untilSequence, IReadOnlyList<Guid> streamIds,
+        TimeSpan settleWindow, CancellationToken cancellationToken = default) {
+      ForStreamsAsks.Add((sinceSequence, untilSequence, streamIds));
+      return Task.FromResult(ForStreamsResult);
     }
 
     public IReadOnlyList<Guid>? ForChunkStreamsSeen;
@@ -3318,6 +3720,26 @@ public partial class IntegrityManifestReceptorTests {
 
     /// <summary>The settle window each answered chunk fold was asked with, in order.</summary>
     public List<TimeSpan> ForChunkSettlesSeen { get; } = [];
+
+    /// <summary>The settle cutoff each whole-history chunk fold against an answer's cutoff was asked with, in order.</summary>
+    public List<DateTimeOffset> ForChunkCutoffsSeen { get; } = [];
+
+    /// <summary>#2946: true to answer the fold at a cutoff as unsupported.</summary>
+    public bool ForChunkCutoffUnsupported { get; set; }
+
+    /// <summary>#2946: the cutoff the origin's whole-history fold reports; null reports none.</summary>
+    public DateTimeOffset? SettledCutoff { get; set; }
+
+    public async Task<SettledStreamDigests> ComputeStreamDigestsSettledAsync(
+      Guid? originServiceId, IReadOnlyList<string>? eventTypes, TimeSpan settleWindow, CancellationToken cancellationToken = default) =>
+      new(await ComputeStreamDigestsAsync(originServiceId, eventTypes, settleWindow, cancellationToken), SettledCutoff);
+
+    public Task<IReadOnlyList<StreamDigest>?> ComputeStreamDigestsForChunkSettledBeforeAsync(
+      Guid originServiceId, IReadOnlyList<Guid> streamIds, DateTimeOffset settledBefore, CancellationToken cancellationToken = default) {
+      ForChunkCutoffsSeen.Add(settledBefore);
+      return Task.FromResult<IReadOnlyList<StreamDigest>?>(
+        ForChunkCutoffUnsupported ? null : [.. ReceivedDigests.Where(d => streamIds.Contains(d.StreamId))]);
+    }
 
     public async Task<IReadOnlyList<StreamDigest>?> ComputeStreamDigestsForChunkAsync(
       Guid originServiceId, IReadOnlyList<Guid> streamIds,
@@ -3343,12 +3765,32 @@ public partial class IntegrityManifestReceptorTests {
     /// <summary>#2211: the drill cursors kept per (origin, window start).</summary>
     public Dictionary<(Guid Origin, long Since), Guid> DrillCursors { get; } = [];
 
+    /// <summary>#2966: the drill cursors kept per (origin, window start, type), as the store keeps them.</summary>
+    public Dictionary<(Guid Origin, long Since, string Type), Guid> DrillTypeCursors { get; } = [];
+
     public Task<Guid?> IntegrityTakeDrillCursorAsync(Guid originServiceId, long windowSince, CancellationToken cancellationToken = default) =>
       Task.FromResult(DrillCursors.Remove((originServiceId, windowSince), out var cursor) ? cursor : (Guid?)null);
+
+    // As the store answers: every type's cursor is taken; the smallest when each type had one, else none.
+    public Task<Guid?> IntegrityTakeDrillCursorAsync(
+        Guid originServiceId, long windowSince, IReadOnlyList<string> eventTypes, CancellationToken cancellationToken = default) {
+      var taken = eventTypes.Distinct(StringComparer.Ordinal)
+        .Select(t => DrillTypeCursors.Remove((originServiceId, windowSince, t), out var c) ? c : (Guid?)null).ToList();
+      return Task.FromResult(taken.Count > 0 && taken.All(c => c is not null) ? taken.Min() : null);
+    }
 
     public Task IntegritySaveDrillCursorAsync(
         Guid originServiceId, long windowSince, Guid resumeAfterStreamId, DateTimeOffset now, CancellationToken cancellationToken = default) {
       DrillCursors[(originServiceId, windowSince)] = resumeAfterStreamId;
+      return Task.CompletedTask;
+    }
+
+    public Task IntegritySaveDrillCursorAsync(
+        Guid originServiceId, long windowSince, IReadOnlyList<string> eventTypes, Guid resumeAfterStreamId, DateTimeOffset now,
+        CancellationToken cancellationToken = default) {
+      foreach (var type in eventTypes) {
+        DrillTypeCursors[(originServiceId, windowSince, type)] = resumeAfterStreamId;
+      }
       return Task.CompletedTask;
     }
 
@@ -3362,6 +3804,108 @@ public partial class IntegrityManifestReceptorTests {
       return Task.CompletedTask;
     }
 
+    /// <summary>#3034: whether this double counts archived history in windows, and the folds that do.</summary>
+    public bool CountsArchivedHistoryInWindows { get; set; }
+    public WindowedDigestResult? WindowedArchivedResult { get; set; }
+    public int WindowedArchivedCalls;
+    public ArchivedChunkFold? ArchivedChunkFold { get; set; }
+    public List<(long Since, long Until)> ArchivedChunkCalls { get; } = [];
+
+    public Task<WindowedDigestResult?> ComputeStreamDigestsWindowedCountingArchivedAsync(
+        IReadOnlyList<string>? eventTypes, long sinceSequence, long? untilSequence, Guid? resumeAfterStreamId, int maxDigests,
+        TimeSpan settleWindow, CancellationToken cancellationToken = default) {
+      WindowedArchivedCalls++;
+      return Task.FromResult(WindowedArchivedResult);
+    }
+
+    public Task<ArchivedChunkFold?> ComputeStreamDigestsForChunkCountingArchivedAsync(
+        Guid originServiceId, IReadOnlyList<Guid> streamIds, long sinceSequence, long untilSequence, TimeSpan settleWindow,
+        CancellationToken cancellationToken = default) {
+      ArchivedChunkCalls.Add((sinceSequence, untilSequence));
+      return Task.FromResult(ArchivedChunkFold);
+    }
+
+    /// <summary>#3293: each matched chunk of an answer in several chunks the receptor recorded, in order.</summary>
+    public List<(Guid Answer, int Index, int Count, long From, long Until)> AnswerChunks { get; } = [];
+    private readonly Dictionary<Guid, (int Count, long From, long Until, HashSet<int> In)> _answerChunks = [];
+
+    /// <summary>#3293: the store's assembly, in memory: an answer completes once, on its last distinct chunk.</summary>
+    public Task<IntegrityAnswerChunkRecorded> IntegrityRecordAnswerChunkAsync(
+        Guid originServiceId, Guid answerId, int chunkIndex, int chunkCount, long from, long until, DateTimeOffset at,
+        CancellationToken cancellationToken = default) {
+      AnswerChunks.Add((answerId, chunkIndex, chunkCount, from, until));
+      var earlier = _answerChunks.Any(a => a.Key != answerId && a.Value.From == from && a.Value.Until == until);
+      if (!_answerChunks.TryGetValue(answerId, out var answer)) {
+        answer = (chunkCount, from, until, []);
+        _answerChunks[answerId] = answer;
+      }
+      if (answer.Count != chunkCount || answer.From != from || answer.Until != until || !answer.In.Add(chunkIndex)
+          || answer.In.Count < chunkCount) {
+        return Task.FromResult(new IntegrityAnswerChunkRecorded(false, earlier));
+      }
+      foreach (var done in _answerChunks.Where(a => a.Value.From == from && a.Value.Until == until).Select(a => a.Key).ToList()) {
+        _answerChunks.Remove(done);
+      }
+      return Task.FromResult(new IntegrityAnswerChunkRecorded(true, false));
+    }
+
+    /// <summary>#3164: the seal stops the receptor recorded, for the health report.</summary>
+    public List<(Guid Origin, string Reason, long From, long Until, DateTimeOffset At)> SealStops { get; } = [];
+
+    public Task IntegrityRecordSealStopAsync(
+        Guid originServiceId, string reason, long from, long until, DateTimeOffset at, CancellationToken cancellationToken = default) {
+      SealStops.Add((originServiceId, reason, from, until, at));
+      return Task.CompletedTask;
+    }
+
+    /// <summary>#3014: how many held events a window placement places; 0 places nothing.</summary>
+    public int HeldPlacedInWindow { get; set; }
+    public List<(long Since, long Until, IReadOnlyList<StreamDigest> Buckets, int Bound)> HeldPlacements { get; } = [];
+
+    public Task<int> IntegrityPlaceHeldInWindowAsync(
+        Guid originServiceId, long sinceSequence, long untilSequence, IReadOnlyList<StreamDigest> originBuckets,
+        int unknownAnswersBeforeResolution, TimeSpan settleWindow, CancellationToken cancellationToken = default) {
+      HeldPlacements.Add((sinceSequence, untilSequence, originBuckets, unknownAnswersBeforeResolution));
+      return Task.FromResult(HeldPlacedInWindow);
+    }
+
+    /// <summary>#3071, #3075: what a held-subset search answers, and the searches asked.</summary>
+    public List<HeldSubsetOutcome> SubsetOutcomes { get; set; } = [];
+    public List<(long Since, long Until, IReadOnlyList<StreamDigest> Buckets, int Candidates, int Combinations, int Pairs)> SubsetSearches { get; } = [];
+
+    /// <summary>#3343: how many unknown answers each search asked of a held event before it may place it.</summary>
+    public List<int> SubsetSearchBounds { get; } = [];
+
+    public Task<IReadOnlyList<HeldSubsetOutcome>> IntegrityPlaceHeldSubsetsInWindowAsync(
+        Guid originServiceId, long sinceSequence, long untilSequence, IReadOnlyList<StreamDigest> originBuckets,
+        int unknownAnswersBeforeResolution, TimeSpan settleWindow, int maxCandidates, int maxCombinations, int maxPairs,
+        CancellationToken cancellationToken = default) {
+      SubsetSearches.Add((sinceSequence, untilSequence, originBuckets, maxCandidates, maxCombinations, maxPairs));
+      SubsetSearchBounds.Add(unknownAnswersBeforeResolution);
+      return Task.FromResult<IReadOnlyList<HeldSubsetOutcome>>(SubsetOutcomes);
+    }
+
+    /// <summary>#3321: the buckets holding an excluded event the origin answered unknown, and the buckets each read asked.</summary>
+    public List<(string TenantScope, string EventType)> UnknownExclusionBuckets { get; set; } = [];
+    public List<IReadOnlyList<StreamDigest>> UnknownExclusionAsks { get; } = [];
+
+    public Task<IReadOnlyList<(string TenantScope, string EventType)>> IntegrityBucketsWithUnknownExclusionsAsync(
+        Guid originServiceId, IReadOnlyList<StreamDigest> buckets, CancellationToken cancellationToken = default) {
+      UnknownExclusionAsks.Add(buckets);
+      return Task.FromResult<IReadOnlyList<(string TenantScope, string EventType)>>(UnknownExclusionBuckets);
+    }
+
+    /// <summary>#3266: what recording a sealed epoch's surplus answers, and the records asked.</summary>
+    public List<SurplusAskOutcome> SurplusOutcomes { get; set; } = [];
+    public List<(long Since, long Until, IReadOnlyList<SurplusBucket> Buckets, int Bound)> SurplusAsks { get; } = [];
+
+    public Task<IReadOnlyList<SurplusAskOutcome>> IntegrityRecordSurplusAsync(
+        Guid originServiceId, long sinceSequence, long untilSequence, IReadOnlyList<SurplusBucket> buckets, int maxEventsPerBucket,
+        CancellationToken cancellationToken = default) {
+      SurplusAsks.Add((sinceSequence, untilSequence, buckets, maxEventsPerBucket));
+      return Task.FromResult<IReadOnlyList<SurplusAskOutcome>>(SurplusOutcomes);
+    }
+
     /// <summary>#2102: the folds of events held from the origin without an origin sequence.</summary>
     public IReadOnlyList<StreamDigest> UnsequencedDigests { get; set; } = [];
     public List<(IReadOnlyList<string> Types, IReadOnlyList<Guid>? Streams)> UnsequencedAsks { get; } = [];
@@ -3372,6 +3916,16 @@ public partial class IntegrityManifestReceptorTests {
       UnsequencedAsks.Add((eventTypes, streamIds));
       return Task.FromResult<IReadOnlyList<StreamDigest>>([.. UnsequencedDigests.Where(d =>
         eventTypes.Contains(d.EventType) && (streamIds is null ? d.StreamId == Guid.Empty : streamIds.Contains(d.StreamId)))]);
+    }
+
+    /// <summary>#3265: the folds of events carried, unplaced, from the origin, and the types each read asked.</summary>
+    public IReadOnlyList<StreamDigest> CarriedDigests { get; set; } = [];
+    public List<IReadOnlyList<string>> CarriedAsks { get; } = [];
+
+    public Task<IReadOnlyList<StreamDigest>> ComputeCarriedUnplacedDigestsAsync(
+        Guid originServiceId, IReadOnlyList<string> eventTypes, TimeSpan settleWindow, CancellationToken cancellationToken = default) {
+      CarriedAsks.Add(eventTypes);
+      return Task.FromResult<IReadOnlyList<StreamDigest>>([.. CarriedDigests.Where(d => eventTypes.Contains(d.EventType))]);
     }
 
     public Task<IReadOnlyList<StreamDigest>> GetStreamDigestsAsync(
@@ -3408,10 +3962,24 @@ public partial class IntegrityManifestReceptorTests {
 
   private sealed class CaptureTransport : ITransport {
     public List<(IMessageEnvelope Envelope, TransportDestination Destination, string? EnvelopeType)> Published { get; } = [];
+    /// <summary>#2658: when set, every publish throws it, as a broker that refuses the send would.</summary>
+    public Exception? Fail { get; set; }
+    /// <summary>
+    /// #3215: the broker's message size limit. A publish whose serialized envelope is larger throws, as Azure Service Bus
+    /// refuses it (MessageSizeExceeded); null (the default) enforces nothing.
+    /// </summary>
+    public long? MaxMessageSizeBytes { get; init; }
     public bool IsInitialized => true;
     public TransportCapabilities Capabilities => TransportCapabilities.PublishSubscribe;
     public Task InitializeAsync(CancellationToken cancellationToken = default) => Task.CompletedTask;
     public Task PublishAsync(IMessageEnvelope envelope, TransportDestination destination, string? envelopeType = null, ReadOnlyMemory<byte>? preSerializedBytes = null, CancellationToken cancellationToken = default) {
+      if (Fail is { } failure) {
+        return Task.FromException(failure);
+      }
+      if (MaxMessageSizeBytes is long max && WireSize(envelope) is var size && size > max) {
+        return Task.FromException(new InvalidOperationException(
+          $"The message (id:{envelope.MessageId.Value}, size:{size} bytes) is larger than is currently allowed ({max} bytes). (MessageSizeExceeded)"));
+      }
       lock (Published) {
         Published.Add((envelope, destination, envelopeType));
       }
@@ -3419,6 +3987,10 @@ public partial class IntegrityManifestReceptorTests {
     }
     public Task<ISubscription> SubscribeBatchAsync(Func<IReadOnlyList<TransportMessage>, CancellationToken, Task> batchHandler, TransportDestination destination, TransportBatchOptions batchOptions, CancellationToken cancellationToken = default) => throw new NotSupportedException();
     public Task<IMessageEnvelope> SendAsync<TRequest, TResponse>(IMessageEnvelope requestEnvelope, TransportDestination destination, CancellationToken cancellationToken = default) where TRequest : notnull where TResponse : notnull => throw new NotSupportedException();
+
+    /// <summary>#3215: the envelope's body as a broker receives it: the serialized JSON, in bytes.</summary>
+    public static long WireSize(IMessageEnvelope envelope) =>
+      JsonSerializer.SerializeToUtf8Bytes(envelope, JsonContextRegistry.CreateCombinedOptions().GetTypeInfo(envelope.GetType())).Length;
   }
 
   private sealed class RecordingRegistry : IReceptorRegistry {
@@ -3546,7 +4118,7 @@ public partial class IntegrityManifestReceptorTests {
     var receptor = new IntegrityManifestRequestReceptor(
       sp.GetRequiredService<IServiceScopeFactory>(), NullLogger<IntegrityManifestRequestReceptor>.Instance);
 
-    await receptor.HandleAsync(new RequestIntegrityManifest { RuleFingerprint = IntegrityPairGuard.Fallback.Stamp(null), RequesterService = "auditor-svc", Topic = "inbox", Level = ManifestLevel.Types });
+    await receptor.HandleAsync(new RequestIntegrityManifest { RuleFingerprint = RuleFingerprint.From(CatalogRuleFingerprintSource.Empty.RulesFor(null)), RequesterService = "auditor-svc", Topic = "inbox", Level = ManifestLevel.Types });
 
     var manifest = _deserializeManifest(transport.Published.Single().Envelope);
     await Assert.That(manifest.Digests.Select(d => d.EventType)).IsEquivalentTo(["App.Contracts.Orders.Placed, App.Contracts"])
@@ -3564,7 +4136,7 @@ public partial class IntegrityManifestReceptorTests {
     var receptor = new IntegrityManifestRequestReceptor(
       sp.GetRequiredService<IServiceScopeFactory>(), NullLogger<IntegrityManifestRequestReceptor>.Instance);
 
-    await receptor.HandleAsync(new RequestIntegrityManifest { RuleFingerprint = IntegrityPairGuard.Fallback.Stamp(null), RequesterService = "auditor-svc", Topic = "inbox", Level = ManifestLevel.Types });
+    await receptor.HandleAsync(new RequestIntegrityManifest { RuleFingerprint = RuleFingerprint.From(CatalogRuleFingerprintSource.Empty.RulesFor(null)), RequesterService = "auditor-svc", Topic = "inbox", Level = ManifestLevel.Types });
 
     await Assert.That(transport.Published).IsEmpty();
   }
@@ -3664,7 +4236,8 @@ public partial class IntegrityManifestReceptorTests {
   }
 
   private static (AuditCoordinator Coordinator, CaptureTransport Transport, ObservingLedger Ledger, IntegrityManifestReceptor Receptor)
-      _heldFixture(StreamIntegrityOptions? options = null, StreamIntegrityMetrics? metrics = null) {
+      _heldFixture(StreamIntegrityOptions? options = null, StreamIntegrityMetrics? metrics = null,
+        Microsoft.Extensions.Logging.ILogger<IntegrityManifestReceptor>? logger = null) {
     var coordinator = new AuditCoordinator();
     var transport = new CaptureTransport();
     var tracker = new IntegrityGapTracker();
@@ -3674,7 +4247,7 @@ public partial class IntegrityManifestReceptorTests {
       tracker: tracker, ledger: ledger, metrics: metrics);
     tracker.RecordCheckpoint(coordinator.OriginId, "origin-svc", _fixedNow, "origin.requests");
     return (coordinator, transport, ledger,
-      new IntegrityManifestReceptor(sp.GetRequiredService<IServiceScopeFactory>(), NullLogger<IntegrityManifestReceptor>.Instance));
+      new IntegrityManifestReceptor(sp.GetRequiredService<IServiceScopeFactory>(), logger ?? NullLogger<IntegrityManifestReceptor>.Instance));
   }
 
   private static readonly StreamIntegrityOptions _bulkOptions = new() {
@@ -3773,9 +4346,172 @@ public partial class IntegrityManifestReceptorTests {
   }
 
   [Test]
-  public async Task WindowedType_HeldEventsCompletingTheWindow_AdvanceTheSealAsync() {
+  public async Task WindowedType_HeldEventsCompletingTheWindow_ArePlacedInIt_AndTheSealAdvancesAsync() {
     var (coordinator, transport, _, receptor) = _heldFixture();
     coordinator.Seal = 100;   // #2107: the audit asked from the seal; a window above it is never sealed
+    coordinator.WindowedTypeResult = new WindowedDigestResult {
+      Digests = [_typeDigest("Contracts.TypeX", 0x1, 0x1, 1)],
+      ComputedThrough = 300,
+    };
+    coordinator.UnsequencedDigests = [_typeDigest("Contracts.TypeX", 0x6, 0x6, 2)];
+    coordinator.HeldPlacedInWindow = 2;
+
+    await receptor.HandleAsync(_windowed(_manifest(coordinator, [_typeDigest("Contracts.TypeX", 0x7, 0x7, 3)], ManifestLevel.Types)));
+
+    var (placementSince, placementUntil, placementBuckets, bound) = coordinator.HeldPlacements.Single();
+    await Assert.That((placementSince, placementUntil)).IsEqualTo((100L, 300L));
+    await Assert.That(bound).IsEqualTo(1)
+      .Because("the digest proves the held events belong here, so one unknown answer is enough; the third only settles an exclusion (#3343)");
+    await Assert.That(placementBuckets.Select(b => (b.EventType, b.DigestLo, b.EventCount)))
+      .IsEquivalentTo([("Contracts.TypeX", 0x7L, 3)]).Because("the origin's digest of each bucket the held events completed");
+    await Assert.That(coordinator.SealAdvancedTo).IsEqualTo(300L)
+      .Because("the held events completing the window are placed in it by verification, so the window is verified (#3014)");
+    await Assert.That(transport.Published).IsEmpty().Because("nothing to drill into");
+    await Assert.That(coordinator.UnsequencedAsks.Single().Streams).IsNull()
+      .Because("the type-level compare folds the held events per (tenant, type)");
+  }
+
+  /// <summary>
+  /// #3071, #3075: a bucket whose held events cover the window's deficit without all of them belonging there is searched for
+  /// the subset the digest difference names; placed, the bucket is proven and the window seals.
+  /// </summary>
+  [Test]
+  public async Task WindowedType_AHeldSubsetTheDifferenceNames_IsPlacedInTheEpoch_AndTheSealAdvancesAsync() {
+    var (coordinator, transport, _, receptor) = _heldFixture();
+    coordinator.Seal = 100;
+    coordinator.WindowedTypeResult = new WindowedDigestResult {
+      Digests = [_typeDigest("Contracts.TypeX", 0x1, 0x1, 1)],
+      ComputedThrough = 300,
+    };
+    // Three held events whose fold with the placed one (0x1 ^ 0xE) is not the origin's 0x7: not all of them belong here.
+    coordinator.UnsequencedDigests = [_typeDigest("Contracts.TypeX", 0xE, 0xE, 3)];
+    coordinator.SubsetOutcomes = [new HeldSubsetOutcome("tenant-a", "Contracts.TypeX", "placed", 2)];
+
+    await receptor.HandleAsync(_windowed(_manifest(coordinator, [_typeDigest("Contracts.TypeX", 0x7, 0x7, 3)], ManifestLevel.Types)));
+
+    var (since, until, buckets, candidates, combinations, pairs) = coordinator.SubsetSearches.Single();
+    await Assert.That((since, until)).IsEqualTo((100L, 300L));
+    await Assert.That(buckets.Select(b => (b.EventType, b.DigestLo, b.EventCount))).IsEquivalentTo([("Contracts.TypeX", 0x7L, 3)]);
+    await Assert.That((candidates, combinations, pairs)).IsEqualTo((24, 4096, 100_000))
+      .Because("the configured caps of the search, and the bound of its search by digest past them (#3243)");
+    await Assert.That(coordinator.SubsetSearchBounds).IsEquivalentTo([1])
+      .Because("the digest proves the subset belongs here, so one unknown answer is enough (#3343)");
+    await Assert.That(coordinator.HeldPlacements).IsEmpty().Because("not every held event belongs: the all-or-none placement is not asked");
+    await Assert.That(coordinator.SealAdvancedTo).IsEqualTo(300L).Because("the placed subset proves the bucket");
+    await Assert.That(transport.Published).IsEmpty().Because("nothing to drill into");
+  }
+
+  [Test]
+  public async Task WindowedType_AHeldSubsetNothingPlaces_IsAMismatch_AndItsOutcomeIsCountedAsync() {
+    var metrics = new StreamIntegrityMetrics(new WhizbangMetrics(
+      meterFactory: new ServiceCollection().AddMetrics().BuildServiceProvider().GetRequiredService<System.Diagnostics.Metrics.IMeterFactory>()));
+    var counted = new List<(long Value, string? Outcome)>();
+    using var listener = new System.Diagnostics.Metrics.MeterListener {
+      InstrumentPublished = (instrument, l) => {
+        if (ReferenceEquals(instrument, metrics.HeldSubsetSearches.Instrument)) {
+          l.EnableMeasurementEvents(instrument);
+        }
+      },
+    };
+    listener.SetMeasurementEventCallback<long>((_, value, tags, _) => {
+      string? outcome = null;
+      foreach (var t in tags) {
+        if (t.Key == "outcome") {
+          outcome = t.Value?.ToString();
+        }
+      }
+      counted.Add((value, outcome));
+    });
+    listener.Start();
+    var (coordinator, _, _, receptor) = _heldFixture(metrics: metrics);
+    coordinator.Seal = 100;
+    // A tenantless bucket: its outcome comes back under the empty tenant.
+    StreamDigest Tenantless(long lo, int count) => _typeDigest("Contracts.TypeX", lo, lo, count) with { TenantScope = null };
+    coordinator.WindowedTypeResult = new WindowedDigestResult { Digests = [Tenantless(0x1, 1)], ComputedThrough = 300 };
+    coordinator.UnsequencedDigests = [Tenantless(0xE, 3)];
+    coordinator.SubsetOutcomes = [new HeldSubsetOutcome("", "Contracts.TypeX", "ambiguous", 0)];
+
+    await receptor.HandleAsync(_windowed(_manifest(coordinator, [Tenantless(0x7, 3)], ManifestLevel.Types)));
+    listener.RecordObservableInstruments();
+
+    await Assert.That(coordinator.SubsetSearches.Count).IsEqualTo(1);
+    await Assert.That(coordinator.SealAdvancedTo).IsNull().Because("two subsets match: nothing is placed, never a guess");
+    await Assert.That(counted).Contains((1L, "ambiguous"));
+  }
+
+  /// <summary>
+  /// #3243: a search by digest that stops at its work bound places nothing and is warned of, naming the bucket, the epoch,
+  /// the deficit, the candidates and the setting that bounds it, so an operator can tell it from a bucket nothing matches.
+  /// </summary>
+  [Test]
+  public async Task WindowedType_AHeldSubsetSearchPastItsBound_IsAMismatch_AndIsWarnedNamingTheBucketAndTheBoundAsync() {
+    var logger = new CapturingLogger<IntegrityManifestReceptor>();
+    var options = new StreamIntegrityOptions { RepairDrainEnabled = false, RepairMode = IntegrityRepairMode.AutoRepairCapped };
+    options.OriginPositionFill.HeldSubsetMaxPairs = 500;
+    var (coordinator, _, _, receptor) = _heldFixture(options, logger: logger);
+    coordinator.Seal = 100;
+    coordinator.WindowedTypeResult = new WindowedDigestResult { Digests = [_typeDigest("Contracts.TypeX", 0x1, 0x1, 1)], ComputedThrough = 300 };
+    coordinator.UnsequencedDigests = [_typeDigest("Contracts.TypeX", 0xE, 0xE, 3)];
+    coordinator.SubsetOutcomes = [
+      new HeldSubsetOutcome("tenant-a", "Contracts.TypeX", HeldSubsetOutcome.SEARCH_OVER_BOUND, 0, Candidates: 48, Deficit: 3),
+      new HeldSubsetOutcome("tenant-a", "Contracts.TypeY", "no-match", 0, Candidates: 48, Deficit: 1),
+    ];
+
+    await receptor.HandleAsync(_windowed(_manifest(coordinator, [_typeDigest("Contracts.TypeX", 0x7, 0x7, 3)], ManifestLevel.Types)));
+
+    await Assert.That(coordinator.SubsetSearches.Single().Pairs).IsEqualTo(500).Because("the configured bound reaches the search");
+    await Assert.That(coordinator.SealAdvancedTo).IsNull().Because("a search stopped at its bound proves nothing");
+    var warnings = logger.Entries
+      .Where(e => e.Level == Microsoft.Extensions.Logging.LogLevel.Warning && e.Message.Contains("held-subset search"))
+      .Select(e => e.Message).ToList();
+    await Assert.That(warnings.Count).IsEqualTo(1).Because("only the search stopped at its bound is warned of, not the one that found no match");
+    await Assert.That(warnings[0]).Contains("Contracts.TypeX").And.Contains("tenant-a").And.Contains("[100, 300)")
+      .And.Contains("48 held events").And.Contains("the 3 the epoch").And.Contains("HeldSubsetMaxPairs (500)");
+  }
+
+  /// <summary>
+  /// #3266: a bucket of a mismatched window this service holds more of than the origin folded is recorded for the origin to
+  /// be asked about its events, with the configured bound, and a deficit is not; each outcome that recorded events is logged,
+  /// and one past the bound is warned of, naming the setting.
+  /// </summary>
+  [Test]
+  public async Task WindowedType_ASurplusInASealedEpoch_IsRecordedToAskTheOriginAbout_AndEachOutcomeIsLoggedAsync() {
+    var logger = new CapturingLogger<IntegrityManifestReceptor>();
+    var options = new StreamIntegrityOptions { RepairDrainEnabled = false, RepairMode = IntegrityRepairMode.AutoRepairCapped };
+    options.OriginPositionFill.SurplusAskMaxEventsPerBucket = 700;
+    var (coordinator, _, _, receptor) = _heldFixture(options, logger: logger);
+    coordinator.Seal = 100;
+    coordinator.WindowedTypeResult = new WindowedDigestResult {
+      Digests = [_typeDigest("Contracts.TypeX", 0x1, 0x1, 5), _typeDigest("Contracts.TypeY", 0x2, 0x2, 9), _typeDigest("Contracts.TypeZ", 0x3, 0x3, 1),
+        _typeDigest("Contracts.TypeW", 0x4, 0x4, 6)],
+      ComputedThrough = 300,
+    };
+    coordinator.SurplusOutcomes = [
+      new SurplusAskOutcome("tenant-a", "Contracts.TypeX", "asked", 5),
+      new SurplusAskOutcome("tenant-a", "Contracts.TypeY", SurplusAskOutcome.OVER_BOUND, 0),
+      new SurplusAskOutcome("tenant-a", "Contracts.TypeW", "unchanged", 0),
+    ];
+
+    await receptor.HandleAsync(_windowed(_manifest(coordinator, [_typeDigest("Contracts.TypeX", 0x7, 0x7, 2), _typeDigest("Contracts.TypeY", 0x8, 0x8, 4),
+      _typeDigest("Contracts.TypeZ", 0x9, 0x9, 3), _typeDigest("Contracts.TypeW", 0x5, 0x5, 2)], ManifestLevel.Types)));
+
+    var (since, until, buckets, bound) = coordinator.SurplusAsks.Single();
+    await Assert.That((since, until, bound)).IsEqualTo((100L, 300L, 700)).Because("the window and the configured bound reach it");
+    await Assert.That(buckets.Select(b => $"{b.TenantScope}|{b.EventType}|{b.OriginCount}|{b.HeldCount}").ToList())
+      .IsEquivalentTo(["tenant-a|Contracts.TypeX|2|5", "tenant-a|Contracts.TypeY|4|9", "tenant-a|Contracts.TypeW|2|6"])
+      .Because("only what this service holds more of than the origin folded; a deficit is asked for in other ways");
+    var lines = logger.Entries.Where(e => e.Message.Contains("#3266", StringComparison.Ordinal)).ToList();
+    await Assert.That(lines.Count).IsEqualTo(2).Because("a bucket recorded before at the same counts says nothing new");
+    await Assert.That(lines.Single(e => e.Level == Microsoft.Extensions.Logging.LogLevel.Information).Message)
+      .Contains("Contracts.TypeX").And.Contains("5 of its positioned events").And.Contains("[100, 300)");
+    await Assert.That(lines.Single(e => e.Level == Microsoft.Extensions.Logging.LogLevel.Warning).Message)
+      .Contains("Contracts.TypeY").And.Contains("SurplusAskMaxEventsPerBucket (700)");
+  }
+
+  [Test]
+  public async Task WindowedType_HeldEventsCompletingTheWindow_ThatNothingPlaces_LeaveTheWindowUnsealedAsync() {
+    var (coordinator, _, _, receptor) = _heldFixture();
+    coordinator.Seal = 100;
     coordinator.WindowedTypeResult = new WindowedDigestResult {
       Digests = [_typeDigest("Contracts.TypeX", 0x1, 0x1, 1)],
       ComputedThrough = 300,
@@ -3784,11 +4520,29 @@ public partial class IntegrityManifestReceptorTests {
 
     await receptor.HandleAsync(_windowed(_manifest(coordinator, [_typeDigest("Contracts.TypeX", 0x7, 0x7, 3)], ManifestLevel.Types)));
 
-    await Assert.That(coordinator.SealAdvancedTo).IsEqualTo(300L)
-      .Because("every event of the window is held, so the window is verified");
-    await Assert.That(transport.Published).IsEmpty().Because("nothing to drill into");
-    await Assert.That(coordinator.UnsequencedAsks.Single().Streams).IsNull()
-      .Because("the type-level compare folds the held events per (tenant, type)");
+    await Assert.That(coordinator.HeldPlacements.Count).IsEqualTo(1);
+    await Assert.That(coordinator.SealAdvancedTo).IsNull()
+      .Because("a seal never passes an event nobody positioned, placed or excluded (#3014, owner's decision 2A): the held "
+        + "events may complete the window, but until they are placed in it the window is undecided");
+    var (_, reason, from, until, _) = coordinator.SealStops.Single();
+    await Assert.That((reason, from, until)).IsEqualTo((IntegritySealStops.HELD_EVENTS, 100L, 300L))
+      .Because("#3164: why the seal stops is recorded where it is logged, so the health report states it until the seal passes");
+  }
+
+  [Test]
+  public async Task WindowedType_AWindowThePlacedFoldMatches_PlacesNothingAsync() {
+    var (coordinator, _, _, receptor) = _heldFixture();
+    coordinator.Seal = 100;
+    coordinator.WindowedTypeResult = new WindowedDigestResult {
+      Digests = [_typeDigest("Contracts.TypeX", 0x7, 0x7, 3)],
+      ComputedThrough = 300,
+    };
+    coordinator.UnsequencedDigests = [_typeDigest("Contracts.TypeX", 0x6, 0x6, 2)];
+
+    await receptor.HandleAsync(_windowed(_manifest(coordinator, [_typeDigest("Contracts.TypeX", 0x7, 0x7, 3)], ManifestLevel.Types)));
+
+    await Assert.That(coordinator.HeldPlacements).IsEmpty().Because("the held events are not part of a window that matches without them");
+    await Assert.That(coordinator.SealAdvancedTo).IsEqualTo(300L);
   }
 
   [Test]

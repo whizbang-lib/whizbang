@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Copyright (c) whizbang-lib contributors.
+     SPDX-License-Identifier: MIT -->
+<!-- upstream-workaround: ChilliCream/graphql-platform#10566
+     WORKAROUND, to be removed once https://github.com/ChilliCream/graphql-platform/issues/10566 is fixed.
+     Roots WHOLE HotChocolate and GreenDonut assemblies for a trimmed or native AOT publish, so the native binary is
+     bigger: HotChocolate 16 creates its schema type interceptors from Type values it keeps without trimming annotations
+     and reads the members of its own GraphQL types (filtering, sorting and cursor paging included) by reflection, and
+     GreenDonut's DataLoader machinery is reached the same way. Added by
+     SoftwareExtravaganza.Whizbang.Transports.HotChocolate.targets when PublishAot or PublishTrimmed is set. Each entry
+     goes once HotChocolate annotates its path. -->
+<linker>
+  <assembly fullname="HotChocolate.Types" preserve="all" />
+  <assembly fullname="HotChocolate.Types.CursorPagination" preserve="all" />
+  <assembly fullname="HotChocolate.Types.Errors" preserve="all" />
+  <assembly fullname="HotChocolate.Types.Mutations" preserve="all" />
+  <assembly fullname="HotChocolate.Types.Queries" preserve="all" />
+  <assembly fullname="HotChocolate.Data" preserve="all" />
+  <assembly fullname="HotChocolate.CostAnalysis" preserve="all" />
+  <assembly fullname="HotChocolate.Authorization" preserve="all" />
+  <assembly fullname="GreenDonut" preserve="all" />
+  <assembly fullname="GreenDonut.Data" preserve="all" />
+</linker>

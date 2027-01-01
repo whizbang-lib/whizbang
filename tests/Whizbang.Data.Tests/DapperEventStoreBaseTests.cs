@@ -4,6 +4,7 @@
 using System.Data;
 using System.Text;
 using System.Text.Json;
+using Dapper;
 using Microsoft.Data.Sqlite;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
@@ -35,7 +36,7 @@ namespace Whizbang.Data.Tests;
 /// row shape (EventType/EventData/Metadata/Scope), so malformed rows can be seeded
 /// directly with SQL and read back through the public base-class API.
 /// </remarks>
-public sealed class DapperEventStoreBaseTests : IDisposable {
+public sealed class DapperEventStoreBaseTests {
   private static readonly JsonSerializerOptions _jsonOptions = JsonOptionsHelper.CreateOptions();
 
   private DapperTestBase _testBase = null!;
@@ -51,9 +52,24 @@ public sealed class DapperEventStoreBaseTests : IDisposable {
     _testBase?.Cleanup();
   }
 
-  public void Dispose() {
-    _testBase?.DisposeAsync().AsTask().Wait();
-    GC.SuppressFinalize(this);
+  // ========================================
+  // STATEMENTS (#3150)
+  // ========================================
+
+  [Test]
+  public async Task ReadEventRow_RequiresARowAsync() {
+    await Assert.That(() => ThreeColumnEventStore.ReadEventRowForTest(null!)).Throws<ArgumentNullException>();
+  }
+
+  [Test]
+  public async Task GetEventsBetweenAsync_RunsAsTheStatementTheDerivedStoreCreatesAsync() {
+    // CreateStatement is the one place a driver chooses its command (the PostgreSQL driver's attributed one); a base
+    // statement that bypassed it would run on a command the driver never chose.
+    var store = await _createStoreAsync();
+
+    await store.GetEventsBetweenAsync<TestEvent>(Guid.NewGuid(), afterEventId: null, upToEventId: Guid.Empty);
+
+    await Assert.That(store.StatementsCreated).IsEqualTo(1);
   }
 
   // ========================================
@@ -63,11 +79,9 @@ public sealed class DapperEventStoreBaseTests : IDisposable {
   [Test]
   public async Task Constructor_NullDependencies_ThrowArgumentNullExceptionAsync() {
     // Each base-class constructor guard fires before any field assignment
-    await Assert.That(() => new ThreeColumnEventStore(null!, _testBase.Executor, _jsonOptions))
+    await Assert.That(() => new ThreeColumnEventStore(null!, _jsonOptions))
       .ThrowsExactly<ArgumentNullException>();
-    await Assert.That(() => new ThreeColumnEventStore(_testBase.ConnectionFactory, null!, _jsonOptions))
-      .ThrowsExactly<ArgumentNullException>();
-    await Assert.That(() => new ThreeColumnEventStore(_testBase.ConnectionFactory, _testBase.Executor, null!))
+    await Assert.That(() => new ThreeColumnEventStore(_testBase.ConnectionFactory, null!))
       .ThrowsExactly<ArgumentNullException>();
   }
 
@@ -484,7 +498,7 @@ public sealed class DapperEventStoreBaseTests : IDisposable {
       )";
     await command.ExecuteNonQueryAsync();
 
-    return new ThreeColumnEventStore(_testBase.ConnectionFactory, _testBase.Executor, _jsonOptions);
+    return new ThreeColumnEventStore(_testBase.ConnectionFactory, _jsonOptions);
   }
 
   private async Task _seedRowAsync(
@@ -494,9 +508,7 @@ public sealed class DapperEventStoreBaseTests : IDisposable {
     string metadataJson,
     string? scopeJson = null) {
     using var connection = await _testBase.ConnectionFactory.CreateConnectionAsync();
-    await _testBase.Executor.ExecuteAsync(
-      connection,
-      @"INSERT INTO three_col_events (event_id, stream_id, event_type, event_data, metadata, scope)
+    await connection.ExecuteAsync(@"INSERT INTO three_col_events (event_id, stream_id, event_type, event_data, metadata, scope)
         VALUES (@EventId, @StreamId, @EventType, @EventData, @Metadata, @Scope)",
       new {
         EventId = (Guid)TrackedGuid.New(),
@@ -558,11 +570,20 @@ public sealed class DapperEventStoreBaseTests : IDisposable {
   /// </summary>
   private sealed class ThreeColumnEventStore(
     IDbConnectionFactory connectionFactory,
-    IDbExecutor executor,
     JsonSerializerOptions jsonOptions)
-    : DapperEventStoreBase(connectionFactory, executor, jsonOptions) {
+    : DapperEventStoreBase(connectionFactory, jsonOptions) {
 
     public static void EnsureOpenForTest(IDbConnection connection) => EnsureConnectionOpen(connection);
+
+    public static void ReadEventRowForTest(DbStatementRow row) => ReadEventRow(row);
+
+    // Counts the statements the base creates: a derived store chooses its command here (#3150).
+    protected override DbStatement CreateStatement(IDbConnection connection, string sql, IDbTransaction? transaction = null) {
+      StatementsCreated++;
+      return base.CreateStatement(connection, sql, transaction);
+    }
+
+    public int StatementsCreated { get; private set; }
 
     protected override string GetEventsBetweenSql() => @"
       SELECT event_type AS EventType, event_data AS EventData, metadata AS Metadata, scope AS Scope

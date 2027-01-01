@@ -6,6 +6,7 @@ using System.Collections.Generic;
 using System.Text.Json;
 using System.Threading.Tasks;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Diagnostics;
 using Npgsql;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
@@ -31,7 +32,7 @@ namespace Whizbang.Data.EFCore.Postgres.Tests;
 /// </remarks>
 [Category("Integration")]
 [Category("Shard2")]
-public class AtomicUpsertPhysicalFieldsIntegrationTests : IAsyncDisposable {
+public class AtomicUpsertPhysicalFieldsIntegrationTests {
   static AtomicUpsertPhysicalFieldsIntegrationTests() {
     AppContext.SetSwitch("Npgsql.EnableLegacyTimestampBehavior", false);
   }
@@ -87,13 +88,9 @@ public class AtomicUpsertPhysicalFieldsIntegrationTests : IAsyncDisposable {
     }
   }
 
-  public async ValueTask DisposeAsync() {
-    await TeardownAsync();
-    GC.SuppressFinalize(this);
-  }
-
   private TestDbContext _createDbContext() {
-    var builder = new DbContextOptionsBuilder<TestDbContext>().UseNpgsql(_connectionString);
+    // EF Core fails the 21st provider a process builds; ignore it so this result never depends on what shares the shard (#2748).
+    var builder = new DbContextOptionsBuilder<TestDbContext>().UseNpgsql(_connectionString).ConfigureWarnings(w => w.Ignore(CoreEventId.ManyServiceProvidersCreatedWarning));
     return new TestDbContext(builder.Options);
   }
 

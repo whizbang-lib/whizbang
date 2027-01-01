@@ -35,6 +35,28 @@ public class DerivedAutoPopulateEvent : ClassAutoPopulateEvent {
 }
 
 /// <summary>
+/// A generic base that declares its auto-populate properties itself (#2894). No populator case can name it, so the
+/// class that closes it gets one.
+/// </summary>
+public abstract class GenericBaseAutoPopulateEvent<TKey> {
+  public TKey? Key { get; set; }
+
+  [PopulateTimestamp(TimestampKind.SentAt)]
+  public DateTimeOffset? SentAt { get; set; }
+
+  [PopulateFromIdentifier(IdentifierKind.CorrelationId)]
+  public string? CorrelationId { get; set; }
+}
+
+/// <summary>A class that closes <see cref="GenericBaseAutoPopulateEvent{TKey}"/> (#2894).</summary>
+public class ClosedGenericAutoPopulateEvent : GenericBaseAutoPopulateEvent<Guid>;
+
+/// <summary>A class that derives from <see cref="ClosedGenericAutoPopulateEvent"/>, populated by that class's case (#2894).</summary>
+public class DerivedClosedGenericAutoPopulateEvent : ClosedGenericAutoPopulateEvent {
+  public int Extra { get; set; }
+}
+
+/// <summary>
 /// Regression lock for the framework keystone: AutoPopulate must set properties on CLASS messages, not just
 /// records. Before the fix the generated populator was records-only, so a class event's <c>CorrelationId</c>
 /// (and every other <c>[PopulateFrom*]</c> property) stayed null — the root cause of the hung activation toast.
@@ -97,5 +119,51 @@ public class AutoPopulateClassPopulationTests {
       .Because("An inherited auto-populate property must be set on a derived instance via the base case.");
     await Assert.That(populated.SentAt).IsEqualTo(timestamp);
     await Assert.That(populated.Extra).IsEqualTo(42);
+  }
+
+  [Test]
+  public async Task PopulateSent_ClassClosingAGenericBase_IsPopulatedByItsOwnCaseAsync() {
+    var message = new ClosedGenericAutoPopulateEvent { Key = Guid.NewGuid() };
+    var (hop, correlation, timestamp) = _hop();
+
+    var result = AutoPopulatePopulatorRegistry.PopulateSent(message, hop, MessageId.New());
+
+    var populated = (ClosedGenericAutoPopulateEvent)result;
+    await Assert.That(populated).IsSameReferenceAs(message);
+    await Assert.That(populated.SentAt).IsEqualTo(timestamp)
+      .Because("Properties declared on a generic base are populated through the case of the class that closes it.");
+    await Assert.That(populated.CorrelationId).IsEqualTo(correlation.Value.ToString());
+  }
+
+  [Test]
+  public async Task PopulateSent_ClassDerivingFromAClosedGenericBase_IsPopulatedAsync() {
+    var message = new DerivedClosedGenericAutoPopulateEvent { Key = Guid.NewGuid(), Extra = 7 };
+    var (hop, correlation, timestamp) = _hop();
+
+    var result = AutoPopulatePopulatorRegistry.PopulateSent(message, hop, MessageId.New());
+
+    var populated = (DerivedClosedGenericAutoPopulateEvent)result;
+    await Assert.That(populated).IsSameReferenceAs(message);
+    await Assert.That(populated.SentAt).IsEqualTo(timestamp);
+    await Assert.That(populated.CorrelationId).IsEqualTo(correlation.Value.ToString());
+    await Assert.That(populated.Extra).IsEqualTo(7);
+  }
+
+  private static (MessageHop Hop, CorrelationId Correlation, DateTimeOffset Timestamp) _hop() {
+    var correlation = CorrelationId.New();
+    // Fixed: the tests only check that the hop's timestamp is copied onto the message.
+    var timestamp = new DateTimeOffset(2026, 1, 2, 3, 4, 5, TimeSpan.Zero);
+    var hop = new MessageHop {
+      Type = HopType.Current,
+      ServiceInstance = new ServiceInstanceInfo {
+        ServiceName = "TestService",
+        InstanceId = Guid.NewGuid(),
+        HostName = "localhost",
+        ProcessId = 1234
+      },
+      Timestamp = timestamp,
+      CorrelationId = correlation
+    };
+    return (hop, correlation, timestamp);
   }
 }

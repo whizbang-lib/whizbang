@@ -22,9 +22,8 @@ namespace Whizbang.Data.Dapper.Postgres.Tests.Perspectives;
 /// this test project already, no need to redeclare them.
 /// </summary>
 /// <code-under-test>src/Whizbang.Data.Dapper.Postgres/DapperPostgresPerspectiveStore.cs</code-under-test>
-[NotInParallel("PostgreSQL")]
 public class DapperPostgresPerspectiveStoreCoverageTests : PostgresTestBase {
-  private const string TABLE_NAME = "wh_per_dapper_coverage_test";
+  private const string TABLE_NAME = "wh_per_dapper_coverage_test__store";
   private JsonSerializerOptions _jsonOptions = null!;
 
   [Before(Test)]

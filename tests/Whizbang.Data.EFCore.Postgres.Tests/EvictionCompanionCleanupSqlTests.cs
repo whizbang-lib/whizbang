@@ -63,6 +63,41 @@ public class EvictionCompanionCleanupSqlTests : EFCoreTestBase {
   }
 
   /// <summary>
+  /// #3063: a cap counts streams, not records. A stream ranks once, by its live record (or its newest deleted one when it
+  /// has none), and a stream evicted goes with every life it has, as a wake folds them all again. An old deleted record
+  /// never evicts the stream whose live record is the newest.
+  /// </summary>
+  [Test]
+  public async Task CapReap_CountsStreams_ByTheirLiveRecord_AndEvictsEveryLifeOfAStreamItEvictsAsync() {
+    await using var conn = await _openAsync();
+    await _arrangeAsync(conn, ttlSeconds: null, cap: 1);
+    await _executeAsync(conn, $"""
+      ALTER TABLE {TABLE} ADD COLUMN deleted_id uuid NOT NULL DEFAULT '00000000-0000-0000-0000-000000000000';
+      ALTER TABLE {TABLE} ADD COLUMN deleted_at timestamptz;
+      ALTER TABLE {TABLE} DROP CONSTRAINT {TABLE}_pkey, ADD PRIMARY KEY (id, deleted_id);
+      """);
+    var newest = Guid.CreateVersion7();
+    var older = Guid.CreateVersion7();
+    await _seedRowAsync(conn, newest, updatedDaysAgo: 1, expiresInHours: null);
+    await _seedRowAsync(conn, older, updatedDaysAgo: 50, expiresInHours: null);
+    await _seedRowAsync(conn, older, updatedDaysAgo: 60, expiresInHours: null, deleted: true);
+    await _seedRowAsync(conn, newest, updatedDaysAgo: 100, expiresInHours: null, deleted: true);
+
+    await _executeAsync(conn, "SELECT reap_perspective_row_caps()");
+
+    await using var count = new NpgsqlCommand($"SELECT id, count(*) FROM {TABLE} GROUP BY id", conn);
+    var left = new Dictionary<Guid, long>();
+    await using (var reader = await count.ExecuteReaderAsync()) {
+      while (await reader.ReadAsync()) {
+        left[reader.GetGuid(0)] = reader.GetInt64(1);
+      }
+    }
+    await Assert.That(left.Keys).IsEquivalentTo([newest])
+      .Because("one stream is kept: the one whose live record is the newest, whatever its old deleted record's age");
+    await Assert.That(left[newest]).IsEqualTo(2L).Because("a stream kept keeps every life; a stream evicted loses every life");
+  }
+
+  /// <summary>
   /// #2330: a cap per model property keeps the newest N rows of each value of the property; the rows beyond it go with
   /// their cursors and all but their latest snapshot, and a row of another value is untouched however old it is.
   /// </summary>
@@ -162,6 +197,30 @@ public class EvictionCompanionCleanupSqlTests : EFCoreTestBase {
     await Assert.That(remaining[0]).IsEqualTo(placed)
       .Because("the kept snapshot is the one the rebuild will restore from: highest stream version");
     await Assert.That(remaining.Contains(older) || remaining.Contains(versionless)).IsFalse();
+  }
+
+  // #2463: a perspective mixing ephemeral and durable events keeps a tip beside its floor. Keeping only the latest
+  // snapshot kept the tip alone, and the floor its ephemeral bodies are reaped against went with the row.
+  [Test]
+  public async Task Eviction_KeepsTheLatestFloor_AndTheTipAboveIt_NotTheTipAloneAsync() {
+    await using var conn = await _openAsync();
+    await _arrangeAsync(conn, ttlSeconds: null, cap: null);
+    var stream = Guid.CreateVersion7();
+    await _seedRowAsync(conn, stream, updatedDaysAgo: 1, expiresInHours: null);
+    var olderFloor = await _seedSnapshotAsync(conn, stream, PERSPECTIVE_A, sequence: 1, version: 3);
+    var floor = await _seedSnapshotAsync(conn, stream, PERSPECTIVE_A, sequence: 2, version: 5);
+    var tip = await _seedSnapshotAsync(conn, stream, PERSPECTIVE_A, sequence: 3, version: 9);
+    await using (var mark = new NpgsqlCommand("UPDATE wh_perspective_snapshots SET is_tip = TRUE WHERE snapshot_event_id = @e", conn)) {
+      mark.Parameters.AddWithValue("e", tip);
+      await mark.ExecuteNonQueryAsync();
+    }
+
+    await _cascadeAsync(conn, stream);
+
+    var remaining = await _snapshotIdsAsync(conn, stream, PERSPECTIVE_A);
+    await Assert.That(remaining).IsEquivalentTo([floor, tip])
+      .Because("the floor holds the reaped ephemeral history and the tip shortens the rebuild; each kind keeps its latest");
+    await Assert.That(remaining.Contains(olderFloor)).IsFalse();
   }
 
   [Test]
@@ -323,8 +382,16 @@ public class EvictionCompanionCleanupSqlTests : EFCoreTestBase {
   /// Seeds a row whose business times and stamped expiry are all relative to the DATABASE clock, the same
   /// NOW() the sweeps compare against, so host and server clock skew cannot move a row across a boundary.
   /// </summary>
-  private static async Task _seedRowAsync(NpgsqlConnection conn, Guid id, int updatedDaysAgo, int? expiresInHours) {
-    await using var cmd = new NpgsqlCommand($@"
+  private static async Task _seedRowAsync(
+      NpgsqlConnection conn, Guid id, int updatedDaysAgo, int? expiresInHours, bool deleted = false) {
+    // A deleted record (#3063) is keyed by a deleting event of its own and dated at its deletion.
+    await using var cmd = new NpgsqlCommand(deleted
+      ? $@"
+      INSERT INTO {TABLE} (id, deleted_id, deleted_at, data, metadata, scope, created_at, updated_at, version, expires_at)
+      VALUES (@id, gen_random_uuid(), NOW() - make_interval(days => @d), '{{}}'::jsonb, '{{}}'::jsonb, '{{}}'::jsonb,
+              NOW() - make_interval(days => @d), NOW() - make_interval(days => @d), 1,
+              NOW() + make_interval(hours => @h))"
+      : $@"
       INSERT INTO {TABLE} (id, data, metadata, scope, created_at, updated_at, version, expires_at)
       VALUES (@id, '{{}}'::jsonb, '{{}}'::jsonb, '{{}}'::jsonb,
               NOW() - make_interval(days => @d), NOW() - make_interval(days => @d), 1,

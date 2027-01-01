@@ -50,8 +50,8 @@ public class PartitionAssignerWorkerPostgresTests : EFCoreTestBase {
 
   private PgPartitionAssignmentStore _store() => new(Options.Create(_notification()), _config());
 
-  private PartitionAssignerWorker _workerFor(Pod pod, PartitionAssignerOptions? options = null) {
-    var roles = _roles();
+  private PartitionAssignerWorker _workerFor(Pod pod, PartitionAssignerOptions? options = null, RoleAssignmentOptions? roleOptions = null) {
+    var roles = roleOptions ?? _roles();
     var elector = new PgRoleElector(Options.Create(_notification()), Options.Create(roles), _config(), pod,
       NullLogger<PgRoleElector>.Instance, null);
     return new PartitionAssignerWorker(elector, _store(), NullInstanceConnectionModeSource.Instance, pod,
@@ -75,6 +75,61 @@ public class PartitionAssignerWorkerPostgresTests : EFCoreTestBase {
       }
     });
     return signal.Task;
+  }
+
+  /// <summary>Registers an instance in a startup phase, as its own registration records it.</summary>
+  private async Task _registerInPhaseAsync(Guid instance, string phase) {
+    await using var conn = new NpgsqlConnection(ConnectionString);
+    await conn.OpenAsync();
+    await using var cmd = conn.CreateCommand();
+    cmd.CommandText = """
+      INSERT INTO wh_service_instances
+        (instance_id, service_name, host_name, process_id, last_heartbeat_at, started_at, connection_mode, lifecycle_phase)
+      VALUES (@id, 'test', 'test-host', 1, NOW(), NOW(), 'pooled', @phase)
+      """;
+    cmd.Parameters.AddWithValue("id", instance);
+    cmd.Parameters.AddWithValue(nameof(phase), phase);
+    await cmd.ExecuteNonQueryAsync();
+  }
+
+  private async Task _recordPhaseAsync(Guid instance, string phase) {
+    await using var conn = new NpgsqlConnection(ConnectionString);
+    await conn.OpenAsync();
+    await using var cmd = conn.CreateCommand();
+    cmd.CommandText = $"SELECT record_instance_state('{instance}'::uuid, '{phase}')";
+    if (await cmd.ExecuteScalarAsync() is not true) {
+      throw new InvalidOperationException($"the phase of {instance} was not recorded");
+    }
+  }
+
+  [Test]
+  [Timeout(120000)]
+  public async Task AJoiningInstance_GetsPartitions_OnlyOnceItsStartupReportsReadyAsync(CancellationToken cancellationToken) {
+    // #2558, ready before assigned: the assigner's candidates are the instances eligible for work, so an instance still
+    // migrating is no member and the map gives it nothing; the transition into AcceptingCommands makes it one.
+    var pod = new Pod(Guid.CreateVersion7());
+    var joiner = Guid.CreateVersion7();
+    await _registerAsync(pod.InstanceId);
+    await _registerInPhaseAsync(joiner, nameof(Whizbang.Core.RunControl.LifecyclePhase.Migrating));
+    var worker = _workerFor(pod, new PartitionAssignerOptions { SettleWindow = TimeSpan.Zero });
+    var first = _signal<PartitionAssignment>(handler => worker.OnPublished += handler);
+    var withJoiner = _signal<PartitionAssignment>(handler => worker.OnPublished += handler, a => a.Members.Contains(joiner));
+
+    await worker.StartAsync(cancellationToken);
+    try {
+      var whileStarting = await first.WaitAsync(_signalDeadline, cancellationToken);
+      await _recordPhaseAsync(joiner, nameof(Whizbang.Core.RunControl.LifecyclePhase.AcceptingCommands));
+      var onceReady = await withJoiner.WaitAsync(_signalDeadline, cancellationToken);
+
+      await Assert.That(whileStarting.Members).DoesNotContain(joiner);
+      await Assert.That(PartitionMap.FromPublished(whileStarting).CountOf(joiner)).IsEqualTo(0);
+      var map = PartitionMap.FromPublished(onceReady);
+      await Assert.That(map.CountOf(joiner)).IsEqualTo(PartitionMap.PARTITION_COUNT / 2);
+      await Assert.That(map.MovesTo(PartitionMap.FromPublished(whileStarting))).IsEqualTo(PartitionMap.PARTITION_COUNT / 2)
+        .Because("only the joiner's share moves");
+    } finally {
+      await worker.StopAsync(CancellationToken.None);
+    }
   }
 
   [Test]
@@ -198,9 +253,11 @@ public class PartitionAssignerWorkerPostgresTests : EFCoreTestBase {
 
   [Test]
   [Timeout(60000)]
-  public async Task Disabled_TheWorkerNeverVotesAsync(CancellationToken cancellationToken) {
+  public async Task WithoutTheRoleInTheDutyLoop_TheWorkerNeverVotesAsync(CancellationToken cancellationToken) {
+    // #2559: nothing turns the assigner off; the driver always adds its role. A host that builds the worker over role
+    // options without it (no duty loop holds the role) still gets a worker that stands aside rather than vote.
     var pod = new Pod(Guid.CreateVersion7());
-    var worker = _workerFor(pod, new PartitionAssignerOptions { Enabled = false });
+    var worker = _workerFor(pod, roleOptions: new RoleAssignmentOptions { RenewInterval = TimeSpan.FromMilliseconds(250) });
 
     await worker.StartAsync(cancellationToken);
     // The signal for this transition: the worker's own task completes when it decides not to run.
@@ -208,5 +265,114 @@ public class PartitionAssignerWorkerPostgresTests : EFCoreTestBase {
 
     await Assert.That(worker.IsAssigner).IsFalse();
     await Assert.That(await _store().ReadAsync(cancellationToken)).IsNull();
+  }
+
+  // --- #2873: a lone instance has a valid map within a tick, at start and after its map is removed under it ---------
+
+  private async Task _registerSupportingMapAsync(Guid instance) {
+    await using var conn = new NpgsqlConnection(ConnectionString);
+    await conn.OpenAsync();
+    await using var cmd = conn.CreateCommand();
+    cmd.CommandText = "SELECT record_heartbeat(@inst, 'test', 'test-host', 1, '{\"partition_ownership_level\":1}'::jsonb, NULL, NULL, NULL, 'pooled')";
+    cmd.Parameters.AddWithValue("inst", instance);
+    await cmd.ExecuteNonQueryAsync();
+  }
+
+  private async Task<T> _scalarAsync<T>(string sql, Guid? instance = null) {
+    await using var conn = new NpgsqlConnection(ConnectionString);
+    await conn.OpenAsync();
+    await using var cmd = conn.CreateCommand();
+    cmd.CommandText = sql;
+    if (instance is { } id) {
+      cmd.Parameters.AddWithValue("inst", id);
+    }
+    return (T)(await cmd.ExecuteScalarAsync())!;
+  }
+
+  private async Task _execAsync(string sql) {
+    await using var conn = new NpgsqlConnection(ConnectionString);
+    await conn.OpenAsync();
+    await using var cmd = conn.CreateCommand();
+    cmd.CommandText = sql;
+    await cmd.ExecuteNonQueryAsync();
+  }
+
+  // Whether claims may decide through the map now, and whether the instance owns every partition of it.
+  private async Task<(bool MapValid, bool SwitchOn, long Owned)> _ownershipOfAsync(Guid instance) => (
+    await _scalarAsync<bool>("SELECT wh_partition_map_is_valid()"),
+    await _scalarAsync<bool>("SELECT wh_partition_ownership_by_map()"),
+    await _scalarAsync<long>(
+      "SELECT count(*) FROM wh_partition_ownership WHERE owner_instance_id = @inst AND state = 'active'", instance));
+
+  [Test]
+  [Timeout(120000)]
+  public async Task ALoneAssigner_WhoseMapIsRemovedUnderIt_PublishesItAgainOnItsNextTick_AndOwnsEveryPartitionAgainAsync(
+      CancellationToken cancellationToken) {
+    // #2873: the published map, the ownership table and the switch are removed under a running lone instance (a
+    // cleanup of the service's tables, say). Its claims find no valid map until the assigner publishes one, so the
+    // assigner must not wait for a membership change or the five-minute backstop: its next tick publishes again.
+    var pod = new Pod(Guid.CreateVersion7());
+    await _registerSupportingMapAsync(pod.InstanceId);
+    var worker = _workerFor(pod);
+    var first = _signal<PartitionAssignerEvaluation>(h => worker.OnEvaluated += h);
+    await worker.StartAsync(cancellationToken);
+    try {
+      await first.WaitAsync(_signalDeadline, cancellationToken);
+      var before = await _ownershipOfAsync(pod.InstanceId);
+      var again = _signal<PartitionAssignment>(h => worker.OnPublished += h);
+      await _execAsync("""
+        DELETE FROM wh_published_partition_assignment;
+        DELETE FROM wh_partition_ownership;
+        DELETE FROM wh_settings WHERE setting_key = 'partition_ownership_mode'
+        """);
+      var removed = await _ownershipOfAsync(pod.InstanceId);
+      var republished = await again.WaitAsync(_signalDeadline, cancellationToken);
+      var settled = _signal<PartitionAssignerEvaluation>(h => worker.OnEvaluated += h);
+      await settled.WaitAsync(_signalDeadline, cancellationToken);
+      var after = await _ownershipOfAsync(pod.InstanceId);
+
+      await Assert.That(before).IsEqualTo((true, true, (long)PartitionMap.PARTITION_COUNT));
+      await Assert.That(removed).IsEqualTo((false, false, 0L));
+      await Assert.That(republished.Members).IsEquivalentTo([pod.InstanceId]);
+      await Assert.That(after).IsEqualTo((true, true, (long)PartitionMap.PARTITION_COUNT))
+        .Because("the lone instance has a valid map, the switch and every partition back within a tick");
+    } finally {
+      await worker.StopAsync(CancellationToken.None);
+    }
+  }
+
+  [Test]
+  [Timeout(120000)]
+  public async Task AnInstanceStartingOnADatabaseWhoseMapNamesAGoneInstance_PublishesOnItsFirstTenure_AndOwnsEveryPartitionAsync(
+      CancellationToken cancellationToken) {
+    // #2873: a host restarted against the same database. The map, the ownership and the role are its predecessor's,
+    // which stopped and is gone. The new instance is the first and only one: it publishes a valid map on its first
+    // tenure and owns every partition at once, a sole holder with no peer to wait for.
+    var gone = new Pod(Guid.CreateVersion7());
+    await _registerSupportingMapAsync(gone.InstanceId);
+    var previous = _workerFor(gone);
+    var previousEvaluated = _signal<PartitionAssignerEvaluation>(h => previous.OnEvaluated += h);
+    await previous.StartAsync(cancellationToken);
+    await previousEvaluated.WaitAsync(_signalDeadline, cancellationToken);
+    await previous.StopAsync(CancellationToken.None);
+    await _execAsync($"DELETE FROM wh_service_instances WHERE instance_id = '{gone.InstanceId}'");
+
+    var pod = new Pod(Guid.CreateVersion7());
+    await _registerSupportingMapAsync(pod.InstanceId);
+    var worker = _workerFor(pod);
+    var published = _signal<PartitionAssignment>(h => worker.OnPublished += h);
+    var evaluated = _signal<PartitionAssignerEvaluation>(h => worker.OnEvaluated += h);
+    await worker.StartAsync(cancellationToken);
+    try {
+      var assignment = await published.WaitAsync(_signalDeadline, cancellationToken);
+      await evaluated.WaitAsync(_signalDeadline, cancellationToken);
+      var owned = await _ownershipOfAsync(pod.InstanceId);
+
+      await Assert.That(assignment.Members).IsEquivalentTo([pod.InstanceId]);
+      await Assert.That(owned).IsEqualTo((true, true, (long)PartitionMap.PARTITION_COUNT))
+        .Because("the gone predecessor finishes nothing, so its partitions are flipped on the publishing tick");
+    } finally {
+      await worker.StopAsync(CancellationToken.None);
+    }
   }
 }

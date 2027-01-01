@@ -30,9 +30,10 @@ namespace Whizbang.Core.Perspectives;
 /// <list type="bullet">
 /// <item><c>Model != null, Action = None</c> → Update the model</item>
 /// <item><c>Model = null, Action = None</c> → No change (skip update)</item>
-/// <item><c>Action = Delete</c> → Soft delete (set DeletedAt)</item>
-/// <item><c>Action = Purge</c> → Hard delete (remove row); later events on the stream are skipped</item>
-/// <item><c>Action = Resurrect</c> → Recreate a purged row with <c>Model</c> (an ordinary update otherwise)</item>
+/// <item><c>Action = Delete</c> → Soft delete: the live record becomes a deleted record; later events are skipped</item>
+/// <item><c>Action = Purge</c> → Hard delete (remove every record); later events on the stream are skipped</item>
+/// <item><c>Action = Resurrect</c> → Recreate a purged row, or start a new life on a deleted stream (an ordinary update otherwise)</item>
+/// <item><c>Action = Undelete</c> → Make the most recent deleted record live again (a reported conflict on a live stream)</item>
 /// </list>
 /// </remarks>
 /// <typeparam name="TModel">The perspective model type.</typeparam>
@@ -91,7 +92,7 @@ public readonly struct ApplyResult<TModel>(TModel? model, ModelAction action = M
   public static ApplyResult<TModel> None() => new(null, ModelAction.None);
 
   /// <summary>
-  /// Creates a result indicating soft delete (set DeletedAt timestamp).
+  /// Creates a result indicating a soft delete: the live record becomes a deleted record holding the current model.
   /// </summary>
   /// <returns>An <see cref="ApplyResult{TModel}"/> with null model and <see cref="ModelAction.Delete"/>.</returns>
   public static ApplyResult<TModel> Delete() => new(null, ModelAction.Delete);
@@ -113,6 +114,26 @@ public readonly struct ApplyResult<TModel>(TModel? model, ModelAction action = M
   /// <tests>tests/Whizbang.Core.Unit.Perspectives.Tests/Perspectives/ApplyResultTests.cs:ApplyResult_Resurrect_ReturnsModelWithResurrectActionAsync</tests>
   /// <tests>tests/Whizbang.Core.Unit.Perspectives.Tests/Perspectives/PurgeStaysPurgedTests.cs:Resurrect_OnPurgedStream_RecreatesRow_AndClearsMarkerAsync</tests>
   public static ApplyResult<TModel> Resurrect(TModel model) => new(model, ModelAction.Resurrect);
+
+  /// <summary>
+  /// Creates a result that undoes a soft delete: the stream's most recent deleted record becomes live again and folding
+  /// continues from its state. A reported conflict, changing nothing, while the stream has a live record.
+  /// </summary>
+  /// <returns>An <see cref="ApplyResult{TModel}"/> with null model and <see cref="ModelAction.Undelete"/>.</returns>
+  /// <docs>fundamentals/perspectives/perspectives-with-actions#soft-delete</docs>
+  /// <tests>tests/Whizbang.Core.Unit.Perspectives.Tests/Perspectives/ApplyResultTests.cs:ApplyResult_Undelete_ReturnsNullModelWithUndeleteActionAsync</tests>
+  public static ApplyResult<TModel> Undelete() => new(null, ModelAction.Undelete);
+
+  /// <summary>
+  /// Creates a result that undoes a soft delete and continues from <paramref name="model"/>: the stream's most recent
+  /// deleted record becomes live again holding it. A reported conflict, changing nothing, while the stream has a live
+  /// record.
+  /// </summary>
+  /// <param name="model">The model the restored record holds.</param>
+  /// <returns>An <see cref="ApplyResult{TModel}"/> with the specified model and <see cref="ModelAction.Undelete"/>.</returns>
+  /// <docs>fundamentals/perspectives/perspectives-with-actions#soft-delete</docs>
+  /// <tests>tests/Whizbang.Core.Unit.Perspectives.Tests/Perspectives/ApplyResultTests.cs:ApplyResult_UndeleteWithModel_ReturnsModelWithUndeleteActionAsync</tests>
+  public static ApplyResult<TModel> Undelete(TModel model) => new(model, ModelAction.Undelete);
 
   /// <summary>
   /// Creates a result indicating the model should be updated.

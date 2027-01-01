@@ -52,13 +52,18 @@ namespace Whizbang.Data.Postgres;
 /// command timeout, and a pass that converted nothing returns at once.
 /// </para>
 /// <para>
-/// A table a rewrite changed is analyzed after the commit (issue #1004). The rewrite marks the table
-/// with <see cref="IndexStatistics.MarkRewrittenSql"/>, in a transaction-local setting, so a rewrite
-/// rolled back to its savepoint is not analyzed.
+/// A rewrite that changed a table marks it with <see cref="IndexStatistics.MarkRewrittenSql"/>, in a
+/// transaction-local setting, so a rewrite rolled back to its savepoint leaves no mark. A marked table is
+/// analyzed after the commit (issue #1004), and the mark is what says the pass converted anything: a pass
+/// that wrote only its bookkeeping (the temporal ledger's row for a table, a stored-form journal entry)
+/// superseded nothing an index reads, and waits for no one (issue #2419). Every rewrite this phase runs
+/// marks the tables it changes.
 /// </para>
 /// </remarks>
 /// <docs>operations/infrastructure/migrations#statements-that-need-a-commit-between-them</docs>
 /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/Migrations/CanonicalTemporalRewritePhaseTests.cs</tests>
+/// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/Migrations/CanonicalTemporalRewritePhaseTests.cs:APassThatOnlyRecordsItsBookkeepingWaitsForNoOneAsync</tests>
+/// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/Migrations/StoredFormMigrationTests.cs:AGeneratedMigrationThatConvertedRows_MarksItsTableAsync</tests>
 public static class CanonicalTemporalRewritePhase {
   private const string SAVEPOINT = "wh_rewrite";
 
@@ -138,14 +143,7 @@ public static class CanonicalTemporalRewritePhase {
 
     // #2131: who applies what this transaction converts, carried as transaction settings so every conversion records it
     // without being handed it. Empty outside any scope: a conversion then records nobody.
-    var applier = StoredFormApplier.Current;
-    await using (var stamp = new NpgsqlCommand(
-        $"SELECT set_config('{StoredFormApplier.LIBRARY_SETTING}', $1, true), set_config('{StoredFormApplier.APPLICATION_SETTING}', $2, true)",
-        connection, transaction)) {
-      stamp.Parameters.AddWithValue(applier?.LibraryVersion ?? string.Empty);
-      stamp.Parameters.AddWithValue(applier?.ApplicationVersion ?? string.Empty);
-      await stamp.ExecuteNonQueryAsync(cancellationToken);
-    }
+    await StoredFormApplier.StampAsync(connection, transaction, StoredFormApplier.Current, cancellationToken);
 
     // What a statement says about itself, such as how many rows it touched, comes back as a notice.
     // Relayed while this phase runs the statements, and only then.
@@ -166,7 +164,12 @@ public static class CanonicalTemporalRewritePhase {
         StartupProgress.Note();
         await transaction.SaveAsync(SAVEPOINT, cancellationToken);
         try {
-          await using var command = new NpgsqlCommand(sql, connection) {
+          // #2553: what this statement applies, recorded by the conversion beside who applied it.
+          await using (var content = new WhizbangNpgsqlCommand($"SELECT set_config('{StoredFormApplier.CONTENT_SETTING}', $1, true)", connection)) {
+            content.Parameters.AddWithValue(StoredFormApplier.ContentHash(sql));
+            await content.ExecuteNonQueryAsync(cancellationToken);
+          }
+          await using var command = new WhizbangNpgsqlCommand(sql, connection) {
             CommandTimeout = commandTimeoutSeconds,
           };
           await command.ExecuteNonQueryAsync(cancellationToken);
@@ -207,7 +210,10 @@ public static class CanonicalTemporalRewritePhase {
     // as they were (#1004). Analyzed after the commit, outside any transaction, each table once.
     await IndexStatistics.AnalyzeAsync(connection, rewritten, log, cancellationToken);
 
-    if (writer is not null) {
+    // #2419: only a table a rewrite marked has superseded row versions an index can meet. A pass that wrote nothing but its
+    // bookkeeping (the temporal ledger's row, a stored-form journal entry) still has a transaction id, and waiting on it
+    // waited for every older writing transaction on the server, in any database, for as long as one ran.
+    if (writer is not null && rewritten.Count > 0) {
       // The initializer indexes the rewritten keys as soon as this returns, with a plain CREATE
       // INDEX, which also indexes every row version an open snapshot can still see. A snapshot
       // older than this commit can still see the rows in their old rendering, and the index's cast
@@ -275,7 +281,7 @@ public static class CanonicalTemporalRewritePhase {
     var transaction = await connection.BeginTransactionAsync(cancellationToken);
     bool held;
     try {
-      await using var command = new NpgsqlCommand("SELECT pg_try_advisory_xact_lock($1)", connection);
+      await using var command = new WhizbangNpgsqlCommand("SELECT pg_try_advisory_xact_lock($1)", connection);
       command.Parameters.AddWithValue(lockId);
       held = BooleanScalar.Read(await command.ExecuteScalarAsync(cancellationToken), "temporal rewrite lock");
     } catch {

@@ -28,7 +28,7 @@ namespace Whizbang.Data.EFCore.Postgres.Tests.Perspectives;
 [Category("Shard1")]
 public class RebuildAlreadyCorrectRowTests : EFCoreTestBase {
   private const string PERSPECTIVE_NAME = "Whizbang.Data.EFCore.Postgres.Tests.Perspectives.ItemProgressPerspective";
-  private const string TABLE = "wh_per_item_progress";
+  private const string TABLE = "wh_per_item_progress__store";
 
   // The removed duplicate's position, above every event the stream still holds.
   private const long REMOVED_EVENT_SEQUENCE = 900_000;

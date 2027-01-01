@@ -46,6 +46,9 @@ public partial class ServiceBusConsumerWorker(
   IReceptorRegistry runtimeReceptorRegistry,
   IEventMarkerResolver eventMarkerResolver,
   IEphemeralModeResolver ephemeralModeResolver,
+  // #3295: the host's routing; its owned domains decide the echo rules, as the transport consumer's do. Required, so a
+  // construction site cannot leave the echo rules out unseen (WHIZ501); the container always has one.
+  Microsoft.Extensions.Options.IOptions<Whizbang.Core.Routing.RoutingOptions> routingOptions,
   ServiceBusConsumerOptions? options = null,
   MessageProcessingOptions? messageProcessingOptions = null,
   // #2045: the instance's run permit. A host registers this worker itself; the container gives it the one permit
@@ -91,6 +94,10 @@ public partial class ServiceBusConsumerWorker(
   private readonly IEnvelopeSerializer _envelopeSerializer = envelopeSerializer;
   private readonly IReceptorRegistryQuery _receptorRegistry = receptorRegistry;
   private readonly IReceptorRegistry _runtimeReceptorRegistry = runtimeReceptorRegistry;
+  // #3295: the receive rules' inputs, as the transport consumer holds them.
+  private readonly IReadOnlySet<string> _ownedDomains = ArgumentGuard.NotNull(routingOptions).Value.OwnedDomains;
+  private readonly ReceivedOwnEventLocalId _localServiceId = new();
+  private HashSet<string>? _knownEventTypeNames;
   private readonly SemaphoreSlim? _concurrencySemaphore = (messageProcessingOptions?.MaxConcurrentMessages ?? 40) > 0
     ? new SemaphoreSlim(messageProcessingOptions?.MaxConcurrentMessages ?? 40) : null;
   private readonly List<ISubscription> _subscriptions = [];
@@ -101,18 +108,17 @@ public partial class ServiceBusConsumerWorker(
   // worker even when the transport delivers them across many parallel consumer threads.
   // Different streams continue to run in parallel via independent per-stream workers.
   private readonly PerStreamSerializer<AsbReceivedItem> _streamSerializer = new(
-    streamIdSelector: static item => _extractStreamId(item.Envelope),
+    streamIdSelector: static item => _extractStreamId(item.Message.Envelope),
     processor: static (item, ct) => item.HandleAsync(ct),
     logger: logger);
 
   private sealed record AsbReceivedItem(
-    IMessageEnvelope Envelope,
-    string? EnvelopeType,
-    Func<IMessageEnvelope, string?, CancellationToken, Task> Handler,
+    TransportMessage Message,
+    Func<TransportMessage, CancellationToken, Task> Handler,
     TaskCompletionSource Done) {
     public async Task HandleAsync(CancellationToken ct) {
       try {
-        await Handler(Envelope, EnvelopeType, ct).ConfigureAwait(false);
+        await Handler(Message, ct).ConfigureAwait(false);
         Done.TrySetResult();
       } catch (Exception ex) {
         Done.TrySetException(ex);
@@ -254,7 +260,7 @@ public partial class ServiceBusConsumerWorker(
             foreach (var msg in batch) {
               var done = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
               await _streamSerializer.EnqueueAsync(
-                new AsbReceivedItem(msg.Envelope, msg.EnvelopeType, _handleMessageAsync, done), ct);
+                new AsbReceivedItem(msg, _handleMessageAsync, done), ct);
               pending.Add(done.Task);
             }
             if (pending.Count > 0) {
@@ -293,7 +299,8 @@ public partial class ServiceBusConsumerWorker(
     }
   }
 
-  private async Task _handleMessageAsync(IMessageEnvelope envelope, string? envelopeType, CancellationToken ct) {
+  private async Task _handleMessageAsync(TransportMessage message, CancellationToken ct) {
+    var (envelope, envelopeType) = message;
     var inboxActivity = _startInboxActivity(envelope, envelopeType);
 
     // Global concurrency gate — limits total concurrent handlers across all subscriptions
@@ -311,10 +318,11 @@ public partial class ServiceBusConsumerWorker(
       await SecurityContextHelper.EstablishFullContextAsync(envelope, scopedProvider, ct);
       var strategy = scopedProvider.GetRequiredService<IWorkCoordinatorStrategy>();
       LogProcessingMessage(_logger, envelope.MessageId);
-      var discardedOnReceive = _discardedOnReceive(envelope, envelopeType, scopedProvider);
+      var discardedOnReceive = _discardedOnReceive(envelope, envelopeType, scopedProvider)
+        ?? await _directedOrEchoAsync(envelope, envelopeType, scopedProvider, ct);
 
       // Serialize and deduplicate via per-message flush
-      var myWork = await _serializeAndDeduplicateAsync(envelope, envelopeType, discardedOnReceive, strategy, scopedProvider, ct);
+      var myWork = await _serializeAndDeduplicateAsync(message, discardedOnReceive, strategy, scopedProvider, ct);
 
       if (myWork.Count == 0) {
         LogMessageAlreadyProcessed(_logger, envelope.MessageId);
@@ -332,9 +340,7 @@ public partial class ServiceBusConsumerWorker(
       }
 
       // 2. PreInbox lifecycle, process work, PostInbox lifecycle
-      await _invokePreInboxLifecycleAsync(myWork, receptorInvoker, ct);
-      await _processInboxWorkItemsAsync(myWork, strategy, ct);
-      await _invokePostInboxLifecycleAsync(myWork, receptorInvoker, scopedProvider, ct);
+      await RunInboxStagesAsync(myWork, receptorInvoker, strategy, scopedProvider, ct);
 
       // 3. Report completions/failures back to database (fire-and-forget)
       await strategy.FlushAsync(WorkBatchOptions.SkipInboxClaiming, ct);
@@ -373,6 +379,45 @@ public partial class ServiceBusConsumerWorker(
     LogDroppedUnsubscribedType(_logger, envelope.MessageId, unconsumedType);
     return InboxReceiveDiscard.NO_LOCAL_CONSUMER;
   }
+
+  /// <summary>
+  /// #3295: the transport consumer's other receive rules, from the same gate (<see cref="ReceiveConsumerGate"/>): a message
+  /// directed at another service is stored settled as <see cref="InboxReceiveDiscard.FOREIGN_TARGET"/>, and a message of a
+  /// namespace this service owns as the echo it is (<see cref="ReceiveConsumerGate.EchoOnReceipt"/>): this service's own
+  /// event as returned when another service sent it back (#3246, logged at Warning) and as an owned echo otherwise, and its
+  /// own command as a self echo when its last hop is this service. A scheduled own event is handled at its delivery (#1401).
+  /// </summary>
+  /// <returns>The reason to store the message settled, or <see langword="null"/>.</returns>
+  /// <docs>fundamentals/dispatcher/routing#transport-echo-suppression</docs>
+  /// <tests>tests/Whizbang.Core.Component.Tests/Workers/ServiceBusConsumerWorkerEchoTests.cs</tests>
+  private async Task<string?> _directedOrEchoAsync(
+      IMessageEnvelope envelope, string? envelopeType, IServiceProvider scopedProvider, CancellationToken ct) {
+    var serviceName = ReceiveConsumerGate.KnownServiceName(scopedProvider.GetService<IServiceInstanceProvider>());
+    var reason = ReceiveConsumerGate.ForeignTarget(envelope.Target, serviceName);
+    if (reason is null && _ownedDomains.Count > 0) {
+      var known = _knownEventTypeNames ??= ReceiveConsumerGate.KnownEventTypeNames(
+        _receptorRegistry, scopedProvider.GetRequiredService<IEventTypeProvider>());
+      var localServiceId = await _localServiceId.ForAsync(envelope, envelopeType, _ownedDomains, scopedProvider, ct).ConfigureAwait(false);
+      reason = ReceiveConsumerGate.EchoOnReceipt(envelope, envelopeType, _ownedDomains, serviceName,
+        t => known.Contains(EventTypeMatchingHelper.NormalizeTypeName(t)), localServiceId);
+    }
+    if (reason == InboxReceiveDiscard.RETURNED_OWN_EVENT) {
+      LogReturnedOwnEventRefused(_logger, envelope.MessageId, envelopeType!, envelope.SourceServiceId);
+    } else if (reason is not null) {
+      LogStoredSettledOnReceive(_logger, envelope.MessageId, reason);
+    }
+    return reason;
+  }
+
+  [LoggerMessage(Level = LogLevel.Warning,
+    Message = "Received message {MessageId} ({EnvelopeType}) is this service's own event attributed to origin {Origin}, which " +
+              "only received it; it was refused and stored settled, never handled or copied into the event store: this " +
+              "service's own events are never stored as another service's (#3246)")]
+  private static partial void LogReturnedOwnEventRefused(ILogger logger, MessageId messageId, string envelopeType, Guid origin);
+
+  [LoggerMessage(Level = LogLevel.Debug,
+    Message = "Received message {MessageId} stored settled without processing: {Reason}")]
+  private static partial void LogStoredSettledOnReceive(ILogger logger, MessageId messageId, string reason);
 
   /// <summary>
   /// #2091: framework control or minted traffic addressed to another service, or consumed by nothing here, is
@@ -426,9 +471,10 @@ public partial class ServiceBusConsumerWorker(
   /// Serializes envelope to InboxMessage and flushes through work coordinator for deduplication.
   /// </summary>
   private async Task<List<InboxWork>> _serializeAndDeduplicateAsync(
-    IMessageEnvelope envelope, string? envelopeType, string? discardedOnReceive,
+    TransportMessage message, string? discardedOnReceive,
     IWorkCoordinatorStrategy strategy, IServiceProvider scopedProvider, CancellationToken ct) {
-    var newInboxMessage = _serializeToNewInboxMessage(envelope, envelopeType, scopedProvider);
+    var envelope = message.Envelope;
+    var newInboxMessage = _serializeToNewInboxMessage(message, scopedProvider);
     if (discardedOnReceive is not null) {
       // #1720: stored settled, never claimed or dispatched, and counted under the reason.
       newInboxMessage = newInboxMessage with { DiscardedOnReceive = discardedOnReceive };
@@ -512,10 +558,39 @@ public partial class ServiceBusConsumerWorker(
   }
 
   /// <summary>
+  /// Runs a message's inbox stages: PreInbox, the completions, then PostInbox. Every stage of one message is handed
+  /// the same typed envelope, so a receptor's refusal at PreInbox stops its PostInbox receptors (#2653), as on the
+  /// inbox dispatch path, and the payload is parsed once rather than once per stage.
+  /// </summary>
+  /// <docs>fundamentals/receptors/command-refusal#one-classifier</docs>
+  /// <tests>tests/Whizbang.Core.Component.Tests/Workers/ServiceBusConsumerWorkerCommandRefusalTests.cs</tests>
+  internal async Task RunInboxStagesAsync(
+    List<InboxWork> myWork, IReceptorInvoker? receptorInvoker, IWorkCoordinatorStrategy strategy,
+    IServiceProvider scopedProvider, CancellationToken ct) {
+    var typedEnvelopes = new Dictionary<Guid, IMessageEnvelope>(myWork.Count);
+    await _invokePreInboxLifecycleAsync(myWork, receptorInvoker, typedEnvelopes, ct);
+    await _processInboxWorkItemsAsync(myWork, strategy, ct);
+    await _invokePostInboxLifecycleAsync(myWork, receptorInvoker, scopedProvider, typedEnvelopes, ct);
+  }
+
+  /// <summary>The typed envelope every stage of <paramref name="work"/> is handed, parsed on first use.</summary>
+  private IMessageEnvelope _typedEnvelopeFor(InboxWork work, Dictionary<Guid, IMessageEnvelope> typedEnvelopes) {
+    if (typedEnvelopes.TryGetValue(work.MessageId, out var typed)) {
+      return typed;
+    }
+    var message = _lifecycleMessageDeserializer.DeserializeFromJsonElement(work.Envelope.Payload, work.MessageType);
+    MessageParseDiagnostics.Record(work.MessageId, MessageParseSource.LifecycleStage, MessageParseKind.Payload);
+    typed = work.Envelope.ReconstructWithPayload(message);
+    typedEnvelopes[work.MessageId] = typed;
+    return typed;
+  }
+
+  /// <summary>
   /// Invokes PreInbox lifecycle stages (PreInboxDetached + PreInboxInline) for all work items.
   /// </summary>
   private async Task _invokePreInboxLifecycleAsync(
-    List<InboxWork> myWork, IReceptorInvoker? receptorInvoker, CancellationToken ct) {
+    List<InboxWork> myWork, IReceptorInvoker? receptorInvoker, Dictionary<Guid, IMessageEnvelope> typedEnvelopes,
+    CancellationToken ct) {
     if (receptorInvoker is null) {
       return;
     }
@@ -525,11 +600,8 @@ public partial class ServiceBusConsumerWorker(
       // payload type — the runtime registry keys by Type, not by string. Costs one extra
       // JSON parse on the cross-service no-handler path versus the pre-fix slice-4 gate,
       // but the alternative was the per-type runtime check missing because we had no
-      // Type to ask about. Loss is bounded: PostInbox below already deserializes
-      // unconditionally, so worst-case we go from 1 to 2 parses per message.
-      var message = _lifecycleMessageDeserializer.DeserializeFromJsonElement(work.Envelope.Payload, work.MessageType);
-      MessageParseDiagnostics.Record(work.MessageId, MessageParseSource.LifecycleStage, MessageParseKind.Payload);
-      var typedEnvelope = work.Envelope.ReconstructWithPayload(message);
+      // Type to ask about. PostInbox below reuses the same typed envelope, so each message is parsed once.
+      var typedEnvelope = _typedEnvelopeFor(work, typedEnvelopes);
 
       // Slice 4-symmetry gate: skip PreInbox firing when neither stage has receptors —
       // either compile-time (source-generated WhizbangReceptorRegistryQuery) OR
@@ -554,7 +626,7 @@ public partial class ServiceBusConsumerWorker(
         AttemptNumber = null
       };
 
-      _fireDetachedStage(typedEnvelope, LifecycleStage.PreInboxDetached, lifecycleContext, ct);
+      _fireDetachedStage(typedEnvelope, LifecycleStage.PreInboxDetached, lifecycleContext);
       lifecycleContext = lifecycleContext with { CurrentStage = LifecycleStage.PreInboxInline };
       await receptorInvoker.InvokeAsync(typedEnvelope, LifecycleStage.PreInboxInline, lifecycleContext, ct);
     }
@@ -591,15 +663,14 @@ public partial class ServiceBusConsumerWorker(
   /// </summary>
   private async Task _invokePostInboxLifecycleAsync(
     List<InboxWork> myWork, IReceptorInvoker? receptorInvoker,
-    IServiceProvider scopedProvider, CancellationToken ct) {
+    IServiceProvider scopedProvider, Dictionary<Guid, IMessageEnvelope> typedEnvelopes, CancellationToken ct) {
     if (receptorInvoker is null) {
       return;
     }
 
     foreach (var work in myWork) {
-      var message = _lifecycleMessageDeserializer.DeserializeFromJsonElement(work.Envelope.Payload, work.MessageType);
-      MessageParseDiagnostics.Record(work.MessageId, MessageParseSource.LifecycleStage, MessageParseKind.Payload);
-      var typedEnvelope = work.Envelope.ReconstructWithPayload(message);
+      var typedEnvelope = _typedEnvelopeFor(work, typedEnvelopes);
+      var message = typedEnvelope.Payload;
       var lifecycleContext = new LifecycleExecutionContext {
         CurrentStage = LifecycleStage.PostInboxDetached,
         EventId = null,
@@ -611,7 +682,7 @@ public partial class ServiceBusConsumerWorker(
 
       // PostInbox is where this service handles the message, so ImmediateDetached fires once, after the
       // detached PostInbox stage (where a receptor without [FireAt] runs), and after no other stage (#1386)
-      _fireDetachedStage(typedEnvelope, LifecycleStage.PostInboxDetached, lifecycleContext, ct, thenImmediateDetached: true);
+      _fireDetachedStage(typedEnvelope, LifecycleStage.PostInboxDetached, lifecycleContext, thenImmediateDetached: true);
       lifecycleContext = lifecycleContext with { CurrentStage = LifecycleStage.PostInboxInline };
       await receptorInvoker.InvokeAsync(typedEnvelope, LifecycleStage.PostInboxInline, lifecycleContext, ct);
 
@@ -672,12 +743,19 @@ public partial class ServiceBusConsumerWorker(
     return _runtimeReceptorRegistry.GetReceptorsFor(messageType, stage).Count > 0;
   }
 
+  /// <summary>Fires a detached lifecycle stage in a scope of its own, without waiting for it.</summary>
+  /// <remarks>
+  /// The stage outlives the message's handling, so it never runs on the handling's token; only the host stopping ends
+  /// it, and the task is started without a token so a stage the stop ends is still logged (#2661).
+  /// </remarks>
   private void _fireDetachedStage(
       IMessageEnvelope envelope, LifecycleStage stage,
-      LifecycleExecutionContext context, CancellationToken ct, bool thenImmediateDetached = false) {
+      LifecycleExecutionContext context, bool thenImmediateDetached = false) {
     var task = Task.Run(async () => {
+      var ct = CancellationToken.None;
       try {
         await using var scope = _scopeFactory.CreateAsyncScope();
+        ct = DetachedStageCancellation.HostStopping(scope.ServiceProvider);
         await SecurityContextHelper.EstablishFullContextAsync(envelope, scope.ServiceProvider, ct);
         var invoker = scope.ServiceProvider.GetService<IReceptorInvoker>();
         if (invoker is null) {
@@ -690,11 +768,11 @@ public partial class ServiceBusConsumerWorker(
             ctx with { CurrentStage = LifecycleStage.ImmediateDetached }, ct);
         }
       } catch (OperationCanceledException) when (ct.IsCancellationRequested) {
-        // Graceful shutdown
+        LogDetachedStageStopped(_logger, stage, envelope.MessageId.Value);
       } catch (Exception ex) {
         LogDetachedStageError(_logger, ex, stage, envelope.MessageId.Value);
       }
-    }, ct);
+    }, CancellationToken.None);
     DetachedWork.Track(task);
   }
 
@@ -710,17 +788,26 @@ public partial class ServiceBusConsumerWorker(
       IServiceScopeFactory scopeFactory, IMessageEnvelope envelope,
       LifecycleStage stage, LifecycleExecutionContext context) {
     return Task.Run(async () => {
+      var ct = CancellationToken.None;
       try {
         await using var scope = scopeFactory.CreateAsyncScope();
-        await SecurityContextHelper.EstablishFullContextAsync(envelope, scope.ServiceProvider, default);
+        ct = DetachedStageCancellation.HostStopping(scope.ServiceProvider);
+        await SecurityContextHelper.EstablishFullContextAsync(envelope, scope.ServiceProvider, ct);
         var invoker = scope.ServiceProvider.GetService<IReceptorInvoker>();
         if (invoker is null) {
           return;
         }
         var ctx = context with { CurrentStage = stage };
-        await invoker.InvokeAsync(envelope, stage, ctx, default);
-      } catch (OperationCanceledException) {
-        // Graceful shutdown
+        await invoker.InvokeAsync(envelope, stage, ctx, ct);
+      } catch (OperationCanceledException) when (ct.IsCancellationRequested) {
+        // The host's stop ran out the detached stages' grace period with this one still running (#2683)
+        using var logScope = scopeFactory.CreateScope();
+        ILogger stopLogger = logScope.ServiceProvider.GetLoggerOrNullLogger<ServiceBusConsumerWorker>();
+        LogDetachedStageStopped(stopLogger, stage, envelope.MessageId.Value);
+      } catch (OperationCanceledException ex) {
+        // Its token was not canceled, so this cancellation is the receptor's own: the stage did not finish (#2661)
+        using var logScope = scopeFactory.CreateScope();
+        LogDetachedStageCanceled(logScope.ServiceProvider.GetLoggerOrNullLogger<ServiceBusConsumerWorker>(), ex, stage, envelope.MessageId.Value);
       } catch (Exception ex) {
         // Errors normally surface via receptor telemetry, but a throw BEFORE telemetry (DI scope /
         // security-context failure) would fail the detached stage invisibly. Resolve a logger from a
@@ -745,12 +832,19 @@ public partial class ServiceBusConsumerWorker(
   )]
   private static partial void LogDetachedStageError(ILogger logger, Exception ex, LifecycleStage stage, Guid? messageId);
 
+  [LoggerMessage(Level = LogLevel.Warning, Message = "Detached lifecycle stage {Stage} for message {MessageId} was canceled by its receptor before it finished")]
+  private static partial void LogDetachedStageCanceled(ILogger logger, Exception ex, LifecycleStage stage, Guid messageId);
+
+  [LoggerMessage(Level = LogLevel.Information, Message = "Detached lifecycle stage {Stage} for message {MessageId} did not finish: the host is stopping")]
+  private static partial void LogDetachedStageStopped(ILogger logger, LifecycleStage stage, Guid messageId);
+
   /// <summary>
   /// Creates InboxMessage for work coordinator pattern.
   /// Handles envelopes from transport which may be strongly-typed or JsonElement-typed.
   /// The actual type information is preserved in envelopeTypeFromTransport for later deserialization.
   /// </summary>
-  private InboxMessage _serializeToNewInboxMessage(IMessageEnvelope envelope, string? envelopeTypeFromTransport, IServiceProvider scopeServiceProvider) {
+  private InboxMessage _serializeToNewInboxMessage(TransportMessage message, IServiceProvider scopeServiceProvider) {
+    var (envelope, envelopeTypeFromTransport) = message;
     // Envelopes from transport can be:
     // 1. Strongly-typed: MessageEnvelope<ProductCreatedEvent> - needs serialization to JsonElement form
     // 2. JsonElement-typed: MessageEnvelope<JsonElement> - already in storage form
@@ -787,15 +881,16 @@ public partial class ServiceBusConsumerWorker(
         "This indicates double-serialization or incorrect envelope creation. " +
         "Envelopes from transport must be strongly-typed (e.g., MessageEnvelope<ProductCreatedEvent>), " +
         "not MessageEnvelope<object> or MessageEnvelope<JsonElement>.");
+    } else if (ReceivedInboxMessageBuilder.AsSent(envelope, message.ReceivedPayload) is { } asSent) {
+      // #3389: the payload its sender wrote, not this build's reading of it.
+      jsonEnvelope = asSent;
     } else {
-      // Strongly-typed envelope - need to serialize it to JsonElement form for storage
+      // Strongly-typed envelope with no sent payload to keep - need to serialize it to JsonElement form for storage
       var serializer = _envelopeSerializer;
 
-      // Call generic SerializeEnvelope method via reflection (necessary because payload type is only known at runtime)
-      var genericEnvelopeMethod = typeof(IEnvelopeSerializer).GetMethod(nameof(IEnvelopeSerializer.SerializeEnvelope));
-      var boundMethod = genericEnvelopeMethod!.MakeGenericMethod(payloadType);
-      var serialized = (SerializedEnvelope)boundMethod.Invoke(serializer, [envelope])!;
-      jsonEnvelope = serialized.JsonEnvelope;
+      // The payload's type is known only at run time: the untyped member writes it under that type, with no
+      // SerializeEnvelope<T> built for it by reflection, which native AOT cannot guarantee (#3137).
+      jsonEnvelope = serializer.SerializeEnvelope(envelope).JsonEnvelope;
 
       // NOTE: We use envelopeTypeFromTransport instead of serialized.EnvelopeType
       // because the transport's metadata is authoritative
@@ -816,7 +911,8 @@ public partial class ServiceBusConsumerWorker(
       ReceivedInboxMessageBuilder.Classify(scopeServiceProvider, envelope, messageTypeName),
       "ServiceBusConsumer.Inbox", _eventMarkerResolver, _ephemeralModeResolver,
       scopeServiceProvider.GetService<ReceivedOriginStampMonitor>(),
-      scopeServiceProvider.GetService<System.Text.Json.JsonSerializerOptions>());
+      scopeServiceProvider.GetService<System.Text.Json.JsonSerializerOptions>(),
+      scopeServiceProvider.GetService<SequenceGapWaitPolicy>());
 
     LogCreatedInboxMessage(_logger, inboxMessage.MessageId, inboxMessage.IsEvent, inboxMessage.StreamId,
       inboxMessage.MessageType, inboxMessage.EnvelopeType, jsonEnvelope.Payload.ValueKind);

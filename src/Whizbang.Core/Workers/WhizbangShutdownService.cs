@@ -33,6 +33,21 @@ public sealed partial class WhizbangShutdownService(
   Whizbang.Core.Configuration.WhizbangCoreOptions coreOptions,
   ILogger<WhizbangShutdownService> logger
 ) : IHostedService {
+  /// <summary>
+  /// Initializes <see cref="WhizbangShutdownService"/> with default <see cref="Whizbang.Core.Configuration.WhizbangCoreOptions"/>
+  /// when a driver registration composes workers without <c>AddWhizbang()</c> (#3021).
+  /// </summary>
+  /// <param name="serviceProvider">The host's root service provider.</param>
+  /// <param name="instanceProvider">This service instance's identity.</param>
+  /// <param name="logger">The shutdown logger.</param>
+  /// <tests>tests/Whizbang.Data.Dapper.Postgres.Tests/DapperSchemaStartupTests.cs</tests>
+  public WhizbangShutdownService(
+    IServiceProvider serviceProvider,
+    IServiceInstanceProvider instanceProvider,
+    ILogger<WhizbangShutdownService> logger
+  ) : this(serviceProvider, instanceProvider, new Whizbang.Core.Configuration.WhizbangCoreOptions(), logger) {
+  }
+
   /// <summary>No-op on startup.</summary>
   public Task StartAsync(CancellationToken cancellationToken) => Task.CompletedTask;
 

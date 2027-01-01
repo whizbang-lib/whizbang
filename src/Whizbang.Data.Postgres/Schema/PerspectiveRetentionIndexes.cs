@@ -65,7 +65,9 @@ public static partial class PerspectiveRetentionIndexes {
   /// </remarks>
   public static string IndexName(string table) {
     ArgumentException.ThrowIfNullOrWhiteSpace(table);
-    var name = $"idx_{table.Replace(PERSPECTIVE_TABLE_PREFIX, "", StringComparison.Ordinal)}_updated_at";
+    // A read model's store (#2773) keeps the indexes its read model's name was given.
+    var contract = Whizbang.Core.Perspectives.PerspectiveStoreNames.ContractOf(table);
+    var name = $"idx_{contract.Replace(PERSPECTIVE_TABLE_PREFIX, "", StringComparison.Ordinal)}_updated_at";
     if (name.Length <= IDENTIFIER_LIMIT) {
       return name;
     }
@@ -107,7 +109,7 @@ public static partial class PerspectiveRetentionIndexes {
     var standIns = equivalents.Where(e => present.Contains(e.Existing)).Select(e => (e.Table, e.Declared)).ToHashSet();
     var quotedSchema = PgIdentifier.Quote(schema);
     foreach (var index in declared.Where(d => !present.Contains(d.Name) && !standIns.Contains((d.Table, d.Name)))) {
-      await using var command = new NpgsqlCommand(
+      await using var command = new WhizbangNpgsqlCommand(
         $"SELECT {quotedSchema}.wh_ensure_index($wbix$CREATE INDEX IF NOT EXISTS {PgIdentifier.Quote(index.Name)} "
         + $"ON {quotedSchema}.{PgIdentifier.Quote(index.Table)} (updated_at)$wbix$)", connection);
       // wh_ensure_index returns what it did: created, or equivalent:<name> when an index of the same definition
@@ -122,7 +124,7 @@ public static partial class PerspectiveRetentionIndexes {
   // (or a registry some other code created) has no enrolled table.
   private static async Task<bool> _registryCarriesEnrollmentAsync(
       NpgsqlConnection connection, string schema, CancellationToken cancellationToken) {
-    await using var command = new NpgsqlCommand($"""
+    await using var command = new WhizbangNpgsqlCommand($"""
       SELECT EXISTS (
         SELECT 1 FROM pg_catalog.pg_attribute a
         JOIN pg_catalog.pg_class c ON c.oid = a.attrelid
@@ -137,7 +139,7 @@ public static partial class PerspectiveRetentionIndexes {
   // a perspective table with the row columns, has nothing to index.
   private static async Task<List<string>> _enrolledTablesAsync(
       NpgsqlConnection connection, string schema, CancellationToken cancellationToken) {
-    await using var command = new NpgsqlCommand($"""
+    await using var command = new WhizbangNpgsqlCommand($"""
       SELECT DISTINCT r.table_name
       FROM {PgIdentifier.Quote(schema)}.{REGISTRY} r
       JOIN pg_catalog.pg_namespace n ON n.nspname = @schema
@@ -157,7 +159,7 @@ public static partial class PerspectiveRetentionIndexes {
 
   private static async Task<HashSet<string>> _presentIndexesAsync(
       NpgsqlConnection connection, string schema, string[] names, CancellationToken cancellationToken) {
-    await using var command = new NpgsqlCommand("""
+    await using var command = new WhizbangNpgsqlCommand("""
       SELECT c.relname FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
       WHERE n.nspname = @schema AND c.relkind = 'i' AND c.relname = ANY (@names)
       """, connection);

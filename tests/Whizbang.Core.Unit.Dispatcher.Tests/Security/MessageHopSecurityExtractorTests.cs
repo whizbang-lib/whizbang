@@ -876,6 +876,34 @@ public class MessageHopSecurityExtractorTests {
     ProcessId = 1234
   };
 
+  // ========================================
+  // ValidateCredentials is reserved (#2790)
+  // ========================================
+
+  /// <summary>
+  /// <see cref="MessageSecurityOptions.ValidateCredentials"/> is reserved for signed-scope verification and has no
+  /// effect today: the hop extractor trusts the scope as written whichever way it is set. When signed scope ships
+  /// this test is expected to change with it, together with the option's documentation.
+  /// </summary>
+  [Test]
+  public async Task ExtractAsync_ValidateCredentialsIsReserved_TheExtractionIsTheSameEitherWayAsync() {
+    var extractor = new MessageHopSecurityExtractor(logger: NullLogger<MessageHopSecurityExtractor>.Instance);
+    var envelope = _createEnvelopeWithSecurityContext(new SecurityContext { TenantId = "tenant-1", UserId = "user-1" });
+
+    var validating = await extractor.ExtractAsync(envelope, new MessageSecurityOptions { ValidateCredentials = true }, CancellationToken.None);
+    var notValidating = await extractor.ExtractAsync(envelope, new MessageSecurityOptions { ValidateCredentials = false }, CancellationToken.None);
+
+    await Assert.That(validating).IsNotNull()
+      .Because("scope on a message is trusted as written: nothing is verified, so turning validation on refuses nothing");
+    await Assert.That(notValidating).IsNotNull();
+    await Assert.That(validating!.Scope.TenantId).IsEqualTo(notValidating!.Scope.TenantId);
+    await Assert.That(validating.Scope.UserId).IsEqualTo(notValidating.Scope.UserId);
+    await Assert.That(validating.Roles).IsEquivalentTo(notValidating.Roles);
+    await Assert.That(validating.Permissions).IsEquivalentTo(notValidating.Permissions);
+    await Assert.That(validating.SecurityPrincipals).IsEquivalentTo(notValidating.SecurityPrincipals);
+    await Assert.That(validating.Source).IsEqualTo(notValidating.Source);
+  }
+
   private static MessageEnvelope<TestMessage> _createEnvelopeWithSecurityContext(SecurityContext securityContext) {
     var hop = new MessageHop {
       Type = HopType.Current,

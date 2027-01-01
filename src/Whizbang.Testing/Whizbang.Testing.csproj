@@ -17,9 +17,16 @@
     <ProjectReference Include="../Whizbang.Core/Whizbang.Core.csproj" />
   </ItemGroup>
   <ItemGroup>
-    <!-- The per-test-database retry policy is asserted from the Postgres test project, which is
-         where Npgsql and the fixtures that use it live. -->
+    <!-- The per-test-database retry policy is asserted from the Postgres test projects, which is
+         where Npgsql and the fixtures that use it live; each project's schema template retries its
+         own template contention (55006) through it. -->
     <InternalsVisibleTo Include="Whizbang.Data.EFCore.Postgres.Tests" />
+    <InternalsVisibleTo Include="Whizbang.Data.Postgres.DataProtection.Integration.Tests" />
+    <InternalsVisibleTo Include="Whizbang.Data.Dapper.Postgres.Tests" />
+    <!-- The wait bound (#3113) is asserted on its inputs, without a running test of the shape each case needs. -->
+    <InternalsVisibleTo Include="Whizbang.Testing.Tests" />
+    <!-- A failed container start is swept again at process exit (#3275); the sweep is asserted against real Docker. -->
+    <InternalsVisibleTo Include="Whizbang.Testing.Integration.Tests" />
   </ItemGroup>
   <ItemGroup>
     <PackageReference Include="Microsoft.Testing.Extensions.CodeCoverage" />

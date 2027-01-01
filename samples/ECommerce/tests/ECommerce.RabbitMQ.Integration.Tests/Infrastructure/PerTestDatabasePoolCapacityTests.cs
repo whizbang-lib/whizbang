@@ -5,6 +5,7 @@ using ECommerce.RabbitMQ.Integration.Tests.Fixtures;
 using Npgsql;
 using TUnit.Assertions.Extensions;
 using TUnit.Core;
+using Whizbang.Testing.Containers;
 
 namespace ECommerce.RabbitMQ.Integration.Tests.Infrastructure;
 
@@ -43,11 +44,13 @@ public sealed class PerTestDatabasePoolCapacityTests {
   private const int OBSERVED_HOST_CONNECTION_DEMAND = 18;
 
   [Test]
-  [Timeout(180000)]
+  [Timeout(540000)]
   public async Task PerTestConnectionString_ServesOneHostsConcurrentDemandAsync(CancellationToken cancellationToken) {
     await SharedRabbitMqFixtureSource.InitializeAsync(cancellationToken);
 
-    var connectionString = SharedRabbitMqFixtureSource.GetPerTestDatabaseConnectionString();
+    // The pool is as the fixture sets it; only how long an open may take is the setup guard, so a loaded server cannot
+    // read as a pool that is too small: three of the 18 opens ran out of Npgsql's default 15 seconds there.
+    var connectionString = PerTestDatabaseFactory.ForSetup(SharedRabbitMqFixtureSource.GetPerTestDatabaseConnectionString());
     var databaseName = new NpgsqlConnectionStringBuilder(connectionString).Database!;
     await _createDatabaseAsync(databaseName, cancellationToken);
 
@@ -78,27 +81,15 @@ public sealed class PerTestDatabasePoolCapacityTests {
       foreach (var connection in opened) {
         await connection.DisposeAsync();
       }
-      await _dropDatabaseAsync(databaseName);
+      await PerTestDatabaseFactory.DropAsync(databaseName, cancellationToken: CancellationToken.None);
     }
   }
 
   private static async Task _createDatabaseAsync(string databaseName, CancellationToken ct) {
-    await using var admin = new NpgsqlConnection(SharedRabbitMqFixtureSource.PostgresConnectionString);
+    await using var admin = new NpgsqlConnection(PerTestDatabaseFactory.ForSetup(SharedRabbitMqFixtureSource.PostgresConnectionString));
     await admin.OpenAsync(ct);
     await using var command = admin.CreateCommand();
     command.CommandText = $"CREATE DATABASE \"{databaseName}\"";
     await command.ExecuteNonQueryAsync(ct);
-  }
-
-  private static async Task _dropDatabaseAsync(string databaseName) {
-    try {
-      await using var admin = new NpgsqlConnection(SharedRabbitMqFixtureSource.PostgresConnectionString);
-      await admin.OpenAsync(CancellationToken.None);
-      await using var command = admin.CreateCommand();
-      command.CommandText = $"DROP DATABASE IF EXISTS \"{databaseName}\" WITH (FORCE)";
-      await command.ExecuteNonQueryAsync(CancellationToken.None);
-    } catch (PostgresException) {
-      // Best-effort teardown; the container is disposable and per-test databases are unique.
-    }
   }
 }

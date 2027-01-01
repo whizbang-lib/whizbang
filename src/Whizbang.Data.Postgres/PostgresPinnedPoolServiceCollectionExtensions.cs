@@ -7,6 +7,7 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
+using Whizbang.Core.Configuration;
 using Whizbang.Core.Workers;
 
 namespace Whizbang.Data.Postgres;
@@ -73,18 +74,21 @@ public static class PostgresPinnedPoolServiceCollectionExtensions {
     return services;
   }
 
-  // ConnectionStringName wins over inline ConnectionString — keeps secret-bearing
-  // strings in standard ConnectionStrings:* config (key-vault, env-var, log-redaction
-  // conventions all apply uniformly). Falls back to inline only when no name is set.
+  // #2917: the pinned role of the one resolver. ConnectionStringName wins over the inline ConnectionString, which keeps
+  // secret-bearing strings in standard ConnectionStrings:* config (key-vault, env-var, log-redaction conventions all
+  // apply uniformly). No database key is passed: the pinned pool has always run only on what it is given, and a key
+  // would start a pool that a configuration with neither option leaves off today.
   private static string? _resolveConnectionString(IServiceProvider sp, WhizbangPinnedPoolOptions opts) {
-    if (!string.IsNullOrWhiteSpace(opts.ConnectionStringName)) {
-      var configuration = sp.GetService<IConfiguration>();
-      var resolved = configuration?.GetConnectionString(opts.ConnectionStringName);
-      if (!string.IsNullOrWhiteSpace(resolved)) {
-        // The connection's own timeout key (Whizbang:Postgres:<name>:CommandTimeoutSeconds) wins.
-        return PostgresCommandTimeouts.ApplyTo(configuration, opts.ConnectionStringName, resolved);
-      }
-    }
-    return opts.ConnectionString?.Reveal();
+    var configuration = sp.GetService<IConfiguration>();
+    var resolved = WhizbangConnectionStrings.Resolve(configuration,
+      new ConnectionStringRequest(ConnectionRole.Pinned, Key: null) {
+        ExplicitName = opts.ConnectionStringName,
+        ExplicitConnectionString = opts.ConnectionString?.Reveal(),
+      },
+      sp.GetService<ILoggerFactory>()?.CreateLogger("Whizbang.ConnectionStrings"));
+    // The named connection's own timeout key (Whizbang:Postgres:<name>:CommandTimeoutSeconds) wins.
+    return resolved.Source == ConnectionStringSource.ExplicitName
+      ? PostgresCommandTimeouts.ApplyTo(configuration, resolved.Name!, resolved.ConnectionString!)
+      : resolved.ConnectionString;
   }
 }

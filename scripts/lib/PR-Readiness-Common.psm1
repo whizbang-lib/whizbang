@@ -999,7 +999,22 @@ function Remove-SonarScanFolder {
 # Exports
 # ============================================================================
 
+<#
+.SYNOPSIS
+    The build argument Run-PR.ps1 gives each Run-Tests.ps1 suite: -NoBuild only after its solution build succeeded.
+.DESCRIPTION
+    A suite run with -NoBuild runs whatever was last built. That is the tree only when the build step just built it;
+    after -SkipBuild, or a failed build the run went on from, the suite must build what it runs itself (#2685).
+#>
+function Get-RunTestsBuildArgument {
+    [OutputType([string])]
+    param([Parameter(Mandatory)][bool]$SolutionBuilt)
+    if ($SolutionBuilt) { return '-NoBuild' }
+    return ''
+}
+
 Export-ModuleMember -Function @(
+    'Get-RunTestsBuildArgument',
     'Write-WhizbangBanner'
     'Write-WhizbangHeader'
     'Initialize-TeeLogging'

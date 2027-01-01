@@ -30,7 +30,6 @@ public class DapperPostgresEventStoreCoverageTests : PostgresTestBase {
     var policyEngine = new PolicyEngine();
     return new DapperPostgresEventStore(
       ConnectionFactory,
-      Executor,
       jsonOptions,
       adapter,
       sizeValidator,

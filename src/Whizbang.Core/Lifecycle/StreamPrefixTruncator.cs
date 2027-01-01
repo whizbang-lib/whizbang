@@ -37,8 +37,9 @@ public interface IStreamPrefixTruncator {
   /// <see cref="Disposition.Delete"/> (the default) discards it; <see cref="Disposition.Archive"/> writes it through the
   /// registered <see cref="IArchiveStore"/>; <see cref="Disposition.Compact"/> runs the registered
   /// <see cref="ICompactionHandler"/> and then discards it, and with none registered keeps it
-  /// (<see cref="StreamTruncateStatus.COMPACTION_UNAVAILABLE"/>); <see cref="Disposition.CryptoShred"/> keeps it
-  /// (<see cref="StreamTruncateStatus.CRYPTO_SHRED_UNAVAILABLE"/>).</param>
+  /// (<see cref="StreamTruncateStatus.COMPACTION_UNAVAILABLE"/>); <see cref="Disposition.CryptoShred"/> discards it as
+  /// <see cref="Disposition.Delete"/> does once every subject key its protected events are sealed under is destroyed, and
+  /// keeps it while one is held (<see cref="StreamTruncateStatus.CRYPTO_SHRED_KEYS_LIVE"/>, #2980).</param>
   /// <param name="cancellationToken">Cancellation token.</param>
   /// <returns>The truncate's outcome.</returns>
   /// <docs>fundamentals/events/stream-end-of-life#dispositions</docs>
@@ -122,6 +123,10 @@ public sealed partial class StreamPrefixTruncator(IWorkCoordinator coordinator, 
     if (_unavailable(effective, compactor, streamId, throughVersion) is { } unavailable) {
       return unavailable;
     }
+    if (effective == Disposition.CryptoShred
+        && await _keysStillLiveAsync(services, streamId, throughVersion, cancellationToken).ConfigureAwait(false)) {
+      return new StreamTruncateResult(StreamTruncateStatus.CRYPTO_SHRED_KEYS_LIVE, 0);
+    }
 
     // A1-6b full-history guard: a truncate that discards the detail and would strand a [FullHistory] projection,
     // one that consumes an event in the truncated range and cannot resume from the closing event, is refused
@@ -162,16 +167,17 @@ public sealed partial class StreamPrefixTruncator(IWorkCoordinator coordinator, 
     // actual truncate (not a gate-blocked / no-carry-forward / debug-skipped outcome).
     // #2365: a cut the seal gate holds is recorded as awaiting it, by task, for eligible_not_yet_deleted; any other
     // answer forgets the stream.
+    // #2666: the record counts the cut's refusals in a row, which the answer carries so the caller backs the stream off.
     var heldTask = archive ? "archive" : "truncate";
-    await _coordinator.RecordCutAwaitingSealAsync(streamId,
-      string.Equals(result.Status, "awaiting_seal", StringComparison.Ordinal) ? heldTask : null,
-      TimeProvider.System.GetUtcNow(), cancellationToken).ConfigureAwait(false);
+    var held = string.Equals(result.Status, "awaiting_seal", StringComparison.Ordinal);
+    var refusals = await _coordinator.RecordCutAwaitingSealAsync(streamId, held ? heldTask : null,
+      throughVersion, TimeProvider.System.GetUtcNow(), cancellationToken).ConfigureAwait(false);
     if (string.Equals(result.Status, "truncated", StringComparison.Ordinal)) {
       // #2365: the cut carried its digest (#2363), whichever way it removed the events.
       services.GetService<Whizbang.Core.Observability.StreamIntegrityMetrics>()?.RecordCarriedCompaction(archive);
       await _announceTruncatedAsync(context, services, envelopes, streamId, cancellationToken).ConfigureAwait(false);
     }
-    return result;
+    return held ? result with { HeldRefusals = refusals } : result;
   }
 
   /// <summary>
@@ -284,14 +290,10 @@ public sealed partial class StreamPrefixTruncator(IWorkCoordinator coordinator, 
   }
 
   /// <summary>
-  /// A disposition this truncate cannot carry out keeps the data and says why: <see cref="Disposition.CryptoShred"/>
-  /// has not shipped, and <see cref="Disposition.Compact"/> needs a registered <see cref="ICompactionHandler"/>.
+  /// A disposition this truncate cannot carry out keeps the data and says why: <see cref="Disposition.Compact"/> needs a
+  /// registered <see cref="ICompactionHandler"/>.
   /// </summary>
   private StreamTruncateResult? _unavailable(Disposition disposition, ICompactionHandler? compactor, Guid streamId, long throughVersion) {
-    if (disposition == Disposition.CryptoShred) {
-      LogCryptoShredUnavailable(_logger, streamId, throughVersion);
-      return new StreamTruncateResult(StreamTruncateStatus.CRYPTO_SHRED_UNAVAILABLE, 0);
-    }
     if (disposition == Disposition.Compact && compactor is null) {
       LogCompactionUnavailable(_logger, streamId, throughVersion);
       return new StreamTruncateResult(StreamTruncateStatus.COMPACTION_UNAVAILABLE, 0);
@@ -303,7 +305,24 @@ public sealed partial class StreamPrefixTruncator(IWorkCoordinator coordinator, 
     Message = "Truncate of stream {StreamId} through version {ThroughVersion} kept the data: its disposition is Compact, which needs an ICompactionHandler registered, and none is")]
   static partial void LogCompactionUnavailable(ILogger logger, Guid streamId, long throughVersion);
 
-  [LoggerMessage(EventId = 47, Level = LogLevel.Warning,
-    Message = "Truncate of stream {StreamId} through version {ThroughVersion} kept the data: its disposition is CryptoShred, which has not shipped")]
-  static partial void LogCryptoShredUnavailable(ILogger logger, Guid streamId, long throughVersion);
+  /// <summary>
+  /// <see cref="Disposition.CryptoShred"/> (#2980): whether the range still holds data nobody erased, so it stays. A
+  /// stream's data is shredded by destroying the keys of its subjects (the erase API); the range is then discarded as a
+  /// delete discards it, since what is left of it is unreadable. It stays while any key one of its protected events is
+  /// sealed under is held, while an event of a protected type cannot be read to name its subjects, or when no key store is
+  /// registered to ask. A key store that does not answer throws, aborting the truncate: unavailable is not erased.
+  /// </summary>
+  private async Task<bool> _keysStillLiveAsync(IServiceProvider services, Guid streamId, long throughVersion, CancellationToken cancellationToken) {
+    var targets = await _coordinator.GetStreamTruncateTargetsAsync(streamId, throughVersion, cancellationToken).ConfigureAwait(false);
+    var live = await CryptoShredKeys.LiveAsync(services, targets, cancellationToken).ConfigureAwait(false);
+    if (live == 0) {
+      return false;
+    }
+    LogCryptoShredKeysLive(_logger, streamId, throughVersion, live);
+    return true;
+  }
+
+  [LoggerMessage(EventId = 47, Level = LogLevel.Information,
+    Message = "Truncate of stream {StreamId} through version {ThroughVersion} kept the data: its disposition is CryptoShred, and {Live} of its subject keys are not destroyed (or cannot be checked), so the range still holds data nobody erased")]
+  static partial void LogCryptoShredKeysLive(ILogger logger, Guid streamId, long throughVersion, int live);
 }

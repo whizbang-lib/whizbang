@@ -18,7 +18,7 @@ namespace Whizbang.Core.Tests.Lifecycle;
 /// #1735 (WS-3 S6): the prefix truncate runs the disposition its caller declares, or the one its PreDestruction hook
 /// returns. <c>Delete</c> discards through the coordinator; <c>Archive</c> writes a prefix batch through the archive
 /// store; <c>Compact</c> runs the registered compaction handler and then discards, and with no handler keeps the data and
-/// logs why; <c>CryptoShred</c> is refused and logged. A hook that proceeds without naming a disposition keeps the declared
+/// logs why; <c>CryptoShred</c> is covered by StreamPrefixTruncatorCryptoShredTests (#2980). A hook that proceeds without naming a disposition keeps the declared
 /// one.
 /// </summary>
 /// <docs>fundamentals/events/stream-end-of-life#dispositions</docs>
@@ -199,20 +199,6 @@ public class StreamPrefixTruncatorDispositionTests {
       && e.Message.Contains(nameof(ICompactionHandler), StringComparison.Ordinal))).IsTrue();
   }
 
-  [Test]
-  public async Task CryptoShred_IsRefused_KeepsTheData_AndLogsWhyAsync() {
-    var coordinator = new CountingCoordinator();
-    var store = new RecordingStore();
-    var logger = new ListLogger();
-
-    var result = await _truncator(coordinator, new DecidingHook(DestructionResult.Proceed()), store: store, logger: logger)
-      .TruncateAsync(_stream, 9, Disposition.CryptoShred);
-
-    await Assert.That(result).IsEqualTo(new StreamTruncateResult(StreamTruncateStatus.CRYPTO_SHRED_UNAVAILABLE, 0));
-    await Assert.That(coordinator.Truncates).IsEmpty();
-    await Assert.That(store.Written).IsEmpty();
-    await Assert.That(logger.Entries.Exists(e => e.Level == LogLevel.Warning && e.Message.Contains("CryptoShred", StringComparison.Ordinal))).IsTrue();
-  }
   [Test]
   public async Task AReasonGiven_IsTheReasonTheHookSees_AndWithoutOne_ATruncateIsAPeriodCloseAsync() {
     var given = new DecidingHook(DestructionResult.Proceed());

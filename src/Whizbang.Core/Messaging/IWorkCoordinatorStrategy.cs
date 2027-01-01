@@ -13,6 +13,7 @@ namespace Whizbang.Core.Messaging;
 /// Defines when and how messages are stored and completions/failures are reported.
 /// Implementations can provide immediate, scoped (unit-of-work), or interval-based processing.
 /// </summary>
+/// <docs>data/work-coordinator-strategies</docs>
 public interface IWorkCoordinatorStrategy {
   /// <summary>
   /// Queues an outbox message to be stored.

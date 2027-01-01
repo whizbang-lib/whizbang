@@ -21,7 +21,7 @@ namespace Whizbang.Data.Dapper.Postgres.Tests;
 /// </summary>
 /// <code-under-test>src/Whizbang.Data.Postgres/Migrations/210_RemoveRewindLifecycleEventsFromApplicationStreams.sql</code-under-test>
 [Category("Integration")]
-public class RemoveRewindLifecycleEventsMigrationTests : IAsyncDisposable {
+public class RemoveRewindLifecycleEventsMigrationTests {
   private const string MIGRATION = "210_RemoveRewindLifecycleEventsFromApplicationStreams";
   private const string MARKER = "rewind_lifecycle_event_cleanup_version";
   private const string STARTED = "Whizbang.Core.Events.System.PerspectiveRewindStarted, Whizbang.Core";
@@ -35,10 +35,7 @@ public class RemoveRewindLifecycleEventsMigrationTests : IAsyncDisposable {
   [Before(Test)]
   public async Task SetupAsync() {
     await SharedPostgresContainer.InitializeAsync();
-    _testDatabaseName = $"test_{Guid.NewGuid():N}";
-    await using var admin = new NpgsqlConnection(SharedPostgresContainer.ConnectionString);
-    await admin.OpenAsync();
-    await admin.ExecuteAsync($"CREATE DATABASE {_testDatabaseName}");
+    _testDatabaseName = (await PerTestDatabaseFactory.CreateAsync("dprewindclean")).Name;
     _connectionString = new NpgsqlConnectionStringBuilder(SharedPostgresContainer.ConnectionString) {
       Database = _testDatabaseName,
       Timezone = "UTC",
@@ -52,20 +49,10 @@ public class RemoveRewindLifecycleEventsMigrationTests : IAsyncDisposable {
     if (_testDatabaseName is null) {
       return;
     }
-    try {
-      await using var admin = new NpgsqlConnection(SharedPostgresContainer.ConnectionString);
-      await admin.OpenAsync();
-      await admin.ExecuteAsync($"DROP DATABASE IF EXISTS {_testDatabaseName} WITH (FORCE)");
-    } catch (NpgsqlException) {
-      // teardown only; a leftover test database does not affect the outcome
-    }
+    // Ends the test's sessions and drops its database under the setup guard, never failing the test for tidying up (#3174).
+    await PerTestDatabaseFactory.DropAsync(_testDatabaseName);
     _testDatabaseName = null;
     _connectionString = null;
-  }
-
-  public async ValueTask DisposeAsync() {
-    await TeardownAsync();
-    GC.SuppressFinalize(this);
   }
 
   [Test]

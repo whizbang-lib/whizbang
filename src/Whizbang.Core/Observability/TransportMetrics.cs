@@ -104,10 +104,48 @@ public sealed class TransportMetrics {
   /// <summary>Total inbox batch flushes.</summary>
   public PassiveCounter<long> InboxBatchFlushes { get; }
 
+  /// <summary>
+  /// Transport batch flushes that failed and were kept for a retry. Tagged by <c>error_type</c>, the failure's root
+  /// exception type (the one carrying a SQLSTATE when there is one).
+  /// </summary>
+  /// <docs>messaging/transports/transport-consumer#failed-flushes-back-off</docs>
+  /// <tests>tests/Whizbang.Core.Component.Tests/Workers/TransportBatchCollectorFailureTests.cs:FailedFlush_IsCountedByErrorTypeAsync</tests>
+  public PassiveCounter<long> InboxBatchFlushFailures { get; }
+
   // Gauges
 
   /// <summary>Currently active transport subscriptions.</summary>
   public PassiveCounter<int> ActiveSubscriptions { get; }
+
+  // Connection recovery
+
+  /// <summary>
+  /// Connection recoveries run: each replaces every live subscription of the consumer after its transport reported a
+  /// lost connection (#2826).
+  /// </summary>
+  /// <docs>messaging/transports/transport-consumer#subscription-resilience</docs>
+  /// <tests>tests/Whizbang.Core.Component.Tests/Workers/TransportConsumerWorkerRecoveryStormTests.cs:ManySimultaneousConnectionErrors_RunExactlyOneRecovery_AndKeepEachSubscriptionsRetryAttemptsAsync</tests>
+  public PassiveCounter<long> ConnectionRecoveries { get; }
+
+  /// <summary>
+  /// Connection recoveries asked for and skipped, tagged by <c>reason</c>: <c>in_flight</c> while another recovery runs,
+  /// <c>cooldown</c> within <see cref="Resilience.SubscriptionResilienceOptions.ConnectionRecoveryCooldown"/> of the
+  /// last one (#2826). A steady rate means the transport keeps reporting connection errors.
+  /// </summary>
+  /// <docs>messaging/transports/transport-consumer#subscription-resilience</docs>
+  /// <tests>tests/Whizbang.Core.Component.Tests/Workers/TransportConsumerWorkerRecoveryStormTests.cs:ConnectionErrorWithinTheCooldown_IsSuppressed_AndOneAfterTheCooldownRunsAsync</tests>
+  public PassiveCounter<long> ConnectionRecoveriesSuppressed { get; }
+
+  // Broker filtering
+
+  /// <summary>
+  /// Event subscriptions whose excluded event types are not applied at the broker, counted once per subscription when
+  /// the transport consumer builds its destinations (#2835). Tagged <c>transport</c>, <c>topic</c>, <c>subscription</c>
+  /// and <c>reason</c> (<c>filter_too_long</c>, <c>absorbed_namespace</c>, <c>transport_has_no_broker_exclusion</c>).
+  /// </summary>
+  /// <docs>messaging/transports/transport-consumer#broker-filtering</docs>
+  /// <tests>tests/Whizbang.Core.Unit.Workers.Tests/Routing/BrokerFilteringTests.cs</tests>
+  public PassiveCounter<long> ExclusionsNotApplied { get; }
 
   // Event store
 
@@ -170,8 +208,19 @@ public sealed class TransportMetrics {
     InboxBatchSize = meter.CreateHistogram<double>("whizbang.transport.inbox.batch.size", "{messages}", "Messages per inbox batch flush");
     InboxBatchWaitDuration = meter.CreateHistogram<double>("whizbang.transport.inbox.batch.wait.duration", "ms", "Time first message in batch waited before flush");
     InboxBatchFlushes = meter.CreatePassiveCounter<long>("whizbang.transport.inbox.batch.flushes", description: "Total inbox batch flushes");
+    InboxBatchFlushFailures = meter.CreatePassiveCounter<long>("whizbang.transport.inbox.batch.flush_failures", description: "Transport batch flushes that failed and were kept for a retry, tagged by error_type");
 
     ActiveSubscriptions = meter.CreatePassiveUpDownCounter<int>("whizbang.transport.active_subscriptions", description: "Currently active transport subscriptions");
+
+    ConnectionRecoveries = meter.CreatePassiveCounter<long>(
+      "whizbang.transport.connection_recoveries",
+      description: "Connection recoveries run (every live subscription replaced)");
+    ConnectionRecoveriesSuppressed = meter.CreatePassiveCounter<long>(
+      "whizbang.transport.connection_recoveries_suppressed",
+      description: "Connection recoveries skipped because one was running or had just finished (tagged by reason)");
+    ExclusionsNotApplied = meter.CreatePassiveCounter<long>(
+      "whizbang.transport.exclusion_not_applied",
+      description: "Event subscriptions whose excluded event types are not applied at the broker (tagged by transport, topic, subscription and reason)");
 
     EventStoreAppendDuration = meter.CreateHistogram<double>("whizbang.event_store.append.duration", "ms", "AppendAsync latency");
     EventStoreQueryDuration = meter.CreateHistogram<double>("whizbang.event_store.query.duration", "ms", "GetEventsBetweenPolymorphicAsync latency");

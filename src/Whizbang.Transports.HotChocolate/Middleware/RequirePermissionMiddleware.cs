@@ -39,7 +39,7 @@ public static class RequirePermissionMiddleware {
     }
 
     return next => async ctx => {
-      var operationKind = ctx.Operation.Type switch {
+      var operationKind = ctx.Operation.Kind switch {
         global::HotChocolate.Language.OperationType.Mutation => ScopeOperation.Write,
         _ => ScopeOperation.Read,
       };

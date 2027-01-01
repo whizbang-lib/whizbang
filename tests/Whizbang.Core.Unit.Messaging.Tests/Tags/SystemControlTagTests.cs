@@ -51,6 +51,8 @@ public class SystemControlTagTests {
     typeof(ResumeProcessingCommand),
     // An audit ledger rebuild (#1724) is one-shot operator intent too: expiring it would silently lose the rebuild.
     typeof(RequestAuditRebuildCommand),
+    // So is an offloaded-body key re-wrap (#2792).
+    typeof(RewrapOffloadedBodyKeysCommand),
   ];
 
   private static readonly Type[] _durableCompositeEnvelopes = [

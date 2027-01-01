@@ -34,6 +34,10 @@ internal sealed class PostgresDeadLetterRecoveryService : IDeadLetterRecoverySer
   private readonly Func<string, string> _fn;
   private readonly WorkCoordinatorGate? _gate;
   private readonly int _partitionCount;
+  // #2832: where a recovery refused again as a derived-id collision is counted (_collisionMetrics) and logged (_logger);
+  // unset counts and logs nothing.
+  private Whizbang.Core.Observability.WorkCoordinatorMetrics? _collisionMetrics;
+  private Microsoft.Extensions.Logging.ILogger? _logger;
 
   /// <summary>Creates the service.</summary>
   /// <param name="open">Opens (or hands over, already open) the connection a call runs on.</param>
@@ -55,6 +59,17 @@ internal sealed class PostgresDeadLetterRecoveryService : IDeadLetterRecoverySer
     _fn = fn;
     _gate = gate;
     _partitionCount = partitionCount;
+  }
+
+  /// <summary>The metrics a refused recovery is counted on; null counts nothing.</summary>
+  internal Whizbang.Core.Observability.WorkCoordinatorMetrics? CollisionMetrics => _collisionMetrics;
+
+  /// <summary>Where a recovery that is refused as a derived-id collision again is counted and logged (#2832).</summary>
+  /// <param name="metrics">The coordinator's metrics, when registered.</param>
+  /// <param name="logger">The logger the refusal is written to, when there is one.</param>
+  internal void ReportCollisionsTo(Whizbang.Core.Observability.WorkCoordinatorMetrics? metrics, Microsoft.Extensions.Logging.ILogger? logger) {
+    _collisionMetrics = metrics;
+    _logger = logger;
   }
 
   /// <inheritdoc />
@@ -155,6 +170,37 @@ internal sealed class PostgresDeadLetterRecoveryService : IDeadLetterRecoverySer
   }
 
   /// <inheritdoc />
+  public async Task<int> GiveUpHeldCohortAsync(string fingerprint, string note, CancellationToken ct = default) {
+    using var __ = await _acquireAsync(ct).ConfigureAwait(false);
+    await using var call = await _callAsync($"SELECT {_fn("wh_give_up_held_dead_letter_cohort")}(@fp, @note)", ct).ConfigureAwait(false);
+    call.Command.Parameters.Add(new Npgsql.NpgsqlParameter("fp", NpgsqlTypes.NpgsqlDbType.Varchar) { Value = fingerprint });
+    call.Command.Parameters.Add(new Npgsql.NpgsqlParameter(nameof(note), NpgsqlTypes.NpgsqlDbType.Text) { Value = note });
+    return Convert.ToInt32(await call.Command.ExecuteScalarAsync(ct).ConfigureAwait(false), CultureInfo.InvariantCulture);
+  }
+
+  /// <inheritdoc />
+  public async Task<IReadOnlyList<CanaryCampaign>?> ListUnresolvedCampaignsAsync(CancellationToken ct = default) {
+    using var __ = await _acquireAsync(ct).ConfigureAwait(false);
+    await using var call = await _callAsync(
+      $"SELECT fingerprint, generation, probe_ids FROM {_fn("wh_unresolved_canary_campaigns")}()", ct).ConfigureAwait(false);
+    var results = new List<CanaryCampaign>();
+    await using var reader = await call.Command.ExecuteReaderAsync(ct).ConfigureAwait(false);
+    while (await reader.ReadAsync(ct).ConfigureAwait(false)) {
+      results.Add(new CanaryCampaign(reader.GetString(0), reader.GetString(1), reader.GetFieldValue<Guid[]>(2)));
+    }
+    return results;
+  }
+
+  /// <inheritdoc />
+  public async Task<bool> AbandonCampaignAsync(string fingerprint, string generation, CancellationToken ct = default) {
+    using var __ = await _acquireAsync(ct).ConfigureAwait(false);
+    await using var call = await _callAsync($"SELECT {_fn("wh_abandon_canary_campaign")}(@fp, @gen)", ct).ConfigureAwait(false);
+    call.Command.Parameters.Add(new Npgsql.NpgsqlParameter("fp", NpgsqlTypes.NpgsqlDbType.Varchar) { Value = fingerprint });
+    call.Command.Parameters.Add(new Npgsql.NpgsqlParameter("gen", NpgsqlTypes.NpgsqlDbType.Text) { Value = generation });
+    return (bool)(await call.Command.ExecuteScalarAsync(ct).ConfigureAwait(false))!;
+  }
+
+  /// <inheritdoc />
   public async Task<IReadOnlyList<UnstackedDeadLetter>> FetchUnstackedAsync(int maxCount, CancellationToken ct = default) {
     using var __ = await _acquireAsync(ct).ConfigureAwait(false);
     await using var call = await _callAsync($"SELECT dead_letter_id, error_text FROM {_fn("fetch_unstacked_dead_letters")}(@max)", ct).ConfigureAwait(false);
@@ -240,13 +286,19 @@ internal sealed class PostgresDeadLetterRecoveryService : IDeadLetterRecoverySer
   /// <inheritdoc />
   /// <remarks>
   /// An outbox or perspective dead letter re-enters through its store, stored with this service's partition count
-  /// (#1722); the store claims the dead letter, and the completion settles it.
+  /// (#1722); the store claims the dead letter, and the completion settles it. #2949: an outbox dead letter whose message
+  /// id is not a UUIDv7 is settled PermanentlyFailed instead, and logged once.
   /// </remarks>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/PreTimeOrderedOccurrenceRecoveryTests.cs:TheRecoveryService_LogsOneLine_NamingTheDeadLetterAndTheIdAsync</tests>
   public async Task<bool> RecoverAsync(Guid deadLetterId, CancellationToken ct = default) {
     using var __ = await _acquireAsync(ct).ConfigureAwait(false);
     await using var call = await _callAsync($"SELECT {_fn("wh_recover_dead_letter")}(@id, @partitions)", ct).ConfigureAwait(false);
     call.Command.Parameters.Add(new Npgsql.NpgsqlParameter("id", NpgsqlTypes.NpgsqlDbType.Uuid) { Value = deadLetterId });
     call.Command.Parameters.Add(new Npgsql.NpgsqlParameter("partitions", NpgsqlTypes.NpgsqlDbType.Integer) { Value = _partitionCount });
+    // #2832: a recovered message re-enters its store; when it still collides the store refuses it again, and says so.
+    using var collisions = DerivedIdCollisionNotices.Watch((Npgsql.NpgsqlConnection)call.Connection, _collisionMetrics, _logger);
+    // #2949: a message whose id dispatch refuses is settled, not re-entered; the recovery says so once.
+    using var unrecoverable = UnrecoverableMessageIdNotices.Watch((Npgsql.NpgsqlConnection)call.Connection, _logger);
     var result = await call.Command.ExecuteScalarAsync(ct).ConfigureAwait(false);
     return result is bool b && b;
   }
@@ -274,6 +326,12 @@ internal sealed class PostgresDeadLetterRecoveryService : IDeadLetterRecoverySer
   /// <inheritdoc />
   public Task MarkHoldingAsync(Guid deadLetterId, CancellationToken ct = default)
     => _execAsync($"SELECT {_fn("mark_dead_letter_holding")}(@id)", deadLetterId, ct);
+
+  /// <inheritdoc />
+  /// <remarks>Records the hold as an operator's (<c>held_by_operator</c>, #2860), which the restore step's revival never overrides.</remarks>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/RestoredStreamAwaitingReplaySqlTests.cs:AWaitingAppendAnOperatorHeld_IsNeverRevived_AndOneTheWorkerHeldIsAsync</tests>
+  public Task MarkHeldByOperatorAsync(Guid deadLetterId, CancellationToken ct = default)
+    => _execAsync($"SELECT {_fn("mark_dead_letter_held_by_operator")}(@id)", deadLetterId, ct);
 
   /// <inheritdoc />
   public Task MarkPermanentlyFailedAsync(Guid deadLetterId, CancellationToken ct = default)
@@ -308,6 +366,25 @@ internal sealed class PostgresDeadLetterRecoveryService : IDeadLetterRecoverySer
     return result is int n ? n : 0;
   }
 
+  /// <inheritdoc />
+  /// <remarks>Runs <c>wh_replay_held_dead_letters_for_generation</c> (migration 1540, #3220).</remarks>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/MissingRegistrationReplaySqlTests.cs</tests>
+  public async Task<int> ReplayHeldForGenerationAsync(
+      string currentGeneration, IReadOnlyList<MessageFailureReason> reasons, int staggerMinutes, CancellationToken ct = default) {
+    ArgumentException.ThrowIfNullOrEmpty(currentGeneration);
+    ArgumentNullException.ThrowIfNull(reasons);
+    using var __ = await _acquireAsync(ct).ConfigureAwait(false);
+    await using var call = await _callAsync(
+      $"SELECT {_fn("wh_replay_held_dead_letters_for_generation")}(@gen, @reasons, @stagger)", ct).ConfigureAwait(false);
+    call.Command.Parameters.Add(new Npgsql.NpgsqlParameter("gen", NpgsqlTypes.NpgsqlDbType.Text) { Value = currentGeneration });
+    call.Command.Parameters.Add(new Npgsql.NpgsqlParameter(nameof(reasons), NpgsqlTypes.NpgsqlDbType.Array | NpgsqlTypes.NpgsqlDbType.Integer) {
+      Value = reasons.Select(static reason => (int)reason).ToArray(),
+    });
+    call.Command.Parameters.Add(new Npgsql.NpgsqlParameter("stagger", NpgsqlTypes.NpgsqlDbType.Integer) { Value = staggerMinutes });
+    // The function returns its row count, never null.
+    return (int)(await call.Command.ExecuteScalarAsync(ct).ConfigureAwait(false))!;
+  }
+
   private async Task _execAsync(string sql, Guid id, CancellationToken ct, [CallerMemberName] string caller = "<unknown>") {
     using var __ = await _acquireAsync(ct, caller).ConfigureAwait(false);
     await using var call = await _callAsync(sql, ct).ConfigureAwait(false);
@@ -329,6 +406,8 @@ internal sealed class PostgresDeadLetterRecoveryService : IDeadLetterRecoverySer
 
   private sealed class Call(DbConnection connection, DbCommand command, bool ownsConnection) : IAsyncDisposable {
     public DbCommand Command => command;
+
+    public DbConnection Connection => connection;
 
     public async ValueTask DisposeAsync() {
       await command.DisposeAsync().ConfigureAwait(false);

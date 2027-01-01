@@ -75,6 +75,15 @@ public readonly record struct PerspectiveStateRequest(
 /// <docs>fundamentals/perspectives/write-modes#state-source</docs>
 /// <tests>tests/Whizbang.Core.Unit.Perspectives.Tests/Perspectives/BatchedPerspectiveStateSourceTests.cs</tests>
 public interface IPerspectiveBatchState {
+  /// <summary>
+  /// Whether the pair's folded model is kept for the write-behind mode (#2247), so its prepared apply carries a
+  /// <see cref="PreparedPerspectiveApply.WriteBehindRow"/>. False by default: keeping a model costs a serialization.
+  /// </summary>
+  /// <param name="streamId">The stream.</param>
+  /// <param name="perspectiveName">The perspective.</param>
+  /// <returns>True when the pair's perspective writes behind.</returns>
+  bool KeepsModels(Guid streamId, string perspectiveName) => false;
+
   /// <summary>Whether the batch knows the pair's stream is new, so its row, purge marker and history need no read.</summary>
   /// <param name="streamId">The stream.</param>
   /// <param name="perspectiveName">The perspective.</param>
@@ -106,6 +115,22 @@ public interface IPerspectiveBatchState {
   /// <returns>The answer, or null to ask per stream.</returns>
   Task<bool?> IsPurgedAsync(
       IPerspectivePurgeMarkerStore markers, Guid streamId, string perspectiveName, CancellationToken cancellationToken = default);
+
+  /// <summary>
+  /// Whether a pair whose row is missing holds a deleted record (#3063), answered with every other missing row of the
+  /// perspective's batch in one query, or null when the batch cannot answer. The default cannot.
+  /// </summary>
+  /// <typeparam name="TModel">The perspective's model.</typeparam>
+  /// <param name="store">The perspective's store.</param>
+  /// <param name="streamId">The stream.</param>
+  /// <param name="perspectiveName">The perspective.</param>
+  /// <param name="cancellationToken">Cancels the query.</param>
+  /// <returns>The answer, or null to read the stream's deleted record on its own.</returns>
+  /// <docs>fundamentals/perspectives/write-modes#state-source</docs>
+  /// <tests>tests/Whizbang.Core.Unit.Perspectives.Tests/Perspectives/SoftDeleteRunnerTests.cs:APreparedPair_TheBatchCannotAnswerFor_IsReadForItsDeletedRecordAsync</tests>
+  Task<bool?> HasDeletedLifeAsync<TModel>(
+      IPerspectiveStore<TModel> store, Guid streamId, string perspectiveName, CancellationToken cancellationToken = default)
+      where TModel : class => Task.FromResult<bool?>(null);
 
   /// <summary>
   /// Whether a pair whose row is missing has history of <paramref name="eventTypes"/> before

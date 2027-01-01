@@ -111,7 +111,7 @@ public sealed partial record StoredFormIndexRebuild(string Schema, string Table,
   // Where the index stands, and for an invalid one its name as the catalog has it, schema-qualified and quoted.
   private static async Task<(IndexState State, string? Invalid)> _stateAsync(
       NpgsqlConnection connection, StoredFormIndexRebuild rebuild, CancellationToken ct) {
-    await using var command = new NpgsqlCommand("""
+    await using var command = new WhizbangNpgsqlCommand("""
       SELECT CASE
         WHEN to_regclass(format('%I.%I', $1, $2)) IS NULL THEN 'table-absent'
         ELSE (SELECT CASE WHEN i.indisvalid THEN 'valid' ELSE 'invalid:' || c.oid::regclass::text END
@@ -133,7 +133,7 @@ public sealed partial record StoredFormIndexRebuild(string Schema, string Table,
   }
 
   private static async Task _executeAsync(NpgsqlConnection connection, string sql, int timeoutSeconds, CancellationToken ct) {
-    await using var command = new NpgsqlCommand(sql, connection) { CommandTimeout = timeoutSeconds };
+    await using var command = new WhizbangNpgsqlCommand(sql, connection) { CommandTimeout = timeoutSeconds };
     await command.ExecuteNonQueryAsync(ct);
   }
 }

@@ -65,12 +65,19 @@ __ASSOCIATION_NO_REWIND_FLOOR__ = 'no_rewind_floor'
 # Which events an integrity digest counts (#2352): not ephemeral (8), not delivered at most once (32), not an exempt
 # type. Every digest fold, answer, heal, checkpoint and cleanup path writes __DIGEST_ELIGIBLE__(alias) for the row it
 # reads (es, c, OLD, NEW), and the work coordinator's C# SQL reads the same text through MigrationConstants.Apply, so
-# no path keeps its own copy (DigestEligibilityGuardTests fails on one).
+# no path keeps its own copy (DigestEligibilityGuardTests fails on one). This is version 1; see the _V2 tokens below.
 __DIGEST_ELIGIBLE__(e) = (COALESCE(e.flags, 0) & 8 = 0 AND COALESCE(e.flags, 0) & 32 = 0 AND split_part(e.event_type, ',', 1) <> ALL(__DIGEST_EXEMPT_TYPES__))
 
 # Which events a continuity checkpoint counts (#2352): the digest rule without the ephemeral test. A checkpoint counts
 # what was received, and an ephemeral event was received live whether or not its body has been reaped since.
 __INTEGRITY_COUNTED__(e) = (COALESCE(e.flags, 0) & 32 = 0 AND split_part(e.event_type, ',', 1) <> ALL(__DIGEST_EXEMPT_TYPES__))
+
+# Version 2 of the two rules above (#2588, RuleSemantics.ELIGIBILITY_SQL_VERSION = 2): an event an operator excluded from
+# integrity (EventFlags.IntegrityExcluded, 256) is counted by neither. The version 1 tokens above are frozen: every shipped
+# migration writes them, and changing their values would change those files' hashes and re-run them all. Migration 662
+# redefines every reader with these tokens, and a new migration writes only these (DigestEligibilityGuardTests).
+__DIGEST_ELIGIBLE_V2__(e) = (COALESCE(e.flags, 0) & 8 = 0 AND COALESCE(e.flags, 0) & 32 = 0 AND COALESCE(e.flags, 0) & 256 = 0 AND split_part(e.event_type, ',', 1) <> ALL(__DIGEST_EXEMPT_TYPES__))
+__INTEGRITY_COUNTED_V2__(e) = (COALESCE(e.flags, 0) & 32 = 0 AND COALESCE(e.flags, 0) & 256 = 0 AND split_part(e.event_type, ',', 1) <> ALL(__DIGEST_EXEMPT_TYPES__))
 
 # Why a repair child was settled instead of stored: a newer copy of its superseding key is already held here (454,
 # #2350). store_inbox_messages writes it to wh_inbox_state.error and the bundle reconciles read it back as present.
@@ -79,3 +86,15 @@ __REPAIR_SATISFIED_SUPERSEDED__ = 'repair satisfied: a newer copy of its superse
 # Why a redelivered event was refused instead of stored: its stream was purged here, and a purge is never undone by a
 # resend (460, #2363). store_inbox_messages writes it to wh_inbox_state.error.
 __REPAIR_REFUSED_PURGED__ = 'repair refused: stream purged'
+
+# Why a redelivered event repair asked for was refused instead of stored: its stream is archived here under a type whose
+# AppendToArchived policy refuses an append (855, #2722). store_inbox_messages writes it to wh_inbox_state.error, and the
+# bundle's answer record reads it back. The refusal is the answer, never a dead letter.
+__REPAIR_REFUSED_ARCHIVED__ = 'repair refused: stream archived'
+
+# The framework's own ephemeral events, each written to a stream of its own that nothing appends to after the occurrence,
+# as the type-name part of a stored type name (1740, #3354): every IEphemeralSystemEvent, and the two integrity control
+# messages, which are stored under their own message id. The pointer prune lets the last pointer of such a stream go; it
+# keeps an application stream's, which the stream's next version is numbered from. A type whose stream can be appended to
+# again must never be listed. EphemeralLastPointerPruneSqlTests holds the list equal to the declared types.
+__EPHEMERAL_OWN_STREAM_TYPES__ = ARRAY['Whizbang.Core.Events.System.PerspectiveRebuildStarted','Whizbang.Core.Events.System.PerspectiveRebuildProgress','Whizbang.Core.Events.System.PerspectiveRebuildCompleted','Whizbang.Core.Events.System.PerspectiveRebuildFailed','Whizbang.Core.Events.System.PerspectiveRewindStarted','Whizbang.Core.Events.System.PerspectiveRewindCompleted','Whizbang.Core.RunRequests.RunRequestCompleted','Whizbang.Core.Messaging.PerspectiveCoverageGapDetected','Whizbang.Core.Messaging.IntegrityCheckpoint','Whizbang.Core.Messaging.IntegrityManifest']

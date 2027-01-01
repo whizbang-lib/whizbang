@@ -4,6 +4,7 @@
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using System.Text.Json.Serialization.Metadata;
+using Dapper;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
 using TUnit.Core;
@@ -30,7 +31,7 @@ namespace Whizbang.Data.Tests;
 /// Whizbang.Data.Postgres implements, so divergence between the two stores on any of these edge
 /// cases is the bug worth catching.
 /// </summary>
-public sealed class DapperSqliteEventStoreCoverageTests : IDisposable {
+public sealed class DapperSqliteEventStoreCoverageTests {
   private DapperTestBase _testBase = null!;
 
   [Before(Test)]
@@ -42,11 +43,6 @@ public sealed class DapperSqliteEventStoreCoverageTests : IDisposable {
   [After(Test)]
   public void Cleanup() {
     _testBase?.Cleanup();
-  }
-
-  public void Dispose() {
-    _testBase?.DisposeAsync().AsTask().Wait();
-    GC.SuppressFinalize(this);
   }
 
   // ========================================
@@ -207,7 +203,6 @@ public sealed class DapperSqliteEventStoreCoverageTests : IDisposable {
   private DapperSqliteEventStore _createEventStore(JsonSerializerOptions jsonOptions) {
     return new DapperSqliteEventStore(
       _testBase.ConnectionFactory,
-      _testBase.Executor,
       jsonOptions,
       new PolicyEngine());
   }
@@ -234,11 +229,9 @@ public sealed class DapperSqliteEventStoreCoverageTests : IDisposable {
     // invisible to every read, so a test asserting "no events came back" passes without the
     // code under test ever having run.
     const string sql = @"
-      INSERT INTO whizbang_event_store (stream_id, sequence_number, envelope, created_at)
+      INSERT INTO wh_event_store (stream_id, sequence_number, envelope, created_at)
       VALUES (@StreamId, @SequenceNumber, @Envelope, @CreatedAt)";
-    await _testBase.Executor.ExecuteAsync(
-      _testBase.Connection,
-      sql,
+    await _testBase.Connection.ExecuteAsync(sql,
       new {
         StreamId = streamId,
         SequenceNumber = sequenceNumber,

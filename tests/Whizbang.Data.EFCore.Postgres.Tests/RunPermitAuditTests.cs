@@ -44,6 +44,10 @@ public sealed class RunPermitAuditTests {
   /// <summary>Takes work for this instance and obeys the permit itself.</summary>
   private static readonly HashSet<string> _obeysThePermit = new(StringComparer.Ordinal) {
     "ClaimWorker", "CoalesceShipWorker", "MultiStreamCommandWorker", "ScheduleWorker", "TransportConsumerWorker",
+    // Claims queued rebuilds from the operations ledger, which another instance may have queued (#2724).
+    "RebuildBackgroundWorker",
+    // Records this instance's protected stored forms and queues the rebuild a change needs (#3186).
+    "PerspectiveProtectedFormsWorker",
     // Registered by the host itself rather than the library; it obeys the container's permit by default all the same.
     "ServiceBusConsumerWorker",
   };
@@ -64,6 +68,8 @@ public sealed class RunPermitAuditTests {
     "OutboxDrainWorker", "InboxDrainWorker", "PerspectiveWorker", "InboxDispatchWorker", "OutboxPublishWorker",
     "InboxHandlerWorker", "OutboxCompletionFlushWorker", "PerspectiveCompletionFlushWorker", "FailureFlushWorker",
     "LeaseRenewalWorker", "BatchStrategyShutdownFlush",
+    // Hands over the partitions this instance owns once their work in hand is done (#2557).
+    "PartitionHandoverWorker",
   };
 
   /// <summary>Takes no work for this instance.</summary>
@@ -72,11 +78,13 @@ public sealed class RunPermitAuditTests {
     "PgSharedNotifyConnection", "SignalBusHostedService", "HeartbeatWorker", "PgInstanceLifecycleMonitor", "StandbyWatcher",
     "PgDurableSignalRetentionWorker", "PgDurableSignalTailWorker", "WhizbangShutdownService",
     // Startup and its stages; host shutdown takes the run-control path from StartupStageHostLifecycle.
-    "WhizbangDatabaseInitializerService", "StartupPipelineWorker", "StartupStageHostLifecycle", "StartupReadyService",
+    "WhizbangDatabaseInitializerService", "StartupPipelineWorker", "OperatingStateResolutionService", "StartupStageHostLifecycle", "StartupReadyService",
     "LifecyclePhaseWorker", "ReadModelsReadyDriver", "TypeDefinitionReconcilerHostedService",
     // Measurement and in-process state.
-    "TableStatisticsCollector", "EventTypeBytesSampler", "NotifyDebounceStatsCollector", "BacklogAgeWorker",
+    "TableStatisticsCollector", "EventTypeBytesSampler", "NotifyDebounceStatsCollector", "BacklogAgeWorker", "SequenceHoldWorker",
     "RecentlyProcessedEventCacheSweepWorker", "InProcessTrackerSweepWorker", "HealthCheckPublisherHostedService",
+    // Reads and logs this instance's own assignment (#2595); it takes no work.
+    "InstanceAssignmentMonitor",
     // Counts what cleanup has left on one instance per window; it reads and never deletes (#2289).
     "PendingReclamationSampler",
     // Wakes, registrations and checks: each wakes or configures a worker above, which obeys the permit itself.
@@ -84,21 +92,36 @@ public sealed class RunPermitAuditTests {
     "UnknownConfigurationKeyStartupValidator", "RegistrationValidationStartup", "InertConcurrencyStartupReporter",
     // Reports items two assemblies both register, from what the registrations already hold (#2201).
     "RegistrationCollisionStartupValidator",
+    // Refuses a host that declares a perspective fan-out it could not apply, from its registrations alone (#2620).
+    "PerspectiveFanOutWiringValidator",
+    // Refuses a host where a strict perspective has a collective applied to its model, from its registrations alone (#2788).
+    "StrictPerspectiveCollectiveValidator",
     // The startup settings report (#2251) writes one log entry per settings section when the host is up, and nothing else.
     "StartupSettingsReportService",
     // Logs at Debug which assemblies the host's service scope included and excluded, from the anchors (#2243).
     "ServiceAssemblyScopeStartupReporter",
+    // Logs which provider each storage feature uses and why, from the registrations and configuration (#2502).
+    "StorageProviderStartupReport",
     "WhizbangStartupLogger", "UnsealedOffloadStartupWarning", "TagPolicyStartupValidator", "NoTransportConfiguredNotice",
     "UnobservedExceptionDiagnosticsWarmUp", "PerspectiveRowRetentionConfigurator", "ArchivedStreamRowsConfigurator",
     "CapabilityVerdictEnforcer", "MultiStreamCommandReceptorRegistrar", "IntegrityCheckpointReceptorRegistrar",
-    "IntegrityManifestReceptorRegistrar", "RebuildCommandReceptorRegistrar", "RedeliveryRequestReceptorRegistrar",
-    "ScheduledPrefixTruncateReceptorRegistrar", "ScheduledIntegritySweepReceptorRegistrar", "SagaWatchdogTickRouterRegistrar",
+    "IntegrityManifestReceptorRegistrar", "OriginPositionReceptorRegistrar", "RebuildCommandReceptorRegistrar",
+    "RedeliveryRequestReceptorRegistrar", "ScheduledPrefixTruncateReceptorRegistrar", "ScheduledSubjectErasureReceptorRegistrar", "ScheduledIntegritySweepReceptorRegistrar", "SagaWatchdogTickRouterRegistrar", "SagaAbandonDeclarationCheck",
     "DefaultBackupTickRegistrar", "IdleActivityTouchHookBinder", "IntegritySweepScheduler",
+    // Registers the offloaded-body key re-wrap receptor (#2792) and returns; the command it handles reaches it through
+    // the inbox pipeline or a local dispatch, so it holds no work of its own for a stand-down, pause or stop to reach.
+    "OffloadedBodyKeyRewrapReceptorRegistrar",
+    // Registers the archive replica backfill receptor (#2870) and returns, for the same reason.
+    "ArchiveReplicaBackfillReceptorRegistrar",
+    // Registers the run-now commands' receptor (#3290) and returns: it records a request, and the duty holder's
+    // maintenance worker, which obeys the permit, runs it.
+    "RunRequestReceptorRegistrar",
     // Operator-driven or fleet-wide recovery: it returns dead letters to the queues for every instance; this instance
     // takes them back only through the claim worker and the consumer, which obey the permit.
+    // The operating mode's locks (#2714): opens and releases holdings as the operating state changes and hands parked
+    // messages back to the inbox, where only the claim worker, which obeys the permit, takes them.
+    "OperatingModeLocks",
     "DeadLetterRecoveryWorker", "TransportDeadLetterDrainWorker", "SubscriptionExpansionWorker",
-    // Fed only by a command receptor, whose dispatch arrives through the obeying consumer and claim worker.
-    "RebuildBackgroundWorker",
   };
 
   /// <summary>#2092: the paced backfill is hosted by the turnkey pipeline, and does its work on the maintainer's turn.</summary>

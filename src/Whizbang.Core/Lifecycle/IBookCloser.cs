@@ -55,4 +55,13 @@ public enum BookCloseStatus {
 
   /// <summary>The stream is archived whole; nothing changed. Restore it first.</summary>
   Archived = 4,
+
+  /// <summary>
+  /// The stream was restored for appends that are still waiting to be replayed (its restore request is open, or a dead
+  /// letter waiting for the restore is due or being replayed); nothing changed. Sealing it now would refuse those appends,
+  /// so the close waits, and a later attempt closes the books once they landed (#2808).
+  /// </summary>
+  /// <docs>fundamentals/events/archive-store#restore-requests</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/CloseBooksSqlTests.cs:CloseBooks_OfAStreamWhoseRestoredAppendsWait_ReportsAwaitingReplay_AndChangesNothingAsync</tests>
+  AwaitingReplay = 5,
 }

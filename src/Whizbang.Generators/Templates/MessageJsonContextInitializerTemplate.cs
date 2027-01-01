@@ -1,5 +1,4 @@
 using System.Runtime.CompilerServices;
-using Whizbang.Core.Serialization;
 
 #region NAMESPACE
 namespace __NAMESPACE__;
@@ -22,10 +21,20 @@ public static class MessageJsonContextInitializer {
 #pragma warning restore CA2255
   public static void Initialize() {
     // Register JSON contexts
-    JsonContextRegistry.RegisterContext(MessageJsonContext.Default);
+    global::Whizbang.Core.Serialization.JsonContextRegistry.RegisterContext(MessageJsonContext.Default);
 
     #region DERIVED_TYPE_REGISTRATIONS
     // This region will be replaced with RegisterDerivedType calls for each message type
+    #endregion
+
+    #region STORED_VECTOR_PATHS
+    // This region will be replaced with StoredVectorPaths.Register calls for each event type with a vector property
+    // whose stored form may be packed binary32 (#2624)
+    #endregion
+
+    #region PROTECTED_TYPES
+    // This region will be replaced with ProtectedTypes.Register calls for each command or event with a [Protected]
+    // member (#2850)
     #endregion
 
     #region REQUIRED_MEMBER_DECLARATIONS

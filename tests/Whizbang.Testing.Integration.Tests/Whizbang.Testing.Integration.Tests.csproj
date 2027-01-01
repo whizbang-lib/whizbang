@@ -11,19 +11,31 @@
     <!-- Integration: the testing library against real infrastructure (a PostgreSQL container for
          query-plan capture). The unit tests stay in Whizbang.Testing.Tests (docs/TEST-PROJECTS.md). -->
     <WhizbangTestType>Integration</WhizbangTestType>
+    <!-- The tests of this fixture give it a stand-in for Docker, so Run-Tests.ps1 pulls no emulator images for them
+         (scripts/lib/TestFixtureImages.psm1). -->
+    <WhizbangStandInFixtures>ServiceBusEmulatorHost</WhizbangStandInFixtures>
     <RootNamespace>Whizbang.Testing.Tests</RootNamespace>
     <!-- Suppress CA1707: Test method names use underscores for readability (Given_When_Then pattern) -->
-    <NoWarn>$(NoWarn);CA1707</NoWarn>
+    <NoWarn>$(NoWarn);CA1707;IL2026;IL3050</NoWarn>
   </PropertyGroup>
 
   <ItemGroup>
     <PackageReference Include="Microsoft.Testing.Extensions.CodeCoverage" />
     <PackageReference Include="TUnit" />
+    <!-- #3275: a container start's deadline is moved past from inside its readiness check. -->
+    <PackageReference Include="Microsoft.Extensions.TimeProvider.Testing" />
+    <!-- #2774: the read-model helpers run against a generated context with a shared vector field. -->
+    <PackageReference Include="Npgsql.EntityFrameworkCore.PostgreSQL" />
+    <PackageReference Include="Pgvector.EntityFrameworkCore" />
+    <PackageReference Include="Microsoft.EntityFrameworkCore.InMemory" />
   </ItemGroup>
 
   <ItemGroup>
     <ProjectReference Include="../../src/Whizbang.Core/Whizbang.Core.csproj" />
     <ProjectReference Include="../../src/Whizbang.Testing/Whizbang.Testing.csproj" />
+    <ProjectReference Include="../../src/Whizbang.Data.EFCore.Postgres/Whizbang.Data.EFCore.Postgres.csproj" />
+    <ProjectReference Include="../../src/Whizbang.Data.EFCore.Postgres.Generators/Whizbang.Data.EFCore.Postgres.Generators.csproj" OutputItemType="Analyzer" ReferenceOutputAssembly="false" />
+    <ProjectReference Include="../../src/Whizbang.Generators/Whizbang.Generators.csproj" OutputItemType="Analyzer" ReferenceOutputAssembly="false" />
   </ItemGroup>
 
 </Project>

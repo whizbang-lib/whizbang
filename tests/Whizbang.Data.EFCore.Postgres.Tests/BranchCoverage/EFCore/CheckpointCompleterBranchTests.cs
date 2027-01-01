@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Diagnostics;
 using Npgsql;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
@@ -48,11 +49,12 @@ public class CheckpointCompleterBranchTests : EFCoreTestBase {
   public async Task CursorTable_ResolvesToPublicForEveryModelShapeAsync() {
     var debug = new LevelLogger(Microsoft.Extensions.Logging.LogLevel.Debug);
 
-    await using (var bare = new BareContext(new DbContextOptionsBuilder<BareContext>().UseNpgsql(ConnectionString).Options)) {
+    // EF Core fails the 21st provider a process builds; ignore it so this result never depends on what shares the shard (#2748).
+    await using (var bare = new BareContext(new DbContextOptionsBuilder<BareContext>().UseNpgsql(ConnectionString).ConfigureWarnings(w => w.Ignore(CoreEventId.ManyServiceProvidersCreatedWarning)).Options)) {
       await new EFCorePostgresPerspectiveCheckpointCompleter(bare, debug).CompleteAsync([_emptyCompletion()]);
     }
     await using (var explicitPublic = new ExplicitPublicContext(
-        new DbContextOptionsBuilder<ExplicitPublicContext>().UseNpgsql(ConnectionString).Options)) {
+        new DbContextOptionsBuilder<ExplicitPublicContext>().UseNpgsql(ConnectionString).ConfigureWarnings(w => w.Ignore(CoreEventId.ManyServiceProvidersCreatedWarning)).Options)) {
       await new EFCorePostgresPerspectiveCheckpointCompleter(explicitPublic, debug).CompleteAsync([_emptyCompletion()]);
     }
 

@@ -34,7 +34,8 @@ namespace Whizbang.Data.EFCore.Postgres.Tests;
 [Category("Integration")]
 [NotInParallel] // Resets a process-wide registry the database tests read (#1903): runs alone, after the parallel tests.
 [Category("Shard2")]
-public class OrderSchemaEvolutionComplexTypeTests : IAsyncDisposable {
+[System.Diagnostics.CodeAnalysis.SuppressMessage("Design", "CA1001:Types that own disposable fields should be disposable", Justification = "#1954: the [After(Test)] hook disposes them, the fixture's one teardown; a disposable fixture would be disposed by TUnit a second time.")]
+public class OrderSchemaEvolutionComplexTypeTests {
   private static readonly Uuid7IdProvider _idProvider = new();
 
   static OrderSchemaEvolutionComplexTypeTests() {
@@ -133,11 +134,6 @@ public class OrderSchemaEvolutionComplexTypeTests : IAsyncDisposable {
       await PerTestDatabaseFactory.DropAsync(_testDatabaseName);
       _testDatabaseName = null;
     }
-  }
-
-  public async ValueTask DisposeAsync() {
-    await TeardownAsync();
-    GC.SuppressFinalize(this);
   }
 
   private async Task _initializeSchemaAsync() {
@@ -272,6 +268,7 @@ public class OrderSchemaEvolutionComplexTypeTests : IAsyncDisposable {
   // initializer), NOT an empty list. So any code that touches the newly-added nested collection on a
   // pre-existing row throws NullReferenceException until the row is rewritten. This is the schema-evolution
   // hazard behind the incident, and it still reproduces on the latest Whizbang / EF Core 10.0.2.
+  // upstream-workaround: dotnet/efcore#38625
   // CANARY: the fix is proposed in https://github.com/dotnet/efcore/pull/39014. When an EF Core bump makes this
   // test go RED (the absent field reads back as [] instead of null), the fix has shipped: remove the workaround
   // (grep "WORKAROUND(dotnet/efcore#38625)") and flip this assertion to an empty collection.
@@ -324,18 +321,13 @@ public class OrderSchemaEvolutionComplexTypeTests : IAsyncDisposable {
       saveError = ex;
     }
 
-    // CHARACTERIZATION of the LIVE EF Core 10.0.2 defect (the incident's exact failure surface): a tracked save
-    // over an old-shape row throws InvalidOperationException in PrepareToSave because a complex collection
-    // materialized as null (here the framework's PerspectiveScope.Extensions). This is NOT a Whizbang code path —
-    // Whizbang's upsert (Tests 2/3) avoids it by never load-mutating the tracked graph and excluding Scope from
-    // the UPDATE (ComplexProperty(Scope).IsModified = false). CANARY: the fix is proposed in
-    // https://github.com/dotnet/efcore/pull/39014; when an EF Core bump makes this test go RED, flip this assertion
-    // to IsNull() and drop the workaround (grep "WORKAROUND(dotnet/efcore#38625)").
-    await Assert.That(saveError).IsNotNull()
-      .Because("the underlying EF Core 10.0.2 PrepareToSave null-complex-property defect (the incident's mechanism) must still reproduce on the raw tracked-save path — this test guards that Whizbang's upsert workaround stays load-bearing.");
-    await Assert.That(saveError).IsTypeOf<InvalidOperationException>();
-    await Assert.That(saveError!.Message).Contains("null value when saving changes")
-      .Because("this is the exact PrepareToSave failure (InvalidOperationException over a null complex collection) observed in the originating production incident.");
+    // On EF Core 10.0.0 this tracked save threw InvalidOperationException in PrepareToSave ("null value when saving
+    // changes") because the complex collection it found null was the framework's PerspectiveScope.Extensions: stored as
+    // "ex", read back under its C# name, so null. That was the renamed-nested-key defect, not dotnet/efcore#38625: the
+    // library pins Microsoft.EntityFrameworkCore.Relational 10.0.16 (#3139), which reads "ex", and the save succeeds.
+    // The null-guard above still matters: a JSON-ABSENT nested collection still reads null (Test 4, #38625).
+    await Assert.That(saveError).IsNull()
+      .Because($"with the scope's renamed collection read back, a tracked save over a null-guarded old-shape row succeeds (#3139). Threw: {saveError}");
   }
 
   // The per-model coalescer a generator would emit (alongside the SplitMode hydrators already generated in
@@ -485,8 +477,8 @@ public class OrderSchemaEvolutionComplexTypeTests : IAsyncDisposable {
   // ─────────────────────────────────────────────────────────────────────────────────────────────
   // Test 10 (characterization) — WRITE SHAPE of empty collections. EF ToJson writes empty collections with
   // the key present ("InspectionTagIds": [], "ex": []). An empty PRIMITIVE collection round-trips to [].
-  // An empty framework Scope.Extensions (ComplexCollection with HasJsonPropertyName) materializes as NULL
-  // even though the JSON is perfect — the quirk the coalescer's Scope line exists for. Pins both behaviors.
+  // An empty framework Scope.Extensions (ComplexCollection with HasJsonPropertyName("ex")) round-trips to [] too:
+  // it read back NULL on EF Core 10.0.0, which looked for the C# name (#3139). Pins both behaviors.
   // ─────────────────────────────────────────────────────────────────────────────────────────────
   [Test]
   [Timeout(120000)]
@@ -509,8 +501,9 @@ public class OrderSchemaEvolutionComplexTypeTests : IAsyncDisposable {
     var row = await _context.Set<PerspectiveRow<OrderLikeModel>>().AsNoTracking().FirstAsync(r => r.Id == id, ct);
     await Assert.That(row.Data.Shipments[0].Parcels[0].InspectionTagIds).IsNotNull()
       .Because("an empty PRIMITIVE collection with the key present round-trips to [], not null.");
-    await Assert.That(row.Scope.Extensions).IsNull()
-      .Because("EF materializes the framework's EMPTY complex collection (Scope.Extensions, ComplexCollection+HasJsonPropertyName) as null even with perfect JSON — the quirk the coalescer's Scope line neutralizes (WORKAROUND(dotnet/efcore#38625)).");
+    await Assert.That(row.Scope.Extensions).IsNotNull()
+      .Because("the framework's EMPTY complex collection (Scope.Extensions, stored as \"ex\") reads back as []: EF Core 10.0.0 read it under its C# name and returned null, 10.0.16 (pinned, #3139) reads the declared name.");
+    await Assert.That(row.Scope.Extensions).Count().IsEqualTo(0);
   }
 
   // ─────────────────────────────────────────────────────────────────────────────────────────────

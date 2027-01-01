@@ -1,0 +1,39 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <IsPackable>true</IsPackable>
+    <Description>The Whizbang central-service client: the subject key store every service reaches its keys through, over an authenticated, batched HTTP/2 API, with service-token exchange (a key-pair credential or a cloud identity), a reachability health check and a startup readiness gate.</Description>
+    <!-- The README package table groups by these (scripts/Update-ReadmeStats.ps1). -->
+    <WhizbangPackageTier>Application</WhizbangPackageTier>
+    <WhizbangPackageArea>Central service</WhizbangPackageArea>
+    <IsTrimmable>true</IsTrimmable>
+    <EnableTrimAnalyzer>true</EnableTrimAnalyzer>
+    <EnableSingleFileAnalyzer>true</EnableSingleFileAnalyzer>
+    <!-- No stable release on nuget.org yet, so package validation has no baseline to download. Delete this after the
+         package's first stable release, when the baseline moves (docs/RELEASING.md, "Public API baseline"). -->
+    <WhizbangUnreleasedPackage>true</WhizbangUnreleasedPackage>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <!-- The server shares the wire contracts, the route names and the token format, released in lockstep with it. -->
+    <InternalsVisibleTo Include="Whizbang.Central" />
+    <InternalsVisibleTo Include="Whizbang.Central.Client.Tests" />
+    <InternalsVisibleTo Include="Whizbang.Central.Tests" />
+    <InternalsVisibleTo Include="Whizbang.Central.Component.Tests" />
+    <InternalsVisibleTo Include="Whizbang.Central.Integration.Tests" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Azure.Core" />
+    <PackageReference Include="Microsoft.Extensions.DependencyInjection.Abstractions" />
+    <PackageReference Include="Microsoft.Extensions.Diagnostics.HealthChecks" />
+    <PackageReference Include="Microsoft.Extensions.Http" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="../Whizbang.Core/Whizbang.Core.csproj" />
+  </ItemGroup>
+
+</Project>

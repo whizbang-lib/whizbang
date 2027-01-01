@@ -147,8 +147,12 @@ public class DispatcherDefaultInterfaceMethodTests {
     public Task<IDeliveryReceipt> PublishAsync<TEvent>(TEvent eventData, DispatchOptions options)
         => throw new NotImplementedException();
 
-    public Task<bool> PublishOnceAsync<TEvent>(string claimKey, TEvent eventData, CancellationToken cancellationToken = default)
-        => throw new NotImplementedException();
+    public List<string> PublishedOnce { get; } = [];
+
+    public Task<bool> PublishOnceAsync<TEvent>(string claimKey, TEvent eventData, CancellationToken cancellationToken = default) {
+      PublishedOnce.Add(claimKey);
+      return Task.FromResult(true);
+    }
 
     public Task CascadeMessageAsync(
         IMessage message,
@@ -184,6 +188,21 @@ public class DispatcherDefaultInterfaceMethodTests {
   // an error repo-wide, so calling them from a test needs an explicit suppression.
 #pragma warning disable CS0618
 
+  /// <summary>
+  /// A dispatcher written before claim holders existed still publishes once when asked with a holder:
+  /// the default forwards to the overload it implements, and the holder goes unrecorded.
+  /// </summary>
+  [Test]
+  public async Task PublishOnceAsync_WithAHolder_Default_PublishesOnceWithoutTheHolderAsync() {
+    var minimal = new MinimalDispatcher();
+    IDispatcher dispatcher = minimal;
+
+    var won = await dispatcher.PublishOnceAsync("k", new TestMessage(Guid.NewGuid()), Guid.CreateVersion7());
+
+    await Assert.That(won).IsTrue();
+    await Assert.That(minimal.PublishedOnce).IsEquivalentTo(["k"]);
+  }
+
   [Test]
   public async Task BatchOverloadsWithOptions_ByDefault_DelegateToTheOverloadsWithoutAsync() {
     // An implementer that predates the options overloads keeps working: each default forwards to the
@@ -210,6 +229,8 @@ public class DispatcherDefaultInterfaceMethodTests {
     yield return () => ("ScheduledFor", new DispatchOptions { ScheduledFor = new DateTimeOffset(2100, 1, 1, 0, 0, 0, TimeSpan.Zero) });
     yield return () => ("Priority", new DispatchOptions { Priority = 7 });
     yield return () => ("MaxPayloadBytes", new DispatchOptions { MaxPayloadBytes = 1024 });
+    yield return () => ("SequenceIntegrity", new DispatchOptions { SequenceIntegrity = Whizbang.Core.Messaging.SequenceIntegrity.None });
+    yield return () => ("SequenceHoldTime", new DispatchOptions { SequenceHoldTime = TimeSpan.FromSeconds(3) });
     yield return () => ("Policy", new DispatchOptions { Policy = new Whizbang.Core.Dispatch.Policy.DispatchPolicyId(1) });
     yield return () => ("Behaviors", new DispatchOptions { Behaviors = DispatchBehaviors.ThrowWhenNoHandler });
     yield return () => ("BatchFailure", new DispatchOptions { BatchFailure = BatchFailureMode.ContinueAndAggregate });

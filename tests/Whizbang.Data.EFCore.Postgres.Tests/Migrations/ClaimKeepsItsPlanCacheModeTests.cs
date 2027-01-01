@@ -54,8 +54,9 @@ public partial class ClaimKeepsItsPlanCacheModeTests {
     // Monotonic rather than universal: the attribute arrived partway through the corpus, so the
     // definitions that predate it are history and not defects. What must hold is that no
     // redefinition AFTER it appeared quietly loses it.
+    // In the order the migrations run (by number, 1016 after 993), never as text, which puts 1016 before 157.
     var definitions = _definitionsOf("claim_work")
-      .OrderBy(d => d.Migration, StringComparer.Ordinal)
+      .OrderBy(d => d.Migration, Whizbang.Data.Postgres.MigrationFileOrder.Instance)
       .ToList();
 
     await Assert.That(definitions).IsNotEmpty()

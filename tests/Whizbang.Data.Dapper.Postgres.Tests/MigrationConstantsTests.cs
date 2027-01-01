@@ -26,7 +26,7 @@ public partial class MigrationConstantsTests {
   private static readonly string[] _ruleOne = ["__RULE__(e)", "__ONE__"];
 
   private static IEnumerable<(string Name, string Sql)> _rawMigrations() {
-    foreach (var resource in _assembly.GetManifestResourceNames().Where(n => n.StartsWith(MIGRATION_PREFIX, StringComparison.Ordinal) && n.EndsWith(".sql", StringComparison.Ordinal)).Order()) {
+    foreach (var resource in _assembly.GetManifestResourceNames().Where(n => n.StartsWith(MIGRATION_PREFIX, StringComparison.Ordinal) && n.EndsWith(".sql", StringComparison.Ordinal)).OrderBy(n => n[MIGRATION_PREFIX.Length..], MigrationFileOrder.Instance)) {
       using var stream = _assembly.GetManifestResourceStream(resource)!;
       using var reader = new StreamReader(stream);
       yield return (resource[MIGRATION_PREFIX.Length..], reader.ReadToEnd());

@@ -184,7 +184,7 @@ public class RequirePermissionMiddlewareTests {
       services.AddSingleton<IScopeContextAccessor>(new TestScopeContextAccessor { Current = scope });
     }
     services
-      .AddGraphQLServer()
+      .AddGraphQLServer().WithoutRequestTimeLimit()
       .AddQueryType<GuardedQuery>()
       .AddMutationType<GuardedMutation>();
     return services.BuildServiceProvider();
@@ -196,7 +196,7 @@ public class RequirePermissionMiddlewareTests {
       services.AddSingleton<IScopeContextAccessor>(new TestScopeContextAccessor { Current = scope });
     }
     services
-      .AddGraphQLServer()
+      .AddGraphQLServer().WithoutRequestTimeLimit()
       .AddQueryType<ClassGuardedQuery>();
     return services.BuildServiceProvider();
   }
@@ -228,6 +228,31 @@ public class RequirePermissionMiddlewareTests {
   }
 
   [Test]
+  public async Task Attribute_AppliedWithoutAMember_FailsSchemaCreationAsync() {
+    // HotChocolate passes no member when a descriptor attribute is applied to a field it did not read from a
+    // C# member. There are then no [RequirePermission] declarations to read, and a guard that silently passed
+    // every caller would be worse than no schema at all, so building the schema fails instead.
+    var services = new ServiceCollection();
+    services
+      .AddGraphQLServer().WithoutRequestTimeLimit()
+      .AddQueryType(descriptor => descriptor
+        .Field("unguarded")
+        .Type<global::HotChocolate.Types.StringType>()
+        .Resolve("value")
+        .Extend()
+        .OnBeforeCreate((context, configuration) => global::HotChocolate.Internal.ConfigurationHelper.ApplyConfiguration(
+          context,
+          global::HotChocolate.Types.Descriptors.ObjectFieldDescriptor.From(context, configuration),
+          null,
+          new UseRequirePermissionAttribute())));
+    await using var provider = services.BuildServiceProvider();
+
+    var thrown = await Assert.That(async () => await provider.GetRequestExecutorAsync())
+      .Throws<global::HotChocolate.SchemaException>();
+    await Assert.That(thrown!.Message).Contains("[UseRequirePermission]");
+  }
+
+  [Test]
   public async Task FieldMiddleware_NoScopeContextRegistered_FailsClosedAsync() {
     // No scope accessor in DI at all: there is no request scope and the
     // middleware must fail closed, exactly like a scope with no permissions.
@@ -251,7 +276,7 @@ public class RequirePermissionMiddlewareTests {
     var services = new ServiceCollection();
     services.AddWhizbangScope();
     services.AddSingleton<IScopeContextAccessor>(new TestScopeContextAccessor { Current = _scopeWith("doc:read") });
-    services.AddGraphQLServer().AddQueryType<GuardedQuery>();
+    services.AddGraphQLServer().WithoutRequestTimeLimit().AddQueryType<GuardedQuery>();
     await using var provider = services.BuildServiceProvider();
     var executor = await provider.GetRequestExecutorAsync();
 
@@ -270,7 +295,7 @@ public class RequirePermissionMiddlewareTests {
     var services = new ServiceCollection();
     services.AddWhizbangMessageSecurity();
     services.AddSingleton<IScopeContextAccessor>(new TestScopeContextAccessor());
-    services.AddGraphQLServer().AddQueryType<GuardedQuery>();
+    services.AddGraphQLServer().WithoutRequestTimeLimit().AddQueryType<GuardedQuery>();
     await using var provider = services.BuildServiceProvider();
     var executor = await provider.GetRequestExecutorAsync();
 
@@ -286,7 +311,7 @@ public class RequirePermissionMiddlewareTests {
     var services = new ServiceCollection();
     services.AddWhizbangMessageSecurity();
     services.AddSingleton<IScopeContextAccessor>(new TestScopeContextAccessor { Current = _scopeWith("doc:read") });
-    services.AddGraphQLServer().AddQueryType<GuardedQuery>();
+    services.AddGraphQLServer().WithoutRequestTimeLimit().AddQueryType<GuardedQuery>();
     await using var provider = services.BuildServiceProvider();
     var executor = await provider.GetRequestExecutorAsync();
 

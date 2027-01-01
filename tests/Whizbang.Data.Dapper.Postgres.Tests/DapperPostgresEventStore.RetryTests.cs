@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 using System.Diagnostics.CodeAnalysis;
+using Dapper;
 using Microsoft.Extensions.Logging.Abstractions;
 using Npgsql;
 using TUnit.Assertions.Extensions;
@@ -38,7 +39,7 @@ public record PostgresRetryTestEvent : IEvent {
 /// These tests cover implementation-specific paths not exercised by contract tests.
 /// Each test gets its own isolated PostgreSQL container for parallel execution.
 /// </summary>
-public sealed class DapperPostgresEventStoreRetryTests : IDisposable {
+public sealed class DapperPostgresEventStoreRetryTests {
 
   private TestFixture _testBase = null!;
   private DapperPostgresEventStore _store = null!;
@@ -56,7 +57,6 @@ public sealed class DapperPostgresEventStoreRetryTests : IDisposable {
 
     _store = new DapperPostgresEventStore(
       _testBase.ConnectionFactory,
-      _testBase.Executor,
       jsonOptions,
       adapter,
       sizeValidator,
@@ -68,22 +68,19 @@ public sealed class DapperPostgresEventStoreRetryTests : IDisposable {
 
   [After(Test)]
   public async Task CleanupAsync() {
-    await _testBase.DisposeAsync();
-  }
-
-  public void Dispose() {
-    _testBase?.DisposeAsync().AsTask().Wait();
-    GC.SuppressFinalize(this);
+    await _testBase.TeardownAsync();
   }
 
   /// <summary>
-  /// Twenty writers append to one stream at once and all succeed with versions 0..19 (#1555). The
+  /// Several writers append to one stream at once and all succeed with consecutive versions (#1555). The
   /// database assigns each version under the stream's lock, so nothing collides and nothing is retried.
   /// Deterministic: a peer holds the stream's lock until every append is observed waiting on it.
   /// </summary>
   [Test]
   public async Task AppendAsync_ParallelAppendsToOneStream_AllSucceedWithVersionsZeroToNMinusOneAsync() {
-    const int writers = 20;
+    // Every append holds a connection while it waits, beside the holder and the read that watches them, so all of them
+    // together stay within the test's connection budget (#3175); more would wait for a connection, not for the lock.
+    const int writers = PostgresContainerLimit.CONNECTIONS_PER_TEST / 2;
     var streamId = Guid.CreateVersion7();
     await using var holder = new NpgsqlConnection(_testBase.PublicConnectionString);
     await holder.OpenAsync();
@@ -162,9 +159,7 @@ public sealed class DapperPostgresEventStoreRetryTests : IDisposable {
 
     // Drop the event store table to cause a different kind of error
     using var connection = await _testBase.ConnectionFactory.CreateConnectionAsync();
-    await _testBase.Executor.ExecuteAsync(
-      connection,
-      "DROP TABLE IF EXISTS wh_event_store CASCADE",
+    await connection.ExecuteAsync("DROP TABLE IF EXISTS wh_event_store CASCADE",
       new { });
 
     // Act & Assert - Should throw exception (not unique violation, so no retry)
@@ -176,7 +171,7 @@ public sealed class DapperPostgresEventStoreRetryTests : IDisposable {
       PerspectivePrefix: "wh_per_"
     );
     var schemaSql = PostgresSchemaBuilder.Instance.BuildInfrastructureSchema(schemaConfig);
-    await _testBase.Executor.ExecuteAsync(connection, schemaSql, new { });
+    await connection.ExecuteAsync(schemaSql, new { });
   }
 
   private static MessageEnvelope<PostgresRetryTestEvent> _createTestEnvelope(Guid aggregateId) {

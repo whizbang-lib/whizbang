@@ -207,19 +207,20 @@ public class SagaWatchdogTickSubscriptionIntegrationTests {
           if (workerLogger is not null) {
             services.AddSingleton<ILogger<TransportConsumerWorker>>(workerLogger);
           }
-          // The test assembly's [Saga]-declared sagas and their generated tick receivers share the
-          // host, as they can in a real one; routing by saga name keeps each tick to its own saga.
           services.AddSingleton<ISagaEventEmitter, NoOpEmitter>();
-          services.AddGeneratorTestDefaultSaga();
-          services.AddGeneratorTestCustomBaseSaga();
-          services.AddGeneratorTestChainedSaga();
           global::Whizbang.Sagas.Component.Tests.Generated.DispatcherRegistrations.AddReceptors(services);
           global::Whizbang.Sagas.Component.Tests.Generated.DispatcherRegistrations.AddWhizbangReceptorRegistry(services);
           services.AddSingleton(ledger);
           if (withSagas) {
+            // The test assembly's [Saga]-declared sagas and their generated tick receivers share the host, as they can in
+            // a real one; routing by saga name keeps each tick to its own saga. Registering one brings the saga
+            // infrastructure (#2739), so a host without sagas registers none of them.
+            services.AddGeneratorTestDefaultSaga();
+            services.AddGeneratorTestCustomBaseSaga();
+            services.AddGeneratorTestChainedSaga();
             services.AddWhizbangSagas();
             if (registerParticipant) {
-              services.AddSagaService<RecordingSaga>();
+              services.AddSagaService<RecordingSaga>(SAGA, TimeSpan.FromDays(1));
             }
           }
         }))
@@ -304,8 +305,13 @@ public class SagaWatchdogTickSubscriptionIntegrationTests {
   }
 
   /// <summary>A hand-written saga, as <c>AddSagaService</c> exposes one to the router.</summary>
-  private sealed class RecordingSaga(TickLedger ledger) : ISagaWatchdogParticipant {
+  private sealed class RecordingSaga(TickLedger ledger) : ISagaWatchdogParticipant, ISagaRunStreamOwner {
+    // A participant with no runs of its own: there is no run stream to register.
+    static void ISagaRunStreamOwner.RegisterRunStream(string sagaName) { }
+
     public string SagaName => SAGA;
+    public Task<SagaCancelAccepted> CancelAsync(CancelSagaCommand command, CancellationToken cancellationToken) => throw new NotSupportedException();
+    public Task<bool> AbandonAtDeadlineAsync(SagaAbandonDeadlineEvent deadline, CancellationToken cancellationToken) => Task.FromResult(false);
 
     public Task<WatchdogTickOutcome> TryRecoverViaWatchdogTickAsync(
         SagaCompletionWatchdogTickEvent tick, CancellationToken cancellationToken) {

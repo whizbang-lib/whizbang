@@ -2,11 +2,13 @@
 // SPDX-License-Identifier: MIT
 
 using System;
+using System.Collections.Generic;
 using System.Threading.Tasks;
 using Npgsql;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
 using TUnit.Core;
+using Whizbang.Core.Messaging;
 
 namespace Whizbang.Data.EFCore.Postgres.Tests;
 
@@ -217,6 +219,29 @@ public class DigestEpochSqlTests : EFCoreTestBase {
 
     await Assert.That(await _epochRowAsync(conn, origin.ToString(), "", "Contracts.EpochProbe", 0)).IsNull()
       .Because("an unsettled event inside the range means the fold would be incomplete — the epoch must wait");
+  }
+
+  /// <summary>
+  /// #3087: the fold now answers the redelivery guard from its own read of the range, and the guard still asks about
+  /// every event in it, not only the ones the fold counts: a fresh ephemeral event on the local lane holds its epoch open
+  /// as it did when the question was asked apart.
+  /// </summary>
+  [Test]
+  public async Task CloseDigestEpochs_AFreshEventTheFoldDoesNotCount_StillBlocksItsEpochAsync() {
+    await using var conn = await _openAsync();
+    await _setWidthAsync(conn, 100);
+    var stream = Guid.NewGuid();
+
+    await _seedLocalAsync(conn, stream, Guid.NewGuid(), "Contracts.EpochProbe", 5, settled: true);
+    await _seedLocalAsync(conn, stream, Guid.NewGuid(), "Contracts.EpochProbe", 50, settled: false, flags: 8); // fresh, not counted
+    await _seedLocalAsync(conn, stream, Guid.NewGuid(), "Contracts.EpochProbe", 150, settled: true);
+
+    var closed = await _closeAsync(conn);
+
+    await Assert.That(closed).IsEqualTo(0)
+      .Because("the epoch holding the fresh event is the lane's first, and the frontier is contiguous");
+    await Assert.That(await _epochRowAsync(conn, ZERO, "", "Contracts.EpochProbe", 0)).IsNull()
+      .Because("an unsettled event in the range holds the epoch open whether or not the fold counts it");
   }
 
   [Test]
@@ -439,6 +464,138 @@ public class DigestEpochSqlTests : EFCoreTestBase {
       .Because("one budget slot exists and the lane that has waited LONGEST must take it — "
              + "a frontier frozen for days while other lanes close every cycle was the "
              + "observed starvation");
+  }
+
+  /// <summary>
+  /// #3087: the maintenance cycle closes one epoch per statement, so a statement whose budget is spent stops there: it
+  /// visits no further lane (no frontier pinned, no settled maximum read), and the next statement takes the lane that has
+  /// waited longest. Four epochs due across two lanes close in four statements, and a fifth closes nothing.
+  /// </summary>
+  [Test]
+  public async Task CloseDigestEpochs_ABudgetOfOne_ClosesOneEpoch_AndVisitsNoLaneAfterItAsync() {
+    await using var conn = await _openAsync();
+    await _setWidthAsync(conn, 100);
+    var first = Guid.NewGuid();
+    var second = Guid.NewGuid();
+    foreach (var lane in new[] { first, second }) {
+      // Settled maximum 250: epochs 0 and 1 of each lane are due.
+      foreach (var seq in new long[] { 5, 150, 250 }) {
+        await _seedReceivedAsync(conn, lane, Guid.NewGuid(), Guid.NewGuid(), "Contracts.EpochProbe", seq, settled: true);
+      }
+    }
+
+    var closed = await _closeAsync(conn, maxEpochs: 1);
+
+    await Assert.That(closed).IsEqualTo(1);
+    await Assert.That(await _frontierCountAsync(conn, first, second)).IsEqualTo(1L)
+      .Because("the statement's one epoch was closed on the first lane it visited, so it visited no lane after it");
+
+    List<int> rest = [];
+    for (var call = 0; call < 4; call++) {
+      rest.Add(await _closeAsync(conn, maxEpochs: 1));
+    }
+
+    await Assert.That(rest).IsEquivalentTo([1, 1, 1, 0], TUnit.Assertions.Enums.CollectionOrdering.Matching)
+      .Because("each statement closes at most one epoch, and the one after the last closes nothing");
+    await Assert.That(await _frontierCountAsync(conn, first, second, closedThrough: 1)).IsEqualTo(2L);
+  }
+
+  /// <summary>The frontier rows of <paramref name="a"/> and <paramref name="b"/>, closed through at least
+  /// <paramref name="closedThrough"/>.</summary>
+  private static async Task<long> _frontierCountAsync(NpgsqlConnection conn, Guid a, Guid b, long closedThrough = -1) {
+    await using var cmd = conn.CreateCommand();
+    cmd.CommandText = """
+      SELECT count(*) FROM wh_digest_epoch_frontiers
+      WHERE origin_service_id = ANY(@lanes) AND closed_through_epoch >= @through
+      """;
+    cmd.Parameters.AddWithValue("lanes", new[] { a, b });
+    cmd.Parameters.AddWithValue("through", closedThrough);
+    return (long)(await cmd.ExecuteScalarAsync())!;
+  }
+
+  /// <summary>
+  /// #3087: a lane blocked by an unsettled event is read once per maintenance cycle. It has waited longest, so every
+  /// statement that visits lanes in order reaches it first; the statement that finds it blocked reports it, and the
+  /// cycle's later statements skip it, so the other lane's three due epochs close without reading it again. The next
+  /// cycle reads it once more. Reads are counted where they happen, at the epoch fold's write, which every closure and
+  /// every settled check goes through.
+  /// </summary>
+  [Test]
+  public async Task Coordinator_ACycle_ReadsABlockedLaneOnce_ClosesTheOthers_AndTheNextCycleReadsItAgainAsync() {
+    await using var conn = await _openAsync();
+    await _setWidthAsync(conn, 100);
+    var blocked = Guid.NewGuid();
+    var open = Guid.NewGuid();
+    // Epoch 0 of the blocked lane is due (settled maximum 150) and holds an event that arrived inside the settle window.
+    await _seedReceivedAsync(conn, blocked, Guid.NewGuid(), Guid.NewGuid(), "Contracts.EpochProbe", 5, settled: true);
+    await _seedReceivedAsync(conn, blocked, Guid.NewGuid(), Guid.NewGuid(), "Contracts.EpochProbe", 50, settled: false);
+    await _seedReceivedAsync(conn, blocked, Guid.NewGuid(), Guid.NewGuid(), "Contracts.EpochProbe", 150, settled: true);
+    // Epochs 0, 1 and 2 of the other lane are due (settled maximum 350).
+    foreach (var seq in new long[] { 5, 150, 250, 350 }) {
+      await _seedReceivedAsync(conn, open, Guid.NewGuid(), Guid.NewGuid(), "Contracts.EpochProbe", seq, settled: true);
+    }
+    // The blocked lane waited longest (inside the stall window, so it is not forced through).
+    await using (var seed = conn.CreateCommand()) {
+      seed.CommandText = """
+        INSERT INTO wh_digest_epoch_frontiers (origin_service_id, closed_through_epoch, epoch_width, updated_at)
+        VALUES (@blocked, -1, 100, NOW() - INTERVAL '10 minutes'), (@open, -1, 100, NOW() - INTERVAL '5 minutes')
+        """;
+      seed.Parameters.AddWithValue(nameof(blocked), blocked);
+      seed.Parameters.AddWithValue(nameof(open), open);
+      await seed.ExecuteNonQueryAsync();
+    }
+    await _countEpochReadsAsync(conn);
+    await using var ctx = CreateDbContext();
+    var coordinator = new EFCoreWorkCoordinator<WorkCoordinationDbContext>(
+      ctx, Whizbang.Core.Serialization.JsonContextRegistry.CreateCombinedOptions());
+
+    var closed = await coordinator.CloseDigestEpochCycleAsync(settleSeconds: 3600, maxClosures: 64, epochWidth: null);
+
+    await Assert.That(closed).IsEqualTo(3).Because("the other lane's epochs close as before");
+    await Assert.That(await _frontierOfAsync(conn, open)).IsEqualTo(2L);
+    await Assert.That(await _frontierOfAsync(conn, blocked)).IsEqualTo(-1L).Because("the unsettled event still blocks it");
+    await Assert.That(await _epochReadsAsync(conn, blocked)).IsEqualTo(1L)
+      .Because("the statement that found the lane blocked reported it, and the cycle's later statements skipped it");
+
+    // With the width the maintenance worker writes each cycle (the lanes' own, so nothing changes).
+    var again = await coordinator.CloseDigestEpochCycleAsync(settleSeconds: 3600, maxClosures: 64, epochWidth: 100);
+
+    await Assert.That(again).IsEqualTo(0);
+    await Assert.That(await _epochReadsAsync(conn, blocked)).IsEqualTo(2L)
+      .Because("the skip list is the cycle's alone: the next cycle reads the blocked lane once again");
+  }
+
+  /// <summary>Counts every epoch read in the test's database: <c>_wh_write_epoch_fold</c>, through which every closure and
+  /// every settled check of an epoch reads it, is wrapped by a function that records its lane and epoch first.</summary>
+  private static async Task _countEpochReadsAsync(NpgsqlConnection conn) {
+    await using var cmd = conn.CreateCommand();
+    cmd.CommandText = """
+      CREATE TABLE probe_epoch_reads (lane UUID NOT NULL, epoch BIGINT NOT NULL);
+      ALTER FUNCTION _wh_write_epoch_fold(UUID, BIGINT, BIGINT, TIMESTAMPTZ, TIMESTAMPTZ) RENAME TO _wh_write_epoch_fold_probed;
+      CREATE FUNCTION _wh_write_epoch_fold(
+        p_lane UUID, p_epoch BIGINT, p_width BIGINT, p_closed_at TIMESTAMPTZ, p_unsettled_from TIMESTAMPTZ)
+      RETURNS BOOLEAN LANGUAGE plpgsql AS $$
+      BEGIN
+        INSERT INTO probe_epoch_reads (lane, epoch) VALUES (p_lane, p_epoch);
+        RETURN _wh_write_epoch_fold_probed(p_lane, p_epoch, p_width, p_closed_at, p_unsettled_from);
+      END;
+      $$;
+      """;
+    await cmd.ExecuteNonQueryAsync();
+  }
+
+  private static async Task<long> _epochReadsAsync(NpgsqlConnection conn, Guid lane) {
+    await using var cmd = conn.CreateCommand();
+    cmd.CommandText = "SELECT count(*) FROM probe_epoch_reads WHERE lane = @lane";
+    cmd.Parameters.AddWithValue(nameof(lane), lane);
+    return (long)(await cmd.ExecuteScalarAsync())!;
+  }
+
+  private static async Task<long> _frontierOfAsync(NpgsqlConnection conn, Guid lane) {
+    await using var cmd = conn.CreateCommand();
+    cmd.CommandText = "SELECT closed_through_epoch FROM wh_digest_epoch_frontiers WHERE origin_service_id = @lane";
+    cmd.Parameters.AddWithValue(nameof(lane), lane);
+    return (long)(await cmd.ExecuteScalarAsync())!;
   }
 
   [Test]

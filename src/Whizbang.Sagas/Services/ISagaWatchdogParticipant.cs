@@ -35,14 +35,49 @@ public interface ISagaWatchdogParticipant {
       SagaCompletionWatchdogTickEvent tick,
       CancellationToken cancellationToken);
 
+  /// <summary>Abandons the run a delivered abandon deadline names, when it is still not final.</summary>
+  /// <param name="deadline">The delivered deadline.</param>
+  /// <param name="cancellationToken">Cancels the attempt.</param>
+  /// <returns><see langword="true"/> when this call abandoned the run.</returns>
+  /// <docs>fundamentals/sagas/closing-the-books#abandon-timeframe</docs>
+  /// <tests>tests/Whizbang.Sagas.Component.Tests/Services/SagaWatchdogTickRoutingTests.cs:DeadlineRouter_DeliversADeadlineToTheSagaThatArmedItAsync</tests>
+  Task<bool> AbandonAtDeadlineAsync(SagaAbandonDeadlineEvent deadline, CancellationToken cancellationToken);
+
+  /// <summary>
+  /// Tries to reclaim a closed run's progress when its <see cref="SagaReclaimDueEvent"/> arrives, as
+  /// <see cref="SagaReclaimRouter"/> delivers it to a saga service written by hand.
+  /// </summary>
+  /// <remarks>
+  /// <c>BaseSagaService</c> implements it. The default, for a participant that is not one, reclaims nothing.
+  /// </remarks>
+  /// <param name="due">The delivered trigger.</param>
+  /// <param name="cancellationToken">Cancels the call.</param>
+  /// <returns>What the delivery did.</returns>
+  /// <docs>fundamentals/sagas/closing-the-books#reclaiming-progress</docs>
+  /// <tests>tests/Whizbang.Sagas.Component.Tests/Services/SagaWatchdogTickRoutingTests.cs:ReclaimRouter_DeliversATriggerToTheSagaThatScheduledItAsync</tests>
+  Task<SagaReclaimOutcome> ReclaimClosedRunAsync(SagaReclaimDueEvent due, CancellationToken cancellationToken)
+    => Task.FromResult(SagaReclaimOutcome.Unsupported);
+
+  /// <summary>
+  /// Cancels a run on another service's request: answers <see cref="SagaCancelAccepted"/> when the run is canceled (now
+  /// or by an earlier cancel), and refuses with <see cref="SagaRunClosedException"/> when another ending won first.
+  /// </summary>
+  /// <param name="command">The delivered command.</param>
+  /// <param name="cancellationToken">Cancels the call.</param>
+  /// <returns>The answer the sender receives.</returns>
+  /// <docs>fundamentals/sagas/closing-the-books#canceling-from-another-service</docs>
+  /// <tests>tests/Whizbang.Sagas.Component.Tests/SagaCancelCommandTests.cs:CancelCommand_HandWrittenSaga_RoutesThroughTheParticipantAsync</tests>
+  Task<SagaCancelAccepted> CancelAsync(CancelSagaCommand command, CancellationToken cancellationToken);
+
   /// <summary>
   /// Arms one watchdog tick for each of this saga's incomplete sagas whose chain has ended.
   /// </summary>
   /// <remarks>
   /// Called by the stranded-saga sweep in the maintenance cycle. The default arms nothing, for a
-  /// participant that cannot enumerate its sagas; <c>BaseSagaService</c> implements it.
+  /// participant that cannot enumerate its sagas; <c>BaseSagaService</c> implements it, and also gives
+  /// a closed run it is given its reclaim trigger when it has none (#2744).
   /// </remarks>
-  /// <param name="wakes">Which sagas still have a tick coming.</param>
+  /// <param name="wakes">Which sagas still have a tick, or a reclaim trigger, coming.</param>
   /// <param name="cancellationToken">Cancels the sweep.</param>
   /// <returns>How many ticks this call armed.</returns>
   /// <docs>fundamentals/sagas/completion-orchestration#stranded-sagas</docs>

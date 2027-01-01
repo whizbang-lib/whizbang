@@ -59,6 +59,15 @@ public sealed class ReceptorRegistryContribution {
   public IReadOnlyCollection<string>? HandledCollectiveEventTypes { get; init; }
 
   /// <summary>
+  /// The message types this assembly's receptors write, in the assembly-qualified wire form: every command and event a
+  /// receptor returns, unwrapped the way the cascade unwraps a response (#2900). Null (the default) for a contribution an
+  /// older generator built, or one built by hand: such an assembly may write types nobody can see, so the merged answer is
+  /// then unknown rather than missing them.
+  /// </summary>
+  /// <docs>extending/internals/receptor-registry-query#what-a-service-writes</docs>
+  public IReadOnlyCollection<string>? WrittenMessageTypes { get; init; }
+
+  /// <summary>
   /// The assembly that declared these receptors, so a host's view counts only its own service's (#2243).
   /// <see langword="null"/> for a contribution built without one, which every host counts.
   /// </summary>

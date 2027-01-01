@@ -5,7 +5,8 @@ using System.Diagnostics.Metrics;
 using System.Globalization;
 using System.Threading.Channels;
 using Microsoft.Extensions.DependencyInjection;
-using Microsoft.Extensions.Logging.Abstractions;
+using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Logging.Testing;
 using Microsoft.Extensions.Options;
 using Microsoft.Extensions.Time.Testing;
 using TUnit.Assertions;
@@ -41,19 +42,88 @@ public class PendingReclamationSamplerTests {
 
   [Test]
   public async Task TheInstanceThatTakesTheWindow_ReportsTheReadingAsync() {
-    var provider = new ScriptedProvider(_sample);
-    await using var host = new SamplerHost(provider, new TableStatisticsOptions { PendingReclamationCountCap = 10_000 });
+    var provider = new ScriptedProvider(_sample) { Database = "orders_db" };
+    var options = new TableStatisticsOptions { PendingReclamationCountCap = 10_000 };
+    await using var host = new SamplerHost(provider, options);
 
     var took = await host.StartAndWaitForSampleAsync();
     var readings = host.Read();
 
-    var window = new DateTimeOffset(2026, 1, 1, 0, 0, 0, TimeSpan.Zero).UtcTicks;
     await Assert.That(took).IsTrue();
     await Assert.That(provider.Requests[0]).IsEqualTo(new PendingReclamationRequest(
-      "whizbang:pending-reclamation:" + window.ToString(CultureInfo.InvariantCulture), 10_000))
-      .Because("every instance names the window the same way, from the clock, so exactly one of them gets it");
+      "whizbang:pending-reclamation:" + _windowAfter(_start, options, "orders_db").ToString(CultureInfo.InvariantCulture), 10_000))
+      .Because("every instance of the database names the window the same way, so exactly one of them gets it");
     await Assert.That(readings).Contains(("whizbang.maintenance.pending_rows", 10_000d, DEDUP));
     await Assert.That(readings).Contains(("whizbang.ephemeral.history_walk_remaining", 7d, "Shop.CartViewed"));
+  }
+
+  [Test]
+  public async Task AStart_WaitsForTheDatabasesNextWindow_NotTheIntervalsMultipleAsync() {
+    // #2911: windows on multiples of the interval started every database's reading at the same instant on a shared
+    // server, and a start read at once. The first reading waits for this database's window, shifted by its own phase.
+    var provider = new ScriptedProvider(_sample) { Database = "orders_db" };
+    var options = new TableStatisticsOptions { PendingReclamationSampleInterval = TimeSpan.FromMinutes(30) };
+    await using var host = new SamplerHost(provider, options);
+
+    var next = host.NextSample();
+    await host.StartAsync();
+    var due = await host.Clock.NextArmedAsync(_wait);
+    await Assert.That(provider.Requests).IsEmpty().Because("nothing is read before the first window");
+    host.Clock.Advance(due);
+    await next.WaitAsync(_wait);
+
+    var window = _windowAfter(_start, options, "orders_db");
+    var windows0 = SampleWindows.For(options.PendingReclamationSampleInterval, "orders_db", options.SampleJitter);
+    var phase = windows0.PhaseTicks;
+    await Assert.That(due).IsEqualTo(windows0.Next(_start, 0).Wait);
+    await Assert.That(window % options.PendingReclamationSampleInterval.Ticks).IsEqualTo(phase)
+      .Because("the window starts at the database's phase past a multiple of the interval");
+    await Assert.That(phase).IsNotEqualTo(0L);
+  }
+
+  [Test]
+  public async Task TheJitter_DelaysTheRunInsideItsWindow_AndTheClaimIsStillTheWindowAsync() {
+    var provider = new ScriptedProvider(_sample) { Database = "orders_db" };
+    var options = new TableStatisticsOptions { SampleJitter = 0.5 };
+    await using var host = new SamplerHost(provider, options, draw: 0.5);
+
+    var next = host.NextSample();
+    await host.StartAsync();
+    var due = await host.Clock.NextArmedAsync(_wait);
+    host.Clock.Advance(due);
+    await next.WaitAsync(_wait);
+
+    var windows = SampleWindows.For(options.PendingReclamationSampleInterval, "orders_db", 0.5);
+    var (window, wait) = windows.Next(_start, 0.5);
+    await Assert.That(due).IsEqualTo(wait);
+    await Assert.That(wait - (TimeSpan.FromTicks(window - _start.UtcTicks) + (options.PendingReclamationSampleInterval * 0.25)))
+      .IsGreaterThanOrEqualTo(TimeSpan.Zero).And.IsLessThan(TimeSpan.FromMilliseconds(1))
+      .Because("a quarter of the interval into the window, rounded up to the millisecond a timer is armed in");
+    await Assert.That(provider.Requests[0].ClaimKey).IsEqualTo("whizbang:pending-reclamation:" + window.ToString(CultureInfo.InvariantCulture));
+  }
+
+  [Test]
+  public async Task ADatabaseNameThatCannotBeRead_IsLogged_AndTheReadingStillRunsAsync() {
+    var provider = new ScriptedProvider(_sample) { DatabaseFailure = new InvalidOperationException("no catalog") };
+    var options = new TableStatisticsOptions();
+    await using var host = new SamplerHost(provider, options);
+
+    var took = await host.StartAndWaitForSampleAsync();
+
+    await Assert.That(took).IsTrue();
+    await Assert.That(provider.Requests[0].ClaimKey)
+      .IsEqualTo("whizbang:pending-reclamation:" + _windowAfter(_start, options, "").ToString(CultureInfo.InvariantCulture));
+  }
+
+  [Test]
+  public async Task AProviderDisposedWhileTheDatabaseIsNamed_StopsTheSamplerAsync() {
+    var provider = new ScriptedProvider(_sample) { DatabaseFailure = new ObjectDisposedException("data source") };
+    await using var host = new SamplerHost(provider, new TableStatisticsOptions());
+
+    await host.StartAsync();
+    await host.Sampler.ExecuteTask!.WaitAsync(_wait);
+
+    await Assert.That(provider.Requests).IsEmpty();
   }
 
   [Test]
@@ -61,20 +131,22 @@ public class PendingReclamationSamplerTests {
     // An instance that reported the last window and then lost the claim must not keep reporting it: two
     // instances would then report the same store, and a dashboard summing them would double it.
     var provider = new ScriptedProvider(_sample, null);
-    await using var host = new SamplerHost(provider, new TableStatisticsOptions());
+    var options = new TableStatisticsOptions();
+    await using var host = new SamplerHost(provider, options);
 
     await host.StartAndWaitForSampleAsync();
     var before = host.Read();
-    await host.Clock.WaitForArmedAsync(TimeSpan.FromMinutes(3), _wait);
+    var due = await host.Clock.NextArmedAsync(_wait);
     var next = host.NextSample();
-    host.Clock.Advance(TimeSpan.FromMinutes(3));
+    host.Clock.Advance(due);
     var took = await next.WaitAsync(_wait);
 
     await Assert.That(before).IsNotEmpty();
     await Assert.That(took).IsFalse();
     await Assert.That(host.Read()).IsEmpty();
-    var nextWindow = new DateTimeOffset(2026, 1, 1, 0, 5, 0, TimeSpan.Zero).UtcTicks;
-    await Assert.That(provider.Requests[1].ClaimKey).IsEqualTo("whizbang:pending-reclamation:" + nextWindow.ToString(CultureInfo.InvariantCulture))
+    var first = _windowAfter(_start, options, "");
+    await Assert.That(provider.Requests[1].ClaimKey)
+      .IsEqualTo("whizbang:pending-reclamation:" + (first + options.PendingReclamationSampleInterval.Ticks).ToString(CultureInfo.InvariantCulture))
       .Because("the sampler waits for the start of the next window, the moment every instance asks for it");
   }
 
@@ -83,15 +155,35 @@ public class PendingReclamationSamplerTests {
     var provider = new ScriptedProvider(new InvalidOperationException("the store refused"), _sample);
     await using var host = new SamplerHost(provider, new TableStatisticsOptions());
 
-    var next = host.NextSample();
+    var first = host.NextSample();
     await host.StartAsync();
-    await host.Clock.WaitForArmedAsync(TimeSpan.FromMinutes(3), _wait);
-    host.Clock.Advance(TimeSpan.FromMinutes(3));
+    host.Clock.Advance(await host.Clock.NextArmedAsync(_wait));
+    var due = await host.Clock.NextArmedAsync(_wait);
+    var next = host.NextSample();
+    host.Clock.Advance(due);
     var took = await next.WaitAsync(_wait);
 
+    await Assert.That(first.IsCompleted).IsFalse().Because("a failed read reports no sample");
     await Assert.That(took).IsTrue()
       .Because("one failed read costs one window, never the sampler");
     await Assert.That(provider.Requests.Count).IsEqualTo(2);
+  }
+
+  [Test]
+  public async Task WithNoOneListening_TheSampleIsStillReported_AndNothingFailsAsync() {
+    // SampleCompleted is optional: a host that never subscribes still gets the gauges, and the raise is not a failure.
+    var provider = new ScriptedProvider(_sample);
+    await using var host = new SamplerHost(provider, new TableStatisticsOptions(), subscribe: false);
+
+    await host.StartAsync();
+    host.Clock.Advance(await host.Clock.NextArmedAsync(_wait));
+    // The timer for the next window is armed only once this window's sample is reported and raised.
+    await host.Clock.NextArmedAsync(_wait);
+
+    await Assert.That(provider.Requests.Count).IsEqualTo(1);
+    await Assert.That(host.Read()).Contains(("whizbang.maintenance.pending_rows", 10_000d, DEDUP));
+    await Assert.That(host.Logger.Collector.GetSnapshot().Where(r => r.Level >= LogLevel.Warning)).IsEmpty()
+      .Because("raising the event with no handler must not fail the sample");
   }
 
   [Test]
@@ -123,6 +215,7 @@ public class PendingReclamationSamplerTests {
     await using var host = new SamplerHost(provider, new TableStatisticsOptions());
 
     await host.StartAsync();
+    host.Clock.Advance(await host.Clock.NextArmedAsync(_wait));
     await host.Sampler.ExecuteTask!.WaitAsync(_wait);
 
     await Assert.That(provider.Requests.Count).IsEqualTo(1);
@@ -135,10 +228,11 @@ public class PendingReclamationSamplerTests {
     services.AddSingleton<ITableStatisticsProvider>(provider);
     await using var container = services.BuildServiceProvider();
     using var factory = new TestMeterFactory();
+    // The system clock and random source: a one-tick interval so the first window starts at once.
     var sampler = new PendingReclamationSampler(
       container.GetRequiredService<IServiceScopeFactory>(),
       new MaintenanceMetrics(new WhizbangMetrics(factory)),
-      Options.Create(new TableStatisticsOptions()),
+      Options.Create(new TableStatisticsOptions { PendingReclamationSampleInterval = TimeSpan.FromTicks(1) }),
       logger: null);
     var sampled = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
     sampler.SampleCompleted += took => sampled.TrySetResult(took);
@@ -166,6 +260,15 @@ public class PendingReclamationSamplerTests {
       .Because("the interval and the cap come from the options; there is no safe default for a missing one");
   }
 
+  /// <summary>The window the first reading after <paramref name="now"/> claims, with no jitter drawn.</summary>
+  private static long _windowAfter(DateTimeOffset now, TableStatisticsOptions options, string database) =>
+    SampleWindows.For(options.PendingReclamationSampleInterval, database, options.SampleJitter).Next(now, 0).Window;
+
+  /// <summary>A random source that always draws the same share.</summary>
+  private sealed class FixedDraw(double draw) : Random {
+    public override double NextDouble() => draw;
+  }
+
   /// <summary>A sampler on a fake clock, with a listener on its own meter.</summary>
   private sealed class SamplerHost : IAsyncDisposable {
     private readonly ServiceProvider _container;
@@ -175,7 +278,7 @@ public class PendingReclamationSamplerTests {
     private readonly CancellationTokenSource _stopping = new();
     private TaskCompletionSource<bool> _next = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
-    public SamplerHost(ScriptedProvider? provider, TableStatisticsOptions options) {
+    public SamplerHost(ScriptedProvider? provider, TableStatisticsOptions options, double draw = 0, bool subscribe = true) {
       var services = new ServiceCollection();
       if (provider is not null) {
         services.AddSingleton<ITableStatisticsProvider>(provider);
@@ -186,9 +289,12 @@ public class PendingReclamationSamplerTests {
         _container.GetRequiredService<IServiceScopeFactory>(),
         metrics,
         Options.Create(options),
-        NullLogger<PendingReclamationSampler>.Instance,
-        Clock);
-      Sampler.SampleCompleted += took => Volatile.Read(ref _next).TrySetResult(took);
+        Logger,
+        Clock,
+        new FixedDraw(draw));
+      if (subscribe) {
+        Sampler.SampleCompleted += took => Volatile.Read(ref _next).TrySetResult(took);
+      }
 
       var meter = _factory.CreatedMeters[0];
       _listener.InstrumentPublished = (instrument, listener) => {
@@ -204,6 +310,9 @@ public class PendingReclamationSamplerTests {
 
     public ArmedTimerClock Clock { get; } = new(_start);
 
+    /// <summary>What the sampler logs.</summary>
+    public FakeLogger<PendingReclamationSampler> Logger { get; } = new();
+
     public PendingReclamationSampler Sampler { get; }
 
     /// <summary>The next sample's completion, with whether this instance took the window.</summary>
@@ -215,9 +324,11 @@ public class PendingReclamationSamplerTests {
 
     public Task StartAsync() => Sampler.StartAsync(_stopping.Token);
 
+    /// <summary>Starts the sampler, lets the clock reach its first window, and returns that sample's outcome.</summary>
     public async Task<bool> StartAndWaitForSampleAsync() {
       var next = NextSample();
       await StartAsync();
+      Clock.Advance(await Clock.NextArmedAsync(_wait));
       return await next.WaitAsync(_wait);
     }
 
@@ -255,6 +366,15 @@ public class PendingReclamationSamplerTests {
   private sealed class ScriptedProvider(params object?[] outcomes) : ITableStatisticsProvider {
     private int _calls;
 
+    /// <summary>The database the provider names; its windows' phase is read from it.</summary>
+    public string? Database { get; init; }
+
+    /// <summary>Thrown instead of naming the database, when set.</summary>
+    public Exception? DatabaseFailure { get; init; }
+
+    public Task<string?> GetDatabaseNameAsync(CancellationToken ct = default) =>
+      DatabaseFailure is null ? Task.FromResult(Database) : Task.FromException<string?>(DatabaseFailure);
+
     public List<PendingReclamationRequest> Requests { get; } = [];
 
     public Task<PendingReclamation?> SamplePendingReclamationAsync(
@@ -285,13 +405,10 @@ public class PendingReclamationSamplerTests {
       return timer;
     }
 
-    /// <summary>Completes once a timer with <paramref name="due"/> has been armed.</summary>
-    public async Task WaitForArmedAsync(TimeSpan due, TimeSpan timeout) {
+    /// <summary>The due time of the next timer armed.</summary>
+    public async Task<TimeSpan> NextArmedAsync(TimeSpan timeout) {
       using var cts = new CancellationTokenSource(timeout);
-      TimeSpan armed;
-      do {
-        armed = await _armed.Reader.ReadAsync(cts.Token);
-      } while (armed != due);
+      return await _armed.Reader.ReadAsync(cts.Token);
     }
   }
 }

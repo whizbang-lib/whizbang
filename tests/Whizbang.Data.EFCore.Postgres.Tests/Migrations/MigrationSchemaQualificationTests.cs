@@ -105,7 +105,7 @@ public class MigrationSchemaQualificationTests {
   private const int LAST_SHIPPED_MIGRATION = 212;
 
   private static IEnumerable<MigrationScript> _newMigrations() =>
-    _rawCorpus().Where(m => int.Parse(m.Name.AsSpan(0, 3), System.Globalization.CultureInfo.InvariantCulture) > LAST_SHIPPED_MIGRATION);
+    _rawCorpus().Where(m => int.Parse(m.Name.AsSpan(0, m.Name.IndexOf('_')), System.Globalization.CultureInfo.InvariantCulture) > LAST_SHIPPED_MIGRATION);
 
   [Test]
   public async Task NoNewMigration_AsksForTheCallersSchemaAsync() {

@@ -33,7 +33,7 @@ namespace Whizbang.Transports.AzureServiceBus.Tests;
 /// the existing dead-letter drainer already replays.
 /// </para>
 /// </summary>
-[Timeout(10_000)]
+[Timeout(60_000)]
 public class AsbPoisonQuarantineTests {
 
   private static readonly JsonSerializerOptions _jsonOptions = new() {

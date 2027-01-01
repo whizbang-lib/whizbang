@@ -13,6 +13,11 @@
     <TestingPlatformCaptureOutput>false</TestingPlatformCaptureOutput>
     <!-- Suppress CA1707: Test method names use underscores for readability (Given_When_Then pattern) -->
     <NoWarn>$(NoWarn);CA1707</NoWarn>
+    <!-- Every method is compiled once, fully optimized, on its first call, and never replaced. The allocation tests count
+         the bytes one thread allocates with ThreadAllocationMeter, which counts only with this off, so the counted calls
+         run the code their warm call compiled and nothing the runtime does when it promotes a method is counted
+         against them (#2886, #2955). -->
+    <TieredCompilation>false</TieredCompilation>
   </PropertyGroup>
   <!-- Source generator output is automatically included in compilation -->
   <!-- EmitCompilerGeneratedFiles just writes them to disk for viewing -->
@@ -38,7 +43,7 @@
   <ItemGroup>
     <!-- #2343: the rules' version and golden file, read by RuleSemanticsGoldenTests. Embedded so the test reads no
          files at run time (a unit test does no I/O, #1264), and a change to either rebuilds it. -->
-    <EmbeddedResource Include="..\..\src\Whizbang.Rules\rules-version.txt;..\..\src\Whizbang.Rules\rule-semantics.golden.txt"
+    <EmbeddedResource Include="..\..\src\Whizbang.Rules\rules-version.txt;..\..\src\Whizbang.Rules\rule-semantics.golden.txt;..\..\src\Whizbang.Rules\rule-versions.txt"
                       LogicalName="WhizbangRules/%(Filename)%(Extension)" />
   </ItemGroup>
   <!-- Test helpers shared between the Whizbang.Core unit test projects (#2392): each file has one home and is
@@ -46,5 +51,14 @@
        never a file that holds tests, which would then run twice. -->
   <ItemGroup>
     <Compile Include="../Whizbang.Core.Unit.Workers.Tests/Workers/NoOpWorkCoordinator.cs" Link="Shared/Workers/NoOpWorkCoordinator.cs" />
+    <Compile Include="../Whizbang.Core.Unit.Workers.Tests/Workers/FakeDbException.cs" Link="Shared/Workers/FakeDbException.cs" />
+  </ItemGroup>
+  <!-- The dependency injection container resolves by interpretation, as it does under AOT, and never compiles a
+       resolver in the background. Left on, its dynamic engine compiles a service's resolver on a thread-pool thread
+       after the service's first resolutions and installs it whenever that finishes, so the first call that runs it
+       compiles it on the calling thread at an iteration no test chooses (the 6th to the 9th dispatcher invoke in a
+       measured run, later under load). ThreadAllocationMeter counts only with this set (#2997). -->
+  <ItemGroup>
+    <RuntimeHostConfigurationOption Include="Microsoft.Extensions.DependencyInjection.DisableDynamicEngine" Value="true" />
   </ItemGroup>
 </Project>

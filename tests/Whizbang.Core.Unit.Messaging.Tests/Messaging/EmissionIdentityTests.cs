@@ -14,8 +14,9 @@ namespace Whizbang.Core.Tests.Messaging;
 /// <summary>
 /// A retry is not a republish: the id of an event a handler emits must be a function of the handling,
 /// so a redelivered inbox row re-derives the same ids and the store's primary keys absorb the copy.
-/// These tests pin the derivation (which inputs matter, which do not), the layout, and that derived ids sort
-/// in the order of the handlings and emissions they came from.
+/// These tests pin the derivation (which inputs matter, which do not), the layout, that one handling's emissions sort
+/// by their ordinals among themselves, and (#2801) that a cascade's nested handlings derive distinct ids whose order is
+/// not the cascade's: an id is identity, never a stream position.
 /// </summary>
 /// <code-under-test>src/Whizbang.Core/Messaging/EmissionIdentity.cs</code-under-test>
 [Category("Core")]
@@ -169,6 +170,53 @@ public class EmissionIdentityTests {
     var sorted = ids.OrderBy(id => id.ToString("N"), StringComparer.Ordinal).ToArray();
 
     await Assert.That(sorted.SequenceEqual(ids)).IsTrue();
+  }
+
+  /// <summary>
+  /// #2801: two nested handlings never derive the same id. A cascade (a root, each event handled by the same service and
+  /// handler and emitting the same types, five levels deep) is the shape most likely to collide: every level keeps the
+  /// root's prefix and counts its ordinals from zero, so ids of one ordinal differ only in what the canonical string
+  /// hashes, and that string names each handling's source in full. Every id is distinct, and none equals the root.
+  /// </summary>
+  [Test]
+  public async Task Derive_ACascadesNestedHandlings_NeverDeriveTheSameIdAsync() {
+    var root = (Guid)TrackedGuid.New();
+    var all = new List<Guid>();
+    var level = new List<Guid> { root };
+    for (var depth = 0; depth < 5; depth++) {
+      var next = new List<Guid>();
+      foreach (var source in level) {
+        for (var ordinal = 0; ordinal < 4; ordinal++) {
+          next.Add(EmissionIdentity.Derive(source, SERVICE, HANDLER, TYPE, ordinal));
+        }
+      }
+      all.AddRange(next);
+      level = next;
+    }
+
+    await Assert.That(all.Count).IsEqualTo(4 + 16 + 64 + 256 + 1024);
+    await Assert.That(all.Distinct().Count()).IsEqualTo(all.Count)
+      .Because("each handling's canonical string names its own source, so no two handlings derive one id");
+    await Assert.That(all).DoesNotContain(root);
+  }
+
+  /// <summary>
+  /// #2801: the order of a cascade's derived ids is not the cascade's. Every level shares the root's first 80 bits, and
+  /// two nested handlings' first emissions share the ordinal field too, so they sort by hash bits: no ordering decision
+  /// may read them as positions (the stream's versions and its origin's positions decide).
+  /// </summary>
+  [Test]
+  public async Task Derive_NestedHandlingsFirstEmissions_ShareEveryOrderingBit_SoOnlyTheHashOrdersThemAsync() {
+    var root = (Guid)TrackedGuid.New();
+    var first = EmissionIdentity.Derive(root, SERVICE, HANDLER, TYPE, 0);
+    var second = EmissionIdentity.Derive(root, SERVICE, HANDLER, TYPE, 1);
+    var childOfFirst = EmissionIdentity.Derive(first, SERVICE, HANDLER, TYPE, 0);
+    var childOfSecond = EmissionIdentity.Derive(second, SERVICE, HANDLER, TYPE, 0);
+
+    static string orderingBits(Guid id) => id.ToString("N")[..23];   // the prefix and the ordinal field
+    await Assert.That(orderingBits(childOfFirst)).IsEqualTo(orderingBits(childOfSecond))
+      .Because("each level keeps the root's prefix and replaces the ordinal with its own, so the two collapse");
+    await Assert.That(childOfFirst).IsNotEqualTo(childOfSecond);
   }
 
   [Test]

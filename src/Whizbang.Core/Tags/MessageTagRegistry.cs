@@ -1,6 +1,7 @@
 // Copyright (c) whizbang-lib contributors.
 // SPDX-License-Identifier: MIT
 
+using System.Collections.Concurrent;
 using Whizbang.Core.Registry;
 
 namespace Whizbang.Core.Tags;
@@ -70,4 +71,37 @@ public static class MessageTagRegistry {
   /// Count of registered tag registries (for diagnostics/testing).
   /// </summary>
   public static int Count => AssemblyRegistry<IMessageTagRegistry>.Count;
+
+  private sealed record HasTagsSnapshot(int Generation, ConcurrentDictionary<Type, bool> Cache);
+  private static volatile HasTagsSnapshot? _hasTagsSnapshot;
+  private static readonly Lock _hasTagsLock = new();
+
+  /// <summary>
+  /// Returns whether any tag registration exists for <paramref name="messageType"/> across all registered registries.
+  /// </summary>
+  /// <remarks>
+  /// Cached per message type against <see cref="AssemblyRegistry{IMessageTagRegistry}"/>'s registration generation so
+  /// repeated lookups on the dispatcher's fast path allocate nothing while dynamic registrations in tests or lazy
+  /// assembly loads invalidate the cache automatically.
+  /// </remarks>
+  /// <param name="messageType">The message type to check.</param>
+  /// <returns><c>true</c> if at least one tag registration targets <paramref name="messageType"/>; otherwise <c>false</c>.</returns>
+  /// <tests>tests/Whizbang.Core.Unit.Dispatcher.Tests/Dispatcher/DispatcherLocalInvokeGeneratedStreamAllocationTests.cs</tests>
+  public static bool HasTagsFor(Type messageType) {
+    ArgumentNullException.ThrowIfNull(messageType);
+    var generation = AssemblyRegistry<IMessageTagRegistry>.Generation;
+    var snapshot = _hasTagsSnapshot;
+    if (snapshot is null || snapshot.Generation != generation) {
+      lock (_hasTagsLock) {
+        snapshot = new HasTagsSnapshot(AssemblyRegistry<IMessageTagRegistry>.Generation, new ConcurrentDictionary<Type, bool>());
+        _hasTagsSnapshot = snapshot;
+      }
+    }
+    if (snapshot.Cache.TryGetValue(messageType, out var hasTags)) {
+      return hasTags;
+    }
+    var computed = GetTagsFor(messageType).Any();
+    snapshot.Cache.TryAdd(messageType, computed);
+    return computed;
+  }
 }

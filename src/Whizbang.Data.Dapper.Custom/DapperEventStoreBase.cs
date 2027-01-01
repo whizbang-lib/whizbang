@@ -25,20 +25,48 @@ namespace Whizbang.Data.Dapper.Custom;
 /// <tests>tests/Whizbang.Data.Tests/DapperEventStoreTests.cs</tests>
 public abstract class DapperEventStoreBase : IEventStore {
   protected IDbConnectionFactory ConnectionFactory { get; }
-  protected IDbExecutor Executor { get; }
   protected JsonSerializerOptions JsonOptions { get; }
+
+  /// <summary>The time-ordering check every append runs before anything is stored (#2528).</summary>
+  protected Whizbang.Core.Validation.GuidOrderingValidator GuidOrdering { get; }
+
+  /// <summary>Resolves the keys of a protected payload before it is written or read (#2850); none refuses such a payload.</summary>
+  protected Whizbang.Core.DataProtection.ProtectedPayloadLeases ProtectedPayloads { get; }
 
   protected DapperEventStoreBase(
     IDbConnectionFactory connectionFactory,
-    IDbExecutor executor,
     JsonSerializerOptions jsonOptions
+  ) : this(connectionFactory, jsonOptions, guidOrdering: null) { }
+
+  /// <summary>
+  /// Initializes the store with the time-ordering check its appends run (#2528).
+  /// </summary>
+  /// <param name="connectionFactory">The connection factory.</param>
+  /// <param name="jsonOptions">The JSON options.</param>
+  /// <param name="guidOrdering">The time-ordering check, or null for the default validator.</param>
+  protected DapperEventStoreBase(
+    IDbConnectionFactory connectionFactory,
+    JsonSerializerOptions jsonOptions,
+    Whizbang.Core.Validation.GuidOrderingValidator? guidOrdering
+  ) : this(connectionFactory, jsonOptions, guidOrdering, protectedPayloads: null) { }
+
+  /// <summary>Creates the store with its time-ordering check and the key leases of protected payloads (#2850).</summary>
+  /// <param name="connectionFactory">The connection factory.</param>
+  /// <param name="jsonOptions">The JSON options.</param>
+  /// <param name="guidOrdering">The time-ordering check, or null for the default validator.</param>
+  /// <param name="protectedPayloads">The key leases, or null to refuse protected payloads.</param>
+  protected DapperEventStoreBase(
+    IDbConnectionFactory connectionFactory,
+    JsonSerializerOptions jsonOptions,
+    Whizbang.Core.Validation.GuidOrderingValidator? guidOrdering,
+    Whizbang.Core.DataProtection.ProtectedPayloadLeases? protectedPayloads
   ) {
+    GuidOrdering = guidOrdering ?? Whizbang.Core.Validation.GuidOrderingValidator.Default;
+    ProtectedPayloads = protectedPayloads ?? Whizbang.Core.DataProtection.ProtectedPayloadLeases.None;
     ArgumentNullException.ThrowIfNull(connectionFactory);
-    ArgumentNullException.ThrowIfNull(executor);
     ArgumentNullException.ThrowIfNull(jsonOptions);
 
     ConnectionFactory = connectionFactory;
-    Executor = executor;
     JsonOptions = jsonOptions;
   }
 
@@ -156,6 +184,7 @@ public abstract class DapperEventStoreBase : IEventStore {
   protected abstract string GetEventsBetweenSql();
 
   /// <inheritdoc />
+  /// <tests>tests/Whizbang.Data.Dapper.Postgres.Tests/DapperStoredMetadataRowValuesTests.cs:EveryReader_ReadsATrimmedRow_AsItReadTheSameRowInTheSlimFormAsync</tests>
   public async Task<List<MessageEnvelope<TMessage>>> GetEventsBetweenAsync<TMessage>(
       Guid streamId,
       Guid? afterEventId,
@@ -165,21 +194,18 @@ public abstract class DapperEventStoreBase : IEventStore {
     using var connection = await ConnectionFactory.CreateConnectionAsync(cancellationToken);
     EnsureConnectionOpen(connection);
 
-    var sql = GetEventsBetweenSql();
-    var parameters = new {
-      StreamId = streamId,
-      AfterEventId = afterEventId,
-      UpToEventId = upToEventId
-    };
-
-    var rows = await Executor.QueryAsync<EventRow>(connection, sql, parameters, cancellationToken: cancellationToken);
+    var rows = await QueryEventsBetweenAsync(connection, GetEventsBetweenSql(), streamId, afterEventId, upToEventId, cancellationToken);
     var envelopes = new List<MessageEnvelope<TMessage>>();
 
     var eventTypeInfo = JsonOptions.GetTypeInfo(typeof(TMessage));
 
     foreach (var row in rows) {
-      var eventData = JsonSerializer.Deserialize(row.EventData, eventTypeInfo)
-        ?? throw new InvalidOperationException($"Failed to deserialize event of type {row.EventType}");
+      object? read;
+      // #2850: a protected payload is read under its keys.
+      using (ProtectedPayloads.EnterForRead(typeof(TMessage), row.EventData)) {
+        read = JsonSerializer.Deserialize(row.EventData, eventTypeInfo);
+      }
+      var eventData = read ?? throw new InvalidOperationException($"Failed to deserialize event of type {row.EventType}");
 
       envelopes.Add(_buildEnvelope<TMessage>((TMessage)eventData, row));
     }
@@ -188,6 +214,7 @@ public abstract class DapperEventStoreBase : IEventStore {
   }
 
   /// <inheritdoc />
+  /// <tests>tests/Whizbang.Data.Dapper.Postgres.Tests/DapperStoredMetadataRowValuesTests.cs:EveryReader_ReadsATrimmedRow_AsItReadTheSameRowInTheSlimFormAsync</tests>
   public async Task<List<MessageEnvelope<IEvent>>> GetEventsBetweenPolymorphicAsync(
       Guid streamId,
       Guid? afterEventId,
@@ -200,14 +227,7 @@ public abstract class DapperEventStoreBase : IEventStore {
     using var connection = await ConnectionFactory.CreateConnectionAsync(cancellationToken);
     EnsureConnectionOpen(connection);
 
-    var sql = GetEventsBetweenSql();
-    var parameters = new {
-      StreamId = streamId,
-      AfterEventId = afterEventId,
-      UpToEventId = upToEventId
-    };
-
-    var rows = await Executor.QueryAsync<EventRow>(connection, sql, parameters, cancellationToken: cancellationToken);
+    var rows = await QueryEventsBetweenAsync(connection, GetEventsBetweenSql(), streamId, afterEventId, upToEventId, cancellationToken);
     var envelopes = new List<MessageEnvelope<IEvent>>();
 
     // Build type lookup dictionary for fast O(1) lookups (AOT-compatible)
@@ -232,15 +252,78 @@ public abstract class DapperEventStoreBase : IEventStore {
     using var connection = await ConnectionFactory.CreateConnectionAsync(cancellationToken);
     EnsureConnectionOpen(connection);
 
-    var sql = GetLastSequenceSql();
-
-    var lastSequence = await Executor.ExecuteScalarAsync<long?>(
-      connection,
-      sql,
-      new { StreamId = streamId },
-      cancellationToken: cancellationToken);
+    var lastSequence = await QueryLastSequenceAsync(connection, GetLastSequenceSql(), streamId, cancellationToken);
 
     return lastSequence ?? -1;
+  }
+
+  /// <summary>
+  /// The statement every store statement runs as (#3150): a plain ADO.NET command on <paramref name="connection"/>. A
+  /// driver overrides it to run its statements as its own command.
+  /// </summary>
+  /// <param name="connection">The open connection.</param>
+  /// <param name="sql">The statement.</param>
+  /// <param name="transaction">The transaction it runs in, if any.</param>
+  /// <returns>The statement, with nothing bound.</returns>
+  /// <tests>tests/Whizbang.Data.Tests/DapperEventStoreBaseTests.cs</tests>
+  protected virtual DbStatement CreateStatement(IDbConnection connection, string sql, IDbTransaction? transaction = null) =>
+    DbStatement.On(connection, sql, transaction);
+
+  /// <summary>
+  /// Runs <see cref="GetEventsBetweenSql"/>, binding <c>@StreamId</c>, <c>@AfterEventId</c> and <c>@UpToEventId</c>.
+  /// </summary>
+  /// <remarks>
+  /// Runs as a <see cref="CreateStatement"/> statement, a plain ADO.NET command, so it runs under native AOT (#3150). Each column is read by name, ignoring case, as Dapper
+  /// read it; a column the statement does not select leaves its member at its default.
+  /// </remarks>
+  /// <param name="connection">The open connection.</param>
+  /// <param name="sql">The statement.</param>
+  /// <param name="streamId">The stream.</param>
+  /// <param name="afterEventId">The exclusive lower bound, or null to read from the stream's start.</param>
+  /// <param name="upToEventId">The inclusive upper bound.</param>
+  /// <param name="cancellationToken">Cancellation token.</param>
+  /// <returns>The rows, in the statement's order.</returns>
+  protected virtual async Task<IReadOnlyList<EventRow>> QueryEventsBetweenAsync(
+      IDbConnection connection, string sql, Guid streamId, Guid? afterEventId, Guid upToEventId, CancellationToken cancellationToken) {
+    await using var statement = CreateStatement(connection, sql)
+      .Bind("StreamId", streamId).Bind("AfterEventId", afterEventId).Bind("UpToEventId", upToEventId);
+    return await statement.QueryAsync(ReadEventRow, cancellationToken).ConfigureAwait(false);
+  }
+
+  /// <summary>Runs <see cref="GetLastSequenceSql"/>, binding <c>@StreamId</c>.</summary>
+  /// <remarks>Runs as a <see cref="CreateStatement"/> statement; see <see cref="QueryEventsBetweenAsync"/> (#3150).</remarks>
+  /// <param name="connection">The open connection.</param>
+  /// <param name="sql">The statement.</param>
+  /// <param name="streamId">The stream.</param>
+  /// <param name="cancellationToken">Cancellation token.</param>
+  /// <returns>The stream's last sequence, or null when it has none.</returns>
+  protected virtual async Task<long?> QueryLastSequenceAsync(IDbConnection connection, string sql, Guid streamId, CancellationToken cancellationToken) {
+    await using var statement = CreateStatement(connection, sql).Bind("StreamId", streamId);
+    return await statement.ScalarInt64Async(cancellationToken).ConfigureAwait(false);
+  }
+
+  /// <summary>
+  /// Reads an event row as the store's reads select it, by column name as Dapper did: a column the read does not select
+  /// leaves its member at its default.
+  /// </summary>
+  /// <param name="row">The current row.</param>
+  /// <returns>The row.</returns>
+  /// <tests>tests/Whizbang.Data.Tests/DapperEventStoreBaseTests.cs:ReadEventRow_RequiresARowAsync</tests>
+  protected static EventRow ReadEventRow(DbStatementRow row) {
+    ArgumentNullException.ThrowIfNull(row);
+    return new() {
+      EventId = row.GetGuid("EventId"),
+      EventType = row.GetString("EventType", string.Empty)!,
+      EventData = row.GetString("EventData", string.Empty)!,
+      Metadata = row.GetString("Metadata", string.Empty)!,
+      Scope = row.GetString("Scope"),
+      Version = row.GetInt64("Version"),
+      IsFirstInStream = row.GetBoolean("IsFirstInStream"),
+      OriginServiceId = row.GetGuid("OriginServiceId"),
+      OriginCommitSequence = row.GetInt64("OriginCommitSequence"),
+      OriginStreamVersion = row.GetInt64("OriginStreamVersion"),
+      CommitSequence = row.GetInt64("CommitSequence"),
+    };
   }
 
   /// <summary>
@@ -256,8 +339,12 @@ public abstract class DapperEventStoreBase : IEventStore {
     }
 
     var eventTypeInfo = JsonOptions.GetTypeInfo(concreteType);
-    var eventData = JsonSerializer.Deserialize(row.EventData, eventTypeInfo)
-      ?? throw new InvalidOperationException($"Failed to deserialize event of type {row.EventType}");
+    object? read;
+    // #2850: a protected payload is read under its keys.
+    using (ProtectedPayloads.EnterForRead(concreteType, row.EventData)) {
+      read = JsonSerializer.Deserialize(row.EventData, eventTypeInfo);
+    }
+    var eventData = read ?? throw new InvalidOperationException($"Failed to deserialize event of type {row.EventType}");
 
     return _buildEnvelope<IEvent>((IEvent)eventData, row);
   }
@@ -266,7 +353,7 @@ public abstract class DapperEventStoreBase : IEventStore {
   /// Builds a MessageEnvelope from deserialized event data and the raw row metadata/scope.
   /// </summary>
   private MessageEnvelope<TMessage> _buildEnvelope<TMessage>(TMessage payload, EventRow row) {
-    var (messageId, hops, dispatchContext) = _deserializeMetadataAndHops(row.Metadata, row.EventType);
+    var (messageId, hops, dispatchContext) = _deserializeMetadataAndHops(row.Metadata, row.EventType, row.EventId);
     StoredScope.RestoreInto(hops, StoredScope.Read(row.Scope, JsonOptions));
 
     return new MessageEnvelope<TMessage> {
@@ -276,17 +363,24 @@ public abstract class DapperEventStoreBase : IEventStore {
       DispatchContext = dispatchContext ?? new MessageDispatchContext { Mode = DispatchModes.Outbox, Source = MessageSource.Local },
       // #1738: the stream version, when the read selects it, which is how the archive seam sees a gap at a stream's start.
       LocalStreamVersion = row.Version,
+      // #2509: the event's origin, when the read selects it, as the EF Core store carries it: a replay deals a received
+      // stream into its origin's order by it.
+      SourceServiceId = row.OriginServiceId ?? Guid.Empty,
+      SourceCommitSequence = row.OriginCommitSequence ?? 0,
+      // #2800: the version the origin appended it at, which places an event received before its stamp.
+      SourceStreamVersion = row.OriginStreamVersion,
+      // #3193: its commit sequence here, when the read selects it: a replay decides "committed after" by it alone (#3154).
+      LocalCommitSequence = row.CommitSequence,
     };
   }
 
-  private (Guid messageId, List<MessageHop> hops, MessageDispatchContext? dispatchContext) _deserializeMetadataAndHops(string metadataJson, string eventType) {
+  private (Guid messageId, List<MessageHop> hops, MessageDispatchContext? dispatchContext) _deserializeMetadataAndHops(string metadataJson, string eventType, Guid? eventId) {
     var metadataDictTypeInfo = JsonOptions.GetTypeInfo(typeof(Dictionary<string, JsonElement>));
     var metadataDict = JsonSerializer.Deserialize(metadataJson, metadataDictTypeInfo) as Dictionary<string, JsonElement>
                        ?? throw new InvalidOperationException($"Failed to deserialize metadata for event type {eventType}");
 
-    var messageId = metadataDict.TryGetValue("message_id", out var msgIdElem)
-      ? Guid.Parse(msgIdElem.GetString()!)
-      : throw new InvalidOperationException("message_id not found in metadata");
+    // #2323: a row whose message id is its event id leaves it out.
+    var messageId = JsonbPersistenceModel.MessageIdOf(metadataDict, eventId);
 
     List<MessageHop> hops;
     if (metadataDict.TryGetValue("hops", out var hopsElem)) {
@@ -309,6 +403,11 @@ public abstract class DapperEventStoreBase : IEventStore {
   /// Internal row structure for Dapper mapping (3-column JSONB pattern).
   /// </summary>
   protected class EventRow {
+    /// <summary>
+    /// The row's event id (<c>wh_event_store.event_id</c>), when the read selects it: the message id of a row whose
+    /// metadata left it out (#2323).
+    /// </summary>
+    public Guid? EventId { get; set; }
     public string EventType { get; set; } = string.Empty;
     public string EventData { get; set; } = string.Empty;
     public string Metadata { get; set; } = string.Empty;
@@ -320,6 +419,26 @@ public abstract class DapperEventStoreBase : IEventStore {
     /// stream holds no version 0.
     /// </summary>
     public bool IsFirstInStream { get; set; }
+    /// <summary>
+    /// The service the event was received from (<c>wh_event_store.origin_service_id</c>), when the read selects it; null
+    /// for a local event (#2509).
+    /// </summary>
+    public Guid? OriginServiceId { get; set; }
+    /// <summary>
+    /// The event's position at the service it was received from (<c>wh_event_store.origin_commit_sequence</c>), when the
+    /// read selects it; null for a local event (#2509).
+    /// </summary>
+    public long? OriginCommitSequence { get; set; }
+    /// <summary>
+    /// The version the origin appended the event at (<c>wh_event_store.origin_stream_version</c>), when the read selects
+    /// it; null for a local event or one from an origin that sent none (#2800).
+    /// </summary>
+    public long? OriginStreamVersion { get; set; }
+    /// <summary>
+    /// The event's commit sequence here (<c>wh_event_store.commit_sequence</c>), when the read selects it; null while the
+    /// event is not stamped yet (#3193).
+    /// </summary>
+    public long? CommitSequence { get; set; }
   }
 
   /// <inheritdoc />

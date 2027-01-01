@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
@@ -42,13 +43,16 @@ namespace Whizbang.Data.EFCore.Postgres.Tests.Perspectives;
 /// <code-under-test>src/Whizbang.Data.EFCore.Postgres/EFCorePerspectiveTableSwapperFactory.cs</code-under-test>
 [Category("Integration")]
 [Category("Shard2")]
-public class BlueGreenRebuildIntegrationTests : EFCoreTestBase {
+public partial class BlueGreenRebuildIntegrationTests : EFCoreTestBase {
+  /// <summary>Waits for deleted rows to become removable, so it needs a cleanup horizon no other test holds (#3257).</summary>
+  protected internal override bool UsesTheCleanupHorizonServer => true;
+
   private const string PERSPECTIVE = "Whizbang.Data.EFCore.Postgres.Tests.Perspectives.RebuildBalancePerspective";
   // The registry is keyed by the MODEL, which is what the schema pass writes. Seeding it under the
   // PERSPECTIVE name built a world where the old lookup worked, which is how #1308 kept green
   // integration coverage over a mode that could not run against a real schema.
   private const string MODEL = "Whizbang.Data.EFCore.Postgres.Tests.Perspectives.RebuildBalanceModel";
-  private const string TABLE = "wh_per_rebuild_balance";
+  private const string TABLE = "wh_per_rebuild_balance__store";
   private const decimal STALE = 999m;
 
   [Test]
@@ -140,7 +144,7 @@ public class BlueGreenRebuildIntegrationTests : EFCoreTestBase {
       await store.PurgeByPartitionKeyAsync(id);
       await Assert.That(await store.GetByStreamIdAsync(id)).IsNull();
     }
-    using (PerspectiveTableRedirect.Begin("wh_per_some_other_table", "elsewhere")) {
+    using (PerspectiveTableRedirect.Begin("wh_per_some_other_table__store", "elsewhere")) {
       await Assert.That(await store.GetByStreamIdAsync(id)).IsNull()
         .Because("A redirect of another table leaves this store on its own table.");
     }
@@ -168,7 +172,8 @@ public class BlueGreenRebuildIntegrationTests : EFCoreTestBase {
     services.AddScoped(_ => new WorkCoordinationDbContext(DbContextOptions));
     await using var sp = services.BuildServiceProvider();
     var inMemory = new ServiceCollection();
-    inMemory.AddDbContext<InMemoryContext>(o => o.UseInMemoryDatabase("swapper-factory"));
+    // EF Core fails the 21st provider a process builds; ignore it so this result never depends on what shares the shard (#2748).
+    inMemory.AddDbContext<InMemoryContext>(o => o.UseInMemoryDatabase("swapper-factory").ConfigureWarnings(w => w.Ignore(CoreEventId.ManyServiceProvidersCreatedWarning)));
     await using var inMemorySp = inMemory.BuildServiceProvider();
 
     var swapper = EFCorePerspectiveTableSwapperFactory.Create(sp, typeof(WorkCoordinationDbContext));
@@ -428,13 +433,22 @@ public class BlueGreenRebuildIntegrationTests : EFCoreTestBase {
 
   // ── Fixture ─────────────────────────────────────────────────────────────────────────────────
 
-  private ServiceProvider _services(Func<Task> beforeEachStream, Func<IServiceProvider, Task> onFirstRun, PgRoleElector? elector = null) {
+  private ServiceProvider _services(
+      Func<Task> beforeEachStream, Func<IServiceProvider, Task> onFirstRun, PgRoleElector? elector = null,
+      BlueGreenRebuildOptions? options = null, PerspectiveRebuildOptions? rebuildOptions = null, bool observed = true,
+      Func<Guid, bool>? failStream = null) {
     var services = new ServiceCollection();
     if (elector is not null) {
       services.AddSingleton<IDutyElector>(elector);
       services.AddSingleton<IRoleAssignmentReader>(elector);
     }
     services.AddLogging();
+    if (options is not null) {
+      services.AddSingleton(Options.Create(options));
+    }
+    if (rebuildOptions is not null) {
+      services.AddSingleton(Options.Create(rebuildOptions));
+    }
     services.AddScoped(_ => new WorkCoordinationDbContext(DbContextOptions));
     services.AddScoped<DbContext>(s => s.GetRequiredService<WorkCoordinationDbContext>());
     services.AddScoped<IEventStore>(s => new EFCoreEventStore<WorkCoordinationDbContext>(s.GetRequiredService<WorkCoordinationDbContext>()));
@@ -447,9 +461,21 @@ public class BlueGreenRebuildIntegrationTests : EFCoreTestBase {
     var registryType = asm.GetTypes().Single(t => t.Name == "PerspectiveRunnerRegistry" &&
       t.Namespace == "Whizbang.Data.EFCore.Postgres.Tests.Generated");
     services.AddSingleton(registryType);
-    services.AddSingleton<IPerspectiveRunnerRegistry>(s =>
-      new ObservingRegistry((IPerspectiveRunnerRegistry)s.GetRequiredService(registryType), beforeEachStream,
-        () => onFirstRun(s)));
+    // An observed runner wraps the generated one and reads each stream on its own; an unobserved one is the generated
+    // runner itself, as a host runs it.
+    services.AddSingleton<IPerspectiveRunnerRegistry>(s => observed
+      ? new ObservingRegistry((IPerspectiveRunnerRegistry)s.GetRequiredService(registryType), beforeEachStream, () => onFirstRun(s), failStream)
+      : (IPerspectiveRunnerRegistry)s.GetRequiredService(registryType));
+    // What the driver registers beside the rebuild (#2513): the purge markers a missing row is probed in, and the state
+    // source that reads a batch's rows, markers and commit sequences with one statement each.
+    services.AddSingleton<IPerspectivePurgeMarkerStore>(_ =>
+      new Whizbang.Data.Postgres.PostgresPerspectivePurgeMarkerStore(NpgsqlDataSource.Create(ConnectionString).OpenConnectionAsync));
+    services.AddSingleton<IPerspectiveStateSource, BatchedPerspectiveStateSource>();
+    // The write sinks the driver registers (#2246), unkeyed and under the context, which a rebuild in place writes each
+    // batch's rows through (#2522).
+    services.AddScoped<IPerspectiveWriteSink>(s => new EFCorePostgresPerspectiveWriteSink(s.GetRequiredService<WorkCoordinationDbContext>()));
+    services.AddKeyedScoped<IPerspectiveWriteSink>(typeof(WorkCoordinationDbContext), (s, _) =>
+      new EFCorePostgresPerspectiveWriteSink(s.GetRequiredService<WorkCoordinationDbContext>()));
     services.AddScoped<IPerspectiveCheckpointCompleter>(s =>
       new EFCorePostgresPerspectiveCheckpointCompleter(s.GetRequiredService<WorkCoordinationDbContext>()));
     services.AddSingleton<IPerspectiveTableSwapper>(s =>
@@ -459,21 +485,27 @@ public class BlueGreenRebuildIntegrationTests : EFCoreTestBase {
   }
 
   /// <summary>Wraps the generated registry so each stream's replay first takes a reader's view of the live table.</summary>
-  private sealed class ObservingRegistry(IPerspectiveRunnerRegistry inner, Func<Task> beforeEachStream, Func<Task> onFirstRun)
+  private sealed class ObservingRegistry(
+      IPerspectiveRunnerRegistry inner, Func<Task> beforeEachStream, Func<Task> onFirstRun, Func<Guid, bool>? failStream = null)
       : IPerspectiveRunnerRegistry {
     public IPerspectiveRunner? GetRunner(string perspectiveName, IServiceProvider serviceProvider) =>
-      inner.GetRunner(perspectiveName, serviceProvider) is { } runner ? new ObservingRunner(runner, beforeEachStream, onFirstRun) : null;
+      inner.GetRunner(perspectiveName, serviceProvider) is { } runner ? new ObservingRunner(runner, beforeEachStream, onFirstRun, failStream) : null;
     public IReadOnlyList<PerspectiveRegistrationInfo> GetRegisteredPerspectives() => inner.GetRegisteredPerspectives();
     public IReadOnlyList<Type> GetEventTypes() => inner.GetEventTypes();
     public IReadOnlySet<LifecycleStage> LifecycleStagesWithReceptors => inner.LifecycleStagesWithReceptors;
   }
 
-  private sealed class ObservingRunner(IPerspectiveRunner inner, Func<Task> beforeEachStream, Func<Task> onFirstRun) : IPerspectiveRunner {
+  private sealed class ObservingRunner(
+      IPerspectiveRunner inner, Func<Task> beforeEachStream, Func<Task> onFirstRun, Func<Guid, bool>? failStream = null) : IPerspectiveRunner {
     private bool _ran;
     public Type PerspectiveType => inner.PerspectiveType;
 
     public async Task<IReadOnlyList<PerspectiveCursorCompletion>> RunRebuildAsync(Guid physicalStreamId, string perspectiveName, CancellationToken cancellationToken = default) {
       await beforeEachStream();
+      // #3103: a stream whose fold fails, as one that throws does, after the rebuild has begun.
+      if (failStream?.Invoke(physicalStreamId) == true) {
+        throw new InvalidOperationException($"the fold of {physicalStreamId} failed");
+      }
       var completions = await inner.RunRebuildAsync(physicalStreamId, perspectiveName, cancellationToken);
       if (!_ran) {
         _ran = true;

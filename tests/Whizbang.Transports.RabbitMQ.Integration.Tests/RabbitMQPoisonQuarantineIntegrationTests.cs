@@ -4,6 +4,7 @@
 using System.Text.Json;
 using Microsoft.Extensions.Logging.Abstractions;
 using RabbitMQ.Client;
+using RabbitMQ.Client.Events;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
 using TUnit.Core;
@@ -37,7 +38,8 @@ namespace Whizbang.Transports.RabbitMQ.Integration.Tests;
 /// </summary>
 [Category("Integration")]
 [NotInParallel("RabbitMQ")]
-public sealed class RabbitMQPoisonQuarantineIntegrationTests : IAsyncDisposable {
+[System.Diagnostics.CodeAnalysis.SuppressMessage("Design", "CA1001:Types that own disposable fields should be disposable", Justification = "#2468: the [After(Test)] hook disposes them, the fixture's one teardown; a disposable fixture would be disposed by TUnit a second time.")]
+public sealed class RabbitMQPoisonQuarantineIntegrationTests {
   private IConnection? _connection;
   private RabbitMQChannelPool? _channelPool;
 
@@ -92,7 +94,7 @@ public sealed class RabbitMQPoisonQuarantineIntegrationTests : IAsyncDisposable 
       await transport.PublishAsync(
         envelope, new TransportDestination(exchange, "#"), cancellationToken: cancellationToken);
 
-      var receivedMessageId = await awaiter.WaitAsync(TimeSpan.FromSeconds(30), cancellationToken);
+      var receivedMessageId = await awaiter.WaitAsync(BrokerWaits.Signal, cancellationToken);
 
       await Assert.That(receivedMessageId).IsEqualTo(envelope.MessageId.ToString())
         .Because("an aged message is accepted at receive; the gate never quarantines on age");
@@ -125,8 +127,8 @@ public sealed class RabbitMQPoisonQuarantineIntegrationTests : IAsyncDisposable 
       await transport.PublishAsync(
         envelope, new TransportDestination(exchange, "#"), cancellationToken: cancellationToken);
 
-      // Assert — the message reaches the DLQ the transport declared for this queue. Draining the
-      // DLQ IS the completion signal; there is no sleep.
+      // Assert: the message reaches the DLQ the transport declared for this queue. Its arrival
+      // there IS the completion signal; there is no sleep.
       var deadLettered = await _drainDeadLetterQueueAsync(
         $"{subscriber}-{exchange}.dlq", envelope.MessageId.Value.ToString(), cancellationToken);
 
@@ -160,7 +162,7 @@ public sealed class RabbitMQPoisonQuarantineIntegrationTests : IAsyncDisposable 
       await transport.PublishAsync(
         envelope, new TransportDestination(exchange, "#"), cancellationToken: cancellationToken);
 
-      var receivedMessageId = await awaiter.WaitAsync(TimeSpan.FromSeconds(30), cancellationToken);
+      var receivedMessageId = await awaiter.WaitAsync(BrokerWaits.Signal, cancellationToken);
 
       await Assert.That(receivedMessageId).IsEqualTo(envelope.MessageId.ToString())
         .Because("a fresh message must never be quarantined");
@@ -194,7 +196,7 @@ public sealed class RabbitMQPoisonQuarantineIntegrationTests : IAsyncDisposable 
     try {
       await _publishWithoutTimestampAsync(exchange, envelope, cancellationToken);
 
-      var receivedMessageId = await awaiter.WaitAsync(TimeSpan.FromSeconds(30), cancellationToken);
+      var receivedMessageId = await awaiter.WaitAsync(BrokerWaits.Signal, cancellationToken);
 
       await Assert.That(receivedMessageId).IsEqualTo(envelope.MessageId.ToString())
         .Because("no timestamp means the gate cannot judge age, and age never quarantines anyway");
@@ -251,24 +253,29 @@ public sealed class RabbitMQPoisonQuarantineIntegrationTests : IAsyncDisposable 
   }
 
   /// <summary>
-  /// Polls the dead-letter queue with the broker's own blocking get until the expected message id
-  /// appears or the attempt budget is spent. BasicGet is the completion signal — no Task.Delay.
+  /// Consumes the dead-letter queue until the expected message arrives, and says whether it did. The arrival is the
+  /// signal: a get on a queue answers at once when it is empty, so a counted loop of them ends before the broker has
+  /// moved the message.
   /// </summary>
   private async Task<bool> _drainDeadLetterQueueAsync(
       string dlqName, string expectedMessageId, CancellationToken cancellationToken) {
     var channel = await _connection!.CreateChannelAsync(cancellationToken: cancellationToken);
     await using (channel) {
-      for (var attempt = 0; attempt < 60; attempt++) {
-        var result = await channel.BasicGetAsync(dlqName, autoAck: true, cancellationToken);
-        if (result is null) {
-          await Task.Yield();
-          continue;
+      var arrived = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+      var consumer = new AsyncEventingBasicConsumer(channel);
+      consumer.ReceivedAsync += (_, args) => {
+        if (args.BasicProperties.MessageId == expectedMessageId) {
+          arrived.TrySetResult();
         }
-        if (result.BasicProperties.MessageId == expectedMessageId) {
-          return true;
-        }
+        return Task.CompletedTask;
+      };
+      await channel.BasicConsumeAsync(dlqName, autoAck: true, consumer: consumer, cancellationToken: cancellationToken);
+      try {
+        await arrived.Task.WaitAsync(BrokerWaits.Signal, cancellationToken);
+        return true;
+      } catch (TimeoutException) {
+        return false;
       }
-      return false;
     }
   }
 
@@ -285,11 +292,6 @@ public sealed class RabbitMQPoisonQuarantineIntegrationTests : IAsyncDisposable 
       }
     ]
   };
-
-  public async ValueTask DisposeAsync() {
-    _channelPool?.Dispose();
-    if (_connection != null) { await _connection.CloseAsync(); _connection.Dispose(); }
-  }
 
   #endregion
 }

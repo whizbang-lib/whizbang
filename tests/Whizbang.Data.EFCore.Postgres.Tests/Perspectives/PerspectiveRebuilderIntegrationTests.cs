@@ -235,12 +235,12 @@ public partial class PerspectiveRebuilderIntegrationTests : EFCoreTestBase {
     services.AddScoped<IPerspectiveStore<RebuildBalanceModel>>(sp =>
         new EFCorePostgresPerspectiveStore<RebuildBalanceModel>(
             sp.GetRequiredService<WorkCoordinationDbContext>(),
-            "wh_per_rebuild_balance"));
+            "wh_per_rebuild_balance__store"));
 
     services.AddScoped<IPerspectiveStore<RebuildInventoryModel>>(sp =>
         new EFCorePostgresPerspectiveStore<RebuildInventoryModel>(
             sp.GetRequiredService<WorkCoordinationDbContext>(),
-            "wh_per_rebuild_inventory"));
+            "wh_per_rebuild_inventory__store"));
 
     // Register the perspectives and their source-generated runners. Use reflection to locate
     // the generated runner types so this file compiles even when the generator hasn't produced
@@ -308,11 +308,11 @@ public partial class PerspectiveRebuilderIntegrationTests : EFCoreTestBase {
     services.AddScoped<IPerspectiveStore<RebuildBalanceModel>>(sp =>
         new EFCorePostgresPerspectiveStore<RebuildBalanceModel>(
             sp.GetRequiredService<WorkCoordinationDbContext>(),
-            "wh_per_rebuild_balance"));
+            "wh_per_rebuild_balance__store"));
     services.AddScoped<IPerspectiveStore<RebuildInventoryModel>>(sp =>
         new EFCorePostgresPerspectiveStore<RebuildInventoryModel>(
             sp.GetRequiredService<WorkCoordinationDbContext>(),
-            "wh_per_rebuild_inventory"));
+            "wh_per_rebuild_inventory__store"));
 
     services.AddScoped<RebuildBalancePerspective>();
     services.AddScoped<RebuildInventoryPerspective>();
@@ -452,7 +452,7 @@ public partial class PerspectiveRebuilderIntegrationTests : EFCoreTestBase {
       await corruptContext.Database.ExecuteSqlRawAsync(
         // Braces doubled: ExecuteSqlRawAsync reads its SQL as a composite format string, so a jsonb path
         // literal is otherwise parsed as a parameter placeholder.
-        "UPDATE wh_per_rebuild_balance SET data = jsonb_set(data, '{{Balance}}', '999') WHERE id = {0}", streamId);
+        "UPDATE wh_per_rebuild_balance__store SET data = jsonb_set(data, '{{Balance}}', '999') WHERE id = {0}", streamId);
     }
 
     var result = await rebuilder.RebuildStreamsAsync(RebuildBalancePerspectiveName, [streamId], CancellationToken.None);
@@ -497,7 +497,7 @@ public partial class PerspectiveRebuilderIntegrationTests : EFCoreTestBase {
     await using (var skipContext = CreateDbContext()) {
       await skipContext.Database.ExecuteSqlRawAsync(
         // Braces doubled: ExecuteSqlRawAsync reads its SQL as a composite format string.
-        "UPDATE wh_per_rebuild_balance SET data = jsonb_set(data, '{{Balance}}', '50') WHERE id = {0}", streamId);
+        "UPDATE wh_per_rebuild_balance__store SET data = jsonb_set(data, '{{Balance}}', '50') WHERE id = {0}", streamId);
     }
 
     var result = await rebuilder.RebuildStreamsAsync(RebuildBalancePerspectiveName, [streamId], CancellationToken.None);
@@ -841,7 +841,7 @@ public partial class PerspectiveRebuilderIntegrationTests : EFCoreTestBase {
     // Give the row a scope the reader shares nothing with, then read it back through the store.
     await using (var scopeContext = CreateDbContext()) {
       await scopeContext.Database.ExecuteSqlRawAsync(
-        "UPDATE wh_per_rebuild_balance SET scope = '{{\"t\": \"tenant-probe\", \"u\": \"user-probe\"}}'::jsonb WHERE id = {0}",
+        "UPDATE wh_per_rebuild_balance__store SET scope = '{{\"t\": \"tenant-probe\", \"u\": \"user-probe\"}}'::jsonb WHERE id = {0}",
         streamId);
     }
 
@@ -855,15 +855,11 @@ public partial class PerspectiveRebuilderIntegrationTests : EFCoreTestBase {
   }
 
   [Test]
-  public async Task RebuildStreamsAsync_WhenItWritesNoRow_DoesNotCountTheStreamAsProcessedAsync() {
-    // The gap this issue is about. A stream whose every event declines to produce a model folds to
-    // nothing: hasWrittenUpdate stays false, the save is skipped, no row is written and no line is
-    // logged at any level. The caller is handed StreamsProcessed = 1 and Success = true, which is
-    // the same answer a rebuild that repaired the row would give.
-    //
-    // StreamsRequested exists because of exactly this shape one layer up (#1162): a selected-streams
-    // rebuild reported success having rebuilt none of 32 named streams, and no caller could tell.
-    // This is the next layer down — streams folded, rows not written.
+  public async Task RebuildStreamsAsync_WhenItWritesNoRow_CountsTheStreamAlreadyCorrect_NotRewrittenAsync() {
+    // A stream whose every event declines to produce a model folds to nothing, and with no row stored that is the
+    // correct read model: no row is owed (#3081). The caller is told so apart from a repair: the stream is counted
+    // already correct and without a model, so StreamsProcessed minus StreamsAlreadyCorrect, the rows rewritten, is 0.
+    // Before #3081 it read as a failure, which the coverage audit's rebuilds of such streams reported every day.
     var streamId = Guid.NewGuid();
     await using var sp = _buildRebuildServices();
 
@@ -886,9 +882,11 @@ public partial class PerspectiveRebuilderIntegrationTests : EFCoreTestBase {
     await Assert.That(row).IsNull()
       .Because("every event declined, so there is correctly no row — the question is what the caller is told");
 
-    await Assert.That(result.StreamsProcessed).IsEqualTo(0)
-      .Because("a stream folded without writing a row is not a stream that was rebuilt, and a caller "
-             + "given the same number either way cannot tell a repair from a no-op");
+    await Assert.That(result.Success).IsTrue().Because("no row is owed, so the rebuild is correct");
+    await Assert.That(result.StreamsAlreadyCorrect).IsEqualTo(1);
+    await Assert.That(result.StreamsWithoutModel).IsEqualTo(1);
+    await Assert.That(result.StreamsProcessed - result.StreamsAlreadyCorrect).IsEqualTo(0)
+      .Because("nothing was rewritten, and the caller can tell that from a repair");
   }
 
   [Test]
@@ -919,7 +917,7 @@ public partial class PerspectiveRebuilderIntegrationTests : EFCoreTestBase {
     // The row now records a position later than any event on its stream, so the guard refuses every rebuild write.
     await using (var aheadContext = CreateDbContext()) {
       await aheadContext.Database.ExecuteSqlRawAsync(
-        "UPDATE wh_per_rebuild_balance SET metadata = jsonb_set(metadata, '{{CommitSequence}}', '9000000000000000'), data = jsonb_set(data, '{{Balance}}', '7') WHERE id = {0}",
+        "UPDATE wh_per_rebuild_balance__store SET metadata = jsonb_set(metadata, '{{CommitSequence}}', '9000000000000000'), data = jsonb_set(data, '{{Balance}}', '7') WHERE id = {0}",
         streamId);
     }
 
@@ -1156,7 +1154,7 @@ public partial class PerspectiveRebuilderIntegrationTests : EFCoreTestBase {
 
     await using (var seed = CreateDbContext()) {
       await seed.Database.ExecuteSqlRawAsync(
-        "UPDATE wh_per_rebuild_balance SET data = jsonb_set(data, '{{Balance}}', '999'), "
+        "UPDATE wh_per_rebuild_balance__store SET data = jsonb_set(data, '{{Balance}}', '999'), "
         + "metadata = jsonb_set(jsonb_set(metadata, '{{EventId}}', to_jsonb({0}::text)), '{{CommitSequence}}', to_jsonb({1}::bigint)) "
         + "WHERE id = {2}",
         foreignEvent.Value.ToString(), foreignPosition, ownStream);

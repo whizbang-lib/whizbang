@@ -26,6 +26,21 @@ namespace Whizbang.Core.Workers;
 /// <tests>tests/Whizbang.Core.Component.Tests/Workers/ServiceBusConsumerSourceIdentityTests.cs</tests>
 internal static class ReceivedInboxMessageBuilder {
   /// <summary>
+  /// The storage form of a typed envelope read from a transport, holding the payload its sender wrote: re-serializing the
+  /// typed payload would drop every field this build does not know (#3389). <see langword="null"/> when there is no sent
+  /// payload to keep, and for a type with protected members, which the caller serializes: that is what seals a member an
+  /// older sender sent unsealed.
+  /// </summary>
+  /// <param name="envelope">The typed envelope.</param>
+  /// <param name="receivedPayload">Its payload as sent (<see cref="Transports.TransportMessage.ReceivedPayload"/>).</param>
+  /// <returns>The storage form, or <see langword="null"/> when the caller must serialize the typed payload.</returns>
+  /// <tests>tests/Whizbang.Core.Component.Tests/Workers/TransportConsumerWorkerUnstorableMessageTests.cs:Message_WithAFieldThisBuildDoesNotHave_IsStoredAsSentAsync</tests>
+  internal static MessageEnvelope<JsonElement>? AsSent(IMessageEnvelope envelope, JsonElement? receivedPayload) =>
+    receivedPayload is { } sent && envelope.Payload is { } payload && !DataProtection.ProtectedTypes.IsProtected(payload.GetType())
+      ? EnvelopeSerializer.ToStorageForm(envelope, sent)
+      : null;
+
+  /// <summary>
   /// Classifies a received message's priority through the receive hooks registered in <paramref name="scope"/>
   /// (priority step 1); without a chain the declared number's effective value is used, so a row is never stored
   /// as zero.
@@ -128,7 +143,10 @@ internal static class ReceivedInboxMessageBuilder {
   /// <param name="originMonitor">Counts received events with and without the producer's origin (#1029), when registered.</param>
   /// <param name="jsonOptions">Reads a received superseding event's payload for its key (#1729); when null, the combined
   /// registered contexts.</param>
+  /// <param name="gapWait">Decides whether a received order-critical event waits for the predecessor its producer named
+  /// (#1627), and for how long; when null, it waits for nothing.</param>
   /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/StreamResolutionParityTests.cs:StoredStream_IsTheStreamTheProducerStoredItOnAsync</tests>
+  [System.Diagnostics.CodeAnalysis.SuppressMessage("Major Code Smell", "S107:Methods should not have too many parameters", Justification = "The one place both consumer workers build a received row, so the two cannot drift: the envelope, the classification and the services each worker already resolved. The last three are optional; a parameter object would be built per received message and read only here.")]
   internal static InboxMessage Build(
       ReceivedEnvelope received,
       int priority,
@@ -136,7 +154,8 @@ internal static class ReceivedInboxMessageBuilder {
       IEventMarkerResolver? eventMarkerResolver,
       IEphemeralModeResolver? ephemeralModeResolver,
       ReceivedOriginStampMonitor? originMonitor = null,
-      JsonSerializerOptions? jsonOptions = null) {
+      JsonSerializerOptions? jsonOptions = null,
+      SequenceGapWaitPolicy? gapWait = null) {
     var (envelope, jsonEnvelope, envelopeTypeFromTransport, messageTypeName, isEvent) = received;
     // The stream its producer stored it on, read the way every storing site reads it (#1798).
     var streamId = StreamIdentity.Of(envelope);
@@ -145,6 +164,8 @@ internal static class ReceivedInboxMessageBuilder {
     }
 
     var payload = envelope.Payload;
+    // #1627: an order-critical event waits for its predecessor only when this service consumes the predecessor's type.
+    var waitMilliseconds = gapWait?.WaitMilliseconds(messageTypeName, jsonEnvelope.PredecessorCommitSequence, jsonEnvelope.PredecessorType);
     var row = new InboxMessage {
       MessageId = envelope.MessageId.Value,
       HandlerName = TypeNameFormatter.GetSimpleName(messageTypeName) + "Handler",
@@ -163,11 +184,17 @@ internal static class ReceivedInboxMessageBuilder {
         // from an older producer that lacks the key property has no key (#2123), so its copy is kept, never reaped.
         SupersedingKey = Lifecycle.SupersedingEvents.KeyOf(payload, messageTypeName, jsonOptions),
         // #2124: and the group its producer stamped.
-        SupersedingGroup = Lifecycle.SupersedingEvents.GroupOf(payload, messageTypeName)
+        SupersedingGroup = Lifecycle.SupersedingEvents.GroupOf(payload, messageTypeName),
+        // #2850: the subjects of a protected event, read from its (never protected) subject id members.
+        SubjectIds = DataProtection.ProtectedTypes.SubjectIdsOf(payload, messageTypeName)
       },
       MessageType = messageTypeName,
       SourceServiceId = envelope.SourceServiceId,
       SourceCommitSequence = envelope.SourceCommitSequence,
+      // #2800: the version the origin appended the event at, which places an event that arrived before its stamp.
+      SourceStreamVersion = envelope.SourceStreamVersion,
+      PredecessorCommitSequence = waitMilliseconds is null ? null : jsonEnvelope.PredecessorCommitSequence,
+      PredecessorWaitMilliseconds = waitMilliseconds,
       Priority = priority,
     };
     originMonitor?.Record(row);

@@ -6,6 +6,7 @@ using System.Diagnostics;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using System.Text.Json.Serialization.Metadata;
+using Dapper;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
 using TUnit.Core;
@@ -16,6 +17,7 @@ using Whizbang.Core.Messaging;
 using Whizbang.Core.Observability;
 using Whizbang.Core.Policies;
 using Whizbang.Core.ValueObjects;
+using Whizbang.Data.Dapper.Custom;
 using Whizbang.Data.Dapper.Sqlite;
 using Whizbang.Testing.Contracts;
 
@@ -38,7 +40,7 @@ namespace Whizbang.Data.Tests;
 /// tests therefore prepend a test-only resolver that registers an object-form MessageId
 /// converter, which is the only way to drive <c>_tryDeserializeAsEventType</c> to completion.
 /// </remarks>
-public sealed class DapperSqliteEventStoreDeepPathTests : IDisposable {
+public sealed class DapperSqliteEventStoreDeepPathTests {
   private DapperTestBase _testBase = null!;
 
   [Before(Test)]
@@ -52,11 +54,6 @@ public sealed class DapperSqliteEventStoreDeepPathTests : IDisposable {
     _testBase?.Cleanup();
   }
 
-  public void Dispose() {
-    _testBase?.DisposeAsync().AsTask().Wait();
-    GC.SuppressFinalize(this);
-  }
-
   // ========================================
   // APPEND RETRY FILTER: MESSAGE-BASED FALLBACKS
   // (non-SqliteException arm of _isUniqueConstraintViolation)
@@ -65,11 +62,7 @@ public sealed class DapperSqliteEventStoreDeepPathTests : IDisposable {
   [Test]
   public async Task AppendAsync_NonSqliteExceptionWithUniqueConstraintMessage_RetriesAndSucceedsAsync() {
     // Arrange - a non-SqliteException whose message matches the "UNIQUE constraint" fallback
-    var executor = new ThrowingInsertExecutor(
-      _testBase.Executor,
-      new InvalidOperationException("simulated UNIQUE constraint violation from pooled wrapper"),
-      timesToThrow: 1);
-    var eventStore = _createEventStore(executor);
+    var eventStore = new ThrowingInsertStore(_testBase.ConnectionFactory, new InvalidOperationException("simulated UNIQUE constraint violation from pooled wrapper"), timesToThrow: 1);
     var streamId = (Guid)TrackedGuid.New();
     var envelope = _createEnvelope(streamId, "unique-constraint-message");
 
@@ -77,7 +70,7 @@ public sealed class DapperSqliteEventStoreDeepPathTests : IDisposable {
     await eventStore.AppendAsync(streamId, envelope);
 
     // Assert - two attempts, one stored row
-    await Assert.That(executor.InsertAttempts).IsEqualTo(2);
+    await Assert.That(eventStore.InsertAttempts).IsEqualTo(2);
     var events = await _readBySequenceAsync(eventStore, streamId);
     await Assert.That(events).Count().IsEqualTo(1);
     await Assert.That(events[0].MessageId).IsEqualTo(envelope.MessageId);
@@ -87,11 +80,7 @@ public sealed class DapperSqliteEventStoreDeepPathTests : IDisposable {
   public async Task AppendAsync_NonSqliteExceptionWithConstraintFailedMessage_RetriesAndSucceedsAsync() {
     // Arrange - message hits the second fallback ("constraint failed") without
     // containing "UNIQUE constraint", so the first Contains check evaluates false
-    var executor = new ThrowingInsertExecutor(
-      _testBase.Executor,
-      new InvalidOperationException("write aborted because a constraint failed mid-batch"),
-      timesToThrow: 1);
-    var eventStore = _createEventStore(executor);
+    var eventStore = new ThrowingInsertStore(_testBase.ConnectionFactory, new InvalidOperationException("write aborted because a constraint failed mid-batch"), timesToThrow: 1);
     var streamId = (Guid)TrackedGuid.New();
     var envelope = _createEnvelope(streamId, "constraint-failed-message");
 
@@ -99,7 +88,7 @@ public sealed class DapperSqliteEventStoreDeepPathTests : IDisposable {
     await eventStore.AppendAsync(streamId, envelope);
 
     // Assert
-    await Assert.That(executor.InsertAttempts).IsEqualTo(2);
+    await Assert.That(eventStore.InsertAttempts).IsEqualTo(2);
     var events = await _readBySequenceAsync(eventStore, streamId);
     await Assert.That(events).Count().IsEqualTo(1);
     await Assert.That(events[0].Payload.Payload).IsEqualTo("constraint-failed-message");
@@ -109,11 +98,7 @@ public sealed class DapperSqliteEventStoreDeepPathTests : IDisposable {
   public async Task AppendAsync_NonSqliteExceptionWithError19Message_RetriesAndSucceedsAsync() {
     // Arrange - message hits the third fallback ("Error 19") with the first two
     // Contains checks evaluating false
-    var executor = new ThrowingInsertExecutor(
-      _testBase.Executor,
-      new InvalidOperationException("driver reported Error 19 during INSERT"),
-      timesToThrow: 1);
-    var eventStore = _createEventStore(executor);
+    var eventStore = new ThrowingInsertStore(_testBase.ConnectionFactory, new InvalidOperationException("driver reported Error 19 during INSERT"), timesToThrow: 1);
     var streamId = (Guid)TrackedGuid.New();
     var envelope = _createEnvelope(streamId, "error-19-message");
 
@@ -121,7 +106,7 @@ public sealed class DapperSqliteEventStoreDeepPathTests : IDisposable {
     await eventStore.AppendAsync(streamId, envelope);
 
     // Assert
-    await Assert.That(executor.InsertAttempts).IsEqualTo(2);
+    await Assert.That(eventStore.InsertAttempts).IsEqualTo(2);
     var events = await _readBySequenceAsync(eventStore, streamId);
     await Assert.That(events).Count().IsEqualTo(1);
     await Assert.That(events[0].Payload.Payload).IsEqualTo("error-19-message");
@@ -131,11 +116,7 @@ public sealed class DapperSqliteEventStoreDeepPathTests : IDisposable {
   public async Task AppendAsync_NonConstraintException_PropagatesWithoutRetryAsync() {
     // Arrange - a non-SqliteException whose message matches none of the fallbacks,
     // so the exception filter rejects it and the exception escapes on attempt 1
-    var executor = new ThrowingInsertExecutor(
-      _testBase.Executor,
-      new InvalidOperationException("transient network failure"),
-      timesToThrow: 1);
-    var eventStore = _createEventStore(executor);
+    var eventStore = new ThrowingInsertStore(_testBase.ConnectionFactory, new InvalidOperationException("transient network failure"), timesToThrow: 1);
     var streamId = (Guid)TrackedGuid.New();
     var envelope = _createEnvelope(streamId, "never-stored");
 
@@ -150,7 +131,7 @@ public sealed class DapperSqliteEventStoreDeepPathTests : IDisposable {
     // Assert - no retry happened and nothing was stored
     await Assert.That(caught).IsNotNull();
     await Assert.That(caught!.Message).IsEqualTo("transient network failure");
-    await Assert.That(executor.InsertAttempts).IsEqualTo(1);
+    await Assert.That(eventStore.InsertAttempts).IsEqualTo(1);
     var events = await _readBySequenceAsync(eventStore, streamId);
     await Assert.That(events).Count().IsEqualTo(0);
   }
@@ -162,7 +143,7 @@ public sealed class DapperSqliteEventStoreDeepPathTests : IDisposable {
   [Test]
   public async Task AppendAsync_MessageOverload_WithActiveActivity_CapturesTraceParentAsync() {
     // Arrange
-    var eventStore = _createEventStore(_testBase.Executor);
+    var eventStore = _createEventStore();
     var streamId = (Guid)TrackedGuid.New();
     using var activity = new Activity("DapperSqliteEventStoreDeepPathTests.TraceParent");
     activity.Start();
@@ -188,7 +169,7 @@ public sealed class DapperSqliteEventStoreDeepPathTests : IDisposable {
   [Test]
   public async Task ReadAsync_BySequence_RowWithNullEnvelopeJson_IsSkippedAsync() {
     // Arrange - one real event plus a raw row whose envelope column is the JSON literal null
-    var eventStore = _createEventStore(_testBase.Executor);
+    var eventStore = _createEventStore();
     var streamId = (Guid)TrackedGuid.New();
     var envelope = _createEnvelope(streamId, "real-event");
     await eventStore.AppendAsync(streamId, envelope);
@@ -209,7 +190,7 @@ public sealed class DapperSqliteEventStoreDeepPathTests : IDisposable {
   [Test]
   public async Task ReadAsync_ByEventId_NullFromEventId_ReturnsAllAndSkipsNullEnvelopeRowAsync() {
     // Arrange - two real events plus a literal-null envelope row
-    var eventStore = _createEventStore(_testBase.Executor);
+    var eventStore = _createEventStore();
     var streamId = (Guid)TrackedGuid.New();
     var envelope1 = _createEnvelope(streamId, "event-1");
     var envelope2 = _createEnvelope(streamId, "event-2");
@@ -234,7 +215,7 @@ public sealed class DapperSqliteEventStoreDeepPathTests : IDisposable {
   [Test]
   public async Task ReadAsync_BySequence_EarlyBreak_StopsAfterFirstEventAsync() {
     // Arrange
-    var eventStore = _createEventStore(_testBase.Executor);
+    var eventStore = _createEventStore();
     var streamId = (Guid)TrackedGuid.New();
     await eventStore.AppendAsync(streamId, _createEnvelope(streamId, "event-1"));
     await eventStore.AppendAsync(streamId, _createEnvelope(streamId, "event-2"));
@@ -254,7 +235,7 @@ public sealed class DapperSqliteEventStoreDeepPathTests : IDisposable {
   [Test]
   public async Task ReadAsync_ByEventId_EarlyBreak_StopsAfterFirstEventAsync() {
     // Arrange
-    var eventStore = _createEventStore(_testBase.Executor);
+    var eventStore = _createEventStore();
     var streamId = (Guid)TrackedGuid.New();
     await eventStore.AppendAsync(streamId, _createEnvelope(streamId, "event-1"));
     await eventStore.AppendAsync(streamId, _createEnvelope(streamId, "event-2"));
@@ -320,7 +301,7 @@ public sealed class DapperSqliteEventStoreDeepPathTests : IDisposable {
   public async Task ReadPolymorphicAsync_LegacyRowWithHopsArray_DeserializesHopsAsync() {
     // Arrange - serialize a real hop list with the same options the store will read with
     var jsonOptions = _createLegacyMessageIdOptions();
-    var eventStore = _createEventStore(_testBase.Executor, jsonOptions);
+    var eventStore = _createEventStore(jsonOptions);
     var streamId = (Guid)TrackedGuid.New();
     var rowEventId = (Guid)TrackedGuid.New();
     var instanceId = (Guid)TrackedGuid.New();
@@ -422,20 +403,19 @@ public sealed class DapperSqliteEventStoreDeepPathTests : IDisposable {
   // HELPERS
   // ========================================
 
-  private DapperSqliteEventStore _createEventStore(IDbExecutor executor) {
-    return _createEventStore(executor, JsonOptionsHelper.CreateOptions());
+  private DapperSqliteEventStore _createEventStore() {
+    return _createEventStore(JsonOptionsHelper.CreateOptions());
   }
 
-  private DapperSqliteEventStore _createEventStore(IDbExecutor executor, JsonSerializerOptions jsonOptions) {
+  private DapperSqliteEventStore _createEventStore(JsonSerializerOptions jsonOptions) {
     return new DapperSqliteEventStore(
       _testBase.ConnectionFactory,
-      executor,
       jsonOptions,
       new PolicyEngine());
   }
 
   private DapperSqliteEventStore _createLegacyFormatEventStore() {
-    return _createEventStore(_testBase.Executor, _createLegacyMessageIdOptions());
+    return _createEventStore(_createLegacyMessageIdOptions());
   }
 
   /// <summary>
@@ -508,11 +488,9 @@ public sealed class DapperSqliteEventStoreDeepPathTests : IDisposable {
     // identically (a raw SqliteCommand with streamId.ToString() stores a TEXT that
     // the store's Guid-parameterized WHERE clause never matches).
     const string sql = @"
-      INSERT INTO whizbang_event_store (stream_id, sequence_number, envelope, created_at)
+      INSERT INTO wh_event_store (stream_id, sequence_number, envelope, created_at)
       VALUES (@StreamId, @SequenceNumber, @Envelope, @CreatedAt)";
-    await _testBase.Executor.ExecuteAsync(
-      _testBase.Connection,
-      sql,
+    await _testBase.Connection.ExecuteAsync(sql,
       new {
         StreamId = streamId,
         SequenceNumber = sequenceNumber,
@@ -554,56 +532,24 @@ public sealed class DapperSqliteEventStoreDeepPathTests : IDisposable {
   }
 
   /// <summary>
-  /// IDbExecutor decorator that throws a caller-supplied exception for the first N
-  /// event-store INSERT attempts, then delegates. Used to exercise the message-based
-  /// (non-SqliteException) arms of the UNIQUE-constraint retry filter.
+  /// The SQLite store, failing its first <paramref name="timesToThrow"/> event-store INSERTs with a caller-supplied
+  /// exception. Used to exercise the message-based (non-SqliteException) arms of the UNIQUE-constraint retry filter.
   /// </summary>
-  private sealed class ThrowingInsertExecutor(IDbExecutor inner, Exception exceptionToThrow, int timesToThrow) : IDbExecutor {
+  private sealed class ThrowingInsertStore(IDbConnectionFactory connectionFactory, Exception exceptionToThrow, int timesToThrow)
+      : DapperSqliteEventStore(connectionFactory, JsonOptionsHelper.CreateOptions(), new PolicyEngine()) {
     private int _remainingThrows = timesToThrow;
 
     public int InsertAttempts { get; private set; }
 
-    public Task<IReadOnlyList<T>> QueryAsync<T>(
-      IDbConnection connection,
-      string sql,
-      object? param = null,
-      IDbTransaction? transaction = null,
-      CancellationToken cancellationToken = default) {
-      return inner.QueryAsync<T>(connection, sql, param, transaction, cancellationToken);
-    }
-
-    public Task<T?> QuerySingleOrDefaultAsync<T>(
-      IDbConnection connection,
-      string sql,
-      object? param = null,
-      IDbTransaction? transaction = null,
-      CancellationToken cancellationToken = default) {
-      return inner.QuerySingleOrDefaultAsync<T>(connection, sql, param, transaction, cancellationToken);
-    }
-
-    public Task<int> ExecuteAsync(
-      IDbConnection connection,
-      string sql,
-      object? param = null,
-      IDbTransaction? transaction = null,
-      CancellationToken cancellationToken = default) {
-      if (sql.Contains("INSERT INTO whizbang_event_store", StringComparison.Ordinal)) {
+    protected override DbStatement CreateStatement(IDbConnection connection, string sql, IDbTransaction? transaction = null) {
+      if (sql == GetAppendSql()) {
         InsertAttempts++;
         if (_remainingThrows > 0) {
           _remainingThrows--;
           throw exceptionToThrow;
         }
       }
-      return inner.ExecuteAsync(connection, sql, param, transaction, cancellationToken);
-    }
-
-    public Task<T?> ExecuteScalarAsync<T>(
-      IDbConnection connection,
-      string sql,
-      object? param = null,
-      IDbTransaction? transaction = null,
-      CancellationToken cancellationToken = default) {
-      return inner.ExecuteScalarAsync<T>(connection, sql, param, transaction, cancellationToken);
+      return base.CreateStatement(connection, sql, transaction);
     }
   }
 }

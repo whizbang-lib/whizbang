@@ -24,6 +24,9 @@ import { execFileSync } from 'child_process';
 import { gunzipSync } from 'zlib';
 
 const CANDIDATES = [
+  'SoftwareExtravaganza.Whizbang.Central',
+  'SoftwareExtravaganza.Whizbang.Central.AzureKeyVault',
+  'SoftwareExtravaganza.Whizbang.Central.Client',
   'SoftwareExtravaganza.Whizbang.CLI',
   'SoftwareExtravaganza.Whizbang.Core',
   'SoftwareExtravaganza.Whizbang.Data.Dapper.Custom',
@@ -47,6 +50,7 @@ const CANDIDATES = [
   'SoftwareExtravaganza.Whizbang.Sagas.Contracts',
   'SoftwareExtravaganza.Whizbang.Sagas.Generators',
   'SoftwareExtravaganza.Whizbang.SignalR',
+  'SoftwareExtravaganza.Whizbang.Storage.AzureBlob',
   'SoftwareExtravaganza.Whizbang.Transports.AzureServiceBus',
   'SoftwareExtravaganza.Whizbang.Transports.FastEndpoints',
   'SoftwareExtravaganza.Whizbang.Transports.FastEndpoints.Generators',

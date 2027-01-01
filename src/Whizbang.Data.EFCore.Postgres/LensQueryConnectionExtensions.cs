@@ -4,6 +4,7 @@
 using System.Data.Common;
 using Microsoft.EntityFrameworkCore;
 using Whizbang.Core.Lenses;
+using Whizbang.Data.Postgres;
 
 namespace Whizbang.Data.EFCore.Postgres;
 
@@ -38,7 +39,7 @@ namespace Whizbang.Data.EFCore.Postgres;
 ///
 /// // Direct connection for stored procedures
 /// await using var connection = await lensQuery.GetConnectionAsync();
-/// await using var command = connection.CreateCommand();
+/// await using var command = connection.CreateWhizbangCommand();
 /// command.CommandText = "CALL refresh_materialized_view('product_stats')";
 /// await command.ExecuteNonQueryAsync();
 /// </code>

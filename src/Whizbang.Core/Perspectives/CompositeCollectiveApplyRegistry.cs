@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.DependencyInjection.Extensions;
 
 namespace Whizbang.Core.Perspectives;
 
@@ -58,6 +59,9 @@ public static class CollectiveApplyRegistryServiceCollectionExtensions {
   public static IServiceCollection AddCollectiveApplyRegistryContribution<TRegistry>(this IServiceCollection services)
       where TRegistry : class, ICollectiveApplyRegistry {
     ArgumentNullException.ThrowIfNull(services);
+    // #2788: a host with a collective handler refuses at startup a strict perspective whose model it is applied to.
+    services.TryAddEnumerable(ServiceDescriptor.Singleton<Microsoft.Extensions.Hosting.IHostedService, StrictPerspectiveCollectiveValidator>(
+      static sp => new StrictPerspectiveCollectiveValidator(sp)));
     return services.AddContribution<ICollectiveApplyRegistry, TRegistry>(
       CONTRIBUTION_KEY,
       static registries => new CompositeCollectiveApplyRegistry(registries),
@@ -78,6 +82,20 @@ public static class CollectiveApplyRegistryServiceCollectionExtensions {
     IReadOnlyList<CollectiveApplyEntry> served = services.GetService<ICollectiveApplyRegistry>()?.Entries ?? [];
     return handPassed is null ? served : Union(served.Concat(handPassed));
   }
+
+  /// <summary>
+  /// What the collective dispatcher runs (#2620): the handlers (<see cref="GetCollectiveApplyEntries"/>), then each
+  /// perspective fan-out the container serves as an entry of its own (<see cref="PerspectiveFanOutEntry.ToCollectiveApplyEntry"/>).
+  /// The replay applier walks the handlers alone.
+  /// </summary>
+  /// <param name="services">The host's service provider.</param>
+  /// <param name="handPassed">A handler table a consumer passed by hand to the obsolete registration, or none.</param>
+  /// <returns>Each handler and each fan-out once.</returns>
+  /// <docs>fundamentals/perspectives/multi-stream#how-a-fan-out-applies-live</docs>
+  /// <tests>tests/Whizbang.Core.Unit.Perspectives.Tests/Perspectives/FanOutCollectiveDispatchTests.cs:GetCollectiveDispatchEntries_AreTheHandlersThenEachFanOutAsync</tests>
+  public static IReadOnlyList<CollectiveApplyEntry> GetCollectiveDispatchEntries(
+      this IServiceProvider services, IReadOnlyList<CollectiveApplyEntry>? handPassed = null) =>
+    [.. services.GetCollectiveApplyEntries(handPassed), .. services.GetPerspectiveFanOutEntries().Select(f => f.ToCollectiveApplyEntry())];
 
   /// <summary>How a handler is named in the startup collisions report: the event and the handler's entry key.</summary>
   /// <param name="entry">The handler.</param>

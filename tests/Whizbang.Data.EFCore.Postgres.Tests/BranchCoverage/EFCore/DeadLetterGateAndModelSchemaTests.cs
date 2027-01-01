@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.Extensions.Logging.Abstractions;
 using Npgsql;
 using TUnit.Assertions;
@@ -238,8 +239,9 @@ public class DeadLetterGateAndModelSchemaTests : EFCoreTestBase {
     return conn;
   }
 
+  // EF Core fails the 21st provider a process builds; ignore it so this result never depends on what shares the shard (#2748).
   private BareContext _bareContext() =>
-    new(new DbContextOptionsBuilder<BareContext>().UseNpgsql(ConnectionString).Options);
+    new(new DbContextOptionsBuilder<BareContext>().UseNpgsql(ConnectionString).ConfigureWarnings(w => w.Ignore(CoreEventId.ManyServiceProvidersCreatedWarning)).Options);
 
   /// <summary>A DbContext that maps none of the framework's entities.</summary>
   public sealed class BareContext(DbContextOptions<BareContext> options) : DbContext(options);

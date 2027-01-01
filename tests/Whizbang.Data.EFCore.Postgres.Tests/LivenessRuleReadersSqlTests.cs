@@ -159,6 +159,34 @@ public class LivenessRuleReadersSqlTests : EFCoreTestBase {
       .Because("a heartbeat four minutes old is past the window the instance declared; the old five minutes no longer applies");
   }
 
+  /// <summary>
+  /// #2937: a dead letter that queues a doorbell for a live instance says so in its insert's own response (the notice
+  /// whizbang.doorbell_queued=true, once), so the driver rings after it.
+  /// </summary>
+  [Test]
+  public async Task ADeadLetterThatQueuesDoorbells_RaisesTheNoticeAsync() {
+    var live = (Guid)TrackedGuid.New();
+    await using var conn = await _openAsync();
+    await _registerAsync(conn, live, InstanceConnectionModes.DIRECT, TimeSpan.FromSeconds(1), windowSeconds: 150);
+    await using var holder = await _holdAliveLockAsync(live);
+    var notices = new List<string>();
+    conn.Notice += (_, e) => notices.Add(e.Notice.MessageText);
+
+    await using var tx = await conn.BeginTransactionAsync();
+    await _executeAsync(conn, $@"
+      INSERT INTO wh_dead_letters
+        (dead_letter_id, source_table, source_id, message_type, envelope, failure_reason, attempts_when_dlq,
+         recovery_status, recovery_attempts, generation, error_fingerprint, error_fingerprint_version)
+      VALUES ('{TrackedGuid.New()}', 'wh_inbox', '{TrackedGuid.New()}', 'T', '{{}}'::jsonb, 5, 3, 0, 0, 'seed/1', 'fp', 1),
+             ('{TrackedGuid.New()}', 'wh_inbox', '{TrackedGuid.New()}', 'T', '{{}}'::jsonb, 5, 3, 0, 0, 'seed/1', 'fp', 1)", tx);
+    var queued = await _doorbellsAsync(conn, live, tx);
+    await tx.RollbackAsync();
+
+    await Assert.That(queued).IsEqualTo(2L).Because("precondition: each dead letter queued a doorbell for the live instance");
+    await Assert.That(notices.Count(n => n == Whizbang.Data.Postgres.DoorbellRinger.QUEUED_NOTICE)).IsEqualTo(1)
+      .Because("the transaction queued doorbells, so it says so, once");
+  }
+
   // ------------------------------------------------------------------
 
   private static (Guid Self, Guid Peer) _pair() {

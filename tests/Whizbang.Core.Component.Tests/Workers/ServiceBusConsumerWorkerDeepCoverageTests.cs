@@ -75,7 +75,8 @@ public class ServiceBusConsumerWorkerDeepCoverageTests {
         receptorRegistry: new PermissiveReceptorRegistryQuery(),
         runtimeReceptorRegistry: NullReceptorRegistry.Instance,
         eventMarkerResolver: new EventMarkerResolver(NullMessageTypeCatalog.Instance),
-        ephemeralModeResolver: new EphemeralModeResolver(NullMessageTypeCatalog.Instance));
+        ephemeralModeResolver: new EphemeralModeResolver(NullMessageTypeCatalog.Instance),
+        routingOptions: Microsoft.Extensions.Options.Options.Create(new Whizbang.Core.Routing.RoutingOptions()));
       await Task.CompletedTask;
     });
   }
@@ -93,7 +94,28 @@ public class ServiceBusConsumerWorkerDeepCoverageTests {
         receptorRegistry: new PermissiveReceptorRegistryQuery(),
         runtimeReceptorRegistry: NullReceptorRegistry.Instance,
         eventMarkerResolver: new EventMarkerResolver(NullMessageTypeCatalog.Instance),
-        ephemeralModeResolver: new EphemeralModeResolver(NullMessageTypeCatalog.Instance));
+        ephemeralModeResolver: new EphemeralModeResolver(NullMessageTypeCatalog.Instance),
+        routingOptions: Microsoft.Extensions.Options.Options.Create(new Whizbang.Core.Routing.RoutingOptions()));
+      await Task.CompletedTask;
+    });
+  }
+
+  [Test]
+  public async Task Constructor_NullRoutingOptions_ThrowsArgumentNullExceptionAsync() {
+    // #3295: the routing decides the echo rules, so a worker built without it is refused, not run without them.
+    await Assert.ThrowsAsync<ArgumentNullException>(async () => {
+      _ = new ServiceBusConsumerWorker(
+        transport: new DeepCoverageTransport(),
+        scopeFactory: _buildScopeFactory(),
+        logger: new TestLogger<ServiceBusConsumerWorker>(),
+        orderedProcessor: new OrderedStreamProcessor(logger: NullLogger<OrderedStreamProcessor>.Instance, parallelizeStreams: false),
+        lifecycleMessageDeserializer: new JsonLifecycleMessageDeserializer(),
+        envelopeSerializer: new EnvelopeSerializer(),
+        receptorRegistry: new PermissiveReceptorRegistryQuery(),
+        runtimeReceptorRegistry: NullReceptorRegistry.Instance,
+        eventMarkerResolver: new EventMarkerResolver(NullMessageTypeCatalog.Instance),
+        ephemeralModeResolver: new EphemeralModeResolver(NullMessageTypeCatalog.Instance),
+        routingOptions: null!);
       await Task.CompletedTask;
     });
   }
@@ -111,7 +133,8 @@ public class ServiceBusConsumerWorkerDeepCoverageTests {
         receptorRegistry: new PermissiveReceptorRegistryQuery(),
         runtimeReceptorRegistry: NullReceptorRegistry.Instance,
         eventMarkerResolver: new EventMarkerResolver(NullMessageTypeCatalog.Instance),
-        ephemeralModeResolver: new EphemeralModeResolver(NullMessageTypeCatalog.Instance));
+        ephemeralModeResolver: new EphemeralModeResolver(NullMessageTypeCatalog.Instance),
+        routingOptions: Microsoft.Extensions.Options.Options.Create(new Whizbang.Core.Routing.RoutingOptions()));
       await Task.CompletedTask;
     });
   }
@@ -129,7 +152,8 @@ public class ServiceBusConsumerWorkerDeepCoverageTests {
         receptorRegistry: new PermissiveReceptorRegistryQuery(),
         runtimeReceptorRegistry: NullReceptorRegistry.Instance,
         eventMarkerResolver: new EventMarkerResolver(NullMessageTypeCatalog.Instance),
-        ephemeralModeResolver: new EphemeralModeResolver(NullMessageTypeCatalog.Instance));
+        ephemeralModeResolver: new EphemeralModeResolver(NullMessageTypeCatalog.Instance),
+        routingOptions: Microsoft.Extensions.Options.Options.Create(new Whizbang.Core.Routing.RoutingOptions()));
       await Task.CompletedTask;
     });
   }
@@ -149,6 +173,7 @@ public class ServiceBusConsumerWorkerDeepCoverageTests {
       runtimeReceptorRegistry: NullReceptorRegistry.Instance,
       eventMarkerResolver: new EventMarkerResolver(NullMessageTypeCatalog.Instance),
       ephemeralModeResolver: new EphemeralModeResolver(NullMessageTypeCatalog.Instance),
+      routingOptions: Microsoft.Extensions.Options.Options.Create(new Whizbang.Core.Routing.RoutingOptions()),
       options: null);
 
     // Should start successfully with no subscriptions
@@ -1359,6 +1384,7 @@ public class ServiceBusConsumerWorkerDeepCoverageTests {
       runtimeReceptorRegistry: runtimeReceptorRegistry ?? NullReceptorRegistry.Instance,
       eventMarkerResolver: new EventMarkerResolver(NullMessageTypeCatalog.Instance),
       ephemeralModeResolver: new EphemeralModeResolver(NullMessageTypeCatalog.Instance),
+      routingOptions: Microsoft.Extensions.Options.Options.Create(new Whizbang.Core.Routing.RoutingOptions()),
       options: options);
   }
 

@@ -43,7 +43,7 @@ public sealed partial class PgDurableSignalTailWorker(
   ISignalSink sink,
   ILogger<PgDurableSignalTailWorker> logger,
   INotificationConnectionStringFallback? connectionStringFallback = null,
-  INotificationDataSource? notificationDataSource = null,
+  ICoordinationDataSource? notificationDataSource = null,
   ProbeCadenceMetrics? probeMetrics = null,
   TimeProvider? timeProvider = null
 ) : BackgroundService {
@@ -53,7 +53,7 @@ public sealed partial class PgDurableSignalTailWorker(
   private readonly ISignalSink _sink = sink ?? throw new ArgumentNullException(nameof(sink));
   private readonly ILogger<PgDurableSignalTailWorker> _logger = logger ?? throw new ArgumentNullException(nameof(logger));
   private readonly INotificationConnectionStringFallback? _connectionStringFallback = connectionStringFallback;
-  private readonly INotificationDataSource? _notificationDataSource = notificationDataSource;
+  private readonly ICoordinationDataSource? _notificationDataSource = notificationDataSource;
   private readonly ProbeCadenceMetrics? _probeMetrics = probeMetrics;
   private readonly TimeProvider _time = timeProvider ?? TimeProvider.System;
   // Initializers run in declaration order, so the _options initializer above has already refused a null.
@@ -97,7 +97,7 @@ public sealed partial class PgDurableSignalTailWorker(
     // Prefer the registered notification data source - the only path that
     // works under UseNpgsql(NpgsqlDataSource), where the resolver's fallback
     // string has had its credentials stripped by Npgsql.
-    var plan = NotificationConnectionPlan.Create(_notificationDataSource, resolution);
+    var plan = NotificationConnectionPlan.ForCoordination(_notificationDataSource, resolution);
     if (!plan.IsAvailable) {
       LogNoConnectionString(_logger);
       return;
@@ -137,7 +137,7 @@ public sealed partial class PgDurableSignalTailWorker(
 
   private async Task _initializeCursorAsync(NotificationConnectionPlan plan, CancellationToken ct) {
     await using var conn = await plan.OpenAsync(ct);
-    await using var cmd = new NpgsqlCommand(@"
+    await using var cmd = new WhizbangNpgsqlCommand(@"
       INSERT INTO wh_signal_cursors (instance_id, last_delivered_signal_id, updated_at)
       VALUES (@instance_id, COALESCE((SELECT MAX(id) FROM wh_signals), 0), NOW())
       ON CONFLICT (instance_id) DO NOTHING;", conn);
@@ -161,7 +161,7 @@ public sealed partial class PgDurableSignalTailWorker(
     // Fetch rows > cursor scoped to this instance (broadcast OR my instance-target).
     // ORDER BY id caps memory and preserves emission order; batch size prevents runaway
     // reads if the tail falls far behind.
-    await using var readCmd = new NpgsqlCommand(@"
+    await using var readCmd = new WhizbangNpgsqlCommand(@"
       SELECT s.id, s.wire_name, COALESCE(s.payload, '')
       FROM wh_signals s
       JOIN wh_signal_cursors c ON c.instance_id = @instance_id
@@ -202,7 +202,7 @@ public sealed partial class PgDurableSignalTailWorker(
     }
 
     if (maxSeenId > 0) {
-      await using var upd = new NpgsqlCommand(@"
+      await using var upd = new WhizbangNpgsqlCommand(@"
         UPDATE wh_signal_cursors
            SET last_delivered_signal_id = GREATEST(last_delivered_signal_id, @max_id),
                updated_at = NOW()

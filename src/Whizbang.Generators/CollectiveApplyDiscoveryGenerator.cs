@@ -37,7 +37,11 @@ public class CollectiveApplyDiscoveryGenerator : IIncrementalGenerator {
     string SpecKindEnumName,
     bool TakesQuery,
     int BatchSizeOverride,
-    int StatementTimeoutSecondsOverride
+    int StatementTimeoutSecondsOverride,
+    int SoftDeletedRows = 0,
+    int ArchivedRows = 0,
+    int EvictedRows = 0,
+    string HandlerHash = ""
   );
 
   /// <summary>
@@ -82,7 +86,8 @@ public class CollectiveApplyDiscoveryGenerator : IIncrementalGenerator {
     var eventFqn = TypeNameUtilities.FullyQualified(methodSymbol.Parameters[0].Type);
     var takesQuery = methodSymbol.Parameters.Length == 2;
     var handlerFqn = TypeNameUtilities.FullyQualified(methodSymbol.ContainingType);
-    var (scopeHandling, specKind, batchSize, statementTimeoutSeconds) = _readNamedArguments(attr);
+    var (scopeHandling, specKind, batchSize, statementTimeoutSeconds, softDeletedRows, archivedRows, evictedRows) =
+      _readNamedArguments(attr);
 
     return new CollectiveApplyInfo(
       ModelTypeFqn: modelFqn,
@@ -93,19 +98,45 @@ public class CollectiveApplyDiscoveryGenerator : IIncrementalGenerator {
       SpecKindEnumName: specKind,
       TakesQuery: takesQuery,
       BatchSizeOverride: batchSize,
-      StatementTimeoutSecondsOverride: statementTimeoutSeconds
+      StatementTimeoutSecondsOverride: statementTimeoutSeconds,
+      SoftDeletedRows: softDeletedRows,
+      ArchivedRows: archivedRows,
+      EvictedRows: evictedRows,
+      HandlerHash: HandlerHashOf(methodDecl)
     );
+  }
+
+  /// <summary>
+  /// The fingerprint of a handler method's code (#3028 addendum A.5): SHA-256, as lowercase hex, of its tokens joined by a
+  /// space, so trivia (whitespace, comments, line breaks) changes nothing and any change to the code, attribute included,
+  /// changes it.
+  /// </summary>
+  /// <param name="method">The handler method.</param>
+  /// <returns>64 hex characters.</returns>
+  /// <tests>tests/Whizbang.Generators.Tests/CollectiveApplyHandlerHashTests.cs</tests>
+  public static string HandlerHashOf(MethodDeclarationSyntax method) {
+    var text = string.Join(" ", method.DescendantTokens().Select(static t => t.Text));
+    using var sha = System.Security.Cryptography.SHA256.Create();
+    var hash = sha.ComputeHash(Encoding.UTF8.GetBytes(text));
+    var hex = new StringBuilder(hash.Length * 2);
+    foreach (var b in hash) {
+      hex.Append(b.ToString("x2", System.Globalization.CultureInfo.InvariantCulture));
+    }
+    return hex.ToString();
   }
 
   /// <summary>
   /// Reads the attribute's named arguments. Enums come through as int (the underlying value); an argument whose
   /// value is not an int is ignored, leaving the default.
   /// </summary>
-  private static (string ScopeHandling, string SpecKind, int BatchSize, int StatementTimeoutSeconds) _readNamedArguments(AttributeData attr) {
+  private static (string ScopeHandling, string SpecKind, int BatchSize, int StatementTimeoutSeconds,
+      int SoftDeletedRows, int ArchivedRows, int EvictedRows) _readNamedArguments(AttributeData attr) {
     var scopeHandling = "Framework";
     var specKind = "Linq";
     var batchSize = 0;
     var statementTimeoutSeconds = 0;
+    // #3028 addendum A.2: the coverage treatments, as their enums' underlying values; 0 (Inherit) when not set.
+    int softDeletedRows = 0, archivedRows = 0, evictedRows = 0;
     foreach (var na in attr.NamedArguments) {
       if (na.Value.Value is not int value) {
         continue;
@@ -123,10 +154,19 @@ public class CollectiveApplyDiscoveryGenerator : IIncrementalGenerator {
         case "StatementTimeoutSeconds":
           statementTimeoutSeconds = value;
           break;
+        case "SoftDeletedRows":
+          softDeletedRows = value;
+          break;
+        case "ArchivedRows":
+          archivedRows = value;
+          break;
+        case "EvictedRows":
+          evictedRows = value;
+          break;
       }
     }
 
-    return (scopeHandling, specKind, batchSize, statementTimeoutSeconds);
+    return (scopeHandling, specKind, batchSize, statementTimeoutSeconds, softDeletedRows, archivedRows, evictedRows);
   }
 
   /// <summary>
@@ -217,7 +257,20 @@ public class CollectiveApplyDiscoveryGenerator : IIncrementalGenerator {
     sb.AppendLine($"      Invoker: static (handler, evt, query) => (({info.HandlerTypeFqn})handler).{info.MethodName}{invokeArgs},");
     sb.AppendLine($"      BatchSizeOverride: {info.BatchSizeOverride},");
     sb.AppendLine($"      StatementTimeoutSecondsOverride: {info.StatementTimeoutSecondsOverride}");
-    sb.AppendLine("    ),");
+    sb.AppendLine("    ) {");
+    // #3028 addendum A.5: the handler's code fingerprint, which the startup drift report compares.
+    sb.AppendLine($"      HandlerHash = \"{info.HandlerHash}\",");
+    // #3028 addendum A.2: only the treatments the handler sets; an unset one inherits, as the entry's default says.
+    if (info.SoftDeletedRows != 0) {
+      sb.AppendLine($"      SoftDeletedRowsOverride = (global::Whizbang.Core.Perspectives.SoftDeletedRowTreatment){info.SoftDeletedRows},");
+    }
+    if (info.ArchivedRows != 0) {
+      sb.AppendLine($"      ArchivedRowsOverride = (global::Whizbang.Core.Perspectives.AbsentRowTreatment){info.ArchivedRows},");
+    }
+    if (info.EvictedRows != 0) {
+      sb.AppendLine($"      EvictedRowsOverride = (global::Whizbang.Core.Perspectives.AbsentRowTreatment){info.EvictedRows},");
+    }
+    sb.AppendLine("    },");
   }
 
   /// <summary>

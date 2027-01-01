@@ -30,16 +30,23 @@ namespace Whizbang.Data.Dapper.Postgres;
 #pragma warning disable CS9113 // Primary constructor parameters are unread - retained for backward compatibility
 public partial class DapperPostgresEventStore(
   IDbConnectionFactory connectionFactory,
-  IDbExecutor executor,
   JsonSerializerOptions jsonOptions,
   IJsonbPersistenceAdapter<IMessageEnvelope> adapter,
   JsonbSizeValidator sizeValidator,
   IPolicyEngine policyEngine,
   IPerspectiveInvoker? perspectiveInvoker,
   ILogger<DapperPostgresEventStore> logger,
-  Whizbang.Core.IEphemeralModeResolver? ephemeralModeResolver = null
-  ) : DapperEventStoreBase(connectionFactory, executor, jsonOptions), Whizbang.Data.Postgres.IDirectAppendRowBuilder {
-#pragma warning restore CS9113
+  Whizbang.Core.IEphemeralModeResolver? ephemeralModeResolver = null,
+  Whizbang.Core.Validation.GuidOrderingValidator? guidOrdering = null,
+  Whizbang.Core.DataProtection.ProtectedPayloadLeases? protectedPayloads = null
+  // IEventStore is re-implemented here (#2659): the base implements it, so without this an interface call of
+  // GetStreamHeadAsync would reach its default and never this store's read of wh_stream_head.
+#pragma warning disable RCS1182 // Remove redundant base interface: the re-implementation is what maps GetStreamHeadAsync
+  ) : DapperEventStoreBase(connectionFactory, jsonOptions, guidOrdering, protectedPayloads), IEventStore, Whizbang.Data.Postgres.IDirectAppendRowBuilder {
+#pragma warning restore RCS1182, CS9113
+  /// <summary>The SQL parameter name every statement binds the stream id to.</summary>
+  private const string STREAM_ID_PARAMETER = "StreamId";
+
   private readonly IJsonbPersistenceAdapter<IMessageEnvelope> _adapter = adapter ?? throw new ArgumentNullException(nameof(adapter));
   private readonly JsonbSizeValidator _sizeValidator = sizeValidator ?? throw new ArgumentNullException(nameof(sizeValidator));
   private readonly IPolicyEngine _policyEngine = policyEngine ?? throw new ArgumentNullException(nameof(policyEngine));
@@ -64,6 +71,7 @@ public partial class DapperPostgresEventStore(
   /// <exception cref="StreamSealedException">The stream is sealed (#1733); nothing is stored.</exception>
   public override async Task AppendAsync<TMessage>(Guid streamId, MessageEnvelope<TMessage> envelope, CancellationToken cancellationToken = default) {
     ArgumentNullException.ThrowIfNull(envelope);
+    GuidOrdering.ValidateAppend(streamId, envelope, "DapperPostgresEventStore.Append");
 
     var jsonb = await _prepareJsonbAsync(envelope);
 
@@ -91,14 +99,10 @@ public partial class DapperPostgresEventStore(
     using var connection = await ConnectionFactory.CreateConnectionAsync(cancellationToken);
     EnsureConnectionOpen(connection);
 
-    var rows = await Executor.QueryAsync<EventRow>(
-      connection,
-      GetReadSql(),
-      new {
-        StreamId = streamId,
-        FromSequence = fromSequence
-      },
-      cancellationToken: cancellationToken);
+    List<EventRow> rows;
+    await using (var statement = PostgresStatement.On(connection, GetReadSql()).Bind(STREAM_ID_PARAMETER, streamId).Bind("FromSequence", fromSequence)) {
+      rows = await statement.QueryAsync(ReadEventRow, cancellationToken);
+    }
 
     foreach (var row in rows) {
       yield return _deserializeRow<TMessage>(row);
@@ -120,14 +124,10 @@ public partial class DapperPostgresEventStore(
 
     var sql = _getReadByEventIdSql(fromEventId);
 
-    var rows = await Executor.QueryAsync<EventRow>(
-      connection,
-      sql,
-      new {
-        StreamId = streamId,
-        FromEventId = fromEventId
-      },
-      cancellationToken: cancellationToken);
+    List<EventRow> rows;
+    await using (var statement = PostgresStatement.On(connection, sql).Bind(STREAM_ID_PARAMETER, streamId).Bind("FromEventId", fromEventId)) {
+      rows = await statement.QueryAsync(ReadEventRow, cancellationToken);
+    }
 
     foreach (var row in rows) {
       yield return _deserializeRow<TMessage>(row);
@@ -140,13 +140,17 @@ public partial class DapperPostgresEventStore(
   /// </summary>
   /// <remarks>
   /// The stream is read in its own order: <c>version</c> ascending, <c>event_id</c> breaking ties, as the EF Core
-  /// store reads it, and each envelope carries its version (<see cref="MessageEnvelope{T}.LocalStreamVersion"/>).
+  /// store reads it, and each envelope carries its version (<see cref="MessageEnvelope{T}.LocalStreamVersion"/>) and
+  /// its origin (<see cref="MessageEnvelope{T}.SourceServiceId"/>, <see cref="MessageEnvelope{T}.SourceCommitSequence"/>),
+  /// which the replay deals a received stream into its origin's order by (#2509).
   /// An event id is minted before commit, so two producers can append in the opposite order to their ids (#1003);
   /// a commit sequence stamped after the fact can run backward against the versions (#1352). Either order would
   /// replay the stream backward.
   /// </remarks>
   /// <docs>fundamentals/events/event-store#read-order</docs>
   /// <tests>tests/Whizbang.Data.Dapper.Postgres.Tests/DapperPostgresEventStore.EdgeCaseTests.cs:ReadPolymorphicAsync_IdsAndCommitsRunBackwardToVersions_ReadsInStreamOrderAsync</tests>
+  /// <tests>tests/Whizbang.Data.Dapper.Postgres.Tests/DapperStoredMetadataRowValuesTests.cs:EveryReader_ReadsATrimmedRow_AsItReadTheSameRowInTheSlimFormAsync</tests>
+  /// <tests>tests/Whizbang.Data.Dapper.Postgres.Tests/DapperEventOriginReadTests.cs:Replay_OfAReceivedStreamReadOnDapper_FoldsInItsOriginsOrderAsync</tests>
   public override async IAsyncEnumerable<MessageEnvelope<IEvent>> ReadPolymorphicAsync(
     Guid streamId,
     Guid? fromEventId,
@@ -159,14 +163,10 @@ public partial class DapperPostgresEventStore(
     var typeMap = EventTypeMatchingHelper.BuildTypeLookup(eventTypes);
     var sql = _getReadInStreamOrderSql(fromEventId);
 
-    var rows = await Executor.QueryAsync<EventRow>(
-      connection,
-      sql,
-      new {
-        StreamId = streamId,
-        FromEventId = fromEventId
-      },
-      cancellationToken: cancellationToken);
+    List<EventRow> rows;
+    await using (var statement = PostgresStatement.On(connection, sql).Bind(STREAM_ID_PARAMETER, streamId).Bind("FromEventId", fromEventId)) {
+      rows = await statement.QueryAsync(ReadEventRow, cancellationToken);
+    }
 
     foreach (var row in rows) {
       yield return _deserializePolymorphicRow(row, typeMap, streamId);
@@ -195,9 +195,10 @@ public partial class DapperPostgresEventStore(
   /// and the body into <c>wh_event_body</c>, and returns the version it assigned.
   /// </summary>
   /// <tests>tests/Whizbang.Data.Dapper.Postgres.Tests/DapperPostgresEventStore.RetryTests.cs:AppendAsync_ParallelAppendsToOneStream_AllSucceedWithVersionsZeroToNMinusOneAsync</tests>
+  /// <remarks>The aggregate id is the stream id, so the statement passes <c>@StreamId</c> for both.</remarks>
   protected override string GetAppendSql() => @"
     SELECT wh_append_event(
-      @EventId, @StreamId, @AggregateId, @AggregateType, @EventType,
+      @EventId, @StreamId, @StreamId, @AggregateType, @EventType,
       @EventData::jsonb, @Metadata::jsonb, @Scope::jsonb, @CreatedAt, @Flags)";
 
   /// <summary>
@@ -206,11 +207,12 @@ public partial class DapperPostgresEventStore(
   /// <tests>No tests found</tests>
   protected override string GetReadSql() => @"
     SELECT
+      es.event_id AS EventId,
       es.event_type AS EventType,
       eb.event_data::text AS EventData,
       eb.metadata::text AS Metadata,
       es.scope::text AS Scope,
-      es.version AS Version
+      es.version AS Version, es.origin_service_id AS OriginServiceId, es.origin_commit_sequence AS OriginCommitSequence, es.origin_stream_version AS OriginStreamVersion, es.commit_sequence AS CommitSequence
     FROM wh_event_store es
     LEFT JOIN wh_event_body eb ON eb.event_id = es.event_id
     WHERE es.stream_id = @StreamId AND es.version >= @FromSequence
@@ -229,8 +231,8 @@ public partial class DapperPostgresEventStore(
   /// <tests>tests/Whizbang.Data.Dapper.Postgres.Tests/DapperPostgresEventStore.EdgeCaseTests.cs:GetEventsBetweenPolymorphicAsync_AfterTheEventWithTheHighestId_ReadsByVersionThroughTheUpperAsync</tests>
   /// <tests>tests/Whizbang.Data.Dapper.Postgres.Tests/DapperPostgresEventStore.EdgeCaseTests.cs:GetEventsBetweenPolymorphicAsync_BetweenEventsTheStreamDoesNotHold_SelectsByTheirIdsAsync</tests>
   protected override string GetEventsBetweenSql() => @"
-    SELECT es.event_type AS EventType, eb.event_data::text AS EventData, eb.metadata::text AS Metadata, es.scope::text AS Scope,
-           es.version AS Version
+    SELECT es.event_id AS EventId, es.event_type AS EventType, eb.event_data::text AS EventData, eb.metadata::text AS Metadata, es.scope::text AS Scope,
+           es.version AS Version, es.origin_service_id AS OriginServiceId, es.origin_commit_sequence AS OriginCommitSequence, es.origin_stream_version AS OriginStreamVersion, es.commit_sequence AS CommitSequence
     FROM wh_event_store es
     LEFT JOIN wh_event_body eb ON eb.event_id = es.event_id
     WHERE es.stream_id = @StreamId
@@ -249,6 +251,39 @@ public partial class DapperPostgresEventStore(
   /// <tests>tests/Whizbang.Data.Dapper.Postgres.Tests/DapperArchivedStreamHistoryProbeTests.cs</tests>
   protected override string GetLastSequenceSql() => Whizbang.Data.Postgres.ArchivedStreamHistorySql.LastSequence(string.Empty);
 
+  /// <inheritdoc/>
+  /// <remarks>Reads <c>wh_stream_head</c>, the head the append's check reads (#2659).</remarks>
+  /// <tests>tests/Whizbang.Data.Dapper.Postgres.Tests/DapperStreamVersionCheckTests.cs:StoreOutboxMessagesAsync_AStreamOnlyItsLedgerRowRecords_ReadThenAppended_IsStoredAsync</tests>
+  public async Task<long> GetStreamHeadAsync(Guid streamId, CancellationToken cancellationToken = default) {
+    using var connection = await ConnectionFactory.CreateConnectionAsync(cancellationToken);
+    EnsureConnectionOpen(connection);
+    await using var statement = PostgresStatement.On(connection, Whizbang.Data.Postgres.StreamHeadSql.Head(string.Empty)).Bind(STREAM_ID_PARAMETER, streamId);
+    // No head reads as 0, as Dapper read it.
+    return Convert.ToInt64(await statement.ScalarAsync(cancellationToken), System.Globalization.CultureInfo.InvariantCulture);
+  }
+
+  /// <summary>
+  /// #3193: the commit sequence stamped on <paramref name="eventId"/>, wherever the event lives (the hot store, else the
+  /// table archive, else an object archive's position index), through the statement the EF Core driver runs
+  /// (<c>ArchivedStreamHistorySql.CommitSequenceOf</c>). Null while the event is not stamped, or for an event the store
+  /// never held. A replay starts from a snapshot's event here and decides "committed after" by commit sequences alone
+  /// (#3154); the driver answered none before, so every start read as unstamped.
+  /// </summary>
+  /// <param name="eventId">The event.</param>
+  /// <param name="cancellationToken">Cancellation token.</param>
+  /// <returns>The event's commit sequence, or null.</returns>
+  /// <docs>fundamentals/events/archive-store#version-questions</docs>
+  /// <tests>tests/Whizbang.Data.Dapper.Postgres.Tests/DapperEventCommitSequenceLookupTests.cs:AHotEvent_AnswersItsStamp_OrNoneWhileUnstampedAsync</tests>
+  /// <tests>tests/Whizbang.Data.Dapper.Postgres.Tests/DapperEventCommitSequenceLookupTests.cs:AnEventInTheTableArchive_AnswersTheStampItWasArchivedWithAsync</tests>
+  /// <tests>tests/Whizbang.Data.Dapper.Postgres.Tests/DapperEventCommitSequenceLookupTests.cs:AnEventInAnObjectArchive_AnswersTheStampItsPositionIndexKeepsAsync</tests>
+  public async Task<long?> GetCommitSequenceAsync(Guid eventId, CancellationToken cancellationToken = default) {
+    using var connection = await ConnectionFactory.CreateConnectionAsync(cancellationToken);
+    EnsureConnectionOpen(connection);
+    await using var statement = PostgresStatement.On(connection, Whizbang.Data.Postgres.ArchivedStreamHistorySql.CommitSequenceOf(string.Empty))
+      .Bind("EventId", eventId);
+    return await statement.ScalarInt64Async(cancellationToken);
+  }
+
   /// <summary>
   /// Perspective row retention, the resurrection-on-wake history probe: does this stream hold any
   /// event ordered before the given id? An indexed EXISTS over the stream's pointer rows; uuid
@@ -260,11 +295,9 @@ public partial class DapperPostgresEventStore(
   public override async Task<bool> HasStreamEventsBeforeAsync(Guid streamId, Guid beforeEventId, CancellationToken cancellationToken = default) {
     using var connection = await ConnectionFactory.CreateConnectionAsync(cancellationToken);
     EnsureConnectionOpen(connection);
-    var exists = await Executor.ExecuteScalarAsync<bool?>(
-      connection,
-      Whizbang.Data.Postgres.ArchivedStreamHistorySql.HasEventsBefore(string.Empty),
-      new { StreamId = streamId, BeforeEventId = beforeEventId },
-      cancellationToken: cancellationToken);
+    await using var statement = PostgresStatement.On(connection, Whizbang.Data.Postgres.ArchivedStreamHistorySql.HasEventsBefore(string.Empty))
+      .Bind(STREAM_ID_PARAMETER, streamId).Bind("BeforeEventId", beforeEventId);
+    var exists = await statement.ScalarAsync(cancellationToken) as bool?;
     return exists == true;
   }
 
@@ -285,11 +318,9 @@ public partial class DapperPostgresEventStore(
     }
     using var connection = await ConnectionFactory.CreateConnectionAsync(cancellationToken);
     EnsureConnectionOpen(connection);
-    var storedTypes = await Executor.QueryAsync<string?>(
-      connection,
-      Whizbang.Data.Postgres.ArchivedStreamHistorySql.EventTypesBefore(string.Empty),
-      new { StreamId = streamId, BeforeEventId = beforeEventId },
-      cancellationToken: cancellationToken);
+    await using var statement = PostgresStatement.On(connection, Whizbang.Data.Postgres.ArchivedStreamHistorySql.EventTypesBefore(string.Empty))
+      .Bind(STREAM_ID_PARAMETER, streamId).Bind("BeforeEventId", beforeEventId);
+    var storedTypes = await statement.QueryAsync(static row => row.GetFirst(), cancellationToken);
     return Whizbang.Data.Postgres.ArchivedStreamHistorySql.AnyHandledOrArchived(storedTypes, eventTypes);
   }
 
@@ -302,11 +333,8 @@ public partial class DapperPostgresEventStore(
   public override async Task<DateTime?> GetStreamStartedAtAsync(Guid streamId, CancellationToken cancellationToken = default) {
     using var connection = await ConnectionFactory.CreateConnectionAsync(cancellationToken);
     EnsureConnectionOpen(connection);
-    var startedAt = await Executor.ExecuteScalarAsync<DateTime?>(
-      connection,
-      Whizbang.Data.Postgres.StreamStartSql.StartedAt(string.Empty),
-      new { StreamId = streamId },
-      cancellationToken: cancellationToken);
+    await using var statement = PostgresStatement.On(connection, Whizbang.Data.Postgres.StreamStartSql.StartedAt(string.Empty)).Bind(STREAM_ID_PARAMETER, streamId);
+    var startedAt = await statement.ScalarAsync(cancellationToken) as DateTime?;
     return startedAt is { } at ? DateTime.SpecifyKind(at, DateTimeKind.Utc) : null;
   }
 
@@ -363,18 +391,16 @@ public partial class DapperPostgresEventStore(
     using var connection = await ConnectionFactory.CreateConnectionAsync(cancellationToken);
     EnsureConnectionOpen(connection);
 
-    var parameters = _buildAppendParameters(streamId, envelope, jsonb, Whizbang.Data.Postgres.DirectAppendKind.Of(envelope.Payload, _ephemeralModeResolver));
+    await using var statement = _bindAppend(
+      PostgresStatement.On(connection, GetAppendSql()), streamId, envelope, jsonb,
+      Whizbang.Data.Postgres.DirectAppendKind.Of(envelope.Payload, _ephemeralModeResolver));
 
     try {
       // #1546: the caller awaits the append, so a WHIZ133 refusal reaches it as MixedStreamEventException, (#1733) an
       // append to a sealed stream as StreamSealedException, and (#1738) one to a stream archived whole as
       // StreamArchivedException.
       await Whizbang.Data.Postgres.StreamArchivedRefusal.RunAsync(() => Whizbang.Data.Postgres.StreamSealedRefusal.RunAsync(() =>
-        Whizbang.Data.Postgres.MixedStreamRefusal.RunAsync(() => Executor.ExecuteScalarAsync<int>(
-          connection,
-          GetAppendSql(),
-          parameters,
-          cancellationToken: cancellationToken))));
+        Whizbang.Data.Postgres.MixedStreamRefusal.RunAsync(() => statement.ScalarAsync(cancellationToken))));
     } catch (Exception ex) when (IsUniqueConstraintViolation(ex)) {
       // The version is assigned under the stream's lock and can no longer collide, so a unique violation is
       // the event id: this event is already stored. Retrying would only fail the same way.
@@ -386,31 +412,28 @@ public partial class DapperPostgresEventStore(
   }
 
   /// <summary>
-  /// Builds the parameter object for the append SQL statement.
+  /// Binds the append statement's values.
   /// </summary>
-  private static object _buildAppendParameters<TMessage>(
+  private static DbStatement _bindAppend<TMessage>(
+    DbStatement statement,
     Guid streamId,
     MessageEnvelope<TMessage> envelope,
     JsonbPersistenceModel jsonb,
-    int flags) {
-
-    return new {
-      EventId = envelope.MessageId.Value,
-      StreamId = streamId,
-      AggregateId = streamId,
+    int flags) =>
+    statement
+      .Bind("EventId", envelope.MessageId.Value)
+      .Bind(STREAM_ID_PARAMETER, streamId)
       // CLR full type name (no assembly, '+'-nested) via the shared formatter — identical to the
       // EF Core store and matchable by IEventTypeRenameTool's clr_type_name UPDATE. Previously this
       // wrote the bare simple name (typeof(TMessage).Name), diverging from EF Core and the rename tool.
-      AggregateType = TypeNameFormatter.FormatClrTypeName(typeof(TMessage)),
-      EventType = TypeNameFormatter.Format(typeof(TMessage)),
-      EventData = jsonb.DataJson,
-      Metadata = jsonb.MetadataJson,
-      Scope = jsonb.ScopeJson,
-      CreatedAt = DateTimeOffset.UtcNow,
+      .Bind("AggregateType", TypeNameFormatter.FormatClrTypeName(typeof(TMessage)))
+      .Bind("EventType", TypeNameFormatter.Format(typeof(TMessage)))
+      .Bind("EventData", jsonb.DataJson)
+      .Bind("Metadata", jsonb.MetadataJson)
+      .Bind("Scope", jsonb.ScopeJson)
+      .Bind("CreatedAt", DateTimeOffset.UtcNow)
       // #1546: the event's kind, stored on the row and checked against its stream's (WHIZ133).
-      Flags = flags
-    };
-  }
+      .Bind("Flags", flags);
 
   /// <summary>
   /// Creates a minimal envelope for a raw message.
@@ -432,30 +455,37 @@ public partial class DapperPostgresEventStore(
   }
 
   /// <summary>
-  /// Returns the appropriate SQL for reading events by event ID, with or without a starting event ID filter.
+  /// Returns the appropriate SQL for reading events by event ID, with or without a starting event ID filter: in stream
+  /// order (version), after the starting event's version when the stream holds it and after its id otherwise (#2801).
   /// </summary>
+  /// <tests>src/Whizbang.Testing/Contracts/EventStoreContractTests.cs:ReadAsync_ByEventId_ReadsTheStreamInTheOrderItWasWritten_WhateverTheIdsAsync</tests>
   private static string _getReadByEventIdSql(Guid? fromEventId) {
     if (fromEventId == null) {
-      return @"SELECT es.event_type AS EventType,
+      return @"SELECT es.event_id AS EventId,
+                 es.event_type AS EventType,
                  eb.event_data::text AS EventData,
                  eb.metadata::text AS Metadata,
                  es.scope::text AS Scope,
-                 es.version AS Version
+                 es.version AS Version, es.origin_service_id AS OriginServiceId, es.origin_commit_sequence AS OriginCommitSequence, es.origin_stream_version AS OriginStreamVersion, es.commit_sequence AS CommitSequence
           FROM wh_event_store es
           LEFT JOIN wh_event_body eb ON eb.event_id = es.event_id
           WHERE es.stream_id = @StreamId
-          ORDER BY es.event_id";
+          ORDER BY es.version, es.event_id";
     }
 
-    return @"SELECT es.event_type AS EventType,
+    return @"SELECT es.event_id AS EventId,
+                 es.event_type AS EventType,
                  eb.event_data::text AS EventData,
                  eb.metadata::text AS Metadata,
                  es.scope::text AS Scope,
-                 es.version AS Version
+                 es.version AS Version, es.origin_service_id AS OriginServiceId, es.origin_commit_sequence AS OriginCommitSequence, es.origin_stream_version AS OriginStreamVersion, es.commit_sequence AS CommitSequence
           FROM wh_event_store es
           LEFT JOIN wh_event_body eb ON eb.event_id = es.event_id
-          WHERE es.stream_id = @StreamId AND es.event_id > @FromEventId
-          ORDER BY es.event_id";
+          WHERE es.stream_id = @StreamId
+            AND COALESCE(
+              es.version > (SELECT a.version FROM wh_event_store a WHERE a.stream_id = @StreamId AND a.event_id = @FromEventId),
+              es.event_id > @FromEventId)
+          ORDER BY es.version, es.event_id";
   }
 
   /// <summary>
@@ -489,11 +519,12 @@ public partial class DapperPostgresEventStore(
   /// or version 1 when the stream holds no version 0, so it holds whatever the read starts after. The version-0 probe
   /// runs for version-1 rows only (CASE evaluates its arms in order), one unique-index probe per stream.
   /// </summary>
-  private const string READ_IN_STREAM_ORDER_COLUMNS = @"SELECT es.event_type AS EventType,
+  private const string READ_IN_STREAM_ORDER_COLUMNS = @"SELECT es.event_id AS EventId,
+                 es.event_type AS EventType,
                  eb.event_data::text AS EventData,
                  eb.metadata::text AS Metadata,
                  es.scope::text AS Scope,
-                 es.version AS Version,
+                 es.version AS Version, es.origin_service_id AS OriginServiceId, es.origin_commit_sequence AS OriginCommitSequence, es.origin_stream_version AS OriginStreamVersion, es.commit_sequence AS CommitSequence,
                  CASE
                    WHEN es.version = 0 THEN TRUE
                    WHEN es.version = 1 THEN NOT EXISTS (
@@ -510,13 +541,19 @@ public partial class DapperPostgresEventStore(
     var jsonb = new JsonbPersistenceModel {
       DataJson = row.EventData,
       MetadataJson = row.Metadata,
-      ScopeJson = row.Scope
+      ScopeJson = row.Scope,
+      EventId = row.EventId,
+      OriginServiceId = row.OriginServiceId,
+      OriginCommitSequence = row.OriginCommitSequence,
+      OriginStreamVersion = row.OriginStreamVersion,
     };
 
     var envelope = _adapter.FromJsonb<TMessage>(jsonb);
     // #1738: every read carries the stream version, which is how the archive seam sees a gap at the start of a stream
     // without asking the archive.
     envelope.LocalStreamVersion = row.Version;
+    // #3193: the event's commit sequence, null while unstamped: a replay decides "committed after" by it alone (#3154).
+    envelope.LocalCommitSequence = row.CommitSequence;
     return envelope;
   }
 
@@ -532,6 +569,7 @@ public partial class DapperPostgresEventStore(
   /// <tests>tests/Whizbang.Data.Dapper.Postgres.Tests/DapperArchiveReadThroughTests.cs:DeserializeStreamEvents_DecodesAStoredRow_AndSkipsATypeTheReaderDoesNotFoldAsync</tests>
   /// <tests>tests/Whizbang.Data.Dapper.Postgres.Tests/DapperArchiveReadThroughTests.cs:DeserializeStreamEvents_ARowThatCannotBeRead_IsSkipped_AndTheRestAreKeptAsync</tests>
   /// <tests>tests/Whizbang.Data.Dapper.Postgres.Tests/DapperArchiveReadThroughTests.cs:DeserializeStreamEvents_ARowWhoseMessageIdIsNotAGuid_IsSkipped_AndTheRestAreKeptAsync</tests>
+  /// <tests>tests/Whizbang.Data.Dapper.Postgres.Tests/DapperStoredMetadataRowValuesTests.cs:EveryReader_ReadsATrimmedRow_AsItReadTheSameRowInTheSlimFormAsync</tests>
   public override List<MessageEnvelope<IEvent>> DeserializeStreamEvents(IReadOnlyList<StreamEventData> streamEvents, IReadOnlyList<Type> eventTypes) {
     ArgumentNullException.ThrowIfNull(streamEvents);
     var typeMap = EventTypeMatchingHelper.BuildTypeLookup(eventTypes);
@@ -541,12 +579,21 @@ public partial class DapperPostgresEventStore(
         continue;
       }
       try {
-        var jsonb = new JsonbPersistenceModel { DataJson = raw.EventData, MetadataJson = raw.Metadata ?? "{}", ScopeJson = raw.Scope };
+        // #2323: a row whose metadata left out its message id has it from its event id; a row with no metadata at all
+        // still names none, and is skipped as unreadable, as before.
+        var jsonb = new JsonbPersistenceModel {
+          DataJson = raw.EventData,
+          MetadataJson = raw.Metadata ?? "{}",
+          ScopeJson = raw.Scope,
+          EventId = raw.Metadata is null ? null : raw.EventId,
+        };
         var eventData = _deserializeEventData(jsonb, concreteType);
         var (messageId, hops) = _deserializeMetadataAndHops(jsonb);
         StoredScope.RestoreInto(hops, StoredScope.Read(jsonb.ScopeJson, JsonOptions));
-        var envelope = _buildPolymorphicEnvelope(eventData, messageId, hops);
+        var envelope = _buildPolymorphicEnvelope(eventData, messageId, hops, jsonb);
         envelope.LocalCommitSequence = raw.CommitSequence;
+        // 576 (#2551): the event's stream position, which the drain applies the stream in, never its id.
+        envelope.LocalStreamVersion = raw.Version;
         results.Add(envelope);
       } catch (Exception ex) when (ex is JsonException or InvalidOperationException or FormatException) {
         LogStoredRowUnreadable(logger, ex, raw.EventId, raw.EventType);
@@ -573,9 +620,11 @@ public partial class DapperPostgresEventStore(
     var (messageId, hops) = _deserializeMetadataAndHops(jsonb);
     StoredScope.RestoreInto(hops, StoredScope.Read(jsonb.ScopeJson, JsonOptions));
 
-    var envelope = _buildPolymorphicEnvelope(eventData, messageId, hops);
+    var envelope = _buildPolymorphicEnvelope(eventData, messageId, hops, jsonb);
     envelope.LocalStreamVersion = row.Version;
     envelope.IsFirstInLocalStream = row.IsFirstInStream;
+    // #3193: the event's commit sequence, null while unstamped: a replay decides "committed after" by it alone (#3154).
+    envelope.LocalCommitSequence = row.CommitSequence;
     return envelope;
   }
 
@@ -605,7 +654,11 @@ public partial class DapperPostgresEventStore(
     return new JsonbPersistenceModel {
       DataJson = row.EventData,
       MetadataJson = row.Metadata,
-      ScopeJson = row.Scope
+      ScopeJson = row.Scope,
+      EventId = row.EventId,
+      OriginServiceId = row.OriginServiceId,
+      OriginCommitSequence = row.OriginCommitSequence,
+      OriginStreamVersion = row.OriginStreamVersion,
     };
   }
 
@@ -615,6 +668,8 @@ public partial class DapperPostgresEventStore(
   private object _deserializeEventData(JsonbPersistenceModel jsonb, Type concreteType) {
     var typeInfo = JsonOptions.GetTypeInfo(concreteType);
 
+    // #2850: a protected payload is read under its keys (every read of this store, the drain's included, comes here).
+    using var keys = ProtectedPayloads.EnterForRead(concreteType, jsonb.DataJson);
     return JsonSerializer.Deserialize(jsonb.DataJson, typeInfo)
       ?? throw new InvalidOperationException($"Failed to deserialize event of type {TypeNameFormatter.DisplayName(concreteType)}");
   }
@@ -625,7 +680,8 @@ public partial class DapperPostgresEventStore(
   private static MessageEnvelope<IEvent> _buildPolymorphicEnvelope(
     object eventData,
     Guid messageId,
-    List<MessageHop> hops) {
+    List<MessageHop> hops,
+    JsonbPersistenceModel jsonb) {
 
     if (eventData is not IEvent eventPayload) {
       throw new InvalidOperationException(
@@ -636,7 +692,11 @@ public partial class DapperPostgresEventStore(
       MessageId = MessageId.From(messageId),
       Payload = eventPayload,
       Hops = hops,
-      DispatchContext = new MessageDispatchContext { Mode = DispatchModes.Outbox, Source = MessageSource.Local }
+      DispatchContext = new MessageDispatchContext { Mode = DispatchModes.Outbox, Source = MessageSource.Local },
+      // #2509: the event's origin, when the read selected it, as the EF Core store's replay read carries it.
+      SourceServiceId = jsonb.OriginServiceId ?? Guid.Empty,
+      SourceCommitSequence = jsonb.OriginCommitSequence ?? 0,
+      SourceStreamVersion = jsonb.OriginStreamVersion,   // #2800
     };
   }
 
@@ -645,9 +705,8 @@ public partial class DapperPostgresEventStore(
     var metadataDict = JsonSerializer.Deserialize(jsonb.MetadataJson, metadataDictTypeInfo) as Dictionary<string, JsonElement>
                        ?? throw new InvalidOperationException("Failed to deserialize metadata JSON");
 
-    var messageId = metadataDict.TryGetValue("message_id", out var msgIdElem)
-      ? Guid.Parse(msgIdElem.GetString()!)
-      : throw new InvalidOperationException("message_id not found in metadata");
+    // #2323: a row whose message id is its event id leaves it out.
+    var messageId = JsonbPersistenceModel.MessageIdOf(metadataDict, jsonb.EventId);
 
     List<MessageHop> hops;
     if (metadataDict.TryGetValue("hops", out var hopsElem)) {

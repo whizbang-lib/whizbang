@@ -47,7 +47,7 @@ jobs:
       # Workflows: the branch is cut from develop, which may carry workflow changes main does not have yet.
       - name: Mint the release app token
         id: app-token
-        uses: actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510 # v3.3.0
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
         with:
           client-id: ${{ secrets.RELEASE_APP_ID }}
           private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
@@ -68,24 +68,25 @@ jobs:
 
       - name: Install GitVersion
         if: inputs.release_type != 'manual'
-        uses: gittools/actions/gitversion/setup@7417b1089e2c7de93510f1901d656ddf60bb024f # v4.7.0
+        uses: gittools/actions/gitversion/setup@389fe43e6b0189b98c40c43553070ac029304635 # v5.0.0
         with:
-          versionSpec: '6.2.x'
+          versionSpec: '7.0.x'
 
       - name: Determine Base Version
         if: inputs.release_type != 'manual'
         id: gitversion
         run: |
           OUTFILE="${RUNNER_TEMP}/gitversion.json"
-          dotnet-gitversion /config GitVersion.yml /output file /outputfile "$OUTFILE"
+          dotnet-gitversion --config GitVersion.yml --output file --output-file "$OUTFILE" --telemetry-opt-out
           sed -i '1s/^\xEF\xBB\xBF//' "$OUTFILE"
           SEMVER=$(jq -r '.SemVer' "$OUTFILE")
           FULLSEMVER=$(jq -r '.FullSemVer' "$OUTFILE")
           MAJOR=$(jq -r '.Major' "$OUTFILE")
           MINOR=$(jq -r '.Minor' "$OUTFILE")
           PATCH=$(jq -r '.Patch' "$OUTFILE")
-          # The develop prerelease the cut commit is (alpha.N): the rollup's alpha fact (#2136).
-          PRE_LABEL=$(jq -r '.PreReleaseLabel // ""' "$OUTFILE")
+          # The develop prerelease the cut commit is (alpha.N): the rollup's alpha fact (#2136). GitVersion 7
+          # names the label alone (alpha) PreReleaseLabelName; its PreReleaseLabel is the full alpha.N.
+          PRE_LABEL=$(jq -r '.PreReleaseLabelName // ""' "$OUTFILE")
           PRE_NUMBER=$(jq -r '.PreReleaseNumber // "" | tostring' "$OUTFILE")
           echo "semVer=$SEMVER" >> $GITHUB_OUTPUT
           echo "fullSemVer=$FULLSEMVER" >> $GITHUB_OUTPUT

@@ -12,7 +12,9 @@ namespace Whizbang.Transports.AzureServiceBus;
 /// </summary>
 /// <tests>tests/Whizbang.Transports.Tests/AzureServiceBusHealthCheckTests.cs</tests>
 public class AzureServiceBusHealthCheck(ITransport transport) : IHealthCheck {
-  private readonly ITransport _transport = transport ?? throw new ArgumentNullException(nameof(transport));
+  // The registered transport is the operating-mode guard around the real one (#2712): read the real one.
+  private readonly ITransport _transport = Whizbang.Core.OperatingMode.TransportDecorators.Innermost(
+    transport ?? throw new ArgumentNullException(nameof(transport)));
 
   /// <summary>
   /// Reports whether the registered transport is an Azure Service Bus transport.

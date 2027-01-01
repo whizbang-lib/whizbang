@@ -398,6 +398,19 @@ Describe 'Get-LockedProject' {
     try { Get-LockedProject | Should -Be 'Root.csproj' }
     finally { Pop-Location }
   }
+
+  It 'maps a lock file to its own project, not the baseline Roslyn build beside it (#2989)' {
+    $root = Join-Path $TestDrive 'twins'
+    New-Item -ItemType Directory -Path (Join-Path $root 'src/A') -Force | Out-Null
+    # Named so the baseline build sorts first, whatever order the file system lists them in.
+    Set-Content -Path (Join-Path $root 'src/A/A.RoslynBaseline.csproj') -Value '<Project />'
+    Set-Content -Path (Join-Path $root 'src/A/A.csproj') -Value '<Project />'
+    Mock Get-ChildItem { @([pscustomobject]@{ Name = 'A.RoslynBaseline.csproj' }, [pscustomobject]@{ Name = 'A.csproj' }) } -ParameterFilter { $Filter -eq '*.csproj' }
+    Mock git { $global:LASTEXITCODE = 0; 'src/A/packages.lock.json' }
+    Push-Location $root
+    try { Get-LockedProject | Should -Be 'src/A/A.csproj' }
+    finally { Pop-Location }
+  }
 }
 
 Describe 'the script run as a process' {

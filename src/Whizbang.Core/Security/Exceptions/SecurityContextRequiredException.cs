@@ -47,6 +47,17 @@ public sealed class SecurityContextRequiredException : Exception {
   }
 
   /// <summary>
+  /// Creates a new SecurityContextRequiredException for a message type, with a message saying why (#3079).
+  /// </summary>
+  /// <param name="messageType">The type of message that required security context</param>
+  /// <param name="message">The exception message</param>
+  /// <tests>tests/Whizbang.Core.Component.Tests/Dispatcher/RemoteSendSecurityComponentTests.cs:ARemoteOnlySend_WithoutACallerContext_IsRefusedBeforeAnythingIsWrittenAsync</tests>
+  public SecurityContextRequiredException(Type messageType, string message)
+    : base(message) {
+    MessageType = messageType;
+  }
+
+  /// <summary>
   /// Creates a new SecurityContextRequiredException with a custom message and inner exception.
   /// </summary>
   /// <param name="message">The exception message</param>

@@ -30,6 +30,8 @@ namespace Whizbang.Data.EFCore.Postgres.Tests.Migrations;
 /// </remarks>
 public partial class WorkTablesAreLockedInOneOrderTests {
   private const string INBOX_EMIT_CHAIN = "_emit_event_store_chain_for_inbox";
+  private const string INBOX_EMIT_BODY = "_wh_emit_received_events";
+  private const string INBOX_EMIT_STAMP = "_wh_stamp_received_events_stored";
 
   /// <summary>
   /// Neither the inbox emit chain nor any function it reaches locks a work table that comes before
@@ -51,8 +53,11 @@ public partial class WorkTablesAreLockedInOneOrderTests {
       .Distinct(StringComparer.Ordinal)
       .ToList();
 
-    // Not vacuous: the walk found the chain and the lock it is known to take.
-    await Assert.That(locks).Contains((INBOX_EMIT_CHAIN, "wh_inbox_state"));
+    // Not vacuous: the walk found the chain and the lock it is known to take. 1142 (#2958): the chain's body is
+    // _wh_emit_received_events, which the chain calls for every stream and the drain's fetch calls for the streams it names.
+    // 1801 (#3346): the body writes its rows through a function that takes them in message_id order.
+    await Assert.That(reached).Contains(INBOX_EMIT_BODY);
+    await Assert.That(locks).Contains((INBOX_EMIT_STAMP, "wh_inbox_state"));
     await Assert.That(offenses).IsEmpty()
       .Because("the chain runs inside claim_work after the claim has locked wh_inbox_state and wh_active_streams, so "
         + "locking wh_outbox or wh_inbox there inverts the canonical order " + string.Join(" -> ", CANONICAL)

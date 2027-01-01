@@ -3,6 +3,7 @@
 
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Diagnostics;
+using Microsoft.EntityFrameworkCore.Query;
 using Npgsql;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
@@ -37,7 +38,8 @@ namespace Whizbang.Data.EFCore.Postgres.Tests.QueryTranslation;
 [Category("Integration")]
 [Category("Shard1")]
 [NotInParallel] // Switches the process-wide containment mode every perspective query compiles under: runs alone.
-public class CanonicalTemporalStorageTests : IAsyncDisposable {
+[System.Diagnostics.CodeAnalysis.SuppressMessage("Design", "CA1001:Types that own disposable fields should be disposable", Justification = "#1954: the [After(Test)] hook disposes them, the fixture's one teardown; a disposable fixture would be disposed by TUnit a second time.")]
+public class CanonicalTemporalStorageTests {
   private const string TABLE = "wh_per_canonical_temporal";
 
   [SuppressIndexAdvisory("storage fixture; rows are read back to see exactly what the mapping wrote")]
@@ -101,6 +103,9 @@ public class CanonicalTemporalStorageTests : IAsyncDisposable {
 
   private string _databaseName = null!;
   private string _connectionString = null!;
+  /// <summary>Counts this fixture's compilations: the proof each containment mode compiles its own query.</summary>
+  private static readonly QueryCompilationCounter _compilations = new();
+
   private TemporalDbContext? _context;
 
   [Before(Test)]
@@ -134,6 +139,8 @@ public class CanonicalTemporalStorageTests : IAsyncDisposable {
       .UseNpgsql(_connectionString, npgsql => npgsql.UseWhizbangFunctions())
       .UseWhizbangPhysicalFields()
       .ConfigureWarnings(w => w.Ignore(CoreEventId.ManyServiceProvidersCreatedWarning))
+      .AddInterceptors(_compilations)
+      .ReplaceService<ICompiledQueryCacheKeyGenerator, CompiledQueryPerContainmentMode>()
       .Options);
 
     // Three rows an hour apart, so a range has something to include and something to exclude.
@@ -162,7 +169,7 @@ public class CanonicalTemporalStorageTests : IAsyncDisposable {
   }
 
   [After(Test)]
-  public async ValueTask DisposeAsync() {
+  public async Task TeardownAsync() {
     if (_context is not null) {
       await _context.DisposeAsync();
       _context = null;
@@ -172,7 +179,6 @@ public class CanonicalTemporalStorageTests : IAsyncDisposable {
       await PerTestDatabaseFactory.DropAsync(_databaseName);
     }
 
-    GC.SuppressFinalize(this);
   }
 
   private async Task<string> _scalarAsync(string sql) {
@@ -607,4 +613,13 @@ public class CanonicalTemporalStorageTests : IAsyncDisposable {
       .Because($"a {cast} cast is immutable, so its keys cannot go stale and PostgreSQL will index "
         + "it; the text-to-timestamp cast the rendering needed is stable and was refused outright");
   }
+
+  /// <summary>
+  /// Each containment mode this fixture selects compiles its own query, rather than being served the query another mode
+  /// compiled, so each mode's cases assert that mode's SQL.
+  /// </summary>
+  [Test]
+  public async Task EachContainmentMode_CompilesItsOwnQueryAsync() =>
+    await ContainmentModeIsolationAssert.EachModeCompilesItsOwnQueryAsync(
+      _compilations, _ => _context!.Set<PerspectiveRow<TemporalModel>>().Where(r => r.Version == 4141).Take(41).ToQueryString(), [ContainmentMode.ExpressionTree, ContainmentMode.TranslatedTree]);
 }

@@ -95,7 +95,7 @@ public interface IReceptorRegistry {
   /// without runtime registration support change nothing).
   /// </summary>
   /// <param name="clrTypeName">The payload CLR type name as carried on the wire/rows.</param>
-  /// <docs>internals/message-discard-policy</docs>
+  /// <docs>extending/internals/message-discard-policy</docs>
   bool HasRuntimeConsumerFor(string clrTypeName) => false;
 
   /// <summary>
@@ -140,6 +140,28 @@ public interface IReceptorRegistry {
   /// <c>EnvelopeTypeNameHelper.ExtractInnerTypeName</c>. May be assembly-qualified or
   /// FullName-only; the implementation normalizes.</param>
   bool HasAnyRuntimeReceptors(string messageType) => false;
+
+  /// <summary>
+  /// The message types runtime-registered receptors are registered for, at any lifecycle stage: the list form of
+  /// <see cref="HasAnyRuntimeReceptors"/>, so the consumer directory can advertise them (#2847). A type stays listed
+  /// once registered, as it stays answered by <see cref="HasAnyRuntimeReceptors"/>. Default: none.
+  /// </summary>
+  /// <returns>The runtime-registered message types.</returns>
+  /// <docs>messaging/addressed-delivery#runtime-registrations</docs>
+  /// <tests>tests/Whizbang.Core.Unit.Dispatcher.Tests/Messaging/RuntimeRegistrationEnumerationTests.cs</tests>
+  IReadOnlyCollection<Type> GetRuntimeMessageTypes() => [];
+
+  /// <summary>
+  /// Raised after a runtime receptor is registered or unregistered, so the consumer directory advertises the change
+  /// (#2847). Default: never raised.
+  /// </summary>
+  /// <docs>messaging/addressed-delivery#runtime-registrations</docs>
+  /// <tests>tests/Whizbang.Core.Unit.Dispatcher.Tests/Messaging/RuntimeRegistrationEnumerationTests.cs</tests>
+  [System.Diagnostics.CodeAnalysis.SuppressMessage("Major Bug", "S3237:\"value\" contextual keyword should be used", Justification = "The default implementation never raises the event, so there is nothing to attach the handler to.")]
+  event Action? RuntimeRegistrationsChanged {
+    add { /* a registry without runtime registrations never changes */ }
+    remove { /* nothing was attached */ }
+  }
 
   /// <summary>
   /// The ids of the receptors compiled into this registry (each <see cref="ReceptorInfo.ReceptorId"/> once).

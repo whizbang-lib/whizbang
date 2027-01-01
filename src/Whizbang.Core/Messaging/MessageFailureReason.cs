@@ -274,6 +274,91 @@ public enum MessageFailureReason {
   ReceptorQuarantined = 29,
 
   /// <summary>
+  /// Not a failure: a state an inbox row shows while it waits. The row is an event received after an earlier event of
+  /// its stream that is not yet in the event store and that this instance does not hold, so the step that copies events
+  /// into the event store holds it back, unstored and undispatched, until that earlier event (the stream's head) is
+  /// stored; stored events keep the producer's order. The store writes it on <c>wh_inbox_state.failure_reason</c> with
+  /// an error naming the stream and when the wait began, charges no attempt for the wait, and clears both when the row
+  /// is stored. A lease that runs out while the row waits is recorded as this wait, never as a dispatch that ended
+  /// without an outcome. A row that waits a long time points at the head: a peer that holds it, or a head that is
+  /// failing. Only a row an instance already leases is marked so: a claim leases nothing behind a head it cannot take
+  /// (#3325), and writes nothing to the rows it leaves there. <c>wh_report_inbox_rows_awaiting_head</c> reports those,
+  /// with the head and what holds it.
+  /// </summary>
+  /// <docs>fundamentals/work-coordinator/claim-loop#a-row-waiting-for-its-stream-head</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/AwaitingStreamHeadSqlTests.cs:StorePass_ARowTheInstanceHoldsBehindAPeersHead_RecordsTheWait_AndClearsItOnceStoredAsync</tests>
+  AwaitingStreamHead = 30,
+
+  /// <summary>
+  /// The stored event a perspective work row names has no body: its pointer row is in the event store and its body is
+  /// not, which is an ephemeral event whose body the reap deleted past its retention (#2591). The row is failed with an
+  /// error naming the perspective, the stream and the event, retried a bounded number of times
+  /// (<c>MaxPerspectiveEventAttempts</c>) and then dead-lettered; the other rows of its batch are applied.
+  /// </summary>
+  /// <docs>operations/workers/perspective-worker#unreadable-stored-events</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/ReapedBodyBatchIsolationTests.cs</tests>
+  EventBodyMissing = 31,
+
+  /// <summary>
+  /// Not a failure: a state an inbox row shows while it waits. The row is a received order-critical event
+  /// (<see cref="SequenceIntegrity.UntilStamped"/>) whose producer named the event of its stream that went out before it,
+  /// of a type this service consumes, and that event is not stored here yet: the transport delivered the two out of order
+  /// (#1627). The step that copies events into the event store holds the row back, unstored and undispatched, until the
+  /// predecessor is stored or the event's gap wait runs out, whichever comes first; the rows of its stream behind it wait
+  /// with it, showing <see cref="AwaitingStreamHead"/>. The error names the predecessor's position and when the wait ends;
+  /// the wait is charged no attempt, and both clear when the row is stored. A row that shows it for its whole gap wait
+  /// points at a predecessor that was lost, filtered or is failing at the producer; the event then proceeds and the
+  /// rewind corrects the read model when the predecessor arrives.
+  /// </summary>
+  /// <docs>fundamentals/messaging/sequence-integrity#ordered-delivery</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/InboxGapWaitSqlTests.cs:Reordered_TheEventWaits_UntilItsPredecessorArrives_ThenBothAreStoredInTheOriginsOrderAsync</tests>
+  AwaitingPredecessor = 32,
+
+  /// <summary>
+  /// The handling's append named the stream version its unit of work read, and the stream had moved since: another writer
+  /// appended between the read and the commit (#2659). Nothing of the attempt was stored; the message is delivered again,
+  /// and its next handling reads the stream again.
+  /// </summary>
+  /// <docs>fundamentals/event-store/optimistic-concurrency#through-the-inbox</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/StreamModels/StreamModelConcurrencyIntegrationTests.cs:AnInboxDeliveryThatLostTheRace_FailsItsAttempt_AndItsRedeliveryReadsAgainAndAppendsAsync</tests>
+  StreamVersionConflict = 33,
+
+  /// <summary>
+  /// The message's id was derived (from its handling, or its composite) and the store already held that id for a different
+  /// emission: the two derivations' fingerprints differ (#2832). Deduplicating it would have lost it silently, so it was
+  /// refused and kept here for review. A retry of the same emission is never refused.
+  /// </summary>
+  /// <docs>fundamentals/dispatcher/message-cascade#a-collision-is-refused</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/DerivedIdCollisionSqlTests.cs</tests>
+  DerivedIdCollision = 34,
+
+  /// <summary>
+  /// The receiver's security policy requires a security context and the message carries none it can establish one from
+  /// (a <see cref="Whizbang.Core.Security.Exceptions.SecurityContextRequiredException"/>), so the inbox worker moved the
+  /// row to the dead-letter store at its first refusal, before any receptor ran (#3079). Not retried: the same stored
+  /// envelope is refused the same way every time, so recovery holds it for review. The fix is at the sender, which must
+  /// send it with a context (<c>AsSystem()</c>, a tenant, or the caller's own), or in the receiver's policy (the type's
+  /// exemption). Distinct from <see cref="SecurityContextEstablishmentFailure"/>, a timeout, which is transient.
+  /// </summary>
+  /// <docs>fundamentals/security/message-security#exceptions</docs>
+  /// <tests>tests/Whizbang.Core.Unit.Workers.Tests/Workers/InboxDispatchWorkerSecurityContextRequiredTests.cs:AMissingRequiredContext_DeadLettersAsSecurityContextRequired_NotMaxAttemptsAsync</tests>
+  SecurityContextRequired = 35,
+
+  /// <summary>
+  /// The payload could not be read because the build that received it has no serializer registration for its type: the
+  /// stored type name resolves to no registered type, or a type it needs has no JSON metadata in any registered context
+  /// (#3220). The gap is in the build, not in the message: the same bytes read on a build that registers the type. Recovery
+  /// holds it on the build that dead-lettered it, where a retry fails the same way, and the first start of a later build
+  /// replays it once with no operator action (<c>DeadLetterRecoveryOptions.ReplayMissingRegistrationsAfterDeploy</c>); a
+  /// replay that fails the same way is held for review and never replayed again. A payload the serializer refuses as
+  /// malformed is <see cref="SerializationError"/>, which stays held for review.
+  /// </summary>
+  /// <docs>operations/dead-letter-queue/recovery#a-missing-registration-is-replayed-after-a-deploy</docs>
+  /// <tests>tests/Whizbang.Core.Unit.Workers.Tests/Workers/InboxDispatchWorkerUndeserializablePayloadTests.cs:Dispatch_UnregisteredMessageType_DeadLettersWithBody_AndNeverCompletesAsync</tests>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/MissingRegistrationReplayIntegrationTests.cs:AMessageDeadLetteredForAMissingRegistration_IsHandledAfterTheFixedBuildStarts_WithNoOperatorActionAsync</tests>
+  SerializerRegistrationMissing = 36,
+
+  /// <summary>
   /// Unclassified error - reason not determined. Numbered far above the classified reasons so a
   /// new one can be appended without moving it, and last so the members read in value order.
   /// </summary>

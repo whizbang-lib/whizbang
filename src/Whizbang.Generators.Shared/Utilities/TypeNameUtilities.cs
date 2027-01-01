@@ -95,6 +95,40 @@ public static class TypeNameUtilities {
   }
 
   /// <summary>
+  /// The DbSet property names a model can take, most preferred first (#2671): the name
+  /// <see cref="GetDbSetPropertyName"/> gives it, then its nesting path (<c>Outer_Model</c>s), then its namespace
+  /// and nesting path (<c>App_Sales_Orders</c>). A later name is offered only when it differs from the ones before.
+  /// </summary>
+  /// <remarks>
+  /// The first name stays the name a model has always had, so no DbSet anyone uses is renamed unless another model
+  /// in the same context claims the same name; <see cref="DbSetNaming.Assign"/> then moves every claimant along this
+  /// list. The underscores keep a path apart from any top-level type name, which never has one by convention.
+  /// </remarks>
+  /// <param name="typeSymbol">The model.</param>
+  /// <returns>One to three distinct names.</returns>
+  public static string[] GetDbSetPropertyNameCandidates(ITypeSymbol typeSymbol) {
+    var path = new List<string> { typeSymbol.Name };
+    for (var containing = typeSymbol.ContainingType; containing is not null; containing = containing.ContainingType) {
+      path.Insert(0, containing.Name);
+    }
+    var namespaces = new List<string>();
+    for (var ns = typeSymbol.ContainingNamespace; ns is { IsGlobalNamespace: false }; ns = ns.ContainingNamespace) {
+      namespaces.Insert(0, ns.Name);
+    }
+
+    var candidates = new List<string> { GetDbSetPropertyName(typeSymbol) };
+    void offer(string name) {
+      if (!candidates.Contains(name)) {
+        candidates.Add(name);
+      }
+    }
+    offer(string.Join("_", path) + "s");
+    namespaces.AddRange(path);
+    offer(string.Join("_", namespaces) + "s");
+    return [.. candidates];
+  }
+
+  /// <summary>
   /// Gets a name suitable for table name generation (input to snake_case conversion).
   /// For nested "Parent.Model", returns "ParentModel".
   /// For nested "Parent.ParentModel" (nested starts with containing), returns "Parent" to avoid duplication.

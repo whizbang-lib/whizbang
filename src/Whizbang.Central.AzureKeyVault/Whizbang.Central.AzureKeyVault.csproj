@@ -1,0 +1,33 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <IsPackable>true</IsPackable>
+    <Description>Azure Key Vault for the Whizbang central service: the key encryption key every subject key is wrapped under lives in a Key Vault key (RSA-OAEP-256), reached with the host's TokenCredential, while the keys, the erasure feed and the destroy audit stay in the key database.</Description>
+    <!-- The README package table groups by these (scripts/Update-ReadmeStats.ps1). -->
+    <WhizbangPackageTier>Application</WhizbangPackageTier>
+    <WhizbangPackageArea>Central service</WhizbangPackageArea>
+    <IsTrimmable>true</IsTrimmable>
+    <EnableTrimAnalyzer>true</EnableTrimAnalyzer>
+    <EnableSingleFileAnalyzer>true</EnableSingleFileAnalyzer>
+    <!-- No stable release on nuget.org yet, so package validation has no baseline to download. Delete this after the
+         package's first stable release, when the baseline moves (docs/RELEASING.md, "Public API baseline"). -->
+    <WhizbangUnreleasedPackage>true</WhizbangUnreleasedPackage>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="Whizbang.Central.Tests" />
+    <InternalsVisibleTo Include="Whizbang.Central.Integration.Tests" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Azure.Core" />
+    <PackageReference Include="Azure.Security.KeyVault.Keys" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="../Whizbang.Central/Whizbang.Central.csproj" />
+  </ItemGroup>
+
+</Project>

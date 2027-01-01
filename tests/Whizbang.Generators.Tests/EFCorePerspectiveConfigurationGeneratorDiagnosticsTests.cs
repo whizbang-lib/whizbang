@@ -729,8 +729,8 @@ public class EFCorePerspectiveConfigurationGeneratorDiagnosticsTests {
     var generated = result.GeneratedSources.First(s => s.HintName == "WhizbangModelBuilderExtensions.g.cs").SourceText.ToString();
 
     await Assert.That((TABLE_PREFIX + model).Length).IsEqualTo(LIMIT);
-    await Assert.That(generated).Contains($"\"{TABLE_PREFIX}{model}\"")
-      .Because("the test is only at the boundary if the generator derives the table name it computes");
+    await Assert.That(generated).Contains($"\"{Whizbang.Generators.Shared.Utilities.PerspectiveTableNaming.StoreName(TABLE_PREFIX + model)}\"")
+      .Because("the test is only at the boundary if the generator derives the table name it computes (its store, #2773)");
     await Assert.That(_limitIds(result)).IsEmpty();
   }
 

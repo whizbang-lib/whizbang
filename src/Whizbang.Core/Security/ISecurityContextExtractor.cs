@@ -32,7 +32,9 @@ namespace Whizbang.Core.Security;
 ///     if (string.IsNullOrEmpty(tokenMessage.Token))
 ///       return null;
 ///
-///     var claims = DecodeJwt(tokenMessage.Token, validate: options.ValidateCredentials);
+///     // This extractor owns its credential check: the framework validates nothing here, and
+///     // options.ValidateCredentials is reserved for signed-scope verification.
+///     var claims = DecodeAndValidateJwt(tokenMessage.Token);
 ///     return new SecurityExtraction {
 ///       Scope = new PerspectiveScope { TenantId = claims["tenant_id"], UserId = claims["sub"] },
 ///       Source = "JwtPayload"

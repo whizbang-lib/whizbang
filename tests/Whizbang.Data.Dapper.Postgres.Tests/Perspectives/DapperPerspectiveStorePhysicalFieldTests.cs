@@ -16,9 +16,8 @@ namespace Whizbang.Data.Dapper.Postgres.Tests.Perspectives;
 /// The Dapper store writes a perspective's physical columns, on insert and on update, so a query or an
 /// index that reads a promoted property from its column sees the value rather than NULL.
 /// </summary>
-[NotInParallel("PostgreSQL")]
 public class DapperPerspectiveStorePhysicalFieldTests : PostgresTestBase {
-  private const string TABLE_NAME = "wh_per_dapper_physical";
+  private const string TABLE_NAME = "wh_per_dapper_physical__store";
   private JsonSerializerOptions _jsonOptions = null!;
 
   public enum Tier { Bronze, Gold }
@@ -95,6 +94,30 @@ public class DapperPerspectiveStorePhysicalFieldTests : PostgresTestBase {
     await Assert.That(row.Location).IsEqualTo("(1,2)")
       .Because("a value the driver cannot send natively (a vector) is sent as text and parsed by the column's type");
     await Assert.That(row.Owner).IsEqualTo(owner);
+  }
+
+  /// <summary>
+  /// Issue #2670: a promoted column named by a reserved word is written quoted, on insert and on update.
+  /// </summary>
+  [Test]
+  public async Task Upsert_AColumnNamedByAReservedWord_IsWrittenAsync() {
+    await using (var conn = new NpgsqlConnection(ConnectionString)) {
+      await conn.OpenAsync();
+      await using var cmd = new NpgsqlCommand($"ALTER TABLE {TABLE_NAME} ADD COLUMN \"order\" INTEGER", conn);
+      await cmd.ExecuteNonQueryAsync();
+    }
+    var id = Guid.CreateVersion7();
+
+    await _store().UpsertWithPhysicalFieldsAsync(id, new PhysicalModel(),
+      new Dictionary<string, object?> { ["order"] = 3 }, new PerspectiveScope());
+    await _store().UpsertWithPhysicalFieldsAsync(id, new PhysicalModel(),
+      new Dictionary<string, object?> { ["order"] = 4 }, new PerspectiveScope(), forceUpdateScope: false);
+
+    await using var read = new NpgsqlConnection(ConnectionString);
+    await read.OpenAsync();
+    await using var select = new NpgsqlCommand($"SELECT \"order\" FROM {TABLE_NAME} WHERE id = @id", read);
+    select.Parameters.AddWithValue(nameof(id), id);
+    await Assert.That(await select.ExecuteScalarAsync()).IsEqualTo(4);
   }
 
   [Test]

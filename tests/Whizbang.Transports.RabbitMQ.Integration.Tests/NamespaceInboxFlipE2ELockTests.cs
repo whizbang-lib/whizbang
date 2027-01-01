@@ -45,7 +45,7 @@ namespace Whizbang.Transports.RabbitMQ.Integration.Tests;
 /// </remarks>
 [Category("Integration")]
 [NotInParallel("RabbitMQ")]
-public sealed class NamespaceInboxFlipE2ELockTests : IAsyncDisposable {
+public sealed class NamespaceInboxFlipE2ELockTests {
   private const string ORDERS_ENTITY = "inbox.wbtopo.orders.commands";
   private const string BILLING_ENTITY = "inbox.wbtopo.billing.commands";
   private const string FIFO_ENTITY = "inbox.wbtopo.fifo.commands";
@@ -64,9 +64,7 @@ public sealed class NamespaceInboxFlipE2ELockTests : IAsyncDisposable {
   }
 
   [After(Test)]
-  public async Task CleanupAsync() => await DisposeAsync();
-
-  public async ValueTask DisposeAsync() {
+  public async Task CleanupAsync() {
     foreach (var disposable in _disposables) {
       try {
         await disposable.DisposeAsync();
@@ -214,7 +212,7 @@ public sealed class NamespaceInboxFlipE2ELockTests : IAsyncDisposable {
       var result = await publish.PublishAsync(work, ct);
       await Assert.That(result.Success).IsTrue();
 
-      var received = await handlerAwaiter.WaitAsync(TimeSpan.FromSeconds(15), ct);
+      var received = await handlerAwaiter.WaitAsync(BrokerWaits.Signal, ct);
       await Assert.That(received).IsEqualTo(work.MessageId.ToString());
 
       // Zero broker operations for the non-handler: its queue never saw the message.
@@ -244,8 +242,8 @@ public sealed class NamespaceInboxFlipE2ELockTests : IAsyncDisposable {
       var publish = _flipPublishStrategy(transport);
       await publish.PublishAsync(work, ct);
 
-      await Assert.That(await awaiterA.WaitAsync(TimeSpan.FromSeconds(15), ct)).IsEqualTo(work.MessageId.ToString());
-      await Assert.That(await awaiterB.WaitAsync(TimeSpan.FromSeconds(15), ct)).IsEqualTo(work.MessageId.ToString())
+      await Assert.That(await awaiterA.WaitAsync(BrokerWaits.Signal, ct)).IsEqualTo(work.MessageId.ToString());
+      await Assert.That(await awaiterB.WaitAsync(BrokerWaits.Signal, ct)).IsEqualTo(work.MessageId.ToString())
         .Because("legitimate multi-handler fan-out is preserved: every handling service receives");
     } finally {
       subscriptionA.Dispose();
@@ -326,7 +324,7 @@ public sealed class NamespaceInboxFlipE2ELockTests : IAsyncDisposable {
     await worker.StartAsync(ct);
 
     try {
-      await worker.SubscriptionsReady.WaitAsync(TimeSpan.FromSeconds(15), ct);
+      await worker.SubscriptionsReady.WaitAsync(BrokerWaits.Signal, ct);
       var publish = _flipPublishStrategy(transport);
 
       // Mis-delivered FIRST: a ChargeCard envelope straight onto the ORDERS exchange.
@@ -339,7 +337,7 @@ public sealed class NamespaceInboxFlipE2ELockTests : IAsyncDisposable {
       // message's fate is final.
       var sentinelWork = _commandWork(new WbTopo.Orders.Commands.PlaceOrder($"sentinel-{Guid.CreateVersion7():N}"));
       await publish.PublishAsync(sentinelWork, ct);
-      var stored = await inbox.WaitForInboxAsync(2, TimeSpan.FromSeconds(15));
+      var stored = await inbox.WaitForInboxAsync(2, BrokerWaits.Signal);
 
       await Assert.That(stored.Single(r => r.MessageId == misdelivered.MessageId).DiscardedOnReceive)
         .IsEqualTo(InboxReceiveDiscard.NO_LOCAL_CONSUMER)
@@ -347,10 +345,10 @@ public sealed class NamespaceInboxFlipE2ELockTests : IAsyncDisposable {
       await Assert.That(stored.Single(r => r.MessageId == sentinelWork.MessageId).DiscardedOnReceive).IsNull()
         .Because("the sentinel is this service's only work");
 
-      // Stored, then acked at the broker: NOT dead-lettered. The DLQ is read for THIS message rather than counted: the
-      // dead-letter exchange ({exchange}.dlx) is a fanout every subscriber's DLQ on the orders exchange is bound to, so
-      // a message dead-lettered from ANOTHER queue on it (the DLQ test in the other target framework's process, on the
-      // same shared broker) is copied into this queue's DLQ too (#2417).
+      // Stored, then acked at the broker: NOT dead-lettered. The DLQ is read for THIS message rather than counted. Before
+      // #2421 the dead-letter exchange was a fanout every subscriber's DLQ on the orders exchange was bound to, so a
+      // message dead-lettered from ANOTHER queue on it (the DLQ test in the other target framework's process, on the same
+      // shared broker) was copied into this queue's DLQ too (#2417); reading for this message stays correct either way.
       var deadLettered = await _deadLetteredMessageIdsAsync($"{handlerService}-{ORDERS_ENTITY}.dlq", ct);
       await Assert.That(deadLettered).DoesNotContain(misdelivered.MessageId.ToString())
         .Because("a mis-delivery is stored and skipped, not poison");
@@ -528,10 +526,10 @@ public sealed class NamespaceInboxFlipE2ELockTests : IAsyncDisposable {
       await Assert.That(commandResult.Success).IsTrue();
       await Assert.That(systemResult.Success).IsTrue();
 
-      await Assert.That(await commandAwaiter.WaitAsync(TimeSpan.FromSeconds(15), ct))
+      await Assert.That(await commandAwaiter.WaitAsync(BrokerWaits.Signal, ct))
         .IsEqualTo(commandWork.MessageId.ToString())
         .Because("under retirement a domain command rides its per-namespace inbox");
-      await Assert.That(await systemAwaiter.WaitAsync(TimeSpan.FromSeconds(15), ct))
+      await Assert.That(await systemAwaiter.WaitAsync(BrokerWaits.Signal, ct))
         .IsEqualTo(systemWork.MessageId.ToString())
         .Because("a framework-reserved system command broadcasts on inbox.whizbang — the sole carve-out");
 
@@ -559,7 +557,7 @@ public sealed class NamespaceInboxFlipE2ELockTests : IAsyncDisposable {
   [Timeout(90000)]
   public async Task FlippedNamespaceFailures_LandInThatNamespacesDlq_AndReplayFromTheNewEntityAsync(CancellationToken ct) {
     // Failures on a flipped namespace land in THE FLIPPED QUEUE's DLQ ({queue}.dlq via
-    // {exchange}.dlx — per contract area), and dead-letter recovery replays from the new
+    // {exchange}.dlx.direct on the DLQ's own key (#2421), per contract area), and dead-letter recovery replays from the new
     // entity. MaxDeliveryAttempts=2: first delivery nacks+requeues, second dead-letters.
     var failureMarker = $"dlq-{Guid.CreateVersion7():N}";
     var handlerService = _uniqueService("svc-orders");
@@ -627,7 +625,7 @@ public sealed class NamespaceInboxFlipE2ELockTests : IAsyncDisposable {
         basicProperties: replayProperties, body: Body, cancellationToken: ct);
       await dlqChannel.BasicAckAsync(DeliveryTag, multiple: false, ct);
 
-      await replayAwaiter.WaitAsync(TimeSpan.FromSeconds(15), ct);
+      await replayAwaiter.WaitAsync(BrokerWaits.Signal, ct);
 
       // Recovery republishes the dead-lettered body through the flipped exchange, so what comes
       // back is the ORIGINAL command, not a newly minted one -- an id change here would break

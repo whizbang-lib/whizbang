@@ -1,0 +1,5 @@
+<Project>
+  <!-- check-prerequisites.cs is a file-based app (dotnet run check-prerequisites.cs). It reports what a machine is
+       missing to build and run the sample, so it must run on a machine that lacks most of it: this empty file stops
+       the sample's props (analyzer packages, lock files, generators, PowerShell build steps) from reaching it. -->
+</Project>

@@ -235,7 +235,7 @@ public static class OptionalExtensionBlocks {
 
   private static async Task _executeAsync(
       NpgsqlConnection connection, NpgsqlTransaction? transaction, string sql, int commandTimeoutSeconds, CancellationToken cancellationToken) {
-    await using var command = new NpgsqlCommand(sql, connection, transaction) { CommandTimeout = commandTimeoutSeconds };
+    await using var command = new WhizbangNpgsqlCommand(sql, connection, transaction) { CommandTimeout = commandTimeoutSeconds };
     await command.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
   }
 

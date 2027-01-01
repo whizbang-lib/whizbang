@@ -19,17 +19,17 @@ namespace Whizbang.Data.Postgres;
 public sealed class PostgresPerspectivePurgeMarkerStore(
   Func<CancellationToken, ValueTask<NpgsqlConnection>> openConnection,
   string? schema = null) : IPerspectivePurgeMarkerStore {
-  private readonly string _table = (schema is null ? string.Empty : SqlText.Identifier(schema) + ".") + "wh_stream_purge_markers";
+  private readonly string _prefix = schema is null ? string.Empty : SqlText.Identifier(schema) + ".";
+  private string _table => _prefix + PurgeMarkerSql.TABLE;
 
   /// <inheritdoc />
   public async Task<bool> IsPurgedAsync(Guid streamId, string perspectiveName, CancellationToken cancellationToken = default) {
     await using var connection = await openConnection(cancellationToken).ConfigureAwait(false);
-    await using var command = new NpgsqlCommand(
-      $"SELECT EXISTS (SELECT 1 FROM {_table} WHERE stream_id = $1 AND perspective_name IN ($2, $3))",
+    await using var command = new WhizbangNpgsqlCommand(
+      $"SELECT {PurgeMarkerSql.Covers(_prefix, "$1", "$2")}",
       connection);
     command.Parameters.AddWithValue(streamId);
     command.Parameters.AddWithValue(perspectiveName);
-    command.Parameters.AddWithValue(PerspectivePurgeMarkers.ALL_PERSPECTIVES);
     return BooleanScalar.Read(await command.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false), "purge marker");
   }
 
@@ -43,12 +43,11 @@ public sealed class PostgresPerspectivePurgeMarkerStore(
       return purged;
     }
     await using var connection = await openConnection(cancellationToken).ConfigureAwait(false);
-    await using var command = new NpgsqlCommand(
-      $"SELECT DISTINCT stream_id FROM {_table} WHERE stream_id = ANY($1) AND perspective_name IN ($2, $3)",
+    await using var command = new WhizbangNpgsqlCommand(
+      $"SELECT DISTINCT stream_id FROM {_table} WHERE stream_id = ANY($1) AND {PurgeMarkerSql.MatchesPerspective(string.Empty, "$2")}",
       connection);
     command.Parameters.Add(new NpgsqlParameter { Value = streamIds.ToArray(), NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Array | NpgsqlTypes.NpgsqlDbType.Uuid });
     command.Parameters.AddWithValue(perspectiveName);
-    command.Parameters.AddWithValue(PerspectivePurgeMarkers.ALL_PERSPECTIVES);
     await using var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
     while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false)) {
       purged.Add(reader.GetGuid(0));
@@ -59,7 +58,7 @@ public sealed class PostgresPerspectivePurgeMarkerStore(
   /// <inheritdoc />
   public async Task MarkPurgedAsync(Guid streamId, string perspectiveName, Guid? purgeEventId, CancellationToken cancellationToken = default) {
     await using var connection = await openConnection(cancellationToken).ConfigureAwait(false);
-    await using var command = new NpgsqlCommand(
+    await using var command = new WhizbangNpgsqlCommand(
       $"""
       INSERT INTO {_table} (stream_id, perspective_name, purged_at, purge_event_id)
       VALUES ($1, $2, NOW(), $3)
@@ -74,9 +73,47 @@ public sealed class PostgresPerspectivePurgeMarkerStore(
   }
 
   /// <inheritdoc />
+  /// <remarks>One call of <c>wh_backfill_purge_markers</c> (migration 533).</remarks>
+  public async Task<int> BackfillMarkersAsync(
+      IReadOnlyList<(string PerspectiveName, string EventType)> purgingTypes, int batchSize,
+      CancellationToken cancellationToken = default) {
+    ArgumentNullException.ThrowIfNull(purgingTypes);
+    await using var connection = await openConnection(cancellationToken).ConfigureAwait(false);
+    await using var command = _purgingTypesCommand($"SELECT {_prefix}wh_backfill_purge_markers($1, $2, $3)", connection, purgingTypes, batchSize);
+    return Convert.ToInt32(await command.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false), System.Globalization.CultureInfo.InvariantCulture);
+  }
+
+  /// <inheritdoc />
+  /// <remarks>One call of <c>wh_count_unmarked_rowless_pairs</c> (migration 533).</remarks>
+  public async Task<long> CountUnmarkedRowlessPairsAsync(
+      IReadOnlyList<(string PerspectiveName, string EventType)> purgingTypes, int cap,
+      CancellationToken cancellationToken = default) {
+    ArgumentNullException.ThrowIfNull(purgingTypes);
+    await using var connection = await openConnection(cancellationToken).ConfigureAwait(false);
+    await using var command = _purgingTypesCommand($"SELECT {_prefix}wh_count_unmarked_rowless_pairs($1, $2, $3)", connection, purgingTypes, cap);
+    return Convert.ToInt64(await command.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false), System.Globalization.CultureInfo.InvariantCulture);
+  }
+
+  // The (perspective, event type) pairs as two parallel arrays, and the limit.
+  private static WhizbangNpgsqlCommand _purgingTypesCommand(
+      string sql, NpgsqlConnection connection, IReadOnlyList<(string PerspectiveName, string EventType)> purgingTypes, int limit) {
+    var command = new WhizbangNpgsqlCommand(sql, connection);
+    command.Parameters.Add(new NpgsqlParameter {
+      Value = purgingTypes.Select(p => p.PerspectiveName).ToArray(),
+      NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Array | NpgsqlTypes.NpgsqlDbType.Text
+    });
+    command.Parameters.Add(new NpgsqlParameter {
+      Value = purgingTypes.Select(p => p.EventType).ToArray(),
+      NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Array | NpgsqlTypes.NpgsqlDbType.Text
+    });
+    command.Parameters.AddWithValue(limit);
+    return command;
+  }
+
+  /// <inheritdoc />
   public async Task ClearAsync(Guid streamId, string perspectiveName, CancellationToken cancellationToken = default) {
     await using var connection = await openConnection(cancellationToken).ConfigureAwait(false);
-    await using var command = new NpgsqlCommand(
+    await using var command = new WhizbangNpgsqlCommand(
       $"DELETE FROM {_table} WHERE stream_id = $1 AND perspective_name = $2",
       connection);
     command.Parameters.AddWithValue(streamId);

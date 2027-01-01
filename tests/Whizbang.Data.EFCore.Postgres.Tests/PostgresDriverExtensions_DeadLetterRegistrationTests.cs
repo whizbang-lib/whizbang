@@ -3,6 +3,7 @@
 
 #nullable disable
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.Extensions.DependencyInjection;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
@@ -32,8 +33,9 @@ public class PostgresDriverExtensions_DeadLetterRegistrationTests {
     // IDeadLetterStore? — registration must satisfy a singleton consumer.
     var services = new ServiceCollection();
     services.TryAddWhizbangDefaults();
+    // EF Core fails the 21st provider a process builds; ignore it so this result never depends on what shares the shard (#2748).
     services.AddDbContext<PostgresTestDbContext>(options =>
-        options.UseInMemoryDatabase("DlqRegistrationDb"));
+        options.UseInMemoryDatabase("DlqRegistrationDb").ConfigureWarnings(w => w.Ignore(CoreEventId.ManyServiceProvidersCreatedWarning)));
 
     var builder = new WhizbangPerspectiveBuilder(services);
     var selector = builder.WithEFCore<PostgresTestDbContext>();
@@ -55,8 +57,9 @@ public class PostgresDriverExtensions_DeadLetterRegistrationTests {
     // Register as Scoped so it composes with the consumer's scoped DbContext.
     var services = new ServiceCollection();
     services.TryAddWhizbangDefaults();
+    // EF Core fails the 21st provider a process builds; ignore it so this result never depends on what shares the shard (#2748).
     services.AddDbContext<PostgresTestDbContext>(options =>
-        options.UseInMemoryDatabase("DlqRegistrationDb"));
+        options.UseInMemoryDatabase("DlqRegistrationDb").ConfigureWarnings(w => w.Ignore(CoreEventId.ManyServiceProvidersCreatedWarning)));
 
     var builder = new WhizbangPerspectiveBuilder(services);
     var selector = builder.WithEFCore<PostgresTestDbContext>();
@@ -70,5 +73,27 @@ public class PostgresDriverExtensions_DeadLetterRegistrationTests {
       .Because("DeadLetterRecoveryWorker scans wh_dead_letters via IDeadLetterRecoveryService. " +
                "Without registration, the recovery worker degrades to a no-op and dead-lettered " +
                "rows never get retried.");
+  }
+
+  [Test]
+  public async Task Postgres_TheRecoveryService_CountsARefusedRecoveryOnTheCoordinatorsMetricsAsync() {
+    // #2832: a recovery the store refuses again as a derived-id collision is counted with every other refusal.
+    var services = new ServiceCollection();
+    services.TryAddWhizbangDefaults();
+    var metrics = new Whizbang.Core.Observability.WorkCoordinatorMetrics(new Whizbang.Core.Observability.WhizbangMetrics(
+      meterFactory: new ServiceCollection().AddMetrics().BuildServiceProvider().GetRequiredService<System.Diagnostics.Metrics.IMeterFactory>()));
+    services.AddSingleton(metrics);
+    services.AddDbContext<PostgresTestDbContext>(options =>
+        options.UseInMemoryDatabase("DlqRegistrationDb").ConfigureWarnings(w => w.Ignore(CoreEventId.ManyServiceProvidersCreatedWarning)));
+    var builder = new WhizbangPerspectiveBuilder(services);
+    var selector = builder.WithEFCore<PostgresTestDbContext>();
+    _ = selector.WithDriver.Postgres;
+
+    await using var sp = services.BuildServiceProvider();
+    using var scope = sp.CreateScope();
+    var recovery = (EFCoreDeadLetterRecoveryService<Microsoft.EntityFrameworkCore.DbContext>)scope.ServiceProvider.GetRequiredService<IDeadLetterRecoveryService>();
+
+    await Assert.That(recovery.CollisionMetrics).IsSameReferenceAs(metrics)
+      .Because("the registered recovery service counts a refused recovery on the coordinator's metrics");
   }
 }

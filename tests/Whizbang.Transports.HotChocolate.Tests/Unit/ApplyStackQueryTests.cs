@@ -7,6 +7,7 @@ using HotChocolate;
 using HotChocolate.Execution;
 using Microsoft.Extensions.DependencyInjection;
 using Whizbang.Core.Lineage;
+using Whizbang.Transports.HotChocolate.Tests.Fixtures;
 
 namespace Whizbang.Transports.HotChocolate.Tests.Unit;
 
@@ -40,10 +41,47 @@ public class ApplyStackQueryTests {
   }
 
   [Test]
+  public async Task WhizbangApplyStacks_FieldsAreWrittenByTheSourceGeneratorAsync() {
+    // A field HotChocolate binds from a C# member at run time compiles its resolver by reflection, which native AOT
+    // cannot run (#3142). The transport's own fields come from HotChocolate's source generator instead.
+    var schema = await new ServiceCollection()
+      .AddGraphQL().WithoutRequestTimeLimit()
+      .AddQueryType(d => d.Name("Query"))
+      .AddWhizbangApplyStacks()
+      .BuildSchemaAsync();
+
+    await Assert.That(SourceGeneratedFields.IsSourceGenerated(schema.QueryType.Fields["whizbangApplyStacks"])).IsTrue();
+    await Assert.That(SourceGeneratedFields.IsSourceGenerated(schema.QueryType.Fields["whizbangApplyStackStreams"])).IsTrue();
+  }
+
+  [Test]
+  public async Task WhizbangApplyStacks_OnAHostWithNoQueryType_AddsTheQueryTypeItsFieldsExtendAsync() {
+    var schema = await new ServiceCollection()
+      .AddGraphQL().WithoutRequestTimeLimit()
+      .AddWhizbangApplyStacks()
+      .BuildSchemaAsync();
+
+    await Assert.That(schema.QueryType.Name).IsEqualTo("Query");
+    await Assert.That(schema.QueryType.Fields.ContainsField("whizbangApplyStacks")).IsTrue();
+  }
+
+  [Test]
+  public async Task WhizbangApplyStacks_AlongsideAQueryTypeOfTheHostsOwn_AddsItsFieldsAsync() {
+    var schema = await new ServiceCollection()
+      .AddGraphQL().WithoutRequestTimeLimit()
+      .AddQueryType(d => d.Name("Query").Field("ping").Resolve("pong"))
+      .AddWhizbangApplyStacks()
+      .BuildSchemaAsync();
+
+    await Assert.That(schema.QueryType.Fields.ContainsField("ping")).IsTrue();
+    await Assert.That(schema.QueryType.Fields.ContainsField("whizbangApplyStacks")).IsTrue();
+  }
+
+  [Test]
   public async Task WhizbangApplyStacks_NoQueryRegistered_IsAStatedConditionAsync() {
     var services = new ServiceCollection();
     var result = await services
-      .AddGraphQL()
+      .AddGraphQL().WithoutRequestTimeLimit()
       .AddQueryType(d => d.Name("Query"))
       .AddWhizbangApplyStacks()
       .ExecuteRequestAsync("{ whizbangApplyStacks { available reason } }");
@@ -60,7 +98,7 @@ public class ApplyStackQueryTests {
     var services = new ServiceCollection();
     services.AddSingleton<IApplyStackQuery>(query);
     var result = await services
-      .AddGraphQL()
+      .AddGraphQL().WithoutRequestTimeLimit()
       .AddQueryType(d => d.Name("Query"))
       .AddWhizbangApplyStacks()
       .ExecuteRequestAsync("""
@@ -88,7 +126,7 @@ public class ApplyStackQueryTests {
     var services = new ServiceCollection();
     services.AddSingleton<IApplyStackQuery>(query);
     var result = await services
-      .AddGraphQL()
+      .AddGraphQL().WithoutRequestTimeLimit()
       .AddQueryType(d => d.Name("Query"))
       .AddWhizbangApplyStacks()
       .ExecuteRequestAsync("""

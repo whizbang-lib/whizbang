@@ -2,7 +2,6 @@
 // SPDX-License-Identifier: MIT
 
 using System.Diagnostics.CodeAnalysis;
-using System.Globalization;
 using System.Linq.Expressions;
 using System.Reflection;
 using System.Text;
@@ -10,14 +9,17 @@ using System.Text.Json.Serialization;
 using Whizbang.Core;
 using Whizbang.Core.Lenses;
 using Whizbang.Core.Perspectives;
+using Whizbang.Data.Postgres.Querying;
+using static Whizbang.Data.Postgres.Querying.PerspectiveMemberSql;
 
 namespace Whizbang.Data.Postgres.Collective;
 
 /// <summary>
 /// A jsonb column path a compiled predicate filters a VALUE against (equality, <c>&lt;&gt;</c>, <c>IN</c>, or an
 /// ordering comparison) — e.g. <c>(wh_per_draft_job, "scope-&gt;&gt;'t'")</c>,
-/// <c>(wh_per_status, "data-&gt;&gt;'Status'")</c> or, for an ordering, the numeric read it compares,
-/// <c>(wh_per_job, "(data-&gt;&gt;'Ordinal')::numeric")</c>. Each is a candidate for a btree expression index
+/// <c>(wh_per_status, "data-&gt;&gt;'Status'")</c> or, for a member with a store type, the typed read it compares,
+/// <c>(wh_per_job, "((data -&gt;&gt; 'Ordinal')::bigint)")</c>, the expression an <c>[Indexed]</c> member's index is
+/// built over (#2823). Each is a candidate for a btree expression index
 /// <c>CREATE INDEX … ON &lt;Table&gt; ((&lt;ColumnExpression&gt;))</c>; a plain <c>gin(data)</c>/<c>gin(scope)</c>
 /// index cannot serve <c>-&gt;&gt;</c> equality, so without these every apply seq-scans. <c>ColumnExpression</c>
 /// is UNqualified (no table/alias prefix) so it drops straight into the index DDL. The top-level <c>id</c>
@@ -57,17 +59,50 @@ public sealed record ReferencedJsonPath(string Table, string ColumnExpression);
 /// <see cref="ICollectiveSiblingTableSource"/> read off the <c>q.Of&lt;TOther&gt;()</c> node).
 /// </para>
 /// <para>
-/// <strong>Ordering.</strong> A jsonb member is compared as <c>(data-&gt;&gt;'X')::numeric</c>, because <c>-&gt;&gt;</c> is
-/// text and text orders <c>'10'</c> before <c>'9'</c>. A temporal member is stored as its microsecond count
+/// <strong>Store types.</strong> A jsonb member whose type an index can be built for is read through the cast its
+/// <c>[Indexed]</c> index is built over, for an equality, a <c>Contains</c>, an ordering and a null test alike, so the
+/// index answers each (#2823): <c>((data -&gt;&gt; 'X')::integer)</c> for an int, <c>::uuid</c> for a Guid,
+/// <c>::boolean</c> for a bool, <c>::bigint</c> for a temporal, and so on; the value binds as the scalar the document
+/// stores. A string, and a type no index is built for, is compared as text. A <c>char</c> is read as
+/// <c>((data -&gt;&gt; 'X')::character(1))</c>, the cast Entity Framework compares it through, so one index answers both
+/// (#2986), and binds as the one-character string it is stored as, not as the code point C# compares it by (#2954), cast
+/// to <c>character(1)</c> in the SQL: bound as text, PostgreSQL would compare the two as text and the index would go
+/// unused.
+/// </para>
+/// <para>
+/// <strong>Ordering.</strong> A jsonb member is compared as a number, because <c>-&gt;&gt;</c> is text and text orders
+/// <c>'10'</c> before <c>'9'</c>: through its store type, or as <c>(data-&gt;&gt;'X')::numeric</c> for a number with
+/// none (an unsigned long). A temporal member is stored as its microsecond count
 /// (<see cref="CanonicalTemporalFormat"/>), so the value is bound as the same count and the comparison is exact to the
 /// microsecond; a key still holding a rendering makes Postgres refuse the statement rather than answer it wrongly. A
-/// member that declares a default reads a missing key as that default, so the comparison answers what the in-memory
-/// replay answers (#1044); a nullable member's missing key, or a JSON null, reads as SQL <c>NULL</c> and compares as
-/// null — the comparison is false, as a lifted comparison with a null operand is in C# — and under <c>!</c> it is made
-/// false before the negation (<c>NOT (COALESCE(a &lt; b, FALSE))</c>) so that <c>!(null &lt; 5)</c> is true in SQL
-/// exactly as in the replay. To have a nullable member's missing key count as a value, coalesce it explicitly:
-/// <c>(r.Data.X ?? 0) &lt; e.Y</c> becomes <c>COALESCE((data-&gt;&gt;'X')::numeric, @p) &lt; @q</c>. The row id cannot be
-/// ordered: Postgres orders a uuid by its bytes and .NET orders a Guid by its fields, so the two paths would disagree.
+/// nullable member's missing key, or a JSON null, reads as SQL <c>NULL</c> and compares as null (the comparison is
+/// false, as a lifted comparison with a null operand is in C#), and under <c>!</c> it is made false before the negation
+/// (<c>NOT (COALESCE(a &lt; b, FALSE))</c>) so that <c>!(null &lt; 5)</c> is true in SQL exactly as in the replay. The row
+/// id cannot be ordered: Postgres orders a uuid by its bytes and .NET orders a Guid by its fields, so the two paths
+/// would disagree.
+/// </para>
+/// <para>
+/// <strong>Missing keys that read as a value.</strong> A member that declares a default reads a missing key as that
+/// default, so every comparison answers what the in-memory replay answers (#1044); a <c>??</c> in an ordering says the
+/// same for a member that declares none: <c>(r.Data.X ?? 0) &lt; 5</c>. The known value and the compared one are both in
+/// hand when the SQL is built, so the comparison is written over the member's own read, the expression its
+/// <c>[Indexed]</c> index is built over, and <c>OR &lt;read&gt; IS NULL</c> is added exactly when the known value satisfies
+/// it (#2953): <c>r.Data.Status == "Draft"</c> on a member defaulting to <c>"Draft"</c> becomes
+/// <c>(data-&gt;&gt;'Status' = @p OR data-&gt;&gt;'Status' IS NULL)</c>, and <c>!= "Draft"</c> stays
+/// <c>data-&gt;&gt;'Status' &lt;&gt; @p</c>. A null test on such a member is <c>FALSE</c> (or <c>TRUE</c> for
+/// <c>!=</c>), since it is never null. A comparison of two members expands a defaulted side:
+/// <c>(a = b OR (a IS NULL AND @default = b))</c>. Under <c>!</c>, where no index answers, the member is read as
+/// <c>COALESCE(&lt;read&gt;, @default)</c>. A <c>??</c> over a physical column is decided the same way, over the column
+/// itself, the expression its index is built over (#2987): <c>(r.Data.Score ?? 0) &lt; 5</c> on a <c>[PhysicalField]</c>
+/// becomes <c>("score" &lt; @p OR "score" IS NULL)</c>.
+/// </para>
+/// <para>
+/// <strong>A null in a <c>Contains</c> list.</strong> <c>IN</c> never matches a NULL, so a listed null is never bound into
+/// it: for a member that can read as null it becomes <c>(&lt;read&gt; IN (…) OR &lt;read&gt; IS NULL)</c>, or
+/// <c>&lt;read&gt; IS NULL</c> alone, which the member's index answers; a member with a declared default never reads as
+/// null, so the null matches nothing there. Under <c>!</c> a membership that can be NULL is made false before it is
+/// negated, <c>NOT (COALESCE(&lt;membership&gt;, FALSE))</c>, so <c>!wanted.Contains(x)</c> selects a row whose member is
+/// null or unlisted exactly as the replay does (#2998).
 /// </para>
 /// <para>
 /// <strong>Unsupported (throws <see cref="NotSupportedException"/>):</strong> disjunctions, arbitrary
@@ -81,6 +116,7 @@ public sealed record ReferencedJsonPath(string Table, string ColumnExpression);
 [SuppressMessage("AOT", "IL3050:RequiresDynamicCode", Justification = "Compiles captured-value sub-expressions; values come from compile-time selector metadata, not runtime type scanning.")]
 [SuppressMessage("Design", "CA1000:Do not declare static members on generic types", Justification = "Matches the established Whizbang.Data.Postgres pattern of generic-over-TModel static compilers.")]
 public static class CollectivePredicateSqlCompiler<TModel> where TModel : class {
+
   /// <summary>Compiled <c>WHERE</c> fragment + the named parameters it binds + the jsonb column paths it
   /// filters on (§7 — btree expression-index candidates).</summary>
   public sealed record CompiledWhereClause(
@@ -189,16 +225,19 @@ public static class CollectivePredicateSqlCompiler<TModel> where TModel : class 
     var right = _tryColumn(cmp.Right, ctx, refs);
 
     if (left is { } correlatedLeft && right is { } correlatedRight) {
-      // Column <op> column → a correlation (e.g. s.id = wh_per_job.id). No parameter.
-      sql.Append(correlatedLeft.Sql).Append(' ').Append(op).Append(' ').Append(correlatedRight.Sql);
+      // Column <op> column → a correlation (e.g. s.id = wh_per_job.id). Each side compares as it reads: a strong id, a
+      // Guid member and the row id all read as uuids (#2823), so a Guid member, which converts implicitly from an id,
+      // meets a strong id or the row id as a uuid, and Postgres never sees `uuid = text` (42883). A side that reads an
+      // absent key as its declared default answers for that key too (#2953).
+      sql.Append(CompareMembers(correlatedLeft, op, correlatedRight, ctx.Negated, prefix, parameters));
       return;
     }
     if (left is { } leftColumn) {
-      _appendColumnCompareValue(leftColumn, op, cmp.Right, prefix, sql, parameters);
+      _appendColumnCompareValue(leftColumn, op, cmp.Right, ctx, prefix, sql, parameters);
       return;
     }
     if (right is { } rightColumn) {
-      _appendColumnCompareValue(rightColumn, op, cmp.Left, prefix, sql, parameters);
+      _appendColumnCompareValue(rightColumn, op, cmp.Left, ctx, prefix, sql, parameters);
       return;
     }
     throw new NotSupportedException(
@@ -207,23 +246,9 @@ public static class CollectivePredicateSqlCompiler<TModel> where TModel : class 
   }
 
   private static void _appendColumnCompareValue(
-      in ResolvedColumn column, string op, Expression valueExpr, string prefix,
-      StringBuilder sql, Dictionary<string, object?> parameters) {
-    var value = _evaluateValue(valueExpr);
-    var columnSql = _withDeclaredDefault(column, prefix, parameters);
-
-    // A null comparand is a null test, not a bound value. Binding it gives `x = NULL`, which is NULL for every row,
-    // so no collective filter could test for null at all. Through ->> an absent key and an explicit JSON null both
-    // read as SQL NULL — the same collapse deserialization makes — so IS NULL asks what the replay asks.
-    if (value is null && (op == "=" || op == "<>")) {
-      sql.Append(columnSql).Append(op == "=" ? " IS NULL" : " IS NOT NULL");
-      return;
-    }
-
-    var paramName = _uniqueName(parameters, $"{prefix}_{column.PropName.ToLowerInvariant()}");
-    parameters[paramName] = _bind(value, column);
-    sql.Append(columnSql).Append(' ').Append(op).Append(" @").Append(paramName);
-  }
+      in MemberRead column, string op, Expression valueExpr, Ctx ctx, string prefix,
+      StringBuilder sql, Dictionary<string, object?> parameters) =>
+    sql.Append(CompareWithValue(column, op, _evaluateValue(valueExpr), ctx.Negated, prefix, parameters));
 
   // An ordering comparison: each side is an ordered column (optionally coalesced) or a value; at least one is a
   // column. The operands keep their order, so `5 < r.Data.X` stays `@p < (data->>'X')::numeric`.
@@ -239,15 +264,16 @@ public static class CollectivePredicateSqlCompiler<TModel> where TModel : class 
     var left = _tryOrderedOperand(cmp.Left, ctx, prefix, parameters, refs);
     var right = _tryOrderedOperand(cmp.Right, ctx, prefix, parameters, refs);
 
-    string leftSql;
-    string rightSql;
+    string comparison;
     if (left is { } l && right is { } r) {
-      _ensureSameScale(l, r);
-      (leftSql, rightSql) = (l.Sql, r.Sql);
+      EnsureSameScale(l, r);
+      var leftElse = BindOrderedAbsentAs(l, prefix, parameters);
+      var rightElse = BindOrderedAbsentAs(r, prefix, parameters);
+      comparison = Correlate(l.Sql, leftElse, op, r.Sql, rightElse, ctx.Negated);
     } else if (left is { } column) {
-      (leftSql, rightSql) = (column.Sql, _bindOrderedValue(column, cmp.Right, "", prefix, parameters));
+      comparison = OrderAgainstValue(column, op, _evaluateValue(cmp.Right), columnOnLeft: true, ctx.Negated, prefix, parameters);
     } else if (right is { } rightColumn) {
-      (leftSql, rightSql) = (_bindOrderedValue(rightColumn, cmp.Left, "", prefix, parameters), rightColumn.Sql);
+      comparison = OrderAgainstValue(rightColumn, op, _evaluateValue(cmp.Left), columnOnLeft: false, ctx.Negated, prefix, parameters);
     } else {
       throw new NotSupportedException(
         "CollectivePredicateSqlCompiler ordering comparison requires at least one side to be a numeric or temporal " +
@@ -256,229 +282,47 @@ public static class CollectivePredicateSqlCompiler<TModel> where TModel : class 
 
     // Under a NOT a null comparison must be false before it is negated: C#'s !(null < 5) is true, SQL's NOT (NULL)
     // is NULL and drops the row. Outside a NOT the plain form keeps the comparison usable by an index.
-    var comparison = leftSql + " " + op + " " + rightSql;
-    sql.Append(ctx.Negated ? "COALESCE(" + comparison + ", FALSE)" : comparison);
+    sql.Append(ctx.Negated ? COALESCE_OPEN + comparison + ", FALSE)" : comparison);
   }
 
-  /// <summary>An ordering operand that is a column: its SQL, and what it is, which decides how a value binds.</summary>
-  private readonly record struct OrderedColumn(string Sql, ResolvedColumn Column, OrderingScale Scale);
 
-  /// <summary>
-  /// What a compared number means, because two operands can be compared only on the same scale: a jsonb temporal
-  /// is a microsecond count and a physical temporal column is a timestamp, a date, a time or an interval.
-  /// </summary>
-  private enum OrderingScale {
-    /// <summary>A plain number, in a document or in a column.</summary>
-    Number,
-
-    /// <summary>A temporal stored in a document, as its microsecond count.</summary>
-    StoredMicroseconds,
-
-    /// <summary>A temporal in a physical column of its own type.</summary>
-    ColumnTemporal,
+  // A `??` in an ordering comparison: a column coalesced with a value, or null for a value coalesced with a value.
+  private static OrderedRead? _tryCoalescedOperand(
+      BinaryExpression coalesce, Ctx ctx, string prefix, Dictionary<string, object?> parameters,
+      List<ReferencedJsonPath> refs) {
+    if (_tryOrderedOperand(coalesce.Left, ctx, prefix, parameters, refs) is not { } inner) {
+      // A value coalesced with a value (e.Y ?? 3) is a value; a value coalesced with a field has no SQL form.
+      if (_tryOrderedOperand(coalesce.Right, ctx, prefix, parameters, refs) is null) {
+        return null;
+      }
+      throw new NotSupportedException(
+        "A ?? in a collective ordering comparison must coalesce a scope/data field: (row.Data.X ?? 0) < value.");
+    }
+    return inner.AbsentAs is null ? inner with { AbsentAs = _evaluateValue(coalesce.Right) } : inner;
   }
 
-  // A column for an ordering comparison, or null when the operand is a value. A `??` over a column becomes
-  // COALESCE(column, @default), the default bound on the column's terms.
-  private static OrderedColumn? _tryOrderedOperand(
+  // A column for an ordering comparison, or null when the operand is a value. A `??` records its fallback as the value a
+  // NULL read stands for: a document member's absent key or JSON null, or a physical column's NULL (#2987), so the
+  // comparison is written over the column's own read, the expression its index is built over. A document member that
+  // already reads an absent key as its declared default is never null, so the ?? never applies to it.
+  private static OrderedRead? _tryOrderedOperand(
       Expression e, Ctx ctx, string prefix, Dictionary<string, object?> parameters, List<ReferencedJsonPath> refs) {
     while (e is UnaryExpression { NodeType: ExpressionType.Convert } convert) {
       e = convert.Operand;
     }
 
     if (e is BinaryExpression { NodeType: ExpressionType.Coalesce } coalesce) {
-      if (_tryOrderedOperand(coalesce.Left, ctx, prefix, parameters, refs) is not { } inner) {
-        // A value coalesced with a value (e.Y ?? 3) is a value; a value coalesced with a field has no SQL form.
-        if (_tryOrderedOperand(coalesce.Right, ctx, prefix, parameters, refs) is null) {
-          return null;
-        }
-        throw new NotSupportedException(
-          "A ?? in a collective ordering comparison must coalesce a scope/data field: (row.Data.X ?? 0) < value.");
-      }
-      var fallback = _bindOrderedValue(inner, coalesce.Right, "_else", prefix, parameters);
-      return inner with { Sql = "COALESCE(" + inner.Sql + ", " + fallback + ")" };
+      return _tryCoalescedOperand(coalesce, ctx, prefix, parameters, refs);
     }
 
     if (_tryColumn(e, ctx, refs, numeric: true) is not { } column) {
       return null;
     }
-    if (column.Kind == ColumnKind.Uuid) {
-      throw new NotSupportedException(
-        "A collective predicate cannot order the row id. Postgres orders a uuid by its bytes and .NET orders a Guid by " +
-        "its fields, so the SQL apply and the in-memory replay would disagree. Compare the id for equality, or order " +
-        "on a numeric or temporal field.");
-    }
-
-    var type = Nullable.GetUnderlyingType(column.MemberType!) ?? column.MemberType!;
-    var temporal = _isTemporal(type);
-    if (!temporal && !_isNumeric(type)) {
-      throw new NotSupportedException(
-        $"{TypeNameFormatter.ForLog(typeof(TModel))}.{column.PropName} is {TypeNameFormatter.ForLog(type)}. A collective ordering comparison needs a numeric, " +
-        "enumeration or temporal (DateTime, DateTimeOffset, DateOnly, TimeOnly, TimeSpan) member.");
-    }
-    var scale = OrderingScale.Number;
-    if (temporal) {
-      scale = column.Kind == ColumnKind.Physical ? OrderingScale.ColumnTemporal : OrderingScale.StoredMicroseconds;
-    }
-    return _withOrderedDeclaredDefault(new OrderedColumn(column.Sql, column, scale), prefix, parameters);
+    return Ordered(column, TypeNameFormatter.ForLog(typeof(TModel)));
   }
 
-  /// <summary>
-  /// An ordered operand that reads an absent key as the member's declared default (#1044). Without it one member
-  /// answers two ways about the same absent row — equality selects it and <c>&lt;</c> does not — and <c>&gt;</c>
-  /// and <c>&gt;=</c> only appear to agree because a zero default excludes the row either way, which stops being
-  /// true for any other default.
-  /// </summary>
-  private static OrderedColumn _withOrderedDeclaredDefault(
-      OrderedColumn ordered, string prefix, Dictionary<string, object?> parameters) {
-    if (ordered.Column.Kind != ColumnKind.JsonText || ordered.Column.Physical is not null
-        || !PerspectiveMemberDefaultRegistry.TryResolve(typeof(TModel), ordered.Column.PropName, out var declared)) {
-      return ordered;
-    }
-
-    var fallback = _bindOrderedConstant(ordered, declared, "_else", prefix, parameters);
-    return ordered with { Sql = "COALESCE(" + ordered.Sql + ", " + fallback + ")" };
-  }
-
-  private static void _ensureSameScale(in OrderedColumn left, in OrderedColumn right) {
-    if (left.Scale != right.Scale) {
-      throw new NotSupportedException(
-        $"A collective ordering comparison between {left.Column.PropName} and {right.Column.PropName} compares a " +
-        "temporal stored in the document (a microsecond count) with one in a physical column (a timestamp). Compare " +
-        "each against a value instead.");
-    }
-  }
-
-  // Binds the value an ordered column is compared with (or coalesced to) and returns its placeholder.
-  private static string _bindOrderedValue(
-      in OrderedColumn column, Expression valueExpr, string suffix, string prefix, Dictionary<string, object?> parameters) =>
-    _bindOrderedConstant(column, _evaluateValue(valueExpr), suffix, prefix, parameters);
-
-  // The same binding for a value already in hand rather than still inside an expression tree — a member's declared
-  // default arrives from the registry, not from the predicate.
-  private static string _bindOrderedConstant(
-      in OrderedColumn column, object? value, string suffix, string prefix, Dictionary<string, object?> parameters) {
-    var name = _uniqueName(parameters, $"{prefix}_{column.Column.PropName.ToLowerInvariant()}{suffix}");
-    parameters[name] = column.Column.Physical is { } field
-      ? _toColumnInstant(CollectivePhysicalColumns.ColumnValue(field, value))
-      : _toStoredNumber(value);
-    return "@" + name;
-  }
-
-  // Npgsql writes a DateTimeOffset to timestamptz only at offset zero. The instant is the same either way.
-  private static object? _toColumnInstant(object? value) =>
-    value is DateTimeOffset offset ? offset.ToUniversalTime() : value;
-
-  // The number a document stores for <paramref name="value"/>: a temporal as its microsecond count, an enumeration as
-  // its underlying number, an integer as a long (a ulong as a decimal, since no Postgres integer holds every one), and
-  // a fractional number as itself.
-  private static object? _toStoredNumber(object? value) => value switch {
-    null => null,
-    DateTimeOffset offset => CanonicalTemporalFormat.ToEpochMicroseconds(offset),
-    DateTime instant => CanonicalTemporalFormat.ToEpochMicroseconds(instant),
-    DateOnly day => CanonicalTemporalFormat.ToEpochMicroseconds(day),
-    TimeOnly time => CanonicalTemporalFormat.ToMicrosecondsOfDay(time),
-    TimeSpan duration => CanonicalTemporalFormat.ToMicroseconds(duration),
-    ulong or Enum when Convert.ToDecimal(value, CultureInfo.InvariantCulture) > long.MaxValue =>
-      Convert.ToDecimal(value, CultureInfo.InvariantCulture),
-    decimal or double or float => value,
-    _ => Convert.ToInt64(value, CultureInfo.InvariantCulture),
-  };
-
-  private static bool _isTemporal(Type type) =>
-    type == typeof(DateTimeOffset) || type == typeof(DateTime) || type == typeof(DateOnly)
-    || type == typeof(TimeOnly) || type == typeof(TimeSpan);
-
-  private static bool _isNumeric(Type type) =>
-    type.IsEnum || Type.GetTypeCode(type) is TypeCode.SByte or TypeCode.Byte or TypeCode.Int16 or TypeCode.UInt16
-      or TypeCode.Int32 or TypeCode.UInt32 or TypeCode.Int64 or TypeCode.UInt64
-      or TypeCode.Single or TypeCode.Double or TypeCode.Decimal;
-
-  // Two conditions on one property name (an outer row and an EXISTS inner row, or a repeated comparison) must bind
-  // two parameters: reusing the name let the second value overwrite the first.
-  private static string _uniqueName(Dictionary<string, object?> parameters, string name) {
-    var candidate = name;
-    var n = 0;
-    while (parameters.ContainsKey(candidate)) {
-      n++;
-      candidate = name + "_" + n.ToString(CultureInfo.InvariantCulture);
-    }
-    return candidate;
-  }
-
-  /// <summary>
-  /// A member access the compiler recognized as a column: the SQL that reads it, the property name the
-  /// bound parameter is named after, what the column is, and for a physical column its declaration. They travel
-  /// together because a value is bound against all of them at once, and a comparison that split them would bind
-  /// text at a uuid.
-  /// </summary>
-  private readonly record struct ResolvedColumn(
-    string Sql, string PropName, ColumnKind Kind, PerspectivePhysicalField? Physical = null, Type? MemberType = null);
-
-  /// <summary>What a resolved column is, because it decides how a value bound against it is typed.</summary>
-  private enum ColumnKind {
-    /// <summary>A jsonb <c>-&gt;&gt;</c> extraction. Text, so the value is compared as text.</summary>
-    JsonText,
-
-    /// <summary>The row's <c>id</c>, a real uuid column.</summary>
-    Uuid,
-
-    /// <summary>A <c>[PhysicalField]</c> column, so the value binds as the scalar the column stores.</summary>
-    Physical,
-  }
-
-  // The value to bind against <paramref name="column"/>. A jsonb extraction is text and takes the text conversion
-  // below. A physical column binds the scalar its column stores (an enum as its number). The id
-  // column is a real uuid: Postgres refuses `uuid = text` outright (42883), so the guid goes through as itself
-  // and the driver types the parameter. A guid arriving as text is parsed rather than passed along, because a
-  // caller comparing an id to a string means the id.
-  /// <summary>
-  /// The column's SQL, reading an absent document key as the member's declared default so that equality and
-  /// <c>IN</c> select the same rows the in-memory replay does (#1044). A document written before the member existed
-  /// has no key for it: deserialization gives the replay the default, while the raw document gives SQL
-  /// <c>NULL</c>, and <c>NULL &lt;&gt; 'x'</c>, <c>NULL = 'x'</c> and <c>NULL IN (…)</c> are all <c>NULL</c>, so
-  /// every such row silently drops out of the cohort. Left alone where there is nothing to disagree about: a
-  /// physical column is filled when it is added (#1021), the row id always exists, and a member with no declared
-  /// default already reads as null in both places.
-  /// </summary>
-  private static string _withDeclaredDefault(
-      in ResolvedColumn column, string prefix, Dictionary<string, object?> parameters) {
-    if (column.Kind != ColumnKind.JsonText || column.Physical is not null
-        || !PerspectiveMemberDefaultRegistry.TryResolve(typeof(TModel), column.PropName, out var declared)) {
-      return column.Sql;
-    }
-
-    var paramName = _uniqueName(parameters, $"{prefix}_{column.PropName.ToLowerInvariant()}_else");
-    parameters[paramName] = _bind(declared, column);
-    return $"COALESCE({column.Sql}, @{paramName})";
-  }
-
-  private static object? _bind(object? value, in ResolvedColumn column) => column switch {
-    { Physical: { } field } => CollectivePhysicalColumns.ColumnValue(field, value),
-    { Kind: ColumnKind.Uuid } => value switch {
-      null => null,
-      Guid g => g,
-      string text when Guid.TryParse(text, out var parsed) => parsed,
-      _ => throw new NotSupportedException(
-        $"A predicate on the row id compares it with '{TypeNameFormatter.ForLog(value.GetType())}'. The id column is a uuid, so the " +
-        "value has to be a Guid, or a string that parses as one."),
-    },
-    _ => _toJsonbText(value),
-  };
-
-  // The text a jsonb `->>` extraction yields for <paramref name="value"/>, so the bound parameter compares
-  // equal to `data->>'X'` / `scope->>'X'`. Only enums need special handling: EF's ComplexProperty().ToJson()
-  // stores a plain enum as its underlying NUMBER (the default mapping), so its `->>` text is e.g. "1" — while
-  // `enumValue.ToString()` is the NAME ("Draft") and would never match. Strings, Guids (stored as a JSON
-  // string → `->>` gives the guid text), and numeric/bool scalars already round-trip through ToString().
-  // (A perspective that maps an enum to text via .HasConversion&lt;string&gt;() would need SpecKind = RawSql.)
-  private static string? _toJsonbText(object? value) => value switch {
-    null => null,
-    Enum e => Convert.ToInt64(e, CultureInfo.InvariantCulture).ToString(CultureInfo.InvariantCulture),
-    _ => value.ToString(),
-  };
-
-  // <values>.Contains(row.Data.X) → row.data->>'X' IN (@p0, @p1, …).
+  // <values>.Contains(row.Data.X) → row.data->>'X' IN (@p0, @p1, …), with OR row.data->>'X' IS NULL when the list holds a
+  // null and the member can read as null (#2998).
   [SuppressMessage("Major Code Smell", "S3776:Cognitive Complexity of methods should not be too high", Justification = "Contains arrives in three shapes (the two-argument and three-argument static forms and the instance form) and only the three-argument form with a null comparer is translatable. The shapes are the overload set.")]
   private static void _compileContains(
       MethodCallExpression mc, Ctx ctx, string prefix, StringBuilder sql, Dictionary<string, object?> parameters,
@@ -521,17 +365,7 @@ public static class CollectivePredicateSqlCompiler<TModel> where TModel : class 
     var values = _evaluateValue(sourceExpr) as System.Collections.IEnumerable
       ?? throw new NotSupportedException("Contains source must evaluate to a captured collection of values.");
 
-    var names = new List<string>();
-    var i = 0;
-    foreach (var v in values) {
-      var name = _uniqueName(parameters, $"{prefix}_{item.PropName.ToLowerInvariant()}_{i}");
-      parameters[name] = _bind(v, item);
-      names.Add("@" + name);
-      i++;
-    }
-
-    sql.Append(_withDeclaredDefault(item, prefix, parameters))
-      .Append(" IN (").Append(names.Count == 0 ? "NULL" : string.Join(", ", names)).Append(')');
+    sql.Append(Membership(item, values, ctx.Negated, prefix, parameters));
   }
 
   // q.Of<TOther>().Any(s => s.Id == r.Id && …) → EXISTS (SELECT 1 FROM <TOther table> s WHERE …).
@@ -573,7 +407,11 @@ public static class CollectivePredicateSqlCompiler<TModel> where TModel : class 
     }
 
     const char alias = 's';
+    // EXISTS is two-valued whatever its predicate yields: a row whose predicate is NULL is a row it does not count,
+    // exactly as Any counts a false one. So a NOT around the EXISTS does not reach inside it, and the inner predicate
+    // keeps the forms its indexes answer (#3000).
     var innerCtx = ctx with {
+      Negated = false,
       OuterQualifier = ctx.OuterTableName + ".",
       InnerParam = lambda.Parameters[0],
       InnerAlias = alias.ToString(),
@@ -589,7 +427,7 @@ public static class CollectivePredicateSqlCompiler<TModel> where TModel : class 
   // row.Id → id — qualified per context (outer/inner). When the match is a jsonb path, also records the UNqualified
   // path against its table in <paramref name="refs"/> as an expression-index candidate (§7); a physical column is
   // indexed by its own declaration, so it is not recorded.
-  private static ResolvedColumn? _tryColumn(Expression e, Ctx ctx, List<ReferencedJsonPath> refs, bool numeric = false) {
+  private static MemberRead? _tryColumn(Expression e, Ctx ctx, List<ReferencedJsonPath> refs, bool numeric = false) {
     while (e is UnaryExpression { NodeType: ExpressionType.Convert } convert) {
       e = convert.Operand;
     }
@@ -598,40 +436,42 @@ public static class CollectivePredicateSqlCompiler<TModel> where TModel : class 
         && _qualifierFor(dp, ctx) is { } dq
         && CollectivePhysicalColumns.Resolve(data.Type, dprop.Name) is { } field) {
       CollectivePhysicalColumns.EnsureComparable(data.Type, field);
-      return new ResolvedColumn(
-        dq + CollectivePhysicalColumns.Quote(field.ColumnName), dprop.Name, ColumnKind.Physical, field, dprop.PropertyType);
+      return PhysicalRead(dq, field, dprop.Name, dprop.PropertyType);
     }
 
-    if (e is MemberExpression { Member: PropertyInfo jprop, Expression: MemberExpression { Member.Name: var container, Expression: ParameterExpression jp } }
+    if (e is MemberExpression { Member: PropertyInfo jprop, Expression: MemberExpression { Member.Name: var container, Expression: ParameterExpression jp } document }
         && _qualifierFor(jp, ctx) is { } jq
         && _jsonbColumnFor(container) is { } col) {
-      return _jsonColumn(jprop, jp, jq, col, ctx, refs, numeric);
+      var column = _jsonColumn(jprop, jp, jq, col, ctx, refs, numeric);
+      // A document member that declares a default reads an absent key as it, as deserialization does (#1044). The
+      // default is the declaring model's, the outer row's or a sibling's; a scope member declares none.
+      return col == "data" && PerspectiveMemberDefaultRegistry.TryResolve(document.Type, jprop.Name, out var declared)
+        ? column with { AbsentAs = declared }
+        : column;
     }
 
     if (e is MemberExpression { Member: PropertyInfo { Name: "Id" }, Expression: ParameterExpression ip }
         && _qualifierFor(ip, ctx) is { } iq) {
-      return new ResolvedColumn($"{iq}id", "id", ColumnKind.Uuid);
+      return RowIdRead(iq);
     }
 
     return null;
   }
 
   // A jsonb key of a row's Scope or Data, qualified for its context, recorded as an index candidate on its table.
-  private static ResolvedColumn _jsonColumn(
+  private static MemberRead _jsonColumn(
       PropertyInfo jprop, ParameterExpression jp, string jq, string col, Ctx ctx, List<ReferencedJsonPath> refs, bool numeric) {
     // The jsonb KEY is the serialized name, which honors [JsonPropertyName] — e.g. PerspectiveScope.TenantId
     // is [JsonPropertyName("t")], so it persists as scope->>'t', NOT scope->>'TenantId'. Emit the short key
     // (matches EF's own translation for the native path). The PARAMETER name stays the property name.
     var jsonKey = jprop.GetCustomAttribute<JsonPropertyNameAttribute>()?.Name ?? jprop.Name;
-    // An ordering comparison reads the key as a number, and it is that expression an index would have to carry.
-    var unqualified = numeric ? $"({col}->>'{jsonKey}')::numeric" : $"{col}->>'{jsonKey}'";
-    var columnSql = numeric ? $"({jq}{col}->>'{jsonKey}')::numeric" : $"{jq}{unqualified}";
+    var read = DocumentRead(jq, col, jsonKey, jprop.Name, jprop.PropertyType, numeric, out var indexExpression);
     // Attribute the path to its table (outer vs. EXISTS-inner) so the index lands on the right relation.
     // Null table (Compile called without an outer table name) → skip: can't build the DDL, so no candidate.
     if (_tableOf(jp, ctx) is { } table) {
-      refs.Add(new ReferencedJsonPath(table, unqualified));
+      refs.Add(new ReferencedJsonPath(table, indexExpression));
     }
-    return new ResolvedColumn(columnSql, jprop.Name, ColumnKind.JsonText, MemberType: jprop.PropertyType);
+    return read;
   }
 
   // The table a row param reads, or null when its context has no table name.

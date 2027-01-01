@@ -79,6 +79,30 @@ public sealed class InProcessTrackerSweepWorkerTests {
     }
   }
 
+  /// <summary>
+  /// #2883: a disposed timer answers every wait with false at once, so a loop that ignores the answer sweeps again and
+  /// again without end and the host's stop never returns. The loop ends on the false. Should the loop ignore it, the
+  /// first sweep stops the host here, so the test ends on that cancellation with the sweep counted instead of hanging.
+  /// </summary>
+  [Test]
+  public async Task SweepLoop_WhenItsTimerIsDisposed_EndsWithoutSweepingAsync() {
+    using var stopping = new CancellationTokenSource();
+    var worker = new InProcessTrackerSweepWorker(NullLogger<InProcessTrackerSweepWorker>.Instance,
+      new LifecycleCoordinator(NullLogger<LifecycleCoordinator>.Instance), new SyncEventTracker());
+    var sweeps = 0;
+    worker.Swept += _ => {
+      sweeps++;
+      stopping.Cancel();
+    };
+    var timer = new PeriodicTimer(InProcessTrackerSweepWorker.SweepInterval);
+    timer.Dispose();
+
+    await worker.SweepUntilStoppedAsync(timer, stopping.Token);
+
+    await Assert.That(sweeps).IsEqualTo(0)
+      .Because("a disposed timer's false ends the loop; a loop that ignores it sweeps on a timer that never ticks again");
+  }
+
   [Test]
   public async Task SweepOnce_OnTheSystemClock_WithNothingStale_EndsNothingAsync() {
     var worker = new InProcessTrackerSweepWorker(NullLogger<InProcessTrackerSweepWorker>.Instance,

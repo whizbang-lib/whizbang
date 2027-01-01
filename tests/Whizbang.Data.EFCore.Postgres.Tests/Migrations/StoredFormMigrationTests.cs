@@ -28,7 +28,7 @@ namespace Whizbang.Data.EFCore.Postgres.Tests.Migrations;
 /// <tests>src/Whizbang.Data.Postgres/StoredFormMigrationJournal.cs</tests>
 [Category("Integration")]
 [Category("Shard1")]
-public class StoredFormMigrationTests : IAsyncDisposable {
+public class StoredFormMigrationTests {
   private const string MIGRATION = "176_StoredFormMigrations";
   private const long LOCK_ID = 987654986;
   private const int TIMEOUT_SECONDS = 30;
@@ -51,11 +51,10 @@ public class StoredFormMigrationTests : IAsyncDisposable {
   }
 
   [After(Test)]
-  public async ValueTask DisposeAsync() {
+  public async Task TeardownAsync() {
     if (_databaseName is not null) {
       await PerTestDatabaseFactory.DropAsync(_databaseName);
     }
-    GC.SuppressFinalize(this);
   }
 
   // ─── Type changes ────────────────────────────────────────────────────────────────────────────────────────
@@ -607,6 +606,40 @@ public class StoredFormMigrationTests : IAsyncDisposable {
 
     await Assert.That(await _documentsAsync()).IsEqualTo("""{"Status": "1"}""");
     await Assert.That(log).DoesNotContain("brought forward");
+  }
+
+  // ─── Marked as rewritten (issue #2419) ───────────────────────────────────────────────────────────────────
+  // A migration that changed rows marks its table, as every rewrite the phase runs does: the phase analyzes a marked
+  // table after it commits, and waits out older snapshots only when a table was marked, so a pass that only wrote its
+  // bookkeeping does not stall startup behind unrelated transactions.
+
+  [Test]
+  public async Task AGeneratedMigrationThatConvertedRows_MarksItsTableAsync() {
+    await _seedAsync("""{"Status": 123}""");
+
+    var log = await _applyAsync(_generated("wh_per_thing.Status:Int32->String#marked", StoredFormStep.ToText("Status")));
+
+    await Assert.That(log).Contains("Analyzed public.wh_per_thing");
+  }
+
+  [Test]
+  public async Task AGeneratedMigrationWithNothingToConvert_DoesNotMarkItsTableAsync() {
+    await _seedAsync("""{"Status": "Open"}""");
+
+    var log = await _applyAsync(_generated("wh_per_thing.Status:Int32->String#unmarked", StoredFormStep.ToText("Status")));
+
+    await Assert.That(log).Contains("nothing left to convert, settled");
+    await Assert.That(log).DoesNotContain("Analyzed ");
+  }
+
+  [Test]
+  public async Task ACustomMigration_MarksItsTableAsync() {
+    await _seedAsync("""{"Count": 1}""");
+
+    var log = await _applyAsync(StoredFormMigrationSql.Custom("public", TABLE, new IncrementCount()));
+
+    await Assert.That(log).Contains("Analyzed public.wh_per_thing")
+      .Because("a custom migration's SQL is never assumed to have changed nothing");
   }
 
   // ─── Helpers ─────────────────────────────────────────────────────────────────────────────────────────────

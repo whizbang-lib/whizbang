@@ -3,6 +3,7 @@
 
 using System.Threading.Channels;
 using Npgsql;
+using Whizbang.Tests.PostgresNotifications;
 
 namespace Whizbang.Data.Dapper.Postgres.Tests;
 
@@ -12,8 +13,14 @@ namespace Whizbang.Data.Dapper.Postgres.Tests;
 /// notifications arrive in commit order, so if the one under test had been delivered it would be read before the sentinel.
 /// </summary>
 /// <remarks>
+/// <para>
 /// The probe's connections never enlist in an ambient <see cref="System.Transactions.TransactionScope"/>: a sentinel sent
 /// inside the scope under test would otherwise be held back until that scope commits, and prove nothing.
+/// </para>
+/// <para>
+/// Disposal does not rely on canceling the pump's wait alone (#3124): the pump waits through
+/// <see cref="PgNotificationWait"/>, which wakes the connection with a notification of its own when the wait is canceled.
+/// </para>
 /// </remarks>
 internal sealed class AppSignalNotifyProbe : IAsyncDisposable {
   private readonly NpgsqlConnection _connection;
@@ -21,17 +28,27 @@ internal sealed class AppSignalNotifyProbe : IAsyncDisposable {
   private readonly string _channel;
   private readonly Channel<string> _received = Channel.CreateUnbounded<string>();
   private readonly CancellationTokenSource _stop = new();
+  private readonly Func<NpgsqlConnection, CancellationToken, Task> _waitAsync;
   private Task _pump = Task.CompletedTask;
 
-  private AppSignalNotifyProbe(string connectionString, string topic) {
+  private AppSignalNotifyProbe(string connectionString, string topic, Func<NpgsqlConnection, CancellationToken, Task> waitAsync) {
     _connectionString = new NpgsqlConnectionStringBuilder(connectionString) { Enlist = false }.ConnectionString;
     _channel = "wh_app_" + topic;
     _connection = new NpgsqlConnection(_connectionString);
+    _waitAsync = waitAsync;
   }
 
   /// <summary>Opens the probe and completes once its LISTEN is in force.</summary>
-  public static async Task<AppSignalNotifyProbe> ListenAsync(string connectionString, string topic, CancellationToken cancellationToken) {
-    var probe = new AppSignalNotifyProbe(connectionString, topic);
+  public static Task<AppSignalNotifyProbe> ListenAsync(string connectionString, string topic, CancellationToken cancellationToken) =>
+    ListenAsync(connectionString, topic, PgNotificationWait.NpgsqlWaitAsync, cancellationToken);
+
+  /// <summary>
+  /// Opens the probe with <paramref name="waitAsync"/> as the wait its pump parks on between messages, so a test can hand it
+  /// a wait that never sees its cancellation, the way Npgsql's sometimes does not.
+  /// </summary>
+  public static async Task<AppSignalNotifyProbe> ListenAsync(
+      string connectionString, string topic, Func<NpgsqlConnection, CancellationToken, Task> waitAsync, CancellationToken cancellationToken) {
+    var probe = new AppSignalNotifyProbe(connectionString, topic, waitAsync);
     await probe._connection.OpenAsync(cancellationToken);
     probe._connection.Notification += (_, e) => {
       if (e.Channel == probe._channel) {
@@ -63,7 +80,7 @@ internal sealed class AppSignalNotifyProbe : IAsyncDisposable {
     try {
       while (!_stop.IsCancellationRequested) {
         // Notifications are raised only while the connection reads from the wire.
-        await _connection.WaitAsync(_stop.Token);
+        _ = await PgNotificationWait.TryWaitAsync(_connection, Timeout.InfiniteTimeSpan, _waitAsync, _stop.Token);
       }
     } catch (OperationCanceledException) {
       // Stopped by DisposeAsync.

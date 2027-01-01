@@ -7,6 +7,7 @@ using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
 using Npgsql;
+using Whizbang.Core.Configuration;
 using Whizbang.Core.Notifications;
 using Whizbang.Core.Observability;
 
@@ -169,7 +170,7 @@ public sealed partial class PgSharedNotifyConnection(
   public async Task<bool> ProbeNowAsync(CancellationToken cancellationToken = default) {
     cancellationToken.ThrowIfCancellationRequested();
     var resolution = NotificationConnectionStringResolver.Resolve(
-      _options, _configuration, _connectionStringFallback).WithAppliedSearchPath();
+      _options, _configuration, _connectionStringFallback, ConnectionRole.Signal).WithAppliedSearchPath();
     if (resolution.ConnectionString is null && _dataSource is null) {
       MarkUnavailable("no connection string resolvable");
       return false;
@@ -250,7 +251,7 @@ public sealed partial class PgSharedNotifyConnection(
 
     conn.Notification += Handler;
     try {
-      await using (var listenCmd = new NpgsqlCommand($"LISTEN \"{channelName}\"", conn)) {
+      await using (var listenCmd = WhizbangNpgsqlCommand.Unattributed(conn, $"LISTEN \"{channelName}\"")) {
         await listenCmd.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
       }
 
@@ -266,7 +267,7 @@ public sealed partial class PgSharedNotifyConnection(
         if (_dataSource is null) {
           await notifyConn.OpenAsync(ct).ConfigureAwait(false);
         }
-        await using var notifyCmd = new NpgsqlCommand("SELECT pg_notify(@channel, 'ping')", notifyConn);
+        await using var notifyCmd = WhizbangNpgsqlCommand.Unattributed(notifyConn, "SELECT pg_notify(@channel, 'ping')");
         notifyCmd.Parameters.AddWithValue("@channel", channelName);
         _ = await notifyCmd.ExecuteScalarAsync(ct).ConfigureAwait(false);
       }
@@ -297,7 +298,7 @@ public sealed partial class PgSharedNotifyConnection(
     } finally {
       conn.Notification -= Handler;
       try {
-        await using var unlistenCmd = new NpgsqlCommand($"UNLISTEN \"{channelName}\"", conn);
+        await using var unlistenCmd = WhizbangNpgsqlCommand.Unattributed(conn, $"UNLISTEN \"{channelName}\"");
         await unlistenCmd.ExecuteNonQueryAsync(CancellationToken.None).ConfigureAwait(false);
       } catch {
         // Best-effort cleanup; if UNLISTEN fails the channel goes away with the conn anyway.
@@ -377,7 +378,7 @@ public sealed partial class PgSharedNotifyConnection(
         continue;
       }
       try {
-        await using var listenCmd = new NpgsqlCommand($"LISTEN \"{channel}\"", conn);
+        await using var listenCmd = WhizbangNpgsqlCommand.Unattributed(conn, $"LISTEN \"{channel}\"");
         await listenCmd.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
         _listenedChannels.Add(channel);
         LogChannelListened(_logger, channel);
@@ -394,7 +395,7 @@ public sealed partial class PgSharedNotifyConnection(
         continue;
       }
       try {
-        await using var unlistenCmd = new NpgsqlCommand($"UNLISTEN \"{channel}\"", conn);
+        await using var unlistenCmd = WhizbangNpgsqlCommand.Unattributed(conn, $"UNLISTEN \"{channel}\"");
         await unlistenCmd.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
         _listenedChannels.Remove(channel);
         LogChannelUnlistened(_logger, channel);
@@ -419,8 +420,9 @@ public sealed partial class PgSharedNotifyConnection(
       return;
     }
 
+    // #2917: the signal role reads <key>-signal first, and warns once when it lands on a transaction pooler.
     var resolution = NotificationConnectionStringResolver.Resolve(
-      _options, _configuration, _connectionStringFallback).WithAppliedSearchPath();
+      _options, _configuration, _connectionStringFallback, ConnectionRole.Signal, _logger).WithAppliedSearchPath();
     if (resolution.ConnectionString is null && _dataSource is null) {
       if (_options.SignalingMode == WorkSignalingMode.ListenNotify) {
         throw new InvalidOperationException(
@@ -547,7 +549,7 @@ public sealed partial class PgSharedNotifyConnection(
         }
         attempt++;
         MarkUnavailable(ex.Message);
-        var delay = _computeBackoff(attempt);
+        var delay = ComputeReconnectDelay(attempt, ex);
         LogReconnect(_logger, ex.Message, resolution.Source, _options.ConnectionStringKey ?? "(unset)", delay.TotalSeconds);
         try {
           await Task.Delay(delay, stoppingToken).ConfigureAwait(false);
@@ -651,7 +653,7 @@ public sealed partial class PgSharedNotifyConnection(
     } else if (ended == WaitEnd.TimedOut && _timeProvider.GetUtcNow() >= _keepaliveDueAt) {
       // Verify the connection is still alive. If SELECT 1 throws, we'll fall into
       // the outer catch and reconnect. A timeout before this is only the resync recheck (#2291).
-      await using var ping = new NpgsqlCommand("SELECT 1", conn);
+      await using var ping = WhizbangNpgsqlCommand.Unattributed(conn, "SELECT 1");
       _ = await ping.ExecuteScalarAsync(stoppingToken).ConfigureAwait(false);
       if (_aliveLockAwaitsSchema) {
         // #1636: the connection opened before the migration that creates the alive-lock function ran.
@@ -775,7 +777,7 @@ public sealed partial class PgSharedNotifyConnection(
   /// </remarks>
   internal async Task ClaimAliveLockAsync(NpgsqlConnection conn, CancellationToken cancellationToken) {
     try {
-      await using (var probe = conn.CreateCommand()) {
+      await using (var probe = WhizbangNpgsqlCommand.Unattributed(conn)) {
         probe.CommandText = "SELECT to_regprocedure('claim_instance_alive_lock(uuid)') IS NOT NULL";
         _aliveLockAwaitsSchema = !ScalarResult.IsTrue(await probe.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false));
       }
@@ -784,7 +786,7 @@ public sealed partial class PgSharedNotifyConnection(
         LogAliveLockAwaitsSchema(_logger);
         return;
       }
-      await using var lockCmd = conn.CreateCommand();
+      await using var lockCmd = WhizbangNpgsqlCommand.Unattributed(conn);
       lockCmd.CommandText = "SELECT claim_instance_alive_lock(@instanceId)";
       lockCmd.Parameters.AddWithValue("@instanceId", _instanceProvider.InstanceId);
       var lockResult = await lockCmd.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false);
@@ -885,6 +887,24 @@ public sealed partial class PgSharedNotifyConnection(
   internal static class SignalingModeName {
     public const string LISTEN_NOTIFY = "listen_notify";
     public const string POLLING_ONLY = "polling_only";
+  }
+
+  /// <summary>
+  /// The random draw each reconnect wait is taken with, in [0, 1); null draws at random. A test fixes it.
+  /// </summary>
+  internal Func<double>? ReconnectJitter { get; set; }
+
+  /// <summary>
+  /// The wait before reconnect <paramref name="attempt"/> (#2915): a full-jitter draw under the exponential backoff, at
+  /// least the refusal floor when the server refused the connection, so a fleet whose LISTEN connections dropped
+  /// together does not reconnect together.
+  /// </summary>
+  /// <tests>tests/Whizbang.Core.Tests/Notifications/ConnectionRetryJitterTests.cs</tests>
+  internal TimeSpan ComputeReconnectDelay(int attempt, Exception failure) {
+    var floor = Whizbang.Core.Workers.DatabaseAvailabilityOptions.RefusalFloorFor(
+      failure, Whizbang.Core.Workers.DatabaseAvailabilityOptions.DefaultRefusalFloor);
+    var draw = (ReconnectJitter ?? Whizbang.Core.Workers.FullJitterBackoff.RandomDraw)();
+    return Whizbang.Core.Workers.FullJitterBackoff.Draw(_computeBackoff(attempt), floor, draw);
   }
 
   private TimeSpan _computeBackoff(int attempt) {

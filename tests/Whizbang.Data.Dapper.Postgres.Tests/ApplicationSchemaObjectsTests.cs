@@ -23,7 +23,7 @@ namespace Whizbang.Data.Dapper.Postgres.Tests;
 /// </remarks>
 /// <docs>operations/infrastructure/migrations</docs>
 [Category("Integration")]
-public class ApplicationSchemaObjectsTests : IAsyncDisposable {
+public class ApplicationSchemaObjectsTests {
   private string? _databaseName;
   private string _connectionString = null!;
 
@@ -34,11 +34,8 @@ public class ApplicationSchemaObjectsTests : IAsyncDisposable {
   [Before(Test)]
   public async Task SetupAsync() {
     await SharedPostgresContainer.InitializeAsync();
-    _databaseName = $"appobj_{Guid.NewGuid():N}";
+    _databaseName = (await PerTestDatabaseFactory.CreateAsync("dpappobjects")).Name;
 
-    await using var admin = new NpgsqlConnection(SharedPostgresContainer.ConnectionString);
-    await admin.OpenAsync();
-    await admin.ExecuteAsync($"CREATE DATABASE {_databaseName}");
 
     _connectionString = new NpgsqlConnectionStringBuilder(SharedPostgresContainer.ConnectionString) {
       Database = _databaseName,
@@ -46,18 +43,13 @@ public class ApplicationSchemaObjectsTests : IAsyncDisposable {
   }
 
   [After(Test)]
-  public async ValueTask DisposeAsync() {
-    if (_databaseName is not null) {
-      try {
-        await using var admin = new NpgsqlConnection(SharedPostgresContainer.ConnectionString);
-        await admin.OpenAsync();
-        await admin.ExecuteAsync($"DROP DATABASE IF EXISTS {_databaseName} WITH (FORCE)");
-      } catch (NpgsqlException) {
-        // The container is shared and the database is per-test; a failed drop is not a test failure.
-      }
+  public async Task TeardownAsync() {
+    if (_databaseName is null) {
+      return;
     }
-
-    GC.SuppressFinalize(this);
+    // Ends the test's sessions and drops its database under the setup guard, never failing the test for tidying up (#3174).
+    await PerTestDatabaseFactory.DropAsync(_databaseName);
+    _databaseName = null;
   }
 
   /// <summary>

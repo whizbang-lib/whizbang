@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
@@ -113,9 +114,10 @@ public class TurnkeyVectorIntegrationTests {
       // Register DbContext with UseVector()
       svc.AddDbContext<TurnkeyVectorTestDbContext>((sp, options) => {
         var dataSource = sp.GetRequiredService<NpgsqlDataSource>();
+        // EF Core fails the 21st provider a process builds; ignore it so this result never depends on what shares the shard (#2748).
         options.UseNpgsql(dataSource, npgsqlOptions => {
           npgsqlOptions.UseVector();  // This is also critical
-        });
+        }).ConfigureWarnings(w => w.Ignore(CoreEventId.ManyServiceProvidersCreatedWarning));
       });
     });
 

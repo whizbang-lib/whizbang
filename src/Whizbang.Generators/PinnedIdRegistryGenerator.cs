@@ -14,8 +14,9 @@ namespace Whizbang.Generators;
 /// <summary>
 /// Generates an AOT-safe, zero-reflection <c>IPinnedIdRegistry</c> implementation by
 /// discovering <c>[PinnedId]</c> attributes on concrete <c>IMessage</c> and
-/// <c>IPerspectiveFor&lt;&gt;</c> types.
+/// <c>IPerspectiveFor&lt;&gt;</c> types, and pinned strong ids (<c>[WhizbangId]</c>, #2604).
 /// </summary>
+/// <tests>tests/Whizbang.Generators.Tests/PinnedStrongIdTests.cs</tests>
 [Generator]
 public class PinnedIdRegistryGenerator : IIncrementalGenerator {
   /// <summary>
@@ -28,14 +29,41 @@ public class PinnedIdRegistryGenerator : IIncrementalGenerator {
       node is (ClassDeclarationSyntax or RecordDeclarationSyntax or StructDeclarationSyntax) and TypeDeclarationSyntax type &&
       SyntaxCandidates.MayHaveBaseTypes(type) && SyntaxCandidates.MayHaveAttributes(type);
 
+  /// <summary>Whether a node can declare a strong id by a [WhizbangId] struct (#2604); named on its syntax, so ordinary attributed code costs no symbol lookup.</summary>
+  /// <tests>tests/Whizbang.Generators.Tests/BuildCost/NarrowedCandidatePredicateTests.cs</tests>
+  public static bool IsStrongIdStructCandidate(SyntaxNode node) =>
+      node is StructDeclarationSyntax declaration && WhizbangIdDeclaration.NamesWhizbangId(declaration.AttributeLists);
+
+  /// <summary>Whether a node can declare a strong id by a [WhizbangId] property (#2604); named on its syntax, so ordinary attributed code costs no symbol lookup.</summary>
+  /// <tests>tests/Whizbang.Generators.Tests/BuildCost/NarrowedCandidatePredicateTests.cs</tests>
+  public static bool IsStrongIdPropertyCandidate(SyntaxNode node) =>
+      node is PropertyDeclarationSyntax property && WhizbangIdDeclaration.NamesWhizbangId(property.AttributeLists);
+
+  /// <summary>Whether a node can declare a strong id by a [WhizbangId] parameter (#2604); named on its syntax, so ordinary attributed code costs no symbol lookup.</summary>
+  /// <tests>tests/Whizbang.Generators.Tests/BuildCost/NarrowedCandidatePredicateTests.cs</tests>
+  public static bool IsStrongIdParameterCandidate(SyntaxNode node) =>
+      node is ParameterSyntax parameter && WhizbangIdDeclaration.NamesWhizbangId(parameter.AttributeLists);
+
+  /// <summary>
+  /// Syntax predicate for the one discovery pass: a pinned message or perspective candidate, or a struct, property or
+  /// parameter that names <c>[WhizbangId]</c>. One provider, not one per route, because every provider runs its
+  /// predicate on every node of every file (#2604 build cost).
+  /// </summary>
+  /// <tests>tests/Whizbang.Generators.Tests/BuildCost/NarrowedCandidatePredicateTests.cs</tests>
+  public static bool IsPinnedIdCandidate(SyntaxNode node) =>
+      IsPinnedTypeCandidate(node) || IsStrongIdStructCandidate(node) || IsStrongIdPropertyCandidate(node) ||
+      IsStrongIdParameterCandidate(node);
+
   /// <inheritdoc/>
   public void Initialize(IncrementalGeneratorInitializationContext context) {
-    var pinnedTypes = context.SyntaxProvider.CreateSyntaxProvider(
-        predicate: static (node, _) => IsPinnedTypeCandidate(node),
-        transform: static (ctx, ct) => _extractPinnedInfo(ctx, ct)
-    ).Where(static info => info is not null);
+    // Pinned messages and perspectives, and pinned strong ids (#2604) from each route a [WhizbangId] can be declared by.
+    // A declaration in its own compilation always has its symbol.
+    var allPinned = context.SyntaxProvider.CreateSyntaxProvider(
+        predicate: static (node, _) => IsPinnedIdCandidate(node),
+        transform: static (ctx, ct) => _discover(ctx, ct)
+    ).Where(static info => info is not null).Collect();
 
-    var combined = context.CompilationProvider.Combine(pinnedTypes.Collect());
+    var combined = context.CompilationProvider.Combine(allPinned);
 
     context.RegisterSourceOutput(
         combined,
@@ -46,6 +74,16 @@ public class PinnedIdRegistryGenerator : IIncrementalGenerator {
         }
     );
   }
+
+  /// <summary>
+  /// A pinned message or perspective, else the pinned strong id the node declares. A <c>[WhizbangId]</c> struct is
+  /// often partial, so it can pass the type test too and is read as a strong id when it is not a message.
+  /// </summary>
+  private static PinnedIdInfo? _discover(GeneratorSyntaxContext context, System.Threading.CancellationToken ct) =>
+    (IsPinnedTypeCandidate(context.Node) ? _extractPinnedInfo(context, ct) : null)
+      ?? (context.Node is TypeDeclarationSyntax and not StructDeclarationSyntax
+        ? null
+        : _strongIdOf(context.SemanticModel.GetDeclaredSymbol(context.Node, ct)!, ct));
 
   private static PinnedIdInfo? _extractPinnedInfo(
       GeneratorSyntaxContext context,
@@ -100,6 +138,15 @@ public class PinnedIdRegistryGenerator : IIncrementalGenerator {
     );
   }
 
+  /// <summary>
+  /// The pinned strong id <paramref name="symbol"/> declares, as the type the strong id generator emits, or null when it
+  /// declares none or leaves it unpinned (#2604).
+  /// </summary>
+  private static PinnedIdInfo? _strongIdOf(ISymbol symbol, System.Threading.CancellationToken cancellationToken) =>
+    WhizbangIdDeclaration.Read(symbol, cancellationToken) is { PinnedId: { } pinnedId } declared
+      ? new PinnedIdInfo(TypeName: $"global::{declared.FullyQualifiedName}", PinnedId: pinnedId)
+      : null;
+
   private static void _generateRegistry(
       SourceProductionContext context,
       Compilation compilation,
@@ -112,7 +159,8 @@ public class PinnedIdRegistryGenerator : IIncrementalGenerator {
     var assemblyName = compilation.AssemblyName ?? "UnknownAssembly";
     var namespaceName = $"{assemblyName}.Generated";
 
-    var ordered = infos.OrderBy(i => i.TypeName, System.StringComparer.Ordinal).ToList();
+    // An id declared twice (a property and a parameter) is one id
+    var ordered = infos.Distinct().OrderBy(i => i.TypeName, System.StringComparer.Ordinal).ToList();
 
     var source = new StringBuilder();
     source.AppendLine("// <auto-generated/>");

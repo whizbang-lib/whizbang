@@ -86,6 +86,26 @@ public partial class MigrationTransactionBoundaryGuardTests {
   /// cannot tell <c>ist.error</c> from <c>i.error</c>, so each entry names what it reads where.
   /// </summary>
   private static readonly Dictionary<string, string> READS_THE_MOVED_COLUMN_FROM_THE_SIDE_TABLE = new(StringComparer.Ordinal) {
+    ["fetch_inbox_batch_in_stream_order"] =
+      "576 (#2551): fetch_inbox_batch's body (230, redirected by 162) under a new name for its new result: status, "
+      + "attempts, partition_number, error, processed_at, lease_expiry and instance_id are read from wh_inbox_state (alias ist); "
+      + "wh_inbox supplies the message, its priority and its arrival_position, none of which moved",
+    ["fetch_inbox_batch_with_derivation_scheme"] =
+      "740 (#2633): fetch_inbox_batch_in_stream_order's body (576) under a new name for its new result: status, attempts, "
+      + "partition_number, error, processed_at, lease_expiry, instance_id and the new derivation_scheme are read from "
+      + "wh_inbox_state (alias ist); wh_inbox supplies the message, its priority and its arrival_position, none of which moved",
+    ["_wh_refuse_inbox_derived_id_collisions"] =
+      "928 (#2832): reads instance_id, chain_emitted_at, processed_at and attempts from wh_inbox_state (alias ist) and "
+      + "completes the refused row there; wh_inbox supplies only message_type and the envelope's derivation fingerprint "
+      + "(event_data), none of which moved",
+    ["wh_lock_park_inbox_message"] =
+      "871 (#2714): reads attempts, instance_id and lease_expiry from wh_inbox_state (alias s) to refund the claim's "
+      + "attempt; wh_inbox supplies the message by message_id and its stream_id, message_type, body, priority and "
+      + "arrival_position, none of which moved",
+    ["wh_lock_park_request"] =
+      "882 (#1390): 871's park for a named-lock waiter: reads attempts, instance_id and lease_expiry from wh_inbox_state "
+      + "(alias s) to refund the claim's attempt; wh_inbox supplies the message by message_id and its stream_id, message_type, "
+      + "body and arrival_position, none of which moved",
     ["wh_reconcile_redelivered_bundle_by_first_hop"] =
       "253 (#1843, #1844): reads error from wh_inbox_state (alias ist) to find the children store_inbox_messages "
       + "refused to restore; wh_inbox supplies only stream_id, scope and message_type, none of which moved",
@@ -96,6 +116,14 @@ public partial class MigrationTransactionBoundaryGuardTests {
     ["wh_integrity_record_bundle_answer"] =
       "320 (#2033): judges a bundle at commit with the same child lookup as 253, so it reads error from wh_inbox_state "
       + "(alias ist); wh_inbox supplies only message_id, stream_id, scope and message_type, none of which moved",
+    ["wh_integrity_record_bundle_answer_with_heals"] =
+      "798 (#2699): wh_integrity_record_bundle_answer's body (530) under a new name for its new result, with the same "
+      + "child lookup: it reads error from wh_inbox_state (alias ist); wh_inbox supplies only message_id, stream_id, scope "
+      + "and message_type, none of which moved",
+    ["wh_integrity_record_bundle_answer_healing_archived"] =
+      "855 (#2722): calls 798's answer record, then finds the children the receive refused as archived by reading error "
+      + "from wh_inbox_state (alias ist); wh_inbox supplies only message_id, stream_id, scope and message_type, none of "
+      + "which moved",
     ["wh_reconcile_redelivered_bundles"] =
       "335 (#2099): the batch form of 253's reconcile, with the same child lookup: it reads error from wh_inbox_state "
       + "(alias ist); wh_inbox supplies only message_id, stream_id, scope and message_type, none of which moved",
@@ -107,6 +135,16 @@ public partial class MigrationTransactionBoundaryGuardTests {
       "454 (#2350): wh_reconcile_redelivered_bundles with a satisfied count; reads error from wh_inbox_state (alias ist) "
       + "for both the refused and the satisfied children; wh_inbox supplies only message_id, stream_id, scope and "
       + "message_type, none of which moved",
+    ["_wh_emit_received_events"] =
+      "1142 (#2958): _emit_event_store_chain_for_inbox's body (1053, enumerated and redirected by 162) under a new name, "
+      + "which that wrapper and the drain's store pass both call; 1143 and 1144 redefine it: status, attempts, "
+      + "failure_reason, error, chain_emitted_at, processed_at, lease_expiry, instance_id and partition_number are read "
+      + "from wh_inbox_state (alias ist); wh_inbox (aliases i, bi, src) supplies the message, its body, metadata, scope, "
+      + "priority, arrival and source columns, none of which moved",
+    ["_wh_hold_back_received_events"] =
+      "1801 (#3346): the held-back refund of _wh_emit_received_events (411, 551, 853) as a function of its own: attempts, "
+      + "failure_reason, error, processed_at, chain_emitted_at, instance_id and lease_expiry are read from wh_inbox_state "
+      + "(alias ist); wh_inbox (alias i) supplies only the source and predecessor columns and received_at, none of which moved",
     ["wh_drop_exhausted_inbox_rows"] =
       "350 (#2117): reads processed_at and attempts from wh_inbox_state (alias s), and in debug mode stamps processed_at "
       + "there; wh_inbox is only the row deleted, matched by message_id, which did not move",
@@ -120,6 +158,15 @@ public partial class MigrationTransactionBoundaryGuardTests {
     ["wh_store_inbox_dead_letters"] =
       "257 (#1885): reads wh_inbox only by message_id (kept) to skip a message already stored; failure_reason, "
       + "attempts and error are the wh_dead_letters columns it writes",
+    ["wh_release_dead_lettered_saga_reclaims"] =
+      "1333 (#3077): reads processed_at and stream_id from wh_inbox_state (alias ist) to see whether a reclaim trigger "
+      + "is still waiting; wh_inbox supplies only message_type, joined by message_id, neither of which moved",
+    ["wh_settle_superseded_dead_letters"] =
+      "1330 (#3082): reads no table wh_inbox at all; 'wh_inbox' is a wh_dead_letters.source_table value it matches, and "
+      + "recovery_status, recovered_at and the rest are wh_dead_letters columns it reads and writes",
+    ["wh_refresh_stale_queue_statistics"] =
+      "661 (#2611): names wh_inbox only as a table to analyze ('wh_inbox'::REGCLASS) and reads no column of it; "
+      + "\"error\" is the v_error variable that carries the ANALYZE failure's message",
   };
 
   private const string CUTOVER_MIGRATION = "162_InboxWorkStateSideTable";

@@ -58,18 +58,14 @@ public class SagaGeneratorSmokeTests {
 
   [Test]
   public async Task ServiceClass_DerivesFromBaseSagaServiceAsync() {
-    var service = new GeneratorTestDefaultSaga.Service(new RecordingEmitter(), NullLogger<GeneratorTestDefaultSaga.Service>.Instance);
+    var service = new GeneratorTestDefaultSaga.Service(new RecordingEmitter(), new SagaOptions(), NullLogger<GeneratorTestDefaultSaga.Service>.Instance);
 
     await Assert.That(service is not null).IsTrue()
       .Because("The generator must emit a Service class typed on all 9 nested event types — that's what makes the consumer's one-line declaration produce a working saga service.");
   }
 
-  // Note: end-to-end DI resolution test deferred — generator emits an
-  // AddGeneratorTestDefaultSaga() extension method that registers
-  // Service as Scoped; verifying that requires matching the runtime
-  // logger generic argument exactly which is brittle. The shape itself
-  // (Scoped registration of the typed Service class) is locked by the
-  // ServiceClass_DerivesFromBaseSagaService test above.
+  // Resolving the generated Service from a host's container, built from that host's SagaOptions, is
+  // covered by SagaGeneratedServiceOptionsTests (#2736).
 
   // ── Custom base test ─────────────────────────────────────────────────
 

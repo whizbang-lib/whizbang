@@ -19,6 +19,7 @@ public class PostgresConnectionRetryTests {
   #region WaitForConnectionAsync Tests
 
   [Test]
+  [NotInParallel] // asserts an unscaled one-second wall-clock budget, which the load of parallel tests on the container would decide
   public async Task WaitForConnectionAsync_WithValidConnection_ReturnsImmediatelyAsync() {
     // Arrange
     await SharedPostgresContainer.InitializeAsync();
@@ -99,15 +100,13 @@ public class PostgresConnectionRetryTests {
   #region WaitForSchemaReadyAsync Tests
 
   [Test]
+  [NotInParallel] // asserts an unscaled one-second wall-clock budget, which the load of parallel tests on the container would decide
   public async Task WaitForSchemaReadyAsync_WithSchemaReady_ReturnsImmediatelyAsync() {
     // Arrange - Use a fully initialized test database
     await SharedPostgresContainer.InitializeAsync();
 
     // Create a test database with full schema
-    var testDbName = $"test_{Guid.NewGuid():N}";
-    await using var adminConnection = new Npgsql.NpgsqlConnection(SharedPostgresContainer.ConnectionString);
-    await adminConnection.OpenAsync();
-    await adminConnection.ExecuteAsync($"CREATE DATABASE {testDbName}");
+    var testDbName = (await PerTestDatabaseFactory.CreateAsync("dpconnretry")).Name;
 
     try {
       var builder = new Npgsql.NpgsqlConnectionStringBuilder(SharedPostgresContainer.ConnectionString) {
@@ -133,11 +132,8 @@ public class PostgresConnectionRetryTests {
       await Assert.That(sw.ElapsedMilliseconds).IsLessThan(1000)
         .Because("Schema check should succeed on first attempt when schema is ready");
     } finally {
-      // Cleanup
-      await adminConnection.ExecuteAsync($@"
-        SELECT pg_terminate_backend(pid) FROM pg_stat_activity
-        WHERE datname = '{testDbName}' AND pid <> pg_backend_pid()");
-      await adminConnection.ExecuteAsync($"DROP DATABASE IF EXISTS {testDbName} WITH (FORCE)");
+      // Ends the test's sessions and drops its database under the setup guard, never failing the test (#3174).
+      await PerTestDatabaseFactory.DropAsync(testDbName);
     }
   }
 
@@ -146,10 +142,7 @@ public class PostgresConnectionRetryTests {
     // Arrange - Database without schema
     await SharedPostgresContainer.InitializeAsync();
 
-    var testDbName = $"test_{Guid.NewGuid():N}";
-    await using var adminConnection = new Npgsql.NpgsqlConnection(SharedPostgresContainer.ConnectionString);
-    await adminConnection.OpenAsync();
-    await adminConnection.ExecuteAsync($"CREATE DATABASE {testDbName}");
+    var testDbName = (await PerTestDatabaseFactory.CreateAsync("dpconnretry")).Name;
 
     try {
       var builder = new Npgsql.NpgsqlConnectionStringBuilder(SharedPostgresContainer.ConnectionString) {
@@ -162,21 +155,23 @@ public class PostgresConnectionRetryTests {
         InitialRetryDelay = TimeSpan.FromMilliseconds(50),
         RetryIndefinitely = false
       };
-      var retry = new PostgresConnectionRetry(options, NullLogger<PostgresConnectionRetry>.Instance);
-
-      using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(2));
+      // The wait is canceled once it has reported the schema missing twice: a second report proves it waited and
+      // checked again, which a fixed deadline did not (on a loaded server the first check alone could outlast it).
+      // The hang guard fires only if the wait never reports.
+      using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(120)); // review-checks:allow a hang guard only; the test cancels on the second report
+      var notReady = new NotReadyReports(cts, cancelAfter: 2);
+      var retry = new PostgresConnectionRetry(options, notReady);
 
       // Act & Assert - Should keep retrying until canceled (schema never appears)
       // Note: TaskCanceledException inherits from OperationCanceledException
       await Assert.That(async () => await retry.WaitForSchemaReadyAsync(connectionString, cts.Token))
         .Throws<OperationCanceledException>()
         .Because("Should retry until canceled when schema is missing");
+      await Assert.That(notReady.Count).IsGreaterThanOrEqualTo(2)
+        .Because("the wait found the schema missing, waited, and checked again before it was canceled");
     } finally {
-      // Cleanup
-      await adminConnection.ExecuteAsync($@"
-        SELECT pg_terminate_backend(pid) FROM pg_stat_activity
-        WHERE datname = '{testDbName}' AND pid <> pg_backend_pid()");
-      await adminConnection.ExecuteAsync($"DROP DATABASE IF EXISTS {testDbName} WITH (FORCE)");
+      // Ends the test's sessions and drops its database under the setup guard, never failing the test (#3174).
+      await PerTestDatabaseFactory.DropAsync(testDbName);
     }
   }
 
@@ -189,10 +184,7 @@ public class PostgresConnectionRetryTests {
     // Arrange - Use a fully initialized test database
     await SharedPostgresContainer.InitializeAsync();
 
-    var testDbName = $"test_{Guid.NewGuid():N}";
-    await using var adminConnection = new Npgsql.NpgsqlConnection(SharedPostgresContainer.ConnectionString);
-    await adminConnection.OpenAsync();
-    await adminConnection.ExecuteAsync($"CREATE DATABASE {testDbName}");
+    var testDbName = (await PerTestDatabaseFactory.CreateAsync("dpconnretry")).Name;
 
     try {
       var builder = new Npgsql.NpgsqlConnectionStringBuilder(SharedPostgresContainer.ConnectionString) {
@@ -220,11 +212,8 @@ public class PostgresConnectionRetryTests {
       await Assert.That(tableCount).IsEqualTo(3)
         .Because("WaitForDatabaseReadyAsync should complete when all tables exist");
     } finally {
-      // Cleanup
-      await adminConnection.ExecuteAsync($@"
-        SELECT pg_terminate_backend(pid) FROM pg_stat_activity
-        WHERE datname = '{testDbName}' AND pid <> pg_backend_pid()");
-      await adminConnection.ExecuteAsync($"DROP DATABASE IF EXISTS {testDbName} WITH (FORCE)");
+      // Ends the test's sessions and drops its database under the setup guard, never failing the test (#3174).
+      await PerTestDatabaseFactory.DropAsync(testDbName);
     }
   }
 
@@ -421,4 +410,23 @@ public class PostgresConnectionRetryTests {
   }
 
   #endregion
+
+  /// <summary>Counts the wait's "schema not ready" reports and cancels the wait at the given count.</summary>
+  private sealed class NotReadyReports(CancellationTokenSource cancel, int cancelAfter) : Microsoft.Extensions.Logging.ILogger<PostgresConnectionRetry> {
+    private int _count;
+
+    public int Count => Volatile.Read(ref _count);
+
+    public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
+
+    public bool IsEnabled(Microsoft.Extensions.Logging.LogLevel logLevel) => true;
+
+    public void Log<TState>(Microsoft.Extensions.Logging.LogLevel logLevel, Microsoft.Extensions.Logging.EventId eventId, TState state,
+        Exception? exception, Func<TState, Exception?, string> formatter) {
+      if (formatter(state, exception).Contains("schema not ready", StringComparison.Ordinal)
+          && Interlocked.Increment(ref _count) == cancelAfter) {
+        cancel.Cancel();
+      }
+    }
+  }
 }

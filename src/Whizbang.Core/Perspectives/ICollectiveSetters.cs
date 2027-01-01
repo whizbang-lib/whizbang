@@ -43,6 +43,8 @@ namespace Whizbang.Core.Perspectives;
 /// <docs>fundamentals/messaging/collective-events</docs>
 /// <tests>tests/Whizbang.Core.Unit.Perspectives.Tests/Perspectives/CollectiveSpecContractTests.cs:ICollectiveSetters_ConstantSetProperty_OverloadCompilesAsync</tests>
 /// <tests>tests/Whizbang.Core.Unit.Perspectives.Tests/Perspectives/CollectiveSpecContractTests.cs:ICollectiveSetters_ComputedSetProperty_OverloadCompilesAsync</tests>
+/// <tests>tests/Whizbang.Generators.Tests/PerspectiveFanOutNoPurgeTests.cs:NoPurge_TheSettersAFanOutSpecIsWrittenWith_OnlyAssignAsync</tests>
+/// <docs>fundamentals/perspectives/multi-stream#fan-out-choice-no-purge</docs>
 public interface ICollectiveSetters<TModel> where TModel : class {
   /// <summary>
   /// Assigns <paramref name="selector"/>'s property to a constant

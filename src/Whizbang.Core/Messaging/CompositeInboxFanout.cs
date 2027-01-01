@@ -133,7 +133,7 @@ public static partial class CompositeInboxFanout {
       IServiceProvider scope,
       IEnumerable<IMessage>? replacementInner = null,
       Func<string, bool>? hasConsumer = null,
-      Func<string, Guid?>? ownerOf = null) {
+      Func<Guid, string, Guid?>? ownerOf = null) {
     ArgumentNullException.ThrowIfNull(source);
     ArgumentNullException.ThrowIfNull(scope);
 
@@ -183,6 +183,10 @@ public static partial class CompositeInboxFanout {
     // origin commit sequence), so repaired children must recount inside their original window.
     var identitySequences = identityComposite?.InnerCommitSequences;
     var originOverride = identityComposite?.OriginServiceId ?? Guid.Empty;
+    // #3216: an ordinary composite's envelope carries each child's origin position by ordinal.
+    var (carriedSequences, carriedVersions) = _carriedPositions(identityComposite, source);
+    // #3389: each child as its sender wrote it. A directive's replacement set was never sent.
+    var sentInners = replacementInner is null ? _sentInners(composite, source) : null;
     var children = new List<InboxMessage>();
     var count = 0;
     var droppedCount = 0;
@@ -246,7 +250,8 @@ public static partial class CompositeInboxFanout {
         // its position in the kept set, so two consumers of one composite derive the same id for one child
         // whatever each of them drops.
         var child = _buildChildInbox(
-          inner, composite, source, childHops, identityIds?[count - 1], count - 1, originOverride, identitySequences?[count - 1],
+          inner, sentInners?[count - 1], composite, source, childHops, identityIds?[count - 1], count - 1, originOverride,
+          identitySequences?[count - 1] ?? _carried(carriedSequences, count - 1), _carried(carriedVersions, count - 1),
           serializer, eventTypeProvider, eventMarkerResolver, ephemeralModeResolver, streamIdExtractor);
         if (hasConsumer is not null && !hasConsumer(child.MessageType)) {
           // A child nobody here subscribes to would be stored, leased, fetched and then discarded at
@@ -310,15 +315,23 @@ public static partial class CompositeInboxFanout {
       IEphemeralModeResolver? ephemeralModeResolver,
       IStreamIdExtractor? streamIdExtractor,
       Func<string, bool>? hasConsumer,
-      Func<string, Guid?>? ownerOf,
+      Func<Guid, string, Guid?>? ownerOf,
       JsonSerializerOptions? jsonOptions) {
     var payloads = composite.InnerPayloads;
     var typeNames = composite.InnerTypeNames;
     var identityComposite = composite as IIdentityPreservingComposite;
     var identityIds = identityComposite?.InnerEventIds;
     var identitySequences = identityComposite?.InnerCommitSequences;
+    // #2800: each child's stream version at the producer, carried beside its sequence.
+    var identityVersions = identityComposite?.InnerStreamVersions;
+    // #2832: and the fingerprint each child's id was derived with, so a carried id is compared like a direct delivery.
+    var identityFingerprints = identityComposite?.InnerDerivationFingerprints;
     var originOverride = identityComposite?.OriginServiceId ?? Guid.Empty;
+    // #3216: an ordinary composite's envelope carries each child's origin position by ordinal.
+    var (carriedSequences, carriedVersions) = _carriedPositions(identityComposite, source);
     var isRedelivery = composite is RedeliveryComposite;
+    // #2867: a bundle its writer answered stores each child with the writer's claim, which the origin correction counts.
+    var claim = composite is RedeliveryComposite { AnsweredByWriter: true } ? EventFlags.AnsweredByWriter : EventFlags.None;
 
     if (typeNames.Count != payloads.Count) {
       return new FanoutResult(
@@ -336,6 +349,18 @@ public static partial class CompositeInboxFanout {
       return new FanoutResult(
         FanoutOutcome.Failed, [],
         $"Identity-preserving composite '{compositeTypeName}' carries {identitySequences.Count} InnerCommitSequences for {payloads.Count} inner events.",
+        compositeTypeName);
+    }
+    if (identityVersions is not null && identityVersions.Count != payloads.Count) {
+      return new FanoutResult(
+        FanoutOutcome.Failed, [],
+        $"Identity-preserving composite '{compositeTypeName}' carries {identityVersions.Count} InnerStreamVersions for {payloads.Count} inner events.",
+        compositeTypeName);
+    }
+    if (identityFingerprints is not null && identityFingerprints.Count != payloads.Count) {
+      return new FanoutResult(
+        FanoutOutcome.Failed, [],
+        $"Identity-preserving composite '{compositeTypeName}' carries {identityFingerprints.Count} InnerDerivationFingerprints for {payloads.Count} inner events.",
         compositeTypeName);
     }
     if (payloads.Count > composite.MaxInnerEventsAllowed) {
@@ -372,27 +397,39 @@ public static partial class CompositeInboxFanout {
       }
 
       var sourceServiceId = originOverride != Guid.Empty ? originOverride : source.SourceServiceId;
-      var sourceCommitSequence = identitySequences?[i] ?? source.SourceCommitSequence;
+      var sourceCommitSequence = identitySequences?[i] ?? _carried(carriedSequences, i) ?? source.SourceCommitSequence;
+      var sourceStreamVersion = identityVersions?[i] ?? _carried(carriedVersions, i);
+      // A bundle that carries its children's original ids keeps them; otherwise the id is derived from
+      // the composite, the ordinal and the wire type, so a repeated expansion is a repeat at the key. #2832: a derived
+      // child carries the fingerprint of that derivation; a carried id carries the one its composite carries for it, or none.
+      int? childFingerprint;
+      Guid childId;
+      if (identityIds is not null) {
+        childId = identityIds[i];
+        childFingerprint = identityFingerprints?[i];
+      } else {
+        childId = CompositeChildIdentity.ForChild(source.MessageId.Value, i, wireTypeName, out var derivedFingerprint);
+        childFingerprint = derivedFingerprint;
+      }
       // #2116: the bundle names the service that answered it. A child of a type another service owns was only received
       // there, so it is stored under its owner; the carried sequence is a position in the answerer's lane, so none is
       // stored (zero), and the owner's next redelivery fills it.
-      if (ownerOf?.Invoke(wireTypeName) is { } owner) {
+      if (ownerOf?.Invoke(childId, wireTypeName) is { } owner) {
         sourceServiceId = owner;
         sourceCommitSequence = 0;
+        sourceStreamVersion = null;   // #2800: a version in the answerer's stream, which the owner's does not number
         reattributed++;
       }
       var childEnvelope = new MessageEnvelope<JsonElement> {
         Version = source.Version,
         DispatchContext = source.DispatchContext,
-        // A bundle that carries its children's original ids keeps them; otherwise the id is derived from
-        // the composite, the ordinal and the wire type, so a repeated expansion is a repeat at the key.
-        MessageId = identityIds is not null
-          ? new MessageId(identityIds[i])
-          : new MessageId(CompositeChildIdentity.ForChild(source.MessageId.Value, i, wireTypeName)),
+        MessageId = new MessageId(childId),
+        DerivationFingerprint = childFingerprint,
         Payload = payloads[i],
         Hops = childHops,
         SourceServiceId = sourceServiceId,
         SourceCommitSequence = sourceCommitSequence,
+        SourceStreamVersion = sourceStreamVersion,
         CausedByServiceId = source.CausedByServiceId,
         CausedByCommitSequence = source.CausedByCommitSequence,
         StateOnly = source.StateOnly,
@@ -421,7 +458,7 @@ public static partial class CompositeInboxFanout {
         // Name-first flag derivation — there is no typed payload to fall back to, which is exactly
         // why the catalog stamp (by wire name) is load-bearing here.
         Flags = EventFlagsDeriver.Derive(payload: null, wireTypeName, eventMarkerResolver, ephemeralModeResolver)
-              | EventFlags.NoRebroadcast,
+              | EventFlags.NoRebroadcast | claim,
         Scope = source.GetCurrentPerspectiveScope(),
         Metadata = new EnvelopeMetadata {
           MessageId = childEnvelope.MessageId,
@@ -432,10 +469,13 @@ public static partial class CompositeInboxFanout {
           // stored unkeyed, never reaped again, and the newest of its key by version.
           SupersedingKey = Lifecycle.SupersedingEvents.KeyOf(payloads[i], wireTypeName, jsonOptions),
           SupersedingGroup = Lifecycle.SupersedingEvents.GroupOf(payloads[i], wireTypeName),
+          // #2850: and the subjects of a protected child.
+          SubjectIds = DataProtection.ProtectedTypes.SubjectIdsOf(payloads[i], wireTypeName),
         },
         MessageType = wireTypeName,
         SourceServiceId = sourceServiceId,
         SourceCommitSequence = sourceCommitSequence,
+        SourceStreamVersion = sourceStreamVersion,
         // A redelivery restores what the event store lost, so the store checks deduplication against the event
         // store for its children instead of trusting it alone (#1843).
         RestoreIfMissing = isRedelivery,
@@ -443,6 +483,34 @@ public static partial class CompositeInboxFanout {
     }
 
     return new FanoutResult(FanoutOutcome.Expanded, children, null, compositeTypeName, unsubscribed, reattributed);
+  }
+
+  /// <summary>
+  /// The composite's children as its sender wrote them, by ordinal, or <see langword="null"/> when the source envelope
+  /// does not hold them: a composite expanded where it was made, or one whose children are not the
+  /// <see cref="CompositeEventBase.Inner"/> list its JSON carries.
+  /// </summary>
+  /// <tests>tests/Whizbang.Core.Component.Tests/Workers/TransportConsumerWorkerUnstorableMessageTests.cs:Composite_ChildWithAFieldThisBuildDoesNotHave_KeepsItThroughFanoutAsync</tests>
+  private static List<JsonElement>? _sentInners(ICompositeEvent composite, IMessageEnvelope source) =>
+    composite is CompositeEventBase typed
+      && source is IMessageEnvelope<JsonElement> { Payload: { ValueKind: JsonValueKind.Object } payload }
+      && payload.TryGetProperty(nameof(CompositeEventBase.Inner), out var inner)
+      && inner.ValueKind == JsonValueKind.Array
+      && inner.GetArrayLength() == typed.Inner.Count
+        ? [.. inner.EnumerateArray()]
+        : null;
+
+  /// <summary>A child as it is stored on its own: without the discriminator that named its type inside the composite.</summary>
+  private static JsonElement _withoutDiscriminator(JsonElement inner) {
+    var buffer = new System.Buffers.ArrayBufferWriter<byte>();
+    using (var writer = new Utf8JsonWriter(buffer)) {
+      writer.WriteStartObject();
+      foreach (var member in inner.EnumerateObject().Where(static member => !member.NameEquals("$type"u8))) {
+        member.WriteTo(writer);
+      }
+      writer.WriteEndObject();
+    }
+    return JsonElement.Parse(buffer.WrittenSpan);
   }
 
   /// <summary>
@@ -454,6 +522,7 @@ public static partial class CompositeInboxFanout {
   [System.Diagnostics.CodeAnalysis.SuppressMessage("Major Code Smell", "S107:Methods should not have too many parameters", Justification = "Writes one inbox row for a fan-out child. Every argument is a column of that row or the resolver its value comes from, so a parameter object would be the row itself, assembled a step earlier and handed back in.")]
   private static InboxMessage _buildChildInbox(
       IMessage inner,
+      JsonElement? sentInner,
       ICompositeEvent composite,
       IMessageEnvelope source,
       List<MessageHop> childHops,
@@ -461,6 +530,7 @@ public static partial class CompositeInboxFanout {
       int ordinal,
       Guid originOverride,
       long? sequenceOverride,
+      long? streamVersion,
       IEnvelopeSerializer serializer,
       IEventTypeProvider? eventTypeProvider,
       IEventMarkerResolver? eventMarkerResolver,
@@ -473,6 +543,14 @@ public static partial class CompositeInboxFanout {
     var sourceCommitSequence = sequenceOverride ?? source.SourceCommitSequence;
     // The child's type; its id is derived from it the one canonical way every path uses (#2266).
     var innerType = inner.GetType();
+    int? childFingerprint = null;
+    Guid childId;
+    if (originalId is { } oid) {
+      childId = oid;
+    } else {
+      childId = CompositeChildIdentity.ForChild(source.MessageId.Value, ordinal, innerType, out var derivedFingerprint);
+      childFingerprint = derivedFingerprint;
+    }
     var childEnvelope = new MessageEnvelope<IMessage> {
       Version = source.Version,
       DispatchContext = source.DispatchContext,
@@ -480,15 +558,16 @@ public static partial class CompositeInboxFanout {
       // convergence rides the event-id conflict skip. Everything else derives its id from the composite,
       // the ordinal and the type (#737): a second expansion of the same composite yields the same rows
       // and the inbox primary key absorbs the repeat instead of storing a second copy.
-      MessageId = originalId is { } oid
-        ? new MessageId(oid)
-        : new MessageId(CompositeChildIdentity.ForChild(source.MessageId.Value, ordinal, innerType)),
+      MessageId = new MessageId(childId),
+      // #2832: a derived child carries the fingerprint of its derivation; a carried original id carries none.
+      DerivationFingerprint = childFingerprint,
       Payload = inner,
       // Composite-lineage hop chain (shared by reference across the batch): the creation hop traces
       // each child back to the parent composite; the composite's own journey follows for audit.
       Hops = childHops,
       SourceServiceId = sourceServiceId,
       SourceCommitSequence = sourceCommitSequence,
+      SourceStreamVersion = streamVersion,   // #3216: the version its origin appended it at, when the composite carries it
       CausedByServiceId = source.CausedByServiceId,
       CausedByCommitSequence = source.CausedByCommitSequence,
       // Phase S: a state-only bundle's children are state-only too — event-stored and projected,
@@ -501,6 +580,11 @@ public static partial class CompositeInboxFanout {
     };
 
     var serialized = serializer.SerializeEnvelope(childEnvelope);
+    if (sentInner is { } sent && !DataProtection.ProtectedTypes.IsProtected(innerType)) {
+      // #3389: the child its sender wrote, with the fields this build does not know. A protected type keeps the payload
+      // just serialized, which is what seals a member an older sender sent unsealed.
+      serialized.JsonEnvelope.Payload = _withoutDiscriminator(sent);
+    }
     serialized.JsonEnvelope.Priority = source.Priority;   // the storage form carries it whatever the serializer copied
     var messageTypeName = serialized.MessageType;
 
@@ -542,12 +626,28 @@ public static partial class CompositeInboxFanout {
         // #2350: a superseding child keeps its key and group, as the dispatch path stamps them on a direct delivery.
         SupersedingKey = Lifecycle.SupersedingEvents.KeyOf(inner),
         SupersedingGroup = Lifecycle.SupersedingEvents.GroupOf(inner),
+        // #2850: and the subjects of a protected child.
+        SubjectIds = DataProtection.ProtectedTypes.SubjectIdsOf(inner),
       },
       MessageType = messageTypeName,
       SourceServiceId = sourceServiceId,
       SourceCommitSequence = sourceCommitSequence,
+      SourceStreamVersion = streamVersion,
     };
   }
+
+  /// <summary>
+  /// #3216: the child positions an ordinary composite's envelope carries by ordinal (its children's commit sequences and
+  /// stream versions at the origin). A composite that carries its children's identity carries their positions itself, so
+  /// its envelope's are not read.
+  /// </summary>
+  private static (IReadOnlyList<long>? Sequences, IReadOnlyList<long>? Versions) _carriedPositions(
+      IIdentityPreservingComposite? identityComposite, IMessageEnvelope source) =>
+    identityComposite is null ? (source.InnerSourceCommitSequences, source.InnerSourceStreamVersions) : (null, null);
+
+  /// <summary>The position carried for the child at <paramref name="ordinal"/>, or null when none is (zero is none).</summary>
+  private static long? _carried(IReadOnlyList<long>? positions, int ordinal) =>
+    positions is not null && ordinal < positions.Count && positions[ordinal] > 0 ? positions[ordinal] : null;
 
   /// <summary>
   /// Builds the hop chain every fan-out child shares: a fresh creation hop whose <c>CausationId</c> is

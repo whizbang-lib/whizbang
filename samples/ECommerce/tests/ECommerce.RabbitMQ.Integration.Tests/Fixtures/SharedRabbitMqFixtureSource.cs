@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 using Npgsql;
+using TUnit.Core;
 using Whizbang.Testing.Containers;
 
 namespace ECommerce.RabbitMQ.Integration.Tests.Fixtures;
@@ -146,6 +147,23 @@ public static class SharedRabbitMqFixtureSource {
   }
 
   /// <summary>
+  /// Disposes the shared fixture once, when the test session ends: its hosts stop and its virtual host is deleted with
+  /// every queue and exchange in it, so nothing it declared outlives the run on the reused broker. Called by
+  /// <see cref="SharedRabbitMqFixtureTeardown"/>.
+  /// </summary>
+  public static async Task DisposeSharedFixtureAsync(CancellationToken cancellationToken) {
+    await _fixtureLock.WaitAsync(cancellationToken);
+    try {
+      if (_fixture is { } fixture) {
+        _fixture = null;
+        await fixture.DisposeAsync();
+      }
+    } finally {
+      _fixtureLock.Release();
+    }
+  }
+
+  /// <summary>
   /// Cleanup is now handled by the global shared containers in Whizbang.Testing.
   /// This method is kept for backward compatibility but does nothing.
   /// </summary>
@@ -156,4 +174,14 @@ public static class SharedRabbitMqFixtureSource {
     Console.WriteLine("[SharedRabbitMqFixture] Reset local state (containers managed globally)");
     return Task.CompletedTask;
   }
+}
+
+/// <summary>
+/// Ends the session's shared fixture (<see cref="SharedRabbitMqFixtureSource.DisposeSharedFixtureAsync"/>). The fixture is
+/// shared by every test of the assembly, so only the session's end may dispose it.
+/// </summary>
+public sealed class SharedRabbitMqFixtureTeardown {
+  [After(TestSession)]
+  public static Task DisposeSharedFixtureAsync(CancellationToken cancellationToken) =>
+    SharedRabbitMqFixtureSource.DisposeSharedFixtureAsync(cancellationToken);
 }

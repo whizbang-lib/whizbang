@@ -114,8 +114,9 @@ public class OwnerLeaseRenewalSqlTests : EFCoreTestBase {
       rows.Add(await _seedHeldAsync(conn, instance, TrackedGuid.New().Value, partition: 0, leaseSeconds: -60 - i));
     }
 
-    // Acquisition leases one row (its bound) and charges it, as it always has; the other two are renewed.
-    await _claimAsync(conn, instance, acquireInbox: true, maxRows: 1);
+    // Acquisition leases one row (its bound) and charges it, as it always has; the other two are renewed. A claim that asks
+    // for no share claims as before 1232 (#3007), whose renewal is not bound by the acquisition's.
+    await _claimAsync(conn, instance, acquireInbox: true, maxRows: 1, minimumShare: 0.0);
 
     var attempts = new List<int>();
     foreach (var row in rows) {
@@ -125,6 +126,35 @@ public class OwnerLeaseRenewalSqlTests : EFCoreTestBase {
     await Assert.That(attempts.Count(a => a == 2)).IsEqualTo(1).Because("acquisition re-leases one expired row and charges it");
     await Assert.That(attempts.Count(a => a == 1)).IsEqualTo(2)
       .Because("the rows past acquisition's bound are renewed by their owner, and renewing charges nothing");
+  }
+
+  [Test]
+  public async Task Claim_UnderAShare_PastTheAcquisitionBound_TheRestOfItsExpiredRowsWaitForTheNextPoll_UnchargedAsync() {
+    await using var ctx = CreateDbContext();
+    var conn = await _openAsync(ctx);
+    var instance = TrackedGuid.New().Value;
+    await _registerAsync(conn, instance);
+    var rows = new List<Guid>();
+    for (var i = 0; i < 3; i++) {
+      rows.Add(await _seedHeldAsync(conn, instance, TrackedGuid.New().Value, partition: 0, leaseSeconds: -60 - i));
+    }
+
+    // Acquisition leases one row (its bound) and charges it, as it always has. #3007: under a share (the store's default)
+    // the renewal fills only what the bound has left, which is nothing; without one it renews the other two past it.
+    await _claimAsync(conn, instance, acquireInbox: true, maxRows: 1);
+
+    var live = 0;
+    var attempts = new List<int>();
+    foreach (var row in rows) {
+      live += await _leaseIsLiveAsync(conn, row) ? 1 : 0;
+      attempts.Add(await _attemptsAsync(conn, row));
+    }
+    await Assert.That(live).IsEqualTo(1)
+      .Because("a claim that acquires leases at most its bound, whichever path takes the rows: renewing past it let a set "
+        + "that outran its lease fill the outstanding budget and starve fresh work (#3007)");
+    await Assert.That(attempts.Count(a => a == 2)).IsEqualTo(1).Because("acquisition re-leases one expired row and charges it");
+    await Assert.That(attempts.Count(a => a == 1)).IsEqualTo(2)
+      .Because("the rows past the bound wait for the next poll, and waiting charges nothing");
   }
 
   [Test]
@@ -302,13 +332,14 @@ public class OwnerLeaseRenewalSqlTests : EFCoreTestBase {
 
   /// <summary>Runs one claim and returns the streams it offered from the inbox.</summary>
   private static async Task<List<Guid>> _claimAsync(
-      NpgsqlConnection conn, Guid instance, bool acquireInbox, int maxRows = 100, int maxStreams = 100, bool allowSteal = false) {
+      NpgsqlConnection conn, Guid instance, bool acquireInbox, int maxRows = 100, int maxStreams = 100, bool allowSteal = false,
+      double? minimumShare = null) {
     await using var cmd = conn.CreateCommand();
-    cmd.CommandText = """
+    cmd.CommandText = $"""
       SELECT work_stream_id FROM claim_work(
         p_instance_id => @inst, p_service_name => 'test', p_host_name => 'test-host', p_process_id => 1,
         p_max_streams => @streams, p_partition_count => 10000, p_lease_seconds => @lease, p_max_rows => @rows,
-        p_allow_steal => @steal, p_acquire_inbox => @acquire)
+        p_allow_steal => @steal, p_acquire_inbox => @acquire{(minimumShare is null ? "" : ", p_minimum_share => @share")})
       WHERE source = 'inbox'
       """;
     cmd.Parameters.AddWithValue("inst", instance);
@@ -317,6 +348,9 @@ public class OwnerLeaseRenewalSqlTests : EFCoreTestBase {
     cmd.Parameters.AddWithValue("rows", maxRows);
     cmd.Parameters.AddWithValue("steal", allowSteal);
     cmd.Parameters.AddWithValue("acquire", acquireInbox);
+    if (minimumShare is double share) {
+      cmd.Parameters.AddWithValue(nameof(share), share);
+    }
     var offered = new List<Guid>();
     await using var reader = await cmd.ExecuteReaderAsync();
     while (await reader.ReadAsync()) {

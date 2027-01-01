@@ -94,7 +94,7 @@ public sealed record MessageTypeCatalogEntry(
   /// <see cref="IsCollective"/> for the <c>EventFlags.Compacted</c> bit — a compaction summary crossing
   /// a service boundary must stay Compacted (guarded, never reaped) on the receiving side too.
   /// </summary>
-  /// <docs>fundamentals/events/carry-forward-tier2</docs>
+  /// <docs>fundamentals/events/ephemeral-events</docs>
   public bool IsCompacted { get; init; }
 
   /// <summary>
@@ -118,6 +118,29 @@ public sealed record MessageTypeCatalogEntry(
   /// </summary>
   /// <docs>fundamentals/messages/payload-size-limit</docs>
   public long? MaxPayloadBytes { get; init; }
+
+  /// <summary>
+  /// The type's own sequence integrity from <c>[SequenceIntegrity]</c> (declared on it or a base type), or null when it
+  /// declares none and the configured default applies.
+  /// </summary>
+  /// <docs>fundamentals/messaging/sequence-integrity#on-the-event-type</docs>
+  public Messaging.SequenceIntegrity? SequenceIntegrity { get; init; }
+
+  /// <summary>
+  /// The hold time <c>[SequenceIntegrity]</c> names for a bounded hold, in milliseconds; zero when it names none and the
+  /// configured hold time applies.
+  /// </summary>
+  /// <docs>fundamentals/messaging/sequence-integrity#on-the-event-type</docs>
+  public int SequenceHoldMilliseconds { get; init; }
+
+  /// <summary>
+  /// The gap wait <c>[SequenceIntegrity(GapWaitMilliseconds = ...)]</c> names, in milliseconds: the longest a receiver
+  /// holds an event of this type for its missing predecessor (#1627). Zero when it names none and the configured gap
+  /// wait applies.
+  /// </summary>
+  /// <docs>fundamentals/messaging/sequence-integrity#ordered-delivery</docs>
+  /// <tests>tests/Whizbang.Generators.Tests/MessageTypeCatalogGeneratorTests.cs:Generator_StampsTheGapWaitOnEntriesAsync</tests>
+  public int SequenceGapWaitMilliseconds { get; init; }
 
   /// <summary>
   /// The type's <see cref="Dispatch.DefaultRoutingAttribute"/> mode (declared on it or a base type), or

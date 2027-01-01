@@ -97,27 +97,33 @@ public static class RebuildRowRouting {
   /// </para>
   /// </remarks>
   /// <param name="streams">Each contributing stream's events; empty ones are ignored.</param>
+  /// <param name="rule">The stream order rule in force (#2994). Under <see cref="StreamOrderRule.VersionFirst"/> each
+  /// stream keeps its own version order and a batch from one origin is merged across streams by the origin's commit
+  /// sequence, which is a position across streams; a version only orders events of one stream.</param>
   /// <returns>The merged batch.</returns>
   /// <tests>tests/Whizbang.Core.Unit.Perspectives.Tests/Perspectives/RebuildRowRoutingTests.cs:Merge_InterleavesStreamsByCommitSequenceAsync</tests>
   /// <tests>tests/Whizbang.Core.Unit.Perspectives.Tests/Perspectives/RebuildRowRoutingTests.cs:Merge_SingleOriginKeepsTheOriginsOrderAsync</tests>
   /// <tests>tests/Whizbang.Core.Unit.Perspectives.Tests/Perspectives/RebuildRowRoutingTests.cs:Merge_UnstampedHeadsWaitBehindStampedOnesAsync</tests>
-  public static MergedReplayBatch Merge(IReadOnlyList<IReadOnlyList<MessageEnvelope<IEvent>>> streams) {
+  /// <tests>tests/Whizbang.Core.Unit.Perspectives.Tests/Perspectives/RebuildRowRoutingTests.cs:Merge_SingleOrigin_VersionFirst_KeepsEachStreamsVersionOrder_AndMergesStreamsByTheOriginsSequenceAsync</tests>
+  public static MergedReplayBatch Merge(IReadOnlyList<IReadOnlyList<MessageEnvelope<IEvent>>> streams, StreamOrderRule rule) {
     ArgumentNullException.ThrowIfNull(streams);
-    var ordered = streams.Where(s => s.Count > 0).Select(ReplayEventOrder.Order).ToList();
+    var ordered = streams.Where(s => s.Count > 0).Select(s => ReplayEventOrder.Order(s, rule)).ToList();
     var all = ordered.SelectMany(s => s).ToList();
     if (ordered.Count < 2) {
       return new MergedReplayBatch(all);
     }
     var firstOrigin = all[0].SourceServiceId;
-    if (firstOrigin != Guid.Empty && all.All(e => e.SourceServiceId == firstOrigin && e.SourceCommitSequence > 0)) {
-      return new MergedReplayBatch(ReplayEventOrder.Order(all));
+    var oneOrigin = firstOrigin != Guid.Empty && all.All(e => e.SourceServiceId == firstOrigin && e.SourceCommitSequence > 0);
+    if (oneOrigin && rule != StreamOrderRule.VersionFirst) {
+      return new MergedReplayBatch(ReplayEventOrder.Order(all, rule));
     }
+    Func<MessageEnvelope<IEvent>, MessageEnvelope<IEvent>, bool> before = oneOrigin ? _beforeAtTheOrigin : _before;
     var merged = new List<MessageEnvelope<IEvent>>(all.Count);
     var heads = new int[ordered.Count];
     while (merged.Count < all.Count) {
       var pick = -1;
       for (var s = 0; s < ordered.Count; s++) {
-        if (heads[s] < ordered[s].Count && (pick < 0 || _before(ordered[s][heads[s]], ordered[pick][heads[pick]]))) {
+        if (heads[s] < ordered[s].Count && (pick < 0 || before(ordered[s][heads[s]], ordered[pick][heads[pick]]))) {
           pick = s;
         }
       }
@@ -129,6 +135,10 @@ public static class RebuildRowRouting {
   /// <summary>Whether <paramref name="candidate"/> was committed strictly before <paramref name="current"/>.</summary>
   private static bool _before(MessageEnvelope<IEvent> candidate, MessageEnvelope<IEvent> current) =>
     candidate.LocalCommitSequence is long c && (current.LocalCommitSequence is not long p || c < p);
+
+  /// <summary>Whether one origin committed <paramref name="candidate"/> strictly before <paramref name="current"/>.</summary>
+  private static bool _beforeAtTheOrigin(MessageEnvelope<IEvent> candidate, MessageEnvelope<IEvent> current) =>
+    candidate.SourceCommitSequence < current.SourceCommitSequence;
 }
 
 /// <summary>The events a rebuild read from one stream that fold onto one row.</summary>

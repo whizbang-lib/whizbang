@@ -31,12 +31,12 @@ namespace Whizbang.Data.EFCore.Postgres.Tests.Perspectives;
 /// inversion follow-up flips the documenting locks to the full-order-replay contract.
 /// </para>
 /// </summary>
-/// <code-under-test>src/Whizbang.Generators/Templates/PerspectiveRunnerTemplate.cs</code-under-test>
+/// <code-under-test>src/Whizbang.Core/Perspectives/PerspectiveRunnerBase.cs</code-under-test>
 [Category("Shard4")]
 public class ReconcileRewindScenarioTests : EFCoreTestBase {
 
   private const string PERSPECTIVE = "action_test";
-  private const string TABLE = "wh_per_action_test";
+  private const string TABLE = "wh_per_action_test__store";
 
   private static async Task<IPerspectiveRunner> CreateRunnerAsync(
       IEventStore eventStore,

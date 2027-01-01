@@ -20,6 +20,9 @@ namespace Whizbang.Data.EFCore.Postgres.Tests;
 [Category("Integration")]
 [Category("Shard5")]
 public class PostgresTableStatisticsProviderTests : EFCoreTestBase {
+  /// <summary>Waits for deleted rows to become removable, so it needs a cleanup horizon no other test holds (#3257).</summary>
+  protected internal override bool UsesTheCleanupHorizonServer => true;
+
   private NpgsqlDataSource _dataSource = null!;
   private PostgresTableStatisticsProvider _provider = null!;
 

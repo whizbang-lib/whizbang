@@ -96,44 +96,55 @@ internal static class CoordinatorCatalogSql {
   /// <summary>
   /// The (stream, perspective) pairs with an ephemeral body past its rewind grace, consumed, that no snapshot covers by
   /// version and whose row the perspective has not purged (#2294), for perspectives that keep a rewind floor (#2295): the
-  /// snapshots to take before the body is reaped.
+  /// snapshots to take before the body is reaped. Each names its reap boundary, the eligible body with the highest version,
+  /// which the snapshot is taken through (#2296).
   /// </summary>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/PurgedRowEphemeralHistorySqlTests.cs:PairsNeedingSnapshot_NameTheReapBoundary_TheLastBodyAboutToBeReaped_NotTheCursorAsync</tests>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/ReapBoundaryFloorSqlTests.cs:PairsNeedingSnapshot_APairCoveredOnlyByASnapshotStillInItsGrace_IsATarget_AtTheReapBoundaryAsync</tests>
   /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/PurgedRowEphemeralHistorySqlTests.cs:PairsNeedingSnapshot_APurgedPair_IsNotATarget_AndItsBodyIsOfferedForDestructionAsync</tests>
   /// <tests>tests/Whizbang.Data.Dapper.Postgres.Tests/DapperLifecycleAndCatalogTests.cs:EphemeralPairsNeedingSnapshot_APairWhoseRowThePerspectivePurged_IsNotATargetAsync</tests>
   /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/EphemeralOnlyReadModelReapSqlTests.cs:PairsNeedingSnapshot_AReadModelThatKeepsNoFloor_IsNotATarget_AndItsBodyIsOfferedForDestructionAsync</tests>
   /// <tests>tests/Whizbang.Data.Dapper.Postgres.Tests/DapperLifecycleAndCatalogTests.cs:EphemeralPairsNeedingSnapshot_AReadModelThatKeepsNoRewindFloor_IsNotATargetAsync</tests>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/EphemeralReapScanFloorSqlTests.cs:Scans_ACycleAfterTheFirst_ReadOnlyThePointersAboveTheFloorAsync</tests>
   internal static async Task<IReadOnlyList<EphemeralSnapshotTarget>> EphemeralPairsNeedingSnapshotAsync(
       DbCommand cmd, string prefix, CancellationToken cancellationToken) {
     cmd.CommandText =
-      "SELECT DISTINCT es.stream_id, ma.target_name, c.last_event_id " +
-      $"FROM {prefix}wh_event_body eb " +
-      $"JOIN {prefix}wh_event_store es ON es.event_id = eb.event_id " +
+      // #2916: one keyset batch of ephemeral pointers at or above the scan floor (597, #2574), from this scan's cursor.
+      EphemeralReapScanBatchSql.With(prefix, EphemeralReapScanBatchSql.SNAPSHOT) +
+      // #2296: one target per pair, naming its reap boundary, the eligible body with the highest version.
+      "SELECT es.stream_id, ma.target_name, c.last_event_id, (array_agg(es.event_id ORDER BY es.version DESC))[1] " +
+      "FROM batch es " +
+      $"JOIN {prefix}wh_event_body eb ON eb.event_id = es.event_id " +
       $"LEFT JOIN {prefix}wh_ephemeral_type_grace g ON g.event_type = es.event_type " +
       $"JOIN {prefix}wh_message_associations ma ON ma.normalized_message_type = es.event_type AND ma.association_type = 'perspective' " +
       // 403 (#2295): a perspective that keeps no rewind floor takes no snapshot, so it is never a target.
       $"  AND NOT EXISTS (SELECT 1 FROM {prefix}wh_message_associations nf WHERE nf.association_type = '{EphemeralRewindFloor.NO_FLOOR_ASSOCIATION_TYPE}' " +
       "    AND nf.target_name = ma.target_name) " +
       $"JOIN {prefix}wh_perspective_cursors c ON c.stream_id = es.stream_id AND c.perspective_name = ma.target_name " +
-      // #13b4 safety gate: only EPHEMERAL events; consumed sourced bodies are never snapshot targets.
-      "WHERE (es.flags & 8) = 8 " +
-      "AND es.created_at < NOW() - (COALESCE(g.grace_seconds, " +
+      // #13b4 safety gate: only EPHEMERAL events (the batch reads those alone); consumed sourced bodies are never
+      // snapshot targets.
+      "WHERE es.created_at < NOW() - (COALESCE(g.grace_seconds, " +
       $"    (SELECT setting_value::int FROM {prefix}wh_settings WHERE setting_key = 'ephemeral_rewind_grace_seconds'), 300) " +
       "  * INTERVAL '1 second') " +
       "AND c.last_event_id IS NOT NULL " +
       $"AND NOT EXISTS (SELECT 1 FROM {prefix}wh_perspective_events pe WHERE pe.event_id = eb.event_id AND pe.processed_at IS NULL) " +
       // 209: coverage is read by version, the stream's own counter, never by commit sequence.
       $"AND NOT EXISTS (SELECT 1 FROM {prefix}wh_perspective_snapshots s WHERE s.stream_id = es.stream_id " +
-      "  AND s.perspective_name = ma.target_name AND s.snapshot_version >= es.version) " +
+      "  AND s.perspective_name = ma.target_name AND s.snapshot_version >= es.version " +
+      // 534 (#2456): as in the reap, a snapshot whose own event is still inside its grace window covers nothing, so the
+      // bodies below a tip snapshot are a target and the bootstrap writes the floor at the reap boundary.
+      $"  AND {EphemeralSnapshotFloorSql.CoversAsAFloor(prefix)}) " +
       // 403 (#2294): a body at or before the perspective's purge event is covered by the purge (a purged row has nothing
       // to snapshot, and selecting it again every cycle only repeated a bootstrap that found no row). A body after it
       // stays a target: a stale marker can stand on a resurrected, live row. As in the reap.
       $"AND NOT EXISTS (SELECT 1 FROM {prefix}wh_stream_purge_markers pm JOIN {prefix}wh_event_store pv " +
       "  ON pv.event_id = pm.purge_event_id AND pv.stream_id = pm.stream_id " +
-      "  WHERE pm.stream_id = es.stream_id AND pm.perspective_name = ma.target_name AND es.version <= pv.version)";
+      "  WHERE pm.stream_id = es.stream_id AND pm.perspective_name = ma.target_name AND es.version <= pv.version) " +
+      "GROUP BY es.stream_id, ma.target_name, c.last_event_id";
     var list = new List<EphemeralSnapshotTarget>();
     await using var reader = await cmd.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
     while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false)) {
-      list.Add(new EphemeralSnapshotTarget(reader.GetGuid(0), reader.GetString(1), reader.GetGuid(2)));
+      list.Add(new EphemeralSnapshotTarget(reader.GetGuid(0), reader.GetString(1), reader.GetGuid(2), reader.GetGuid(3)));
     }
     return list;
   }
@@ -148,7 +159,11 @@ internal static class CoordinatorCatalogSql {
     cmd.CommandText =
         "SELECT c.stream_id, c.perspective_name, c.last_event_id, c.status, c.rewind_trigger_event_id, e.commit_sequence, "
       // #2366: the frontier a completed replay read through, from the live cursor (a parked one resumes without it).
-      + "lc.replayed_through_commit_sequence "
+      + "lc.replayed_through_commit_sequence, "
+      // #2788: the live cursor's generation, which the drain compares with the one each fetched row names.
+      + "COALESCE(lc.generation, 0) AS generation, "
+      // #2788: whether a rebuild of a strict perspective holds the cursor now (906).
+      + "(lc.stream_lock_reason = 'rebuild' AND lc.stream_lock_expiry > now()) IS TRUE AS held_by_rebuild "
       + $"FROM {prefix}wh_perspective_resume_cursors(@p_stream_ids, NULL) c "
       + $"LEFT JOIN {prefix}wh_event_store e ON e.event_id = c.last_event_id "
       + $"LEFT JOIN {prefix}wh_perspective_cursors lc ON lc.stream_id = c.stream_id AND lc.perspective_name = c.perspective_name";
@@ -163,7 +178,10 @@ internal static class CoordinatorCatalogSql {
         Status = (PerspectiveProcessingStatus)reader.GetInt32(3),
         RewindTriggerEventId = await reader.IsDBNullAsync(4, cancellationToken).ConfigureAwait(false) ? null : reader.GetGuid(4),
         LastCommitSequence = await reader.IsDBNullAsync(5, cancellationToken).ConfigureAwait(false) ? null : reader.GetInt64(5),
-        ReplayedThroughCommitSequence = await reader.IsDBNullAsync(6, cancellationToken).ConfigureAwait(false) ? null : reader.GetInt64(6)
+        ReplayedThroughCommitSequence = await reader.IsDBNullAsync(6, cancellationToken).ConfigureAwait(false) ? null : reader.GetInt64(6),
+        // The select coalesces a missing live cursor to generation 0, so the column is never null.
+        Generation = reader.GetInt64(7),
+        HeldByRebuild = reader.GetBoolean(8)
       });
     }
     return results;
@@ -187,6 +205,24 @@ internal static class CoordinatorCatalogSql {
         await reader.IsDBNullAsync(3, cancellationToken).ConfigureAwait(false) ? null : reader.GetGuid(3)));
     }
     return results;
+  }
+
+  /// <summary>
+  /// Carries at most <paramref name="maxCursors"/> rewind flags no queued work carries (<c>wh_carry_flagged_rewinds</c>,
+  /// migration 916, #2811): each flagged cursor with no pending row has its trigger queued, or its flag cleared when nothing
+  /// at or after the trigger can be replayed.
+  /// </summary>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/EFCoreWorkCoordinatorLifecycleAndJanitorTests.cs:CarryFlaggedRewindsAsync_AFlagWithNoQueuedWork_QueuesItsTriggerAsync</tests>
+  /// <tests>tests/Whizbang.Data.Dapper.Postgres.Tests/DapperLifecycleAndCatalogTests.cs:AFlagWithNoQueuedWork_IsCarried_ByQueueingItsTriggerAsync</tests>
+  internal static async Task<FlaggedRewindCarry> CarryFlaggedRewindsAsync(
+      DbCommand cmd, string prefix, int maxCursors, TimeSpan retryAfter, CancellationToken cancellationToken) {
+    cmd.CommandText = $"SELECT carried, cleared FROM {prefix}wh_carry_flagged_rewinds(@max_cursors, @retry_after)";
+    cmd.Parameters.Add(new NpgsqlParameter("max_cursors", NpgsqlDbType.Integer) { Value = maxCursors });
+    cmd.Parameters.Add(new NpgsqlParameter("retry_after", NpgsqlDbType.Interval) { Value = retryAfter });
+    await using var reader = await cmd.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+    // The function returns exactly one row.
+    await reader.ReadAsync(cancellationToken).ConfigureAwait(false);
+    return new FlaggedRewindCarry(reader.GetInt32(0), reader.GetInt32(1));
   }
 
   /// <summary>The service id in <c>wh_service_config</c>, or <see cref="Guid.Empty"/> when there is none.</summary>

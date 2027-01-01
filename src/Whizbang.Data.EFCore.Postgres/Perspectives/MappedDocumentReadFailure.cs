@@ -76,7 +76,7 @@ internal static class MappedDocumentReadFailure {
     foreach (var complex in rowType.GetComplexProperties()) {
       if (complex.ComplexType.GetContainerColumnName() is { } column) {
         documents[column] = await PerspectiveRowVersionSql.ReadDocumentTextAsync(
-          context, table, column, id, cancellationToken).ConfigureAwait(false);
+          context, table, column, id, EFCorePerspectiveLives.LivePredicate<TModel>(context), cancellationToken).ConfigureAwait(false);
       }
     }
     return Explain(rowType, TypeNameFormatter.SimpleName(typeof(TModel)), column => documents.GetValueOrDefault(column), failure);
@@ -166,6 +166,11 @@ internal static class MappedDocumentReadFailure {
     // A temporal is judged by its model type, not its stored one: the convention stores it as a number
     // and its reader also takes a rendering, so the number the converter declares is not all it reads.
     if (CanonicalTemporalConvention.KindOf(property.ClrType) is not null) {
+      return null;
+    }
+    // A strong id likewise: stored as its UUID string, its reader also takes the object {"Value": ...} an earlier
+    // release wrote, and that this release writes until the whole fleet reads the UUID string (#2518).
+    if (property.GetTypeMapping() is WhizbangIdTypeMapping) {
       return null;
     }
     var name = $"{TypeNameFormatter.ForLog(property.DeclaringType.ClrType)}.{property.Name}";

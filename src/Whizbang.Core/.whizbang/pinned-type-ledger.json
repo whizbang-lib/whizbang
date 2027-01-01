@@ -2,6 +2,41 @@
   "version": 1,
   "types": [
     {
+      "pinnedId": "6a28799e-253e-48af-9b00-24c3b9494164",
+      "clrTypeName": "Whizbang.Core.Addressing.AddressedDeliveryHello",
+      "kind": "event",
+      "assembly": "Whizbang.Core",
+      "formerNames": []
+    },
+    {
+      "pinnedId": "0b26d18d-41a3-49d6-b6d8-2d01ab815e7a",
+      "clrTypeName": "Whizbang.Core.Addressing.AddressedDeliveryHere",
+      "kind": "event",
+      "assembly": "Whizbang.Core",
+      "formerNames": []
+    },
+    {
+      "pinnedId": "edaeda67-f8af-446f-bcad-efb906627640",
+      "clrTypeName": "Whizbang.Core.Addressing.AddressedDeliveryKeepSet",
+      "kind": "event",
+      "assembly": "Whizbang.Core",
+      "formerNames": []
+    },
+    {
+      "pinnedId": "eab42269-a21f-465c-a22c-e4fba6d4e657",
+      "clrTypeName": "Whizbang.Core.Addressing.AddressedDeliveryRetired",
+      "kind": "event",
+      "assembly": "Whizbang.Core",
+      "formerNames": []
+    },
+    {
+      "pinnedId": "0d8ec67e-c175-4d75-ae4d-e350a2848b35",
+      "clrTypeName": "Whizbang.Core.Addressing.AddressedDeliveryRetirementApplied",
+      "kind": "event",
+      "assembly": "Whizbang.Core",
+      "formerNames": []
+    },
+    {
       "pinnedId": "b6f3c2a1-7d84-4e59-9c0b-2a1f8e6d3b70",
       "clrTypeName": "Whizbang.Core.Archival.ScheduledPrefixTruncate",
       "kind": "command",
@@ -9,6 +44,20 @@
       "formerNames": [
         "Whizbang.Core.Archival.ScheduledStreamClose"
       ]
+    },
+    {
+      "pinnedId": "3f1c9a52-6b0e-4d7a-9e83-5a2d71c4b6e9",
+      "clrTypeName": "Whizbang.Core.CommandRefused",
+      "kind": "event",
+      "assembly": "Whizbang.Core",
+      "formerNames": []
+    },
+    {
+      "pinnedId": "5d0c8a52-1b47-4e2f-9a63-7c2e81f4b0d9",
+      "clrTypeName": "Whizbang.Core.Commands.System.ArchiveReplicaBackfillCommand",
+      "kind": "command",
+      "assembly": "Whizbang.Core",
+      "formerNames": []
     },
     {
       "pinnedId": "5b8636e8-5c28-4520-8013-bf1e95b7f783",
@@ -62,6 +111,41 @@
     {
       "pinnedId": "c50126f7-aa4f-4cb8-b46f-36f589e0c36b",
       "clrTypeName": "Whizbang.Core.Commands.System.ResumeProcessingCommand",
+      "kind": "command",
+      "assembly": "Whizbang.Core",
+      "formerNames": []
+    },
+    {
+      "pinnedId": "eb24513b-472e-4a61-bc8e-e9fc3737dead",
+      "clrTypeName": "Whizbang.Core.Commands.System.RewrapOffloadedBodyKeysCommand",
+      "kind": "command",
+      "assembly": "Whizbang.Core",
+      "formerNames": []
+    },
+    {
+      "pinnedId": "6f1a9d37-0b4c-4e2e-8d71-c3b5a0e94f28",
+      "clrTypeName": "Whizbang.Core.Commands.System.RunIntegrityNowCommand",
+      "kind": "command",
+      "assembly": "Whizbang.Core",
+      "formerNames": []
+    },
+    {
+      "pinnedId": "2b7e0c94-61d3-4f8a-9c25-8a4e71d3b6f0",
+      "clrTypeName": "Whizbang.Core.Commands.System.RunMaintenanceNowCommand",
+      "kind": "command",
+      "assembly": "Whizbang.Core",
+      "formerNames": []
+    },
+    {
+      "pinnedId": "d4e86b20-93a7-4c51-b0f6-17c2e9a58d3b",
+      "clrTypeName": "Whizbang.Core.Commands.System.RunWorkerNowCommand",
+      "kind": "command",
+      "assembly": "Whizbang.Core",
+      "formerNames": []
+    },
+    {
+      "pinnedId": "0d6f46b4-c57d-4107-b54a-3725d91b3295",
+      "clrTypeName": "Whizbang.Core.DataProtection.ScheduledSubjectErasure",
       "kind": "command",
       "assembly": "Whizbang.Core",
       "formerNames": []
@@ -165,6 +249,69 @@
       "formerNames": []
     },
     {
+      "pinnedId": "5b9e2d74-6c18-4f3a-a2d5-9e7b0c4f1a86",
+      "clrTypeName": "Whizbang.Core.Locks.LockAcquired",
+      "kind": "event",
+      "assembly": "Whizbang.Core",
+      "formerNames": []
+    },
+    {
+      "pinnedId": "3d8f1a6c-2b94-4e07-95c3-8f0e2a7b1d64",
+      "clrTypeName": "Whizbang.Core.Locks.LockDeadlockDetected",
+      "kind": "event",
+      "assembly": "Whizbang.Core",
+      "formerNames": []
+    },
+    {
+      "pinnedId": "6a1d9e37-0c5b-4f82-a4e6-3b7d1c9f2e58",
+      "clrTypeName": "Whizbang.Core.Locks.LockExpired",
+      "kind": "event",
+      "assembly": "Whizbang.Core",
+      "formerNames": []
+    },
+    {
+      "pinnedId": "1f5c8b3e-9a27-4d61-b7e0-4d2c9e6a8f13",
+      "clrTypeName": "Whizbang.Core.Locks.LockForceReleased",
+      "kind": "event",
+      "assembly": "Whizbang.Core",
+      "formerNames": []
+    },
+    {
+      "pinnedId": "9e4b7c21-5d8a-4f36-b0e2-7c1a6d3f9b05",
+      "clrTypeName": "Whizbang.Core.Locks.LockLost",
+      "kind": "event",
+      "assembly": "Whizbang.Core",
+      "formerNames": []
+    },
+    {
+      "pinnedId": "e8c3a1f6-4d92-4b57-9f0e-6a2d8c5b3e71",
+      "clrTypeName": "Whizbang.Core.Locks.LockReleased",
+      "kind": "event",
+      "assembly": "Whizbang.Core",
+      "formerNames": []
+    },
+    {
+      "pinnedId": "b2f6c0d8-3e41-4a79-8c5d-1e9a7f2b6d40",
+      "clrTypeName": "Whizbang.Core.Locks.LockRequestRefused",
+      "kind": "event",
+      "assembly": "Whizbang.Core",
+      "formerNames": []
+    },
+    {
+      "pinnedId": "c7a2e5f9-1d36-4b80-8e4f-2a9c6b1d7e30",
+      "clrTypeName": "Whizbang.Core.Locks.LockStoreFailedOver",
+      "kind": "event",
+      "assembly": "Whizbang.Core",
+      "formerNames": []
+    },
+    {
+      "pinnedId": "2a7d5f90-8e13-4c46-b1a8-5f3e9d7c2b19",
+      "clrTypeName": "Whizbang.Core.Locks.LockWaitStarted",
+      "kind": "event",
+      "assembly": "Whizbang.Core",
+      "formerNames": []
+    },
+    {
       "pinnedId": "84fb00a5-2cc2-416b-88e2-132982c701f3",
       "clrTypeName": "Whizbang.Core.Messaging.BackfillWindowAnswer",
       "kind": "command",
@@ -200,6 +347,13 @@
       "formerNames": []
     },
     {
+      "pinnedId": "49f7cffc-8bb0-41dd-8b43-273b3dc651b2",
+      "clrTypeName": "Whizbang.Core.Messaging.OriginPositionsAnswer",
+      "kind": "command",
+      "assembly": "Whizbang.Core",
+      "formerNames": []
+    },
+    {
       "pinnedId": "b5e8d2a7-4f91-4c36-8a05-6d3c9e1b7f48",
       "clrTypeName": "Whizbang.Core.Messaging.PerspectiveCoverageGapDetected",
       "kind": "event",
@@ -209,6 +363,13 @@
     {
       "pinnedId": "c9f4b1e7-2a6d-4c38-9b05-7e1f8d3a6c92",
       "clrTypeName": "Whizbang.Core.Messaging.RequestIntegrityManifest",
+      "kind": "command",
+      "assembly": "Whizbang.Core",
+      "formerNames": []
+    },
+    {
+      "pinnedId": "12b2fde7-d290-4f8a-9e0a-c41133a047c9",
+      "clrTypeName": "Whizbang.Core.Messaging.RequestOriginPositions",
       "kind": "command",
       "assembly": "Whizbang.Core",
       "formerNames": []
@@ -255,8 +416,57 @@
       ]
     },
     {
+      "pinnedId": "58d0a7e3-1f4b-4c92-a6e8-9c2b5d7f0a31",
+      "clrTypeName": "Whizbang.Core.OperatingMode.Fleet.EnvironmentRebound",
+      "kind": "event",
+      "assembly": "Whizbang.Core",
+      "formerNames": []
+    },
+    {
+      "pinnedId": "c3e56b28-7a91-4f0d-9d4e-0b8a2f71c6e5",
+      "clrTypeName": "Whizbang.Core.OperatingMode.Fleet.EnvironmentRestoreDetected",
+      "kind": "event",
+      "assembly": "Whizbang.Core",
+      "formerNames": []
+    },
+    {
+      "pinnedId": "71b4d0c9-2e6f-4a35-8c81-5d97e3a0f6b2",
+      "clrTypeName": "Whizbang.Core.OperatingMode.Fleet.OperatingModeChangeRejected",
+      "kind": "event",
+      "assembly": "Whizbang.Core",
+      "formerNames": []
+    },
+    {
+      "pinnedId": "2c7e9a14-5b36-4d80-9f1e-8a43c6d2b507",
+      "clrTypeName": "Whizbang.Core.OperatingMode.Fleet.OperatingModeChangeRequested",
+      "kind": "event",
+      "assembly": "Whizbang.Core",
+      "formerNames": []
+    },
+    {
+      "pinnedId": "e4a81f37-9d20-4c6b-8b5a-1f6d3c9e7a02",
+      "clrTypeName": "Whizbang.Core.OperatingMode.Fleet.OperatingModeChanged",
+      "kind": "event",
+      "assembly": "Whizbang.Core",
+      "formerNames": []
+    },
+    {
+      "pinnedId": "6f1d3a52-8c47-4e09-b2d1-7a5e9c0f3b84",
+      "clrTypeName": "Whizbang.Core.OperatingMode.Fleet.RequestOperatingModeChange",
+      "kind": "command",
+      "assembly": "Whizbang.Core",
+      "formerNames": []
+    },
+    {
       "pinnedId": "d4e8c1a6-9b03-4f27-8a5e-1c7b2d9e6f04",
       "clrTypeName": "Whizbang.Core.Perspectives.Compacted",
+      "kind": "event",
+      "assembly": "Whizbang.Core",
+      "formerNames": []
+    },
+    {
+      "pinnedId": "8c3d2a61-4f7e-4b9a-a1d5-2e60b9c4f713",
+      "clrTypeName": "Whizbang.Core.RunRequests.RunRequestCompleted",
       "kind": "event",
       "assembly": "Whizbang.Core",
       "formerNames": []

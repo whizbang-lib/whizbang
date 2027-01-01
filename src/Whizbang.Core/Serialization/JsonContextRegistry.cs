@@ -17,7 +17,7 @@ namespace Whizbang.Core.Serialization;
 /// <tests>tests/Whizbang.Core.Tests/JsonContextRegistryTests.cs:RegisterConverter_WithConverterInstance_AddsToConverterCollectionAsync</tests>
 /// <tests>tests/Whizbang.Core.Tests/JsonContextRegistryTests.cs:RegisterConverter_WithNull_ThrowsArgumentNullExceptionAsync</tests>
 /// <tests>tests/Whizbang.Core.Tests/JsonContextRegistryTests.cs:CreateCombinedOptions_WithRegisteredConverters_IncludesConvertersInOptionsAsync</tests>
-/// <tests>tests/Whizbang.Core.Tests/JsonContextRegistryTests.cs:CreateCombinedOptions_IsAOTCompatible_NoReflectionAsync</tests>
+/// <tests>tests/Whizbang.Core.Tests/JsonContextRegistryTests.cs:CreateCombinedOptions_HasATypeInfoResolverAsync</tests>
 /// <tests>tests/Whizbang.Core.Tests/JsonContextRegistryTests.cs:RegisteredConverters_AreInstantiatedAtCompileTime_NotRuntimeAsync</tests>
 /// Registry for automatically collecting JsonSerializerContext instances from all loaded assemblies.
 /// Uses ModuleInitializer pattern to allow libraries to self-register their contexts.
@@ -149,6 +149,11 @@ public static class JsonContextRegistry {
   // registration drops the copy under _typeNameGate and the next lookup rebuilds it (#1756).
   private static FrozenDictionary<string, (Type type, IJsonTypeInfoResolver resolver)>? _typeNameSnapshot;
   private static readonly Lock _typeNameGate = new();
+
+  // The same registrations keyed by the type's full name alone (the name with its assembly part cut off), for the
+  // type binder's assembly-rename pass (#3137). A full name two different types share maps to null: ambiguous.
+  // Dropped with _typeNameSnapshot on every registration and rebuilt on the next lookup.
+  private static FrozenDictionary<string, Type?>? _fullNameSnapshot;
 
   /// <summary>
   /// Registers a JsonSerializerContext resolver.
@@ -295,7 +300,8 @@ public static class JsonContextRegistry {
   /// to ensure infrastructure types (MessageHop, MessageId) take precedence.
   /// </summary>
   /// <tests>tests/Whizbang.Core.Tests/JsonContextRegistryTests.cs:CreateCombinedOptions_WithRegisteredConverters_IncludesConvertersInOptionsAsync</tests>
-  /// <tests>tests/Whizbang.Core.Tests/JsonContextRegistryTests.cs:CreateCombinedOptions_IsAOTCompatible_NoReflectionAsync</tests>
+  /// <tests>tests/Whizbang.Core.Tests/JsonContextRegistryTests.cs:CreateCombinedOptions_HasATypeInfoResolverAsync</tests>
+  /// <tests>tests/Whizbang.NativeAot.Integration.Tests/Json/CombinedJsonOptionsTests.cs:CombinedOptions_RoundTripAMessageOfThisAssembly_WithoutReflectionAsync</tests>
   /// <tests>tests/Whizbang.Core.Tests/JsonContextRegistryTests.cs:RegisteredConverters_AreInstantiatedAtCompileTime_NotRuntimeAsync</tests>
   /// <returns>JsonSerializerOptions with all registered contexts</returns>
   public static JsonSerializerOptions CreateCombinedOptions() =>
@@ -518,6 +524,7 @@ public static class JsonContextRegistry {
     lock (_typeNameGate) {
       _typeNameMappings[normalizedName] = (type, resolver);
       Volatile.Write(ref _typeNameSnapshot, null);
+      Volatile.Write(ref _fullNameSnapshot, null);
     }
   }
 
@@ -556,6 +563,59 @@ public static class JsonContextRegistry {
     }
 
     return null;
+  }
+
+  /// <summary>
+  /// The type a stored name (<c>Namespace.Type, Assembly</c>, short or full form) was registered under by a generated
+  /// JSON context: the same lookup <see cref="GetTypeInfoByName"/> makes, without building metadata. No reflection.
+  /// </summary>
+  /// <param name="assemblyQualifiedName">The stored type name.</param>
+  /// <param name="type">The registered type, or null when the name is empty or not registered.</param>
+  /// <returns>True when the name is registered.</returns>
+  /// <tests>tests/Whizbang.Core.Tests/Validation/GuidOrderingStreamIdByNameTests.cs:TheRegistry_ResolvesAStoredNameToItsTypeAsync</tests>
+  /// <tests>tests/Whizbang.Core.Tests/Validation/GuidOrderingStreamIdByNameTests.cs:TheRegistry_DoesNotResolveAnEmptyOrUnknownNameAsync</tests>
+  internal static bool TryGetTypeByName(string assemblyQualifiedName, [System.Diagnostics.CodeAnalysis.NotNullWhen(true)] out Type? type) {
+    type = null;
+    if (string.IsNullOrEmpty(assemblyQualifiedName)) {
+      return false;
+    }
+    var mappings = Volatile.Read(ref _typeNameSnapshot) ?? _freezeTypeNames();
+    if (!mappings.TryGetValue(Messaging.EventTypeMatchingHelper.NormalizeTypeName(assemblyQualifiedName), out var entry)) {
+      return false;
+    }
+    type = entry.type;
+    return true;
+  }
+
+  /// <summary>
+  /// The one registered type whose name, with its assembly part cut off, is <paramref name="fullName"/>: what the type
+  /// binder looks up when a sender's assembly name matches no registration (an assembly rename). No reflection: only
+  /// names a generated JSON context registered are searched.
+  /// </summary>
+  /// <param name="fullName">A type's full name with no assembly part (<c>Namespace.Type</c>, generic arguments kept).</param>
+  /// <param name="type">The registered type, or null when none, or more than one different type, has that full name.</param>
+  /// <returns>True when exactly one type is registered under that full name.</returns>
+  /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/MultiPassMessageTypeBinderTests.cs:Bind_AssemblyNameWrong_HitsPass3Async</tests>
+  /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/MultiPassMessageTypeBinderTests.cs:Bind_AFullNameTwoRegisteredTypesShare_IsAMissAsync</tests>
+  /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/MultiPassMessageTypeBinderTests.cs:Bind_ANameRegisteredAfterAnEarlierLookup_IsFoundByPass3Async</tests>
+  internal static bool TryGetTypeByFullName(string fullName, [System.Diagnostics.CodeAnalysis.NotNullWhen(true)] out Type? type) {
+    var index = Volatile.Read(ref _fullNameSnapshot) ?? _freezeFullNames();
+    index.TryGetValue(fullName, out type);
+    return type is not null;
+  }
+
+  // Rebuilt under the gate, as _freezeTypeNames is, so it holds every registration completed before it
+  private static FrozenDictionary<string, Type?> _freezeFullNames() {
+    lock (_typeNameGate) {
+      var byFullName = new Dictionary<string, Type?>(StringComparer.Ordinal);
+      foreach (var (name, entry) in _typeNameMappings) {
+        var fullName = Messaging.EventTypeMatchingHelper.ExtractTypeFullName(name);
+        byFullName[fullName] = byFullName.TryGetValue(fullName, out var seen) && seen != entry.type ? null : entry.type;
+      }
+      var snapshot = byFullName.ToFrozenDictionary(StringComparer.Ordinal);
+      Volatile.Write(ref _fullNameSnapshot, snapshot);
+      return snapshot;
+    }
   }
 
   /// <summary>
@@ -602,24 +662,36 @@ public static class JsonContextRegistry {
   private static readonly ConcurrentDictionary<Type, ConcurrentBag<(Type derivedType, string discriminator)>> _derivedTypes = new();
 
   /// <summary>
-  /// Cached polymorphic JsonTypeInfo instances (built lazily at runtime).
-  /// Key is a tuple of (baseType, optionsHashCode) to support multiple options instances.
+  /// The polymorphic metadata built for each set of options. Held by the options themselves, so it is collected with
+  /// them (#3253): a type info references its options and every type resolved through them, and keeping it by the options'
+  /// hash code kept every set of options a process ever used, and let two sets with one hash code share an entry.
   /// </summary>
-  private static readonly ConcurrentDictionary<(Type baseType, int optionsHash), object> _polymorphicTypeInfoCache = new();
+  /// <tests>tests/Whizbang.Core.Component.Tests/Serialization/JsonContextRegistryRetentionTests.cs:OptionsNoOneHolds_AreCollected_WithEveryPolymorphicTypeInfoReadThroughThemAsync</tests>
+  private static readonly ConditionalWeakTable<JsonSerializerOptions, PolymorphicTypeInfos> _polymorphicTypeInfos = [];
 
-  /// <summary>
-  /// Cache for the resolver-supplied (lazy, cycle-safe) polymorphic base typeinfos. Kept separate
-  /// from <see cref="_polymorphicTypeInfoCache"/> (which holds the eager/forcing typeinfos built by
-  /// the explicit <c>GetPolymorphic*TypeInfo</c> helpers) because the resolver path must NOT force
-  /// derived-type resolution — see <see cref="_createPolymorphicTypeInfoLazy{TBase}"/>.
-  /// </summary>
-  private static readonly ConcurrentDictionary<(Type baseType, int optionsHash), JsonTypeInfo> _resolverPolymorphicCache = new();
+  private static PolymorphicTypeInfos _polymorphicTypeInfosOf(JsonSerializerOptions options) =>
+    _polymorphicTypeInfos.GetValue(options, static _ => new PolymorphicTypeInfos());
 
-  /// <summary>
-  /// The top-level (envelope payload) counterpart of <see cref="_resolverPolymorphicCache"/>: the same
-  /// lazy typeinfos, minus the <see cref="UnresolvedMessage"/> fallback for an unresolvable element.
-  /// </summary>
-  private static readonly ConcurrentDictionary<(Type baseType, int optionsHash), JsonTypeInfo> _strictResolverPolymorphicCache = new();
+  /// <summary>What the registry built for one set of options, each by the type it describes.</summary>
+  private sealed class PolymorphicTypeInfos {
+    /// <summary>The eager type infos the explicit <c>GetPolymorphic*TypeInfo</c> helpers build.</summary>
+    public ConcurrentDictionary<Type, JsonTypeInfo> Eager { get; } = new();
+
+    /// <summary>
+    /// The resolver-supplied (lazy, cycle-safe) type infos. Kept apart from <see cref="Eager"/> because the resolver path
+    /// must NOT force derived-type resolution; see <see cref="_createPolymorphicTypeInfoLazy{TBase}"/>.
+    /// </summary>
+    public ConcurrentDictionary<Type, JsonTypeInfo> Resolver { get; } = new();
+
+    /// <summary>
+    /// The top-level (envelope payload) counterpart of <see cref="Resolver"/>: the same lazy type infos, minus the
+    /// <see cref="UnresolvedMessage"/> fallback for an unresolvable element.
+    /// </summary>
+    public ConcurrentDictionary<Type, JsonTypeInfo> StrictResolver { get; } = new();
+
+    /// <summary>Whether each derived type's trial configure succeeded through these options.</summary>
+    public ConcurrentDictionary<Type, bool> TrialResults { get; } = new();
+  }
 
   /// <summary>
   /// Registers a derived type for polymorphic serialization.
@@ -684,8 +756,7 @@ public static class JsonContextRegistry {
       return null;
     }
 
-    var cacheKey = (typeof(TBase), options.GetHashCode());
-    var cached = _polymorphicTypeInfoCache.GetOrAdd(cacheKey, _ => _createPolymorphicTypeInfo<TBase>(options, bag));
+    var cached = _polymorphicTypeInfosOf(options).Eager.GetOrAdd(typeof(TBase), _ => _createPolymorphicTypeInfo<TBase>(options, bag));
     return (JsonTypeInfo<TBase>)cached;
   }
 
@@ -704,8 +775,7 @@ public static class JsonContextRegistry {
       return null;
     }
 
-    var cacheKey = (typeof(List<TBase>), options.GetHashCode());
-    var cached = _polymorphicTypeInfoCache.GetOrAdd(cacheKey, _ =>
+    var cached = _polymorphicTypeInfosOf(options).Eager.GetOrAdd(typeof(List<TBase>), _ =>
       JsonMetadataServices.CreateListInfo<List<TBase>, TBase>(
         options,
         collectionInfo: new JsonCollectionInfoValues<List<TBase>> {
@@ -730,8 +800,7 @@ public static class JsonContextRegistry {
       return null;
     }
 
-    var cacheKey = (typeof(MessageEnvelope<TBase>), options.GetHashCode());
-    var cached = _polymorphicTypeInfoCache.GetOrAdd(cacheKey, _ =>
+    var cached = _polymorphicTypeInfosOf(options).Eager.GetOrAdd(typeof(MessageEnvelope<TBase>), _ =>
       _createPolymorphicEnvelopeTypeInfo<TBase>(options, payloadTypeInfo));
     return (JsonTypeInfo<MessageEnvelope<TBase>>)cached;
   }
@@ -841,14 +910,13 @@ public static class JsonContextRegistry {
       return null;
     }
     // Trial threads build throwaway placeholders bound to throwaway scratch options — never cache
-    // them (the cache is hash-keyed, and a dead scratch entry is at best waste, at worst a hash
-    // collision handing a future options a typeinfo bound to a disposed sibling).
+    // them: a placeholder has no polymorphism, and nothing asks the scratch options again.
     if (_inTrialConfigure) {
       return _createPolymorphicTypeInfoLazy<TBase>(options, bag, strict);
     }
-    var cacheKey = (typeof(TBase), options.GetHashCode());
-    var cache = strict ? _strictResolverPolymorphicCache : _resolverPolymorphicCache;
-    return cache.GetOrAdd(cacheKey, _ => _createPolymorphicTypeInfoLazy<TBase>(options, bag, strict));
+    var built = _polymorphicTypeInfosOf(options);
+    var cache = strict ? built.StrictResolver : built.Resolver;
+    return cache.GetOrAdd(typeof(TBase), _ => _createPolymorphicTypeInfoLazy<TBase>(options, bag, strict));
   }
 
   /// <summary>
@@ -877,7 +945,7 @@ public static class JsonContextRegistry {
   /// which can only resolve that assembly's types — a composite defined in one assembly carrying
   /// another assembly's events would silently serialize them as empty base objects.
   /// </summary>
-  /// <docs>fundamentals/messages/json-serialization</docs>
+  /// <docs>extending/internals/json-serialization-customizations</docs>
   /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/RedeliveryCompositeWireSerializationTests.cs</tests>
   public static JsonTypeInfo<TBase>? GetLazyPolymorphicTypeInfo<TBase>(JsonSerializerOptions options)
     where TBase : notnull {
@@ -890,7 +958,7 @@ public static class JsonContextRegistry {
   /// see <see cref="GetLazyPolymorphicTypeInfo{TBase}"/> for why generated contexts bind nested
   /// interface-typed members to the serializing options rather than their own.
   /// </summary>
-  /// <docs>fundamentals/messages/json-serialization</docs>
+  /// <docs>extending/internals/json-serialization-customizations</docs>
   public static JsonTypeInfo<List<TBase>>? GetLazyPolymorphicListTypeInfo<TBase>(JsonSerializerOptions options)
     where TBase : notnull {
     ArgumentNullException.ThrowIfNull(options);
@@ -907,8 +975,7 @@ public static class JsonContextRegistry {
           ElementInfo = elementTypeInfo
         });
     }
-    var cacheKey = (typeof(List<TBase>), options.GetHashCode());
-    var cached = _resolverPolymorphicCache.GetOrAdd(cacheKey, _ =>
+    var cached = _polymorphicTypeInfosOf(options).Resolver.GetOrAdd(typeof(List<TBase>), _ =>
       JsonMetadataServices.CreateListInfo<List<TBase>, TBase>(
         options,
         collectionInfo: new JsonCollectionInfoValues<List<TBase>> {
@@ -922,7 +989,7 @@ public static class JsonContextRegistry {
   /// Lazy counterpart of <see cref="GetPolymorphicEnvelopeTypeInfo{TBase}"/> bound to the given
   /// options — see <see cref="GetLazyPolymorphicTypeInfo{TBase}"/>.
   /// </summary>
-  /// <docs>fundamentals/messages/json-serialization</docs>
+  /// <docs>extending/internals/json-serialization-customizations</docs>
   public static JsonTypeInfo<MessageEnvelope<TBase>>? GetLazyPolymorphicEnvelopeTypeInfo<TBase>(JsonSerializerOptions options)
     where TBase : class {
     ArgumentNullException.ThrowIfNull(options);
@@ -935,8 +1002,7 @@ public static class JsonContextRegistry {
       // Trial threads: never cache scratch-bound typeinfos (see _getLazyPolymorphicTypeInfo).
       return _createPolymorphicEnvelopeTypeInfo<TBase>(options, payloadTypeInfo);
     }
-    var cacheKey = (typeof(MessageEnvelope<TBase>), options.GetHashCode());
-    var cached = _resolverPolymorphicCache.GetOrAdd(cacheKey, _ =>
+    var cached = _polymorphicTypeInfosOf(options).Resolver.GetOrAdd(typeof(MessageEnvelope<TBase>), _ =>
       _createPolymorphicEnvelopeTypeInfo<TBase>(options, payloadTypeInfo));
     return (JsonTypeInfo<MessageEnvelope<TBase>>)cached;
   }
@@ -1019,11 +1085,11 @@ public static class JsonContextRegistry {
   /// <param name="DerivedType">The excluded concrete type.</param>
   /// <param name="BaseType">The polymorphic base it was registered under.</param>
   /// <param name="Reason">The configure failure, verbatim — it names the missing metadata.</param>
-  /// <docs>fundamentals/messages/json-serialization</docs>
+  /// <docs>extending/internals/json-serialization-customizations</docs>
   public sealed record QuarantinedDerivedType(Type DerivedType, Type BaseType, string Reason);
 
-  private static readonly ConcurrentDictionary<(Type derivedType, Type baseType, int optionsHash), QuarantinedDerivedType> _quarantined = new();
-  private static readonly ConcurrentDictionary<(Type derivedType, int optionsHash), bool> _trialResults = new();
+  // By type pair, not by options: the reading names the contract that cannot configure, once, however many options meet it.
+  private static readonly ConcurrentDictionary<(Type derivedType, Type baseType), QuarantinedDerivedType> _quarantined = new();
 
   [ThreadStatic]
   private static bool _inTrialConfigure;
@@ -1059,7 +1125,7 @@ public static class JsonContextRegistry {
   /// healthy deployment — a non-empty reading names a contract defect precisely, instead of the
   /// whole wire failing with a generic serializer error.
   /// </summary>
-  /// <docs>fundamentals/messages/json-serialization</docs>
+  /// <docs>extending/internals/json-serialization-customizations</docs>
   public static IReadOnlyCollection<QuarantinedDerivedType> QuarantinedDerivedTypes => [.. _quarantined.Values];
 
   /// <summary>
@@ -1071,8 +1137,8 @@ public static class JsonContextRegistry {
   /// thread-static typeinfo caches the trial seeds. Results are cached per (type, options).
   /// </summary>
   private static bool _survivesTrialConfigure(Type derivedType, Type baseType, JsonSerializerOptions options) {
-    var key = (derivedType, options.GetHashCode());
-    if (_trialResults.TryGetValue(key, out var cached)) {
+    var trialResults = _polymorphicTypeInfosOf(options).TrialResults;
+    if (trialResults.TryGetValue(derivedType, out var cached)) {
       return cached;
     }
     // The trial runs on a DEDICATED thread, for isolation, not parallelism. Source-generated
@@ -1111,10 +1177,10 @@ public static class JsonContextRegistry {
 
     var survives = failure is null;
     if (failure is not null) {
-      _quarantined.TryAdd((derivedType, baseType, options.GetHashCode()),
+      _quarantined.TryAdd((derivedType, baseType),
         new QuarantinedDerivedType(derivedType, baseType, failure.Message));
     }
-    _trialResults.TryAdd(key, survives);
+    trialResults.TryAdd(derivedType, survives);
     return survives;
   }
 
@@ -1173,11 +1239,27 @@ public static class JsonContextRegistry {
       _createProperty<long, MessageEnvelope<TBase>>(_options, "SourceCommitSequence", obj => obj.SourceCommitSequence, null),
       _createProperty<Guid?, MessageEnvelope<TBase>>(_options, "CausedByServiceId", obj => obj.CausedByServiceId, null),
       _createProperty<long?, MessageEnvelope<TBase>>(_options, "CausedByCommitSequence", obj => obj.CausedByCommitSequence, null),
+      // #1627: an order-critical event's predecessor, omitted when null like the attribute-honoring shape.
+      _createProperty<long?, MessageEnvelope<TBase>>(_options, "PredecessorCommitSequence", obj => obj.PredecessorCommitSequence, null),
+      _createProperty<string?, MessageEnvelope<TBase>>(_options, "PredecessorType", obj => obj.PredecessorType, null),
+      // #2800: the event's version at its origin, omitted when null like the attribute-honoring shape.
+      _createProperty<long?, MessageEnvelope<TBase>>(_options, "SourceStreamVersion", obj => obj.SourceStreamVersion, null),
+      // #2832: the fingerprint of the inputs a derived id came from, omitted when null like the attribute-honoring shape.
+      _createProperty<int?, MessageEnvelope<TBase>>(_options, "DerivationFingerprint", obj => obj.DerivationFingerprint, null),
+      // #3216: an ordinary composite's child positions by ordinal, omitted when null like the attribute-honoring shape.
+      _createProperty<List<long>?, MessageEnvelope<TBase>>(_options, "InnerSourceCommitSequences", obj => obj.InnerSourceCommitSequences, null),
+      _createProperty<List<long>?, MessageEnvelope<TBase>>(_options, "InnerSourceStreamVersions", obj => obj.InnerSourceStreamVersions, null),
     };
     properties[3].ShouldSerialize = static (_, value) => value is int priority && priority != 0;
     properties[4].ShouldSerialize = static (_, value) => value is not null;
     properties[5].ShouldSerialize = static (_, value) => value is true;
     properties[6].ShouldSerialize = static (_, value) => value is true;
+    properties[13].ShouldSerialize = static (_, value) => value is not null;
+    properties[14].ShouldSerialize = static (_, value) => value is not null;
+    properties[15].ShouldSerialize = static (_, value) => value is not null;
+    properties[16].ShouldSerialize = static (_, value) => value is not null;
+    properties[17].ShouldSerialize = static (_, value) => value is not null;
+    properties[18].ShouldSerialize = static (_, value) => value is not null;
 
     // Constructor parameters for deserialization. Version and DispatchContext bind through the constructor
     // (which supplies the v1 dispatch context when absent); the origin and causality pairs are init-only
@@ -1192,6 +1274,12 @@ public static class JsonContextRegistry {
       _ctorParam("SourceCommitSequence", typeof(long), 6),
       _ctorParam("CausedByServiceId", typeof(Guid?), 7),
       _ctorParam("CausedByCommitSequence", typeof(long?), 8),
+      _ctorParam("PredecessorCommitSequence", typeof(long?), 9),
+      _ctorParam("PredecessorType", typeof(string), 10),
+      _ctorParam("SourceStreamVersion", typeof(long?), 11),
+      _ctorParam("DerivationFingerprint", typeof(int?), 12),
+      _ctorParam("InnerSourceCommitSequences", typeof(List<long>), 13),
+      _ctorParam("InnerSourceStreamVersions", typeof(List<long>), 14),
     };
 
     var objectInfo = new JsonObjectInfoValues<MessageEnvelope<TBase>> {
@@ -1206,6 +1294,12 @@ public static class JsonContextRegistry {
         SourceCommitSequence = (long)args[6],
         CausedByServiceId = (Guid?)args[7],
         CausedByCommitSequence = (long?)args[8],
+        PredecessorCommitSequence = (long?)args[9],
+        PredecessorType = (string?)args[10],
+        SourceStreamVersion = (long?)args[11],
+        DerivationFingerprint = (int?)args[12],
+        InnerSourceCommitSequences = (List<long>?)args[13],
+        InnerSourceStreamVersions = (List<long>?)args[14],
       },
       ConstructorParameterMetadataInitializer = () => ctorParams,
       PropertyMetadataInitializer = _ => properties

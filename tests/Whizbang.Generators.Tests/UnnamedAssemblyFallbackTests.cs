@@ -329,7 +329,10 @@ public partial class UnnamedAssemblyFallbackTests {
     await Assert.That(source).Contains("RegisterPerspectiveAssociationsAsync(")
       .Because("the control: the context has a perspective, so its associations are registered");
     await Assert.That(source).Contains("\"Unknown\", logger, cancellationToken");
-    await Assert.That(source).Contains("global::Unknown.Generated.EFCorePerspectiveAssociationExtensions.AssociationsHash");
+    // The associations themselves are generated into Whizbang.Core.Generated for an unnamed assembly (see
+    // EFCorePerspectiveAssociation_UsesWhizbangCoreAsync), so that is where they are referenced; Unknown.Generated
+    // named a namespace nothing is generated into (#3105).
+    await Assert.That(source).Contains("global::Whizbang.Core.Generated.EFCorePerspectiveAssociationExtensions.AssociationsHash");
   }
 
   /// <summary>

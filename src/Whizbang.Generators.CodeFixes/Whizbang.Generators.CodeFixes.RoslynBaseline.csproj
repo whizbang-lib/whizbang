@@ -1,0 +1,10 @@
+<Project>
+  <!-- Whizbang.Generators.CodeFixes built against the baseline Roslyn (#2989), for consumers whose compiler is older than the latest
+       Roslyn: the same project and source, with the versions and paths Directory.Build.props and
+       Directory.Build.targets give a <name>.RoslynBaseline.csproj. Its output ships in the package's
+       analyzers/dotnet/roslyn<baseline>/cs folder, never as a package of its own. -->
+  <Import Project="Whizbang.Generators.CodeFixes.csproj" />
+  <PropertyGroup>
+    <IsPackable>false</IsPackable>
+  </PropertyGroup>
+</Project>

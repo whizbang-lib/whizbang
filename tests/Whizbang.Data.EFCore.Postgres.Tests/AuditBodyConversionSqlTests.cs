@@ -16,6 +16,7 @@ using Whizbang.Core.Messaging;
 using Whizbang.Core.Observability;
 using Whizbang.Core.SystemEvents;
 using Whizbang.Core.ValueObjects;
+using Whizbang.Core.Workers;
 using Whizbang.Data.EFCore.Postgres.Configuration;
 using Whizbang.Data.Postgres;
 

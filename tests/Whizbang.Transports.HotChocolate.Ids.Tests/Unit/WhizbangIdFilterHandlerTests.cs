@@ -60,13 +60,51 @@ public class WhizbangIdFilterHandlerTests {
       : 0;
 
   [Test]
-  public async Task IdEquals_InADocument_ComparesTheInnerValueAsync() {
+  public async Task IdEquals_InADocument_ComparesTheIdAsync() {
     var id = GraphQLOrderId.New();
 
     var comparison = (BinaryExpression)WhizbangIdFilterHandler.IdEquals(_documentField(nameof(OrderDocument.Id)), id);
 
-    await Assert.That(comparison.Left.Type).IsEqualTo(typeof(Guid));
-    await Assert.That(comparison.Left.ToString()).IsEqualTo("w.Data.Id.Value");
+    // Inside a document the id is a uuid scalar since #2518, so the id itself is compared, not its inner Value.
+    await Assert.That(comparison.Left.Type).IsEqualTo(typeof(GraphQLOrderId));
+    await Assert.That(comparison.Left.ToString()).IsEqualTo("w.Data.Id");
+  }
+
+  [Test]
+  public async Task IdEquals_ReadsTheIdFromAHolderWithNoGenericInstantiationAsync() {
+    // HotChocolate's FilterExpressionBuilder wraps a value in ExpressionParameter<T>, which it closes with
+    // MakeGenericMethod, and for a struct id native AOT has no code for that instantiation (#3142). The id is read
+    // from a non-generic holder instead, still as a member of a constant, so a query provider parameterizes it.
+    var id = GraphQLOrderId.New();
+
+    var comparison = (BinaryExpression)WhizbangIdFilterHandler.IdEquals(_documentField(nameof(OrderDocument.Id)), id);
+
+    var convert = (UnaryExpression)comparison.Right;
+    await Assert.That(convert.NodeType).IsEqualTo(ExpressionType.Convert);
+    await Assert.That(convert.Type).IsEqualTo(typeof(GraphQLOrderId));
+    var member = (MemberExpression)convert.Operand;
+    var holder = ((ConstantExpression)member.Expression!).Value!;
+    await Assert.That(holder.GetType().IsGenericType).IsFalse();
+    await Assert.That(Expression.Lambda<Func<GraphQLOrderId>>(convert).Compile()()).IsEqualTo(id);
+  }
+
+  [Test]
+  public async Task IdNotEquals_OnAnOptionalId_ReadsTheNullableIdAsync() {
+    var id = GraphQLOrderId.New();
+
+    var comparison = (BinaryExpression)WhizbangIdFilterHandler.IdNotEquals(_optionalField(), id);
+
+    await Assert.That(comparison.NodeType).IsEqualTo(ExpressionType.NotEqual);
+    await Assert.That(comparison.Right.Type).IsEqualTo(typeof(GraphQLOrderId?));
+    await Assert.That(Expression.Lambda<Func<GraphQLOrderId?>>(comparison.Right).Compile()()).IsEqualTo(id);
+  }
+
+  [Test]
+  public async Task IdEquals_Null_ComparesWithANullConstantAsync() {
+    var comparison = (BinaryExpression)WhizbangIdFilterHandler.IdEquals(_optionalField(), null);
+
+    await Assert.That(comparison.Right).IsTypeOf<ConstantExpression>();
+    await Assert.That(((ConstantExpression)comparison.Right).Value).IsNull();
   }
 
   [Test]
@@ -136,12 +174,12 @@ public class WhizbangIdFilterHandlerTests {
   }
 
   [Test]
-  public async Task IdNotEquals_InADocument_ComparesTheInnerValueAsync() {
+  public async Task IdNotEquals_InADocument_ComparesTheIdAsync() {
     var comparison = (BinaryExpression)WhizbangIdFilterHandler.IdNotEquals(
       _documentField(nameof(OrderDocument.Id)), GraphQLOrderId.New());
 
     await Assert.That(comparison.NodeType).IsEqualTo(ExpressionType.NotEqual);
-    await Assert.That(comparison.Left.Type).IsEqualTo(typeof(Guid));
+    await Assert.That(comparison.Left.Type).IsEqualTo(typeof(GraphQLOrderId));
   }
 
   [Test]

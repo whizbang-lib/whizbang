@@ -37,47 +37,86 @@ public static class PerspectiveProcessingWaiter {
   /// <param name="workers">Perspective workers to observe; null entries are skipped.</param>
   /// <param name="expectedCompletions">Total event applications, across all workers and streams.</param>
   /// <param name="streamIds">Streams whose events count; must not be empty.</param>
-  /// <param name="timeoutMilliseconds">Caller-side wait timeout, scaled by <see cref="Whizbang.Testing.TestTimeouts"/>.</param>
+  /// <param name="timeoutMilliseconds">
+  /// Caller-side wait timeout, scaled by <see cref="Whizbang.Testing.TestTimeouts"/> and so bounded by the running test's
+  /// own timeout: a wait that is never satisfied ends with <see cref="WaitForCountAsync"/>'s message, not the test's.
+  /// </param>
+  /// <exception cref="TimeoutException">The count was not reached; the message names what was applied.</exception>
   public static async Task WaitAsync(
       IEnumerable<PerspectiveWorker?> workers,
       int expectedCompletions,
       IReadOnlyCollection<Guid> streamIds,
       int timeoutMilliseconds) {
     ArgumentNullException.ThrowIfNull(workers);
+    using var timeout = new CancellationTokenSource(
+      TimeSpan.FromMilliseconds(Whizbang.Testing.TestTimeouts.Scale(timeoutMilliseconds)));
+    await WaitForCountAsync([.. workers.Select(PerspectiveWorkerEventSource.Of)], expectedCompletions, streamIds, timeout.Token)
+      .ConfigureAwait(false);
+  }
+
+  /// <summary>
+  /// Waits until <paramref name="sources"/> have reported at least <paramref name="expectedCompletions"/> applied events
+  /// whose stream id is in <paramref name="streamIds"/>, summing each report's <c>EventCount</c>.
+  /// </summary>
+  /// <param name="sources">The sources to observe; null entries are skipped.</param>
+  /// <param name="expectedCompletions">Total event applications, across all sources and streams.</param>
+  /// <param name="streamIds">Streams whose events count; must not be empty.</param>
+  /// <param name="cancellationToken">Ends the wait.</param>
+  /// <exception cref="TimeoutException">
+  /// The token ended the wait first; the message names the streams, the count reached and what each perspective applied
+  /// on them (#3113).
+  /// </exception>
+  public static async Task WaitForCountAsync(
+      IEnumerable<IPerspectiveEventProcessedSource?> sources,
+      int expectedCompletions,
+      IReadOnlyCollection<Guid> streamIds,
+      CancellationToken cancellationToken) {
+    ArgumentNullException.ThrowIfNull(sources);
     ArgumentNullException.ThrowIfNull(streamIds);
     if (streamIds.Count == 0) {
       throw new ArgumentException("At least one stream id is required: an unfiltered wait counts other tests' events.", nameof(streamIds));
     }
 
     var streams = new HashSet<Guid>(streamIds);
+    var gate = new Lock();
     var eventCount = 0;
-    var tcs = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+    var perPerspective = new SortedDictionary<string, int>(StringComparer.Ordinal);
+    var tcs = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
 
     void Handler(PerspectiveEventProcessedEvent e) {
       if (!streams.Contains(e.StreamId)) {
         return;
       }
-      var current = Interlocked.Add(ref eventCount, e.EventCount);
-      if (current >= expectedCompletions) {
-        tcs.TrySetResult(true);
+      lock (gate) {
+        eventCount += e.EventCount;
+        perPerspective[e.PerspectiveName] = perPerspective.GetValueOrDefault(e.PerspectiveName) + e.EventCount;
+        if (eventCount >= expectedCompletions) {
+          tcs.TrySetResult();
+        }
       }
     }
 
-    var wired = new List<PerspectiveWorker>();
-    foreach (var worker in workers) {
-      if (worker is null) {
+    var wired = new List<IPerspectiveEventProcessedSource>();
+    foreach (var source in sources) {
+      if (source is null) {
         continue;
       }
-      worker.OnPerspectiveEventProcessed += Handler;
-      wired.Add(worker);
+      source.OnPerspectiveEventProcessed += Handler;
+      wired.Add(source);
     }
 
     try {
-      var effectiveTimeout = Whizbang.Testing.TestTimeouts.Scale(timeoutMilliseconds);
-      await tcs.Task.WaitAsync(TimeSpan.FromMilliseconds(effectiveTimeout)).ConfigureAwait(false);
+      await tcs.Task.WaitAsync(cancellationToken).ConfigureAwait(false);
+    } catch (OperationCanceledException) {
+      string applied;
+      lock (gate) {
+        applied = $"{eventCount} of {expectedCompletions} events applied on stream(s) {string.Join(", ", streams)}; by perspective: "
+          + (perPerspective.Count == 0 ? "none" : string.Join(", ", perPerspective.Select(p => $"{p.Key} {p.Value}")));
+      }
+      throw new TimeoutException($"Perspective applies not seen before the wait ended: {applied}");
     } finally {
-      foreach (var worker in wired) {
-        worker.OnPerspectiveEventProcessed -= Handler;
+      foreach (var source in wired) {
+        source.OnPerspectiveEventProcessed -= Handler;
       }
     }
   }

@@ -100,6 +100,8 @@ public sealed class StartupHostedServiceAuditTests {
     ["ScheduleWorker"] = ACCEPT_COMMANDS,
     ["SubscriptionExpansionWorker"] = ACCEPT_COMMANDS,
     ["TransportDeadLetterDrainWorker"] = ACCEPT_COMMANDS,
+    // Claims queued rebuilds from the operations ledger at start (#2724).
+    ["RebuildBackgroundWorker"] = ACCEPT_COMMANDS,
   };
 
   /// <summary>Schema initialization and the machinery that drives and reports the stages.</summary>
@@ -115,22 +117,32 @@ public sealed class StartupHostedServiceAuditTests {
     "UnknownConfigurationKeyStartupValidator", "RegistrationValidationStartup", "InertConcurrencyStartupReporter",
     // Reports items two assemblies both register, from what the registrations already hold (#2201).
     "RegistrationCollisionStartupValidator",
+    // Refuses a host that declares a perspective fan-out it could not apply, from its registrations alone (#2620).
+    "PerspectiveFanOutWiringValidator",
+    // Refuses a host where a strict perspective has a collective applied to its model, from its registrations alone (#2788).
+    "StrictPerspectiveCollectiveValidator",
     // Logs at Debug which assemblies the host's service scope included and excluded, from the anchors (#2243).
     "ServiceAssemblyScopeStartupReporter",
+    // Logs which provider each storage feature uses and why, from the registrations and configuration (#2502).
+    "StorageProviderStartupReport",
     "WhizbangStartupLogger", "UnsealedOffloadStartupWarning", "TagPolicyStartupValidator", "NoTransportConfiguredNotice",
     "UnobservedExceptionDiagnosticsWarmUp", "PerspectiveRowRetentionConfigurator", "ArchivedStreamRowsConfigurator",
     "CapabilityVerdictEnforcer",
     // In-memory registrations: receptors, backup ticks (run by BackupTickCoordinator), event hooks.
     "MultiStreamCommandReceptorRegistrar", "IntegrityCheckpointReceptorRegistrar", "IntegrityManifestReceptorRegistrar",
-    "RebuildCommandReceptorRegistrar", "RedeliveryRequestReceptorRegistrar", "ScheduledPrefixTruncateReceptorRegistrar",
+    "OriginPositionReceptorRegistrar",
+    "RebuildCommandReceptorRegistrar", "RedeliveryRequestReceptorRegistrar", "ScheduledPrefixTruncateReceptorRegistrar", "ScheduledSubjectErasureReceptorRegistrar",
     "ScheduledIntegritySweepReceptorRegistrar", "SagaWatchdogTickRouterRegistrar", "DefaultBackupTickRegistrar",
+    "OffloadedBodyKeyRewrapReceptorRegistrar", "ArchiveReplicaBackfillReceptorRegistrar",
+    // #3290: registers the run-now commands' receptor and returns.
+    "RunRequestReceptorRegistrar",
+    // Refuses to start a host with a registered saga service that has no abandon timeframe (#2693); reads registrations.
+    "SagaAbandonDeclarationCheck",
     "IdleActivityTouchHookBinder",
     // Subscriptions on the notification connection, which starts at Elect.
     "PgWorkNotificationListener", "MultiStreamCommandSubscriber", "PartitionAssignmentSubscriber",
     // In-process state, or the transport's management plane rather than the database.
     "RecentlyProcessedEventCacheSweepWorker", "BacklogAgeWorker", "InProcessTrackerSweepWorker",
-    // Fed only by a command receptor, and dispatch is deferred until the schema-ready gate opens.
-    "RebuildBackgroundWorker",
     // The health-check publisher runs checks only for a publisher the application registers; the framework registers
     // none, and a check the application asks for is the application's to time.
     "HealthCheckPublisherHostedService",

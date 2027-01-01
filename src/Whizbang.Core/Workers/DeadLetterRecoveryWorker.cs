@@ -197,6 +197,11 @@ public partial class DeadLetterRecoveryWorker(
           _logNoRecoveryServiceOnce();
         } else {
           var scheduled = await svc.ResetForGenerationAsync(current, _options.GenerationReplayStaggerMinutes, stoppingToken).ConfigureAwait(false);
+          // #3220: held rows whose failure a new build can fix are re-offered once, beside the pending rows.
+          if (_options.ReplayMissingRegistrationsAfterDeploy) {
+            scheduled += await svc.ReplayHeldForGenerationAsync(
+              current, _replayedAfterDeploy, _options.GenerationReplayStaggerMinutes, stoppingToken).ConfigureAwait(false);
+          }
           if (scheduled > 0) {
             Interlocked.Add(ref _totalGenerationReplays, scheduled);
             LogGenerationReplay(_logger, scheduled, current);
@@ -228,6 +233,13 @@ public partial class DeadLetterRecoveryWorker(
       }
     }
 
+    // The backstop poll raced against the NOTIFY-driven wake, written once: the set keeps the signal's one waiter and
+    // its one timer across passes, stops the timer when the signal wins, and lowers the signal before the next scan.
+    using var wakes = new Whizbang.Core.Async.WakeSet(_timeProvider, stoppingToken);
+    if (_notificationListener.IsConfigured) {
+      wakes.Add(_wake);
+    }
+    var backstop = TimeSpan.FromMinutes(_options.ScanIntervalMinutes);
     while (!stoppingToken.IsCancellationRequested) {
       try {
         await _scanOnceAsync(stoppingToken);
@@ -239,25 +251,10 @@ public partial class DeadLetterRecoveryWorker(
       }
       OnScanCompleted?.Invoke();
 
-      // Slice 7c — race the polling interval against the NOTIFY-driven wake. When the
-      // listener fires, the next scan runs within ms; otherwise the ScanIntervalMinutes
-      // backstop poll still kicks in. When no listener is wired the wake task never
-      // completes so behaviour collapses to the legacy polling-only loop.
-      var pollDelay = Task.Delay(TimeSpan.FromMinutes(_options.ScanIntervalMinutes), _timeProvider, stoppingToken);
-      // WaitAsync hands back the same pending task while a wait is outstanding, so a backstop
-      // timeout leaves no extra waiter behind (#728). The signal is a level: one raised during the
-      // scan stays raised until the Consume() below, so it wakes this wait at once even after a
-      // backstop timeout left the previous waiter abandoned.
-      var wakeTask = _notificationListener.IsConfigured
-        ? _wake.WaitAsync(stoppingToken)
-        : new TaskCompletionSource<bool>().Task;
-      // No try/catch: on shutdown Task.Delay and WakeSignal.WaitAsync both hand back a canceled
-      // task rather than throwing, and awaiting WhenAny returns the first task to finish without
-      // observing it. The loop leaves through its own condition on the next turn.
-      await Task.WhenAny(pollDelay, wakeTask).ConfigureAwait(false);
-      // Awake, and about to scan: lower the signal first, so one raised during the scan wakes the
-      // next wait instead of being taken as served by this scan.
-      _wake.Consume();
+      // Slice 7c: a NOTIFY wake runs the next scan within ms; otherwise the ScanIntervalMinutes backstop does.
+      if ((await wakes.WaitAsync(backstop).ConfigureAwait(false)).IsStopped) {
+        break;
+      }
     }
 
     LogStopped(_logger);
@@ -284,8 +281,8 @@ public partial class DeadLetterRecoveryWorker(
   // each scan", rebuilt on restart by _startHeldCampaignAsync (BeginCanaryProbesAsync is
   // idempotent per (fingerprint, generation), so re-listing cohorts resumes campaigns).
   private readonly HashSet<string> _campaignsInFlight = [];
-  // Mixed cohorts in trickle release: fingerprint -> (wave number, last wave size).
-  private readonly Dictionary<string, (int Wave, int LastSize)> _tricklesInFlight = [];
+  // Mixed cohorts in trickle release: fingerprint -> (wave number, last wave size, the campaign's generation).
+  private readonly Dictionary<string, (int Wave, int LastSize, string Generation)> _tricklesInFlight = [];
   private string? _campaignGeneration;
 
   private async Task _startHeldCampaignAsync(RetryHeldOnStartupMode mode, CancellationToken ct) {
@@ -360,64 +357,113 @@ public partial class DeadLetterRecoveryWorker(
     }
   }
 
-  private async Task _evaluateCampaignsAsync(IDeadLetterRecoveryService svc, CancellationToken ct) {
+  /// <summary>
+  /// Evaluates the canary campaigns and returns the probe rows of those still running, which the scan gives one attempt
+  /// whatever their reason's rule allows (#3080). Every unresolved campaign the store lists is evaluated by the generation
+  /// that started it, so a deploy orphans none: one that concludes acts on its verdict, and one still pending from a
+  /// generation other than this process's is closed as abandoned, since nothing of its generation is left to conclude it.
+  /// A store that cannot list campaigns keeps the worker on the ones it started itself.
+  /// </summary>
+  /// <docs>operations/dead-letter-queue/canary-recovery</docs>
+  /// <tests>tests/Whizbang.Core.Component.Tests/Workers/DeadLetterCanaryCampaignTests.cs:AProbeOfAZeroAttemptReason_IsRedrivenOnceAsync</tests>
+  /// <tests>tests/Whizbang.Core.Component.Tests/Workers/DeadLetterCanaryCampaignTests.cs:APendingCampaignOfAnEarlierGeneration_IsEvaluatedOrClosedAsync</tests>
+  /// <tests>tests/Whizbang.Core.Component.Tests/Workers/DeadLetterCanaryCampaignTests.cs:APendingCampaignOfTheCurrentGeneration_IsEvaluatedAgain_NotAbandonedAsync</tests>
+  private async Task<IReadOnlySet<Guid>> _evaluateCampaignsAsync(IDeadLetterRecoveryService svc, CancellationToken ct) {
+    var unresolved = await svc.ListUnresolvedCampaignsAsync(ct).ConfigureAwait(false);
+    if (unresolved is null) {
+      await _evaluateOwnCampaignsAsync(svc, ct).ConfigureAwait(false);
+      return _noProbes;
+    }
+    var current = _generationProvider.GetGeneration();
+    var probes = new HashSet<Guid>();
+    foreach (var campaign in unresolved) {
+      ct.ThrowIfCancellationRequested();
+      var own = string.Equals(campaign.Generation, current, StringComparison.Ordinal);
+      if (await _evaluateCampaignAsync(svc, campaign.Fingerprint, campaign.Generation, own, ct).ConfigureAwait(false)) {
+        continue;
+      }
+      if (!own) {
+        if (await svc.AbandonCampaignAsync(campaign.Fingerprint, campaign.Generation, ct).ConfigureAwait(false)) {
+          LogCampaignAbandoned(_logger, campaign.Fingerprint, campaign.Generation, current);
+        }
+        continue;
+      }
+      probes.UnionWith(campaign.ProbeIds);
+    }
+    return probes;
+  }
+
+  private static readonly IReadOnlySet<Guid> _noProbes = new HashSet<Guid>();
+
+  // The campaigns this process started, for a store that cannot list them (the behavior before #3080).
+  private async Task _evaluateOwnCampaignsAsync(IDeadLetterRecoveryService svc, CancellationToken ct) {
     if (_campaignsInFlight.Count == 0 || _campaignGeneration is null) {
       return;
     }
-    var stagger = TimeSpan.FromMinutes(_options.ReleaseStaggerMinutes);
     foreach (var fingerprint in _campaignsInFlight.ToArray()) {
       ct.ThrowIfCancellationRequested();
-      var verdict = await svc.EvaluateCampaignAsync(fingerprint, _campaignGeneration, ct).ConfigureAwait(false);
-      switch (verdict.Kind) {
-        case CanaryVerdictKind.Pending:
-          // Issue #682: Pending with NOTHING outstanding and NOTHING counted means the
-          // campaign's probe rows were destroyed (the retention purge can delete evidence
-          // out from under a live campaign). Re-evaluating the same emptiness every scan
-          // waits forever — re-mint probes instead. BeginCanaryProbesAsync refreshes a
-          // probe-less unresolved campaign from the surviving held rows.
-          if (verdict.ProbesOutstanding == 0 && verdict.ProbesSucceeded == 0 && verdict.ProbesFailed == 0) {
-            var refreshed = await svc.BeginCanaryProbesAsync(
-              fingerprint, _campaignGeneration, _options.CanaryProbeSize,
-              _options.GenerationBudget, ct).ConfigureAwait(false);
-            LogCampaignEvidenceLost(_logger, fingerprint, refreshed);
-          }
-          break;
-        case CanaryVerdictKind.Pass:
-          var released = await svc.ReleaseHeldCohortAsync(fingerprint, stagger, ct).ConfigureAwait(false);
-          LogCohortReleased(_logger, fingerprint, released, "canary-pass");
-          _metrics?.RecordCohortVerdict(fingerprint, CanaryVerdictKind.Pass);
-          _campaignsInFlight.Remove(fingerprint);
-          break;
-        case CanaryVerdictKind.Fail:
-          LogCohortFailed(_logger, fingerprint, verdict.ProbesFailed);
-          _metrics?.RecordCohortVerdict(fingerprint, CanaryVerdictKind.Fail);
-          _campaignsInFlight.Remove(fingerprint);
-          break;
-        default:
-          // Mixed, and any verdict this switch does not know, is treated as mixed.
-          LogCohortMixed(_logger, fingerprint, verdict.ProbesSucceeded, verdict.ProbesFailed);
-          _metrics?.RecordCohortVerdict(fingerprint, CanaryVerdictKind.Mixed);
-          _campaignsInFlight.Remove(fingerprint);
-          // A Mixed cohort earns trust in doublings, not in one blind release: enter the
-          // trickle with a probe-sized first wave, immediately.
-          var firstWave = await svc.BeginTrickleWaveAsync(
-            fingerprint, _campaignGeneration, _options.CanaryProbeSize, ct).ConfigureAwait(false);
-          if (firstWave > 0) {
-            _tricklesInFlight[fingerprint] = (1, _options.CanaryProbeSize);
-            LogTrickleWave(_logger, fingerprint, 1, firstWave);
-          }
-          break;
-      }
+      await _evaluateCampaignAsync(svc, fingerprint, _campaignGeneration, ownGeneration: true, ct).ConfigureAwait(false);
+    }
+  }
+
+  /// <summary>
+  /// Evaluates one campaign and acts on a verdict. Returns whether it concluded. A Pending campaign of this process's
+  /// generation whose probe rows were all destroyed is probed again (#682); one of another generation is left to the
+  /// caller, which closes it.
+  /// </summary>
+  private async Task<bool> _evaluateCampaignAsync(
+      IDeadLetterRecoveryService svc, string fingerprint, string generation, bool ownGeneration, CancellationToken ct) {
+    var stagger = TimeSpan.FromMinutes(_options.ReleaseStaggerMinutes);
+    var verdict = await svc.EvaluateCampaignAsync(fingerprint, generation, ct).ConfigureAwait(false);
+    switch (verdict.Kind) {
+      case CanaryVerdictKind.Pending:
+        // Issue #682: Pending with NOTHING outstanding and NOTHING counted means the
+        // campaign's probe rows were destroyed (the retention purge can delete evidence
+        // out from under a live campaign). Re-evaluating the same emptiness every scan
+        // waits forever, so the scan re-mints probes instead. BeginCanaryProbesAsync refreshes a
+        // probe-less unresolved campaign from the surviving held rows.
+        if (ownGeneration && verdict.ProbesOutstanding == 0 && verdict.ProbesSucceeded == 0 && verdict.ProbesFailed == 0) {
+          var refreshed = await svc.BeginCanaryProbesAsync(
+            fingerprint, generation, _options.CanaryProbeSize,
+            _options.GenerationBudget, ct).ConfigureAwait(false);
+          LogCampaignEvidenceLost(_logger, fingerprint, refreshed);
+        }
+        return false;
+      case CanaryVerdictKind.Pass:
+        var released = await svc.ReleaseHeldCohortAsync(fingerprint, stagger, ct).ConfigureAwait(false);
+        LogCohortReleased(_logger, fingerprint, released, "canary-pass");
+        _metrics?.RecordCohortVerdict(fingerprint, CanaryVerdictKind.Pass);
+        _campaignsInFlight.Remove(fingerprint);
+        return true;
+      case CanaryVerdictKind.Fail:
+        LogCohortFailed(_logger, fingerprint, verdict.ProbesFailed);
+        _metrics?.RecordCohortVerdict(fingerprint, CanaryVerdictKind.Fail);
+        _campaignsInFlight.Remove(fingerprint);
+        return true;
+      default:
+        // Mixed, and any verdict this switch does not know, is treated as mixed.
+        LogCohortMixed(_logger, fingerprint, verdict.ProbesSucceeded, verdict.ProbesFailed);
+        _metrics?.RecordCohortVerdict(fingerprint, CanaryVerdictKind.Mixed);
+        _campaignsInFlight.Remove(fingerprint);
+        // A Mixed cohort earns trust in doublings, not in one blind release: enter the
+        // trickle with a probe-sized first wave, immediately.
+        var firstWave = await svc.BeginTrickleWaveAsync(
+          fingerprint, generation, _options.CanaryProbeSize, ct).ConfigureAwait(false);
+        if (firstWave > 0) {
+          _tricklesInFlight[fingerprint] = (1, _options.CanaryProbeSize, generation);
+          LogTrickleWave(_logger, fingerprint, 1, firstWave);
+        }
+        return true;
     }
   }
 
   private async Task _evaluateTricklesAsync(IDeadLetterRecoveryService svc, CancellationToken ct) {
-    if (_tricklesInFlight.Count == 0 || _campaignGeneration is null) {
+    if (_tricklesInFlight.Count == 0) {
       return;
     }
     foreach (var (fingerprint, state) in _tricklesInFlight.ToArray()) {
       ct.ThrowIfCancellationRequested();
-      var washback = await svc.CountWaveRequarantinesAsync(fingerprint, _campaignGeneration, ct).ConfigureAwait(false);
+      var washback = await svc.CountWaveRequarantinesAsync(fingerprint, state.Generation, ct).ConfigureAwait(false);
       if (washback > 0) {
         // Dirty wave: halt. The remainder stays held rather than feeding a failure at
         // doubling volume; the released waves already out stay out.
@@ -428,16 +474,26 @@ public partial class DeadLetterRecoveryWorker(
       }
       _metrics?.RecordReleaseWave(fingerprint, clean: true);
       var nextSize = state.LastSize * 2;
-      var released = await svc.BeginTrickleWaveAsync(fingerprint, _campaignGeneration, nextSize, ct).ConfigureAwait(false);
+      var released = await svc.BeginTrickleWaveAsync(fingerprint, state.Generation, nextSize, ct).ConfigureAwait(false);
       if (released == 0) {
         LogTrickleDrained(_logger, fingerprint, state.Wave);
         _tricklesInFlight.Remove(fingerprint);
         continue;
       }
-      _tricklesInFlight[fingerprint] = (state.Wave + 1, nextSize);
+      _tricklesInFlight[fingerprint] = (state.Wave + 1, nextSize, state.Generation);
       LogTrickleWave(_logger, fingerprint, state.Wave + 1, released);
     }
   }
+
+  /// <summary>
+  /// One recovery scan now (#3290): what the loop runs on each wake, under the same housekeeping arbitration. An operator's
+  /// run request calls it on the duty holder.
+  /// </summary>
+  /// <param name="cancellationToken">Shutdown.</param>
+  /// <returns>The scan.</returns>
+  /// <docs>operations/infrastructure/run-on-demand#running-other-workers-now</docs>
+  /// <tests>tests/Whizbang.Core.Unit.Workers.Tests/RunRequests/RunNowActionsTests.cs:EachWorkerName_RunsItsWorkersPass_OnTheDutyHolderAsync</tests>
+  public Task ScanOnceAsync(CancellationToken cancellationToken) => _scanOnceAsync(cancellationToken);
 
   [SuppressMessage("Major Code Smell", "S3776:Cognitive Complexity of methods should not be too high", Justification = "One scan is five bounded pieces of work under a single housekeeping grant: the idle arbitration itself, the stack backfill, the stack-history prune, the adaptive batch sizing and the re-drive of the due entries. Each piece is skipped by its own option, so the branch count is the number of knobs. The pieces share the grant and the scan's timing, which is why they are one method.")]
   private async Task _scanOnceAsync(CancellationToken ct) {
@@ -483,7 +539,7 @@ public partial class DeadLetterRecoveryWorker(
       // Canary campaigns evaluate on the scan cadence, under the same arbitration grant —
       // and BEFORE the due-fetch early-return below, because a quiet queue is exactly when
       // verdicts land (probes recovered = nothing due = empty batch).
-      await _evaluateCampaignsAsync(svc, ct).ConfigureAwait(false);
+      var probes = await _evaluateCampaignsAsync(svc, ct).ConfigureAwait(false);
       await _evaluateTricklesAsync(svc, ct).ConfigureAwait(false);
 
       // Stack backfill: the async half of the stack contract. Bounded per scan, and the
@@ -619,8 +675,14 @@ public partial class DeadLetterRecoveryWorker(
         var rule = policy.GetPolicy(entry);
 
         // Exhaustion check first: if RecoveryAttempts already reached MaxRecoveryAttempts,
-        // transition to terminal state per HoldForReviewAfterExhaustion.
-        if (entry.RecoveryAttempts >= rule.MaxRecoveryAttempts) {
+        // transition to terminal state per HoldForReviewAfterExhaustion. #3080: a probe of a running campaign gets one
+        // attempt whatever its reason's rule allows, since it is the campaign's evidence; a rule of no attempts re-held
+        // every probe before it ran, and the campaign never concluded.
+        // #3220: so does a row the replay after a deploy re-offered, dead-lettered by an earlier build for a gap this one may fix.
+        var maxAttempts = probes.Contains(entry.DeadLetterId) || _isReplayedAfterDeploy(entry)
+          ? Math.Max(rule.MaxRecoveryAttempts, 1)
+          : rule.MaxRecoveryAttempts;
+        if (entry.RecoveryAttempts >= maxAttempts) {
           // #681: a proven-safe cohort keeps its fresh attempt instead of re-quarantining.
           // Failure still paces itself: a failed re-drive schedules the policy cooldown, so
           // a genuinely broken row retries once per cooldown, never in a hot loop.
@@ -699,6 +761,21 @@ public partial class DeadLetterRecoveryWorker(
     }
   }
 
+  /// <summary>The failure reasons whose held rows the first start of a later build replays once (#3220).</summary>
+  private static readonly IReadOnlyList<MessageFailureReason> _replayedAfterDeploy = [MessageFailureReason.SerializerRegistrationMissing];
+
+  /// <summary>
+  /// Whether the entry is a row the replay after a deploy gives one attempt (#3220): one of its reasons, dead-lettered by
+  /// an earlier build. Its own build's rows are held by their rule, as a retry there fails the same way.
+  /// </summary>
+  /// <tests>tests/Whizbang.Core.Component.Tests/Workers/MissingRegistrationReplayWorkerTests.cs:AReplayedRowOfAnEarlierBuild_IsGivenItsOneAttempt_ThoughItsRuleAllowsNoneAsync</tests>
+  /// <tests>tests/Whizbang.Core.Component.Tests/Workers/MissingRegistrationReplayWorkerTests.cs:ARowOfThisBuild_IsHeld_NotRetriedAsync</tests>
+  /// <tests>tests/Whizbang.Core.Component.Tests/Workers/MissingRegistrationReplayWorkerTests.cs:WithTheSwitchOff_NothingIsReplayed_AndAnEarlierBuildsRowIsHeldAsync</tests>
+  private bool _isReplayedAfterDeploy(DeadLetterEntry entry) =>
+    _options.ReplayMissingRegistrationsAfterDeploy
+    && _replayedAfterDeploy.Contains(entry.FailureReason)
+    && !string.Equals(entry.Generation, _generationProvider.GetGeneration(), StringComparison.Ordinal);
+
   /// <summary>Whether the entry is an inbox or broker dead letter, which re-enters through the inbox's arrival path.</summary>
   private static bool _reentersThroughTheInbox(DeadLetterEntry entry) =>
     entry.SourceTable is DeadLetterSourceTable.INBOX or DeadLetterSourceTable.BROKER;
@@ -738,6 +815,10 @@ public partial class DeadLetterRecoveryWorker(
     await coordinator.StoreInboxMessagesAsync([message], partitionCount, ct).ConfigureAwait(false);
     return true;
   }
+
+  [LoggerMessage(Level = LogLevel.Information,
+    Message = "Canary campaign {Fingerprint} of generation {Generation} was still pending and nothing of its generation is left to conclude it; closed as abandoned by generation {Current} (#3080)")]
+  static partial void LogCampaignAbandoned(ILogger logger, string fingerprint, string generation, string current);
 
   [LoggerMessage(EventId = 31, Level = LogLevel.Warning,
     Message = "Dead letter {DeadLetterId} cannot re-enter the inbox on this build (its stored envelope cannot be read as the message it records); held for review")]

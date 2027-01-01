@@ -30,7 +30,7 @@ public class FreshTableFormTests : EFCoreTestBase {
     await connection.OpenAsync();
     await using var command = new NpgsqlCommand(
       "SELECT temporal_form::text || '/' || CASE WHEN settled_at IS NULL THEN 'open' ELSE 'settled' END "
-      + "FROM wh_perspective_forms WHERE table_name = 'wh_per_order'", connection);
+      + "FROM wh_perspective_forms WHERE table_name = 'wh_per_order__store'", connection);
 
     await Assert.That((string?)await command.ExecuteScalarAsync()).IsEqualTo("2/settled")
       .Because("a table created by this release holds nothing in an older form, and saying so at "
@@ -48,7 +48,7 @@ public class FreshTableFormTests : EFCoreTestBase {
     await connection.OpenAsync();
     await using var command = new NpgsqlCommand(
       "SELECT count(*)::text || '/' || min(temporal_form)::text || '/' || count(settled_at)::text "
-      + "FROM wh_perspective_forms WHERE table_name = 'wh_per_order'", connection);
+      + "FROM wh_perspective_forms WHERE table_name = 'wh_per_order__store'", connection);
 
     await Assert.That((string?)await command.ExecuteScalarAsync()).IsEqualTo("1/2/1");
   }

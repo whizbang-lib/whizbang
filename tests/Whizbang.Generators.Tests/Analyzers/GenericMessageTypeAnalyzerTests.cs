@@ -76,4 +76,47 @@ public class GenericMessageTypeAnalyzerTests {
     // interface is not a message type the generators would name.
     await Assert.That(diagnostics.Count(d => d.Id == ID)).IsEqualTo(1);
   }
+
+  /// <summary>
+  /// An abstract generic base is never sent; the messages that close it are, and the generators name those (#2894).
+  /// It is not reported, as a class or a record; a concrete generic message beside it still is.
+  /// </summary>
+  [Test]
+  [RequiresAssemblyFiles]
+  public async Task AnAbstractGenericBase_IsNotReported_AndAConcreteGenericMessageStillIsAsync() {
+    const string source = """
+      using Whizbang.Core;
+      namespace Shop;
+      public abstract class BaseCommand<TStreamId> : ICommand where TStreamId : struct {
+        [StreamId] public TStreamId StreamId { get; set; }
+      }
+      public abstract record BaseEvent<TKey>(TKey Key) : IEvent;
+      public class ShipOrder : BaseCommand<System.Guid> { }
+      public record OrderShipped(int Key) : BaseEvent<int>(Key);
+      public class GenericCommand<T> : ICommand { public T? Value { get; init; } }
+      """;
+
+    var diagnostics = (await AnalyzerTestHelper.GetDiagnosticsAsync<GenericMessageTypeAnalyzer>(source))
+      .Where(d => d.Id == ID).ToList();
+
+    await Assert.That(diagnostics).Count().IsEqualTo(1);
+    await Assert.That(diagnostics[0].GetMessage(System.Globalization.CultureInfo.InvariantCulture)).Contains("GenericCommand<T>");
+  }
+
+  /// <summary>A concrete generic struct message is reported like a class or record (#2894).</summary>
+  [Test]
+  [RequiresAssemblyFiles]
+  public async Task AGenericStructMessage_IsReportedAsync() {
+    const string source = """
+      using Whizbang.Core;
+      namespace Shop;
+      public record struct GenericValueChanged<T>(T Value) : IEvent;
+      """;
+
+    var diagnostics = (await AnalyzerTestHelper.GetDiagnosticsAsync<GenericMessageTypeAnalyzer>(source))
+      .Where(d => d.Id == ID).ToList();
+
+    await Assert.That(diagnostics).Count().IsEqualTo(1);
+    await Assert.That(diagnostics[0].GetMessage(System.Globalization.CultureInfo.InvariantCulture)).Contains("GenericValueChanged<T>");
+  }
 }

@@ -97,6 +97,45 @@ public class PerspectiveApplyBatchTests {
   }
 
   [Test]
+  public async Task ABoundedBatch_WritesAndCompletesWhatItHolds_BeforeItPreparesTheRest_AndLetsGoOfItAsync() {
+    var log = new ConcurrentQueue<string>();
+    var sink = new RecordingSink(log);
+    var broken = _pair(Guid.NewGuid(), new FakeRunner(log) { PrepareFails = true, WriteKey = _contextA });
+    var pairs = new[] { broken }.Concat(Enumerable.Range(0, 3).Select(_ => _pair(Guid.NewGuid(), new FakeRunner(log) { WriteKey = _contextA }))).ToList();
+
+    await PerspectiveApplyBatch.RunAsync(
+      pairs, _services(null, sinks: _sinks((_contextA, sink))) with { MaxFoldedEventsHeld = 2 }, CancellationToken.None);
+
+    await Assert.That(log.Select(static l => l.Split(' ')[0])).IsEquivalentTo(
+      ["prepare", "prepare", "prepare", "write", "complete", "complete", "prepare", "write", "complete"], TUnit.Assertions.Enums.CollectionOrdering.Matching)
+      .Because("each prepared pair holds one event, the failed one none: two are written before the third is prepared");
+    await Assert.That(broken.Failure).IsTypeOf<InvalidOperationException>();
+    await Assert.That(pairs.Skip(1).All(static p => p.Result is not null)).IsTrue();
+    await Assert.That(pairs.All(static p => p.Prepared is null)).IsTrue().Because("what a finished pair folded is let go while the batch goes on");
+  }
+
+  [Test]
+  public async Task ABoundedBatch_CanceledBetweenPairs_StopsAsync() {
+    var log = new ConcurrentQueue<string>();
+    using var cancel = new CancellationTokenSource();
+    var pairs = new[] {
+      _pair(Guid.NewGuid(), new FakeRunner(log) { WriteKey = _contextA }), _pair(Guid.NewGuid(), new FakeRunner(log) { WriteKey = _contextA }),
+    };
+    var sink = new RecordingSink(log) {
+      Answer = _ => {
+        cancel.Cancel();
+        return PerspectiveWriteOutcome.Written;
+      },
+    };
+
+    await Assert.That(async () => await PerspectiveApplyBatch.RunAsync(
+        pairs, _services(null, sinks: _sinks((_contextA, sink))) with { MaxFoldedEventsHeld = 1 }, cancel.Token))
+      .Throws<OperationCanceledException>();
+
+    await Assert.That(log.Count(static l => l.StartsWith("prepare", StringComparison.Ordinal))).IsEqualTo(1);
+  }
+
+  [Test]
   public async Task AFailedPrepare_StaysWithItsPair_AndTheOthersAreWrittenAndCompletedAsync() {
     var log = new ConcurrentQueue<string>();
     var sink = new RecordingSink(log);
@@ -209,6 +248,20 @@ public class PerspectiveApplyBatchTests {
   }
 
   [Test]
+  public async Task NoWriteBehind_PassesTheStateThrough_HoldsNothing_AndFlushesNothingAsync() {
+    // The hooks of a batch in which nothing writes behind (#2247): a set-based batch runs as it did before.
+    var hooks = PerspectiveApplyBatch.NoWriteBehind.Instance;
+    var state = new BatchedPerspectiveStateSource().BeginBatch([]);
+    var pair = _pair(Guid.NewGuid(), new FakeRunner(new ConcurrentQueue<string>()));
+    var flush = hooks.FlushBeforeWriteAsync([pair], CancellationToken.None);
+
+    await Assert.That(hooks.Wrap(state)).IsSameReferenceAs(state);
+    await Assert.That(hooks.Wrap(null)).IsNull();
+    await Assert.That(hooks.TryHold(pair)).IsFalse();
+    await Assert.That(flush.IsCompletedSuccessfully).IsTrue();
+  }
+
+  [Test]
   public async Task AnEmptyBatch_TakesNoLockAsync() {
     var log = new ConcurrentQueue<string>();
 
@@ -262,11 +315,13 @@ public class PerspectiveApplyBatchTests {
     var provider = sinks.BuildServiceProvider();
     return new PerspectiveApplyBatch.Services(
       provider.GetRequiredService<IServiceScopeFactory>(), coordinator, stateSource, policy ?? new FlushEveryBatchStrategy(),
-      Width: 4, NullLogger.Instance);
+      Width: 4, NullLogger.Instance, PerspectiveApplyBatch.NoWriteBehind.Instance);
   }
 
   private sealed class Prepared(Guid streamId, PendingPerspectiveWrite? write, PerspectivePerPairReason reason)
-    : PreparedPerspectiveApply(streamId, PERSPECTIVE, null, [], write, reason);
+    : PreparedPerspectiveApply(streamId, PERSPECTIVE, null, [], write, reason) {
+    internal override int FoldedEventCount => 1;
+  }
 
   private sealed class FakeRunner(ConcurrentQueue<string> log) : IPerspectiveRunner {
     public object? WriteKey { get; init; }

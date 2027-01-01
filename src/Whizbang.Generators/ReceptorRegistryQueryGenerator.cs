@@ -1,6 +1,7 @@
 // Copyright (c) whizbang-lib contributors.
 // SPDX-License-Identifier: MIT
 
+using System.Collections.Generic;
 using System.Collections.Immutable;
 using System.Linq;
 using System.Text;
@@ -46,6 +47,7 @@ public class ReceptorRegistryQueryGenerator : IIncrementalGenerator {
   private const string ICOMPOSITE_EVENT_INTERFACE = "global::Whizbang.Core.Minting.ICompositeEvent";
   private const string ICOLLECTIVE_EVENT_INTERFACE = "global::Whizbang.Core.Messaging.ICollectiveEvent";
   private const string IEVENT_INTERFACE = "global::Whizbang.Core.IEvent";
+  private const string IMESSAGE_INTERFACE = "global::Whizbang.Core.IMessage";
   // Closes one emitted array property of the contribution initializer.
   private const string CLOSE_ARRAY_PROPERTY = "      },";
   private const string NOTIFICATION_TAG_ATTRIBUTE = "Whizbang.Core.NotificationTagAttribute";
@@ -159,14 +161,16 @@ public class ReceptorRegistryQueryGenerator : IIncrementalGenerator {
   /// in the gate; it's not Pre/PostInbox), but we still record them as inbox handlers.
   /// ContractNamespace (lowercase-invariant CLR namespace) and Kind (MessageKind member name,
   /// mirroring MessageKindDetector's priority rules) feed the HandledMessages enumeration
-  /// (topology arc phase 3).
+  /// (topology arc phase 3). Written holds the wire form of every message the class's receptors
+  /// return, from every receptor interface it implements (#2900).
   /// </summary>
   private sealed record ReceptorRegistryEntry(
       ConsumedTypeEntry Message,
       EquatableArray<string> Stages,
       bool IsInboxHandler,
       string ContractNamespace,
-      string Kind
+      string Kind,
+      EquatableArray<string> Written
   ) {
     public string MessageType => Message.Name;
   }
@@ -208,8 +212,24 @@ public class ReceptorRegistryQueryGenerator : IIncrementalGenerator {
     var stages = CompileTimeMessageClassification.FireAtStagesOf(classSymbol);
     var isInboxHandler = CompileTimeMessageClassification.IsInboxHandler(stages);
 
-    return new ReceptorRegistryEntry(_consumedType(messageTypeSymbol), [.. stages], isInboxHandler, contractNamespace, kind);
+    return new ReceptorRegistryEntry(
+      _consumedType(messageTypeSymbol), [.. stages], isInboxHandler, contractNamespace, kind, [.. _writtenTypes(classSymbol)]);
   }
+
+  /// <summary>
+  /// The wire form of every concrete command or event the class's receptors return (#2900), unwrapped the way the
+  /// cascade unwraps a response (<see cref="ReceptorResponseShape"/>). An abstract type or an interface names no concrete
+  /// message, so it is left out.
+  /// </summary>
+  private static IEnumerable<string> _writtenTypes(INamedTypeSymbol receptor) =>
+    receptor.AllInterfaces
+      .Where(ReceptorResponseShape.IsResponseReceptor)
+      .SelectMany(response => ReceptorResponseShape.Messages(response.TypeArguments[1], _isMessage))
+      .Where(static message => !message.IsAbstract)
+      .Select(TypeNameUtilities.FormatTypeNameForRuntime);
+
+  private static bool _isMessage(INamedTypeSymbol type) =>
+    type.AllInterfaces.Any(i => TypeNameUtilities.FullyQualified(i) == IMESSAGE_INTERFACE);
 
   // ===== Discovery: perspectives =====
 
@@ -356,12 +376,16 @@ public class ReceptorRegistryQueryGenerator : IIncrementalGenerator {
     // drop-gate to silently drop messages whose only consumer is at that stage.
     var allReceptorMessageTypes = new System.Collections.Generic.HashSet<string>(System.StringComparer.Ordinal);
 
+    // #2900: what this assembly's receptors write, in the wire form, for the author registry.
+    var writtenTypes = new System.Collections.Generic.SortedSet<string>(System.StringComparer.Ordinal);
+
     foreach (var entry in receptors) {
       if (entry is null) {
         continue;
       }
       allReceptorMessageTypes.Add(entry.MessageType);
       consumed[entry.MessageType] = entry.Message;
+      writtenTypes.UnionWith(entry.Written);
       foreach (var stage in entry.Stages) {
         if (stageTypes.TryGetValue(stage, out var set)) {
           set.Add(entry.MessageType);
@@ -480,6 +504,13 @@ public class ReceptorRegistryQueryGenerator : IIncrementalGenerator {
     // contribution an older generator built reads as unknown.
     sb.AppendLine("      HandledCollectiveEventTypes = new string[] {");
     foreach (var type in handledCollectiveTypes.OfType<string>().Distinct(System.StringComparer.Ordinal).OrderBy(s => s, System.StringComparer.Ordinal)) {
+      sb.AppendLine($"        \"{type}\",");
+    }
+    sb.AppendLine(CLOSE_ARRAY_PROPERTY);
+    // WrittenMessageTypes (#2900): always emitted, so an empty list says "writes nothing here" and only a contribution
+    // an older generator built reads as unknown.
+    sb.AppendLine("      WrittenMessageTypes = new string[] {");
+    foreach (var type in writtenTypes) {
       sb.AppendLine($"        \"{type}\",");
     }
     sb.AppendLine(CLOSE_ARRAY_PROPERTY);

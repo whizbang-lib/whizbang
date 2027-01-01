@@ -39,9 +39,9 @@ public class StreamIntegrityOptionsDefaultsTests {
 
     await Assert.That(options.VerifiedPercentGaugeEnabled).IsTrue()
       .Because("#2261: a dashboard answers \"are we done?\" without configuration; a team that prunes its feed switches them off");
-    await Assert.That(options.RepairProgressGaugeEnabled).IsTrue();
+    await Assert.That(options.RepairCloseRatioGaugeEnabled).IsTrue();
     await Assert.That(options.BacklogEtaGaugeEnabled).IsTrue();
-    await Assert.That(options.RepairProgressWindowMinutes).IsEqualTo(60);
+    await Assert.That(options.CompletionWindowMinutes).IsEqualTo(60);
   }
 
   [Test]
@@ -55,6 +55,16 @@ public class StreamIntegrityOptionsDefaultsTests {
       .Because("#1792: the paced drain's ledger needs a total bound, or it grows with every divergent stream across audits.");
     await Assert.That(options.MaxAutoRebuildsPerAudit).IsEqualTo(5);
     await Assert.That(options.MaxCoverageGapReportsPerAudit).IsEqualTo(100);
+    await Assert.That(options.MaxCoverageWalkStreamsPerQuery).IsEqualTo(500)
+      .Because("#3382: at four events a stream or more a query fills its event bound; at 50 streams it read 450 of the 2000 events it may");
+    // #3349: a walk's statement is bounded by events, one runs at a time per service, and a turn is short.
+    await Assert.That(options.MaxCoverageWalkEventsPerQuery).IsEqualTo(2000);
+    await Assert.That(options.MaxConcurrentCoverageWalks).IsEqualTo(1);
+    await Assert.That(options.CoverageWalkQueriesPerTurn).IsEqualTo(50)
+      .Because("#3382: a turn of 20 short queries was a tenth of a second of work for a quarter second of rest and a new admission");
+    await Assert.That(options.CoverageWalkTurnWait).IsEqualTo(TimeSpan.FromMilliseconds(250));
+    await Assert.That(options.CoverageWalkBudgetPerAudit).IsEqualTo(TimeSpan.FromMinutes(5))
+      .Because("#3382: half of the 10 minutes another heavy borrower waits for the slot the audit holds");
     await Assert.That(options.MaxDrillDownTypesPerAudit).IsEqualTo(10);
     await Assert.That(options.FullSweepEveryNthAudit).IsEqualTo(7);
   }

@@ -40,7 +40,7 @@ public class PerspectiveRunnerAttemptFailureLogLevelTests {
   }
 
   [Test]
-  public async Task PartialProgressCannotBeSaved_LogsTheSaveFailureAtWarningWithItsExceptionAsync() {
+  public async Task TheRowWriteFails_LogsTheFailedWriteAtWarningWithItsException_AndSavesNoPartialProgressAsync() {
     var streamId = Guid.CreateVersion7();
     var store = new FailingStore(failWrites: true);
     store.Rows[streamId] = new RowConflictModel { Id = streamId, Name = "original", Value = 1 };
@@ -51,7 +51,9 @@ public class PerspectiveRunnerAttemptFailureLogLevelTests {
         [_envelope(new RowConflictValueChanged { StreamId = streamId, Value = 2 })], CancellationToken.None))
       .Throws<InvalidOperationException>();
 
-    await _assertAttemptAtWarningAsync(entries, "Failed to save partial progress");
+    await _assertAttemptAtWarningAsync(entries, "[diag.write.failed]");
+    await Assert.That(entries.Any(e => e.Message.Contains("partial progress", StringComparison.Ordinal))).IsFalse()
+      .Because("a failed write applied nothing, so there is no progress to save over it (#2805)");
   }
 
   private static async Task _assertAttemptAtWarningAsync(

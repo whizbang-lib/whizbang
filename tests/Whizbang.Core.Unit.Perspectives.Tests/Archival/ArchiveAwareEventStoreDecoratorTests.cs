@@ -163,6 +163,21 @@ public class ArchiveAwareEventStoreDecoratorTests {
     await Assert.That(read[1].LocalStreamVersion).IsEqualTo(2L);
   }
 
+  /// <summary>#2800: and the version its origin appended it at, so a replay places an unstamped one as the hot read did.</summary>
+  [Test]
+  public async Task AnArchivedEvent_CarriesItsOriginStreamVersionAsync() {
+    var hot = new HotStore();
+    var archive = new ArchiveFake();
+    archive.Add(_stream, 1, 2);
+    archive.Events[0] = archive.Events[0] with { OriginCommitSequence = null, OriginStreamVersion = 7 };
+    var store = new ArchiveAwareEventStoreDecorator(hot, archive, readThrough: true);
+
+    var read = await _listAsync(store.ReadPolymorphicAsync(_stream, null, _types));
+
+    await Assert.That(read[0].SourceStreamVersion).IsEqualTo(7L);
+    await Assert.That(read[1].SourceStreamVersion).IsNull();
+  }
+
   [Test]
   public async Task AnArchivedRowWithoutABody_OrOfATypeTheReadDoesNotFold_IsSkippedAsync() {
     var hot = new HotStore();

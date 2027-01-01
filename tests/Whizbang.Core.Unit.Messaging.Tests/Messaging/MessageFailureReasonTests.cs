@@ -37,6 +37,19 @@ public class MessageFailureReasonTests {
     // Written to wh_dead_letters by the inbox worker (#1996), so the numbers are stored data.
     await Assert.That((int)MessageFailureReason.ReceptorDenied).IsEqualTo(28);
     await Assert.That((int)MessageFailureReason.ReceptorQuarantined).IsEqualTo(29);
+    // Written to wh_inbox_state by the inbox store pass (migration 551, #1630), so the number is part of the SQL contract.
+    await Assert.That((int)MessageFailureReason.AwaitingStreamHead).IsEqualTo(30);
+    // Written to wh_perspective_events.failure_reason by the perspective worker (#2591), so the number is stored data.
+    await Assert.That((int)MessageFailureReason.EventBodyMissing).IsEqualTo(31);
+    // Written to wh_inbox_state by the inbox store pass (migration 853, #1627), so the number is part of the SQL contract.
+    await Assert.That((int)MessageFailureReason.AwaitingPredecessor).IsEqualTo(32);
+    // Written to wh_inbox by process_inbox_failures for a handling that lost a stream version race (#2659).
+    await Assert.That((int)MessageFailureReason.StreamVersionConflict).IsEqualTo(33);
+    // Written to wh_dead_letters by the inbox worker for a receiver that requires a context the message lacks (#3079).
+    await Assert.That((int)MessageFailureReason.SecurityContextRequired).IsEqualTo(35);
+    // Written to wh_dead_letters by the inbox worker for a type this build has not registered, and read by the replay after
+    // a deploy, wh_replay_held_dead_letters_for_generation (#3220), so the number is part of the SQL contract.
+    await Assert.That((int)MessageFailureReason.SerializerRegistrationMissing).IsEqualTo(36);
     await Assert.That((int)MessageFailureReason.Unknown).IsEqualTo(99);
 #pragma warning restore TUnitAssertions0005
   }

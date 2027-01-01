@@ -24,7 +24,7 @@ internal static partial class AdvisoryLockRelease {
   /// <returns>True when this session held the lock and released it.</returns>
   public static async Task<bool> ReleaseAsync(
       NpgsqlConnection connection, long key, string lockName, ILogger logger, CancellationToken cancellationToken) {
-    await using var command = new NpgsqlCommand("SELECT pg_advisory_unlock(@key)", connection);
+    await using var command = new WhizbangNpgsqlCommand("SELECT pg_advisory_unlock(@key)", connection);
     command.Parameters.AddWithValue(nameof(key), key);
     var released = BooleanScalar.Read(await command.ExecuteScalarAsync(cancellationToken), "advisory lock release");
     if (!released) {

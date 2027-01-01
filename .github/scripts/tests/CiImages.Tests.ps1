@@ -105,6 +105,11 @@ Describe 'Resolve-CiImage' {
       Should -Be 'mcr.microsoft.com/mssql/server:2022-latest'
   }
 
+  It 'never prefixes a digest-pinned image from another registry' {
+    $image = 'mcr.microsoft.com/mssql/azure-sql-db-server@sha256:8323f47dad34124f391413c3c3182ca89da5632888df6cfb5326574026599c57'
+    Resolve-CiImage -Image $image -Prefix $MirrorPrefix | Should -Be $image
+  }
+
   It 'reads the prefix from TESTCONTAINERS_HUB_IMAGE_NAME_PREFIX by default' {
     $saved = $env:TESTCONTAINERS_HUB_IMAGE_NAME_PREFIX
     try {
@@ -393,6 +398,17 @@ Describe 'The committed manifest and its consumers' {
     @($Listed | Where-Object { $_ -like 'testcontainers/ryuk:*' }).Count | Should -Be 1
   }
 
+  It 'turns the Testcontainers resource reaper off wherever a suite sets it (#3275)' {
+    # No test container wants the reaper (ai-docs/test-containers.md); a suite that turned it back on would start one
+    # for any resource a fixture did not start through ReaperFreeContainers, and a reaper start that fails under load
+    # fails every later container of its process.
+    $settings = Get-ChildItem (Join-Path $Root '.github' 'workflows') -Filter '*.yml' |
+      ForEach-Object { [regex]::Matches((Get-Content -Raw $_.FullName), "TESTCONTAINERS_RYUK_DISABLED:\s*'?(\w+)'?") } |
+      ForEach-Object { $_.Groups[1].Value }
+    @($settings).Count | Should -BeGreaterThan 0
+    @($settings | Where-Object { $_ -ne 'true' }) | Should -BeNullOrEmpty
+  }
+
   It 'lists every image the C# fixtures name (CiImages.cs)' {
     $source = Get-Content -Raw (Join-Path $Root 'src' 'Whizbang.Testing' 'Containers' 'CiImages.cs')
     $named = [regex]::Matches($source, 'public const string (?!PREFIX_VARIABLE)\w+ = "([^"]+)"') | ForEach-Object { $_.Groups[1].Value }
@@ -406,6 +422,22 @@ Describe 'The committed manifest and its consumers' {
     @($named).Count | Should -Be 2
     foreach ($image in $named) { $Listed | Should -Contain $image }
     $source | Should -Not -Match '(?m)^\s+(pgvector/pgvector|rabbitmq):\S+ `?$'
+  }
+
+  It 'runs the license-header gate from the mirror, with the linter image listed' {
+    # Pulled straight from Docker Hub, the gate failed every run while Docker Hub refused anonymous pulls
+    # from some runners (#3172).
+    $ci = Get-Content -Raw (Join-Path $Root '.github' 'workflows' 'ci.yml')
+    $job = [regex]::Match($ci, '(?ms)^  license-headers:\r?\n.*?(?=^  [\w-]+:\r?\n)').Value
+    $job | Should -Not -BeNullOrEmpty
+    $job | Should -Match 'packages: read'
+    $job | Should -Match 'uses: \./\.github/actions/use-ci-image-mirror'
+    $job | Should -Match 'TESTCONTAINERS_HUB_IMAGE_NAME_PREFIX'
+    $job.IndexOf('use-ci-image-mirror') | Should -BeLessThan $job.IndexOf('docker pull')
+    $job | Should -Match 'docker run --rm --pull never '
+    $image = [regex]::Match($job, 'ref="(fsfe/reuse:[^@"]+)@sha256:').Groups[1].Value
+    $image | Should -Not -BeNullOrEmpty
+    $Listed | Should -Contain $image
   }
 
   It 'is mirrored and checked in every container suite: <_>' -ForEach @('postgres', 'inmemory', 'rabbitmq', 'servicebus', 'azureblob', 'integration') {

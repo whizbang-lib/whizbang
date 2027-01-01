@@ -9,6 +9,7 @@ using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
 using TUnit.Core;
 using Whizbang.Core.Observability;
+using Whizbang.Testing.Async;
 
 namespace Whizbang.Core.Tests.Observability;
 
@@ -19,10 +20,9 @@ namespace Whizbang.Core.Tests.Observability;
 /// <see cref="UnobservedExceptionDiagnostics"/> contract:
 ///
 /// <list type="bullet">
-/// <item><description>Constructor subscribes the process-wide
-/// <see cref="TaskScheduler.UnobservedTaskException"/> handler exactly once
-/// across the process. A second instantiation is a no-op (the first owner
-/// keeps the subscription).</description></item>
+/// <item><description>Every live instance subscribes for itself and logs through
+/// its own logger, so each host in a process sees the unobserved exceptions, and
+/// disposing one host leaves the others logging (#3202).</description></item>
 /// <item><description>An abandoned <see cref="Task"/> that throws AND is
 /// GC-finalized triggers the handler, which logs at Error level and calls
 /// <c>SetObserved</c> so the runtime stops tracking the exception.</description></item>
@@ -31,8 +31,7 @@ namespace Whizbang.Core.Tests.Observability;
 /// filter narrows first-chance logging to specific exception types; an
 /// empty/null allow-list matches all (non-OCE) types.</description></item>
 /// <item><description><see cref="UnobservedExceptionDiagnostics.Dispose"/>
-/// unsubscribes the handlers when the owning instance disposes — exercised
-/// by every test's cleanup so the next test's diagnostics can re-register.</description></item>
+/// unsubscribes that instance's handlers and nobody else's.</description></item>
 /// </list>
 /// </summary>
 /// <docs>operations/dead-letter-queue/internal-dlq</docs>
@@ -44,13 +43,30 @@ public class UnobservedExceptionDiagnosticsTests {
   private sealed record LogEntry(LogLevel Level, string Message, Exception? Exception);
 
   private sealed class CapturingLogger<T> : ILogger<T> {
-    public List<LogEntry> Entries { get; } = [];
+    private readonly List<LogEntry> _entries = [];
+
+    /// <summary>Runs on the logging thread after each entry is recorded.</summary>
+    public Action? OnLog { get; set; }
+
+    /// <summary>The entries so far; the unobserved event logs from the finalizer thread, so reads take the same lock.</summary>
+    public List<LogEntry> Snapshot() {
+      lock (_entries) {
+        return [.. _entries];
+      }
+    }
+
+    /// <summary>How many entries carry an exception with the marker.</summary>
+    public int CountOf(string marker) =>
+      Snapshot().Count(e => e.Exception?.ToString().Contains(marker, StringComparison.Ordinal) == true);
+
     public IDisposable BeginScope<TState>(TState state) where TState : notnull => NullScope.Instance;
     public bool IsEnabled(LogLevel logLevel) => true;
     public void Log<TState>(LogLevel logLevel, EventId eventId, TState state, Exception? exception, Func<TState, Exception?, string> formatter) {
-      Entries.Add(new LogEntry(logLevel, formatter(state, exception), exception));
+      lock (_entries) {
+        _entries.Add(new LogEntry(logLevel, formatter(state, exception), exception));
+      }
+      OnLog?.Invoke();
     }
-
   }
 
   private sealed class NullScope : IDisposable {
@@ -61,27 +77,109 @@ public class UnobservedExceptionDiagnosticsTests {
   // --- tests ---
 
   /// <summary>
-  /// The dispose contract — registering, disposing, and re-registering must
-  /// each succeed without orphaning the static slot. This is the fixture-level
-  /// invariant: every other test in this class re-registers, so a leak here
-  /// would manifest as silent test bleed.
+  /// #3202: two hosts in one process each see an unobserved exception, each through its own logger. Only the first
+  /// host used to be subscribed, so the second host's log never showed one.
   /// </summary>
   [Test]
-  public async Task Dispose_ReleasesStaticSlot_NextInstanceRegistersFreshAsync() {
-    var logger = new CapturingLogger<UnobservedExceptionDiagnostics>();
+  public async Task UnobservedTaskException_WithTwoLiveHosts_IsLoggedByEachOnceAsync() {
+    var firstLogger = new CapturingLogger<UnobservedExceptionDiagnostics>();
+    var secondLogger = new CapturingLogger<UnobservedExceptionDiagnostics>();
     var options = Options.Create(new UnobservedExceptionDiagnosticsOptions());
-    var first = new UnobservedExceptionDiagnostics(logger, options);
+    using var first = new UnobservedExceptionDiagnostics(firstLogger, options);
+    using var second = new UnobservedExceptionDiagnostics(secondLogger, options);
+
+    var marker = _raiseUnobservedException();
+
+    await Assert.That(firstLogger.CountOf(marker)).IsEqualTo(1);
+    await Assert.That(secondLogger.CountOf(marker)).IsEqualTo(1)
+      .Because("the second host is alive, so its own log carries the exception too");
+  }
+
+  /// <summary>
+  /// #3202: the first host to start is disposed while a second one runs. Unobserved exceptions used to go unlogged from
+  /// then on, because the first host's subscription was the only one.
+  /// </summary>
+  [Test]
+  public async Task Dispose_OfTheFirstHost_LeavesTheOthersLoggingAsync() {
+    var firstLogger = new CapturingLogger<UnobservedExceptionDiagnostics>();
+    var secondLogger = new CapturingLogger<UnobservedExceptionDiagnostics>();
+    var options = Options.Create(new UnobservedExceptionDiagnosticsOptions());
+    var first = new UnobservedExceptionDiagnostics(firstLogger, options);
+    using var second = new UnobservedExceptionDiagnostics(secondLogger, options);
     first.Dispose();
 
-    // A second registration after dispose MUST succeed — if Dispose didn't
-    // release the static slot, the second instance would silently no-op.
-    var second = new UnobservedExceptionDiagnostics(logger, options);
-    second.Dispose();
+    var marker = _raiseUnobservedException();
 
-    // Reaching this assertion without throwing is the success condition; an
-    // exception would have escaped the constructor. Keep an explicit assert
-    // so the test reads as a behavioural lock rather than a smoke check.
-    await Assert.That(logger.Entries).IsNotNull();
+    await Assert.That(secondLogger.CountOf(marker)).IsEqualTo(1)
+      .Because("disposing one host must not silence another");
+    await Assert.That(firstLogger.CountOf(marker)).IsEqualTo(0)
+      .Because("a disposed host's logger is not written to");
+  }
+
+  /// <summary>
+  /// First-chance logging is each host's own setting: the host that turned it on logs, whichever host started first,
+  /// and the one that left it off does not.
+  /// </summary>
+  [Test]
+  public async Task FirstChanceException_IsLoggedByTheHostThatEnabledIt_WhicheverStartedFirstAsync() {
+    var offLogger = new CapturingLogger<UnobservedExceptionDiagnostics>();
+    var onLogger = new CapturingLogger<UnobservedExceptionDiagnostics>();
+    using var off = new UnobservedExceptionDiagnostics(offLogger, Options.Create(new UnobservedExceptionDiagnosticsOptions()));
+    using var on = new UnobservedExceptionDiagnostics(onLogger, Options.Create(new UnobservedExceptionDiagnosticsOptions {
+      EnableFirstChanceExceptionLogging = true,
+      FirstChanceExceptionTypeAllowList = [typeof(FirstChanceMarkerException).FullName!],
+    }));
+
+    var marker = _throwAndCatchFirstChance();
+
+    await Assert.That(onLogger.CountOf(marker)).IsEqualTo(1);
+    await Assert.That(offLogger.CountOf(marker)).IsEqualTo(0);
+  }
+
+  /// <summary>
+  /// An event already being delivered keeps the handlers it started with, so a host disposed during the delivery is
+  /// still called. Its logger may already be gone, so the disposed instance logs nothing. The first host's logger
+  /// disposes the second host here, which puts the dispose inside the delivery every time.
+  /// </summary>
+  [Test]
+  public async Task Dispose_WhileAnExceptionIsBeingDelivered_LogsNothingMoreAsync() {
+    var options = Options.Create(new UnobservedExceptionDiagnosticsOptions {
+      EnableFirstChanceExceptionLogging = true,
+      FirstChanceExceptionTypeAllowList = [typeof(FirstChanceMarkerException).FullName!],
+    });
+    foreach (var raise in new Func<string>[] { _raiseUnobservedException, _throwAndCatchFirstChance }) {
+      var firstLogger = new CapturingLogger<UnobservedExceptionDiagnostics>();
+      var secondLogger = new CapturingLogger<UnobservedExceptionDiagnostics>();
+      using var first = new UnobservedExceptionDiagnostics(firstLogger, options);
+      using var second = new UnobservedExceptionDiagnostics(secondLogger, options);
+      firstLogger.OnLog = second.Dispose;
+
+      var marker = raise();
+
+      await Assert.That(firstLogger.CountOf(marker)).IsEqualTo(1);
+      await Assert.That(secondLogger.CountOf(marker)).IsEqualTo(0)
+        .Because("the second host was disposed before the delivery reached it");
+    }
+  }
+
+  /// <summary>
+  /// The runtime calls every host's handler on the finalizer thread, one after the other: an exception out of one would
+  /// stop the ones after it and end the process. A host whose logger throws therefore loses only its own entry.
+  /// </summary>
+  [Test]
+  public async Task UnobservedTaskException_WhenOneHostsLoggerThrows_IsStillLoggedByTheOthersAsync() {
+    var throwingLogger = new CapturingLogger<UnobservedExceptionDiagnostics> {
+      OnLog = () => throw new InvalidOperationException("the log sink is gone"),
+    };
+    var secondLogger = new CapturingLogger<UnobservedExceptionDiagnostics>();
+    var options = Options.Create(new UnobservedExceptionDiagnosticsOptions());
+    using var first = new UnobservedExceptionDiagnostics(throwingLogger, options);
+    using var second = new UnobservedExceptionDiagnostics(secondLogger, options);
+
+    var marker = _raiseUnobservedException();
+
+    await Assert.That(throwingLogger.CountOf(marker)).IsEqualTo(1).Because("positive control: the first host was asked, and threw");
+    await Assert.That(secondLogger.CountOf(marker)).IsEqualTo(1);
   }
 
   /// <summary>
@@ -110,29 +208,6 @@ public class UnobservedExceptionDiagnosticsTests {
       return Task.CompletedTask;
     }).ThrowsExactly<ArgumentNullException>();
     await Assert.That(caught!.ParamName).IsEqualTo("options");
-  }
-
-  /// <summary>
-  /// The double-registration guard: instantiating a second
-  /// <see cref="UnobservedExceptionDiagnostics"/> while the first is still
-  /// alive must NOT double-subscribe the static event. Dispose on the SECOND
-  /// instance is a no-op — only the original owner unsubscribes. Without this
-  /// guard, a host that accidentally registers the singleton twice would log
-  /// every unobserved exception twice for the rest of process lifetime.
-  /// </summary>
-  [Test]
-  public async Task SecondInstance_WhileFirstAlive_DoesNotDoubleSubscribeAsync() {
-    var logger = new CapturingLogger<UnobservedExceptionDiagnostics>();
-    var options = Options.Create(new UnobservedExceptionDiagnosticsOptions());
-
-    using var first = new UnobservedExceptionDiagnostics(logger, options);
-    // Second instance silently no-ops — first is still the static owner.
-    using var second = new UnobservedExceptionDiagnostics(logger, options);
-
-    // Reaching here without an exception is the success path. Real coverage of
-    // the no-double-fire behaviour is in the unobserved-task test below; this
-    // test specifically covers the construction guard.
-    await Assert.That(logger.Entries).IsNotNull();
   }
 
   /// <summary>
@@ -195,38 +270,11 @@ public class UnobservedExceptionDiagnosticsTests {
     var options = Options.Create(new UnobservedExceptionDiagnosticsOptions());
     using var diagnostics = new UnobservedExceptionDiagnostics(logger, options);
 
-    var marker = $"WhizbangUnobservedTest-{Guid.NewGuid():N}";
+    var marker = _raiseUnobservedException();
 
-    // Spawn a Task that faults, then drop the reference and force GC until the
-    // finalizer thread fires UnobservedTaskException. The pattern is the same
-    // one .NET's own UnobservedTaskException docs use for repro tests.
-    _spawnAndAbandonFaultedTask(marker);
-
-    // Force the runtime to GC the abandoned Task. The unobserved-task event
-    // fires on the finalizer thread after the GC reclaims the Task — give it
-    // a brief window. Use a polling loop bounded by a deadline rather than a
-    // single Sleep so the test stays deterministic under varied GC pressure.
-    var deadline = DateTime.UtcNow.AddSeconds(5);
-    while (DateTime.UtcNow < deadline) {
-      GC.Collect();
-      GC.WaitForPendingFinalizers();
-      GC.Collect();
-      var hit = logger.Entries.FirstOrDefault(e => e.Exception?.Message.Contains(marker, StringComparison.Ordinal) == true);
-      if (hit is not null) {
-        await Assert.That(hit.Level).IsEqualTo(LogLevel.Error)
-          .Because("v0.651 design: unobserved exceptions are surface-level forensic signal — Error level matches their operational severity and keeps them out of Information/Warning noise.");
-        await Assert.That(hit.Exception).IsNotNull()
-          .Because("The logged entry must carry the original exception so log sinks can extract the stack trace, not just the formatted message.");
-        return;
-      }
-      await Task.Delay(50);
-    }
-
-    // Reaching this point means the handler never fired despite the GC dance.
-    // The runtime occasionally drags its feet finalizing under low pressure —
-    // if it becomes flaky we can switch to a stronger force-finalize pattern.
-    throw new InvalidOperationException(
-      $"UnobservedTaskException did not fire for marker '{marker}' within deadline. Captured {logger.Entries.Count} log entries; none contained the marker.");
+    var hit = logger.Snapshot().Single(e => e.Exception?.ToString().Contains(marker, StringComparison.Ordinal) == true);
+    await Assert.That(hit.Level).IsEqualTo(LogLevel.Error)
+      .Because("v0.651 design: unobserved exceptions are surface-level forensic signal, so Error level matches their operational severity and keeps them out of Information/Warning noise.");
   }
 
   /// <summary>
@@ -245,7 +293,7 @@ public class UnobservedExceptionDiagnosticsTests {
     await warmUp.StopAsync(CancellationToken.None);
 
     // Both lifecycle methods returned completed tasks; reaching here is the success signal.
-    await Assert.That(logger.Entries).IsNotNull();
+    await Assert.That(logger.Snapshot()).IsNotNull();
   }
 
   /// <summary>
@@ -287,7 +335,7 @@ public class UnobservedExceptionDiagnosticsTests {
       }
     }
 
-    var hit = logger.Entries.FirstOrDefault(e =>
+    var hit = logger.Snapshot().FirstOrDefault(e =>
       e.Level == LogLevel.Debug && e.Exception?.Message.Contains(marker, StringComparison.Ordinal) == true);
     await Assert.That(hit is not null).IsTrue()
       .Because("an allow-listed first-chance exception must be logged at Debug carrying the original exception");
@@ -315,7 +363,7 @@ public class UnobservedExceptionDiagnosticsTests {
       }
     }
 
-    var oceHit = logger.Entries.FirstOrDefault(e => e.Exception?.Message.Contains(marker, StringComparison.Ordinal) == true);
+    var oceHit = logger.Snapshot().FirstOrDefault(e => e.Exception?.Message.Contains(marker, StringComparison.Ordinal) == true);
     await Assert.That(oceHit is null).IsTrue()
       .Because("OperationCanceledException is filtered out of first-chance logging as low-signal noise");
   }
@@ -326,12 +374,27 @@ public class UnobservedExceptionDiagnosticsTests {
     public FirstChanceMarkerException(string message, Exception innerException) : base(message, innerException) { }
   }
 
-  private static void _spawnAndAbandonFaultedTask(string marker) {
-    // Allocate the faulted Task in a separate stack frame so the local doesn't
-    // pin the reference in the caller's frame across GC. The async lambda
-    // captures `marker` and faults inside the state machine.
-    var ignored = Task.Run((Func<int>)(() => throw new InvalidOperationException(marker)));
-    // Discard the reference; do NOT await, do NOT attach a continuation.
-    _ = ignored;
+  /// <summary>
+  /// Abandons a faulted task and has the runtime report it, returning the marker its exception carries. The task is made
+  /// on a thread that has ended before the collection, so no stack can still hold it, and the runtime raises the event
+  /// from the finalizer this waits for: when this returns, every handler has run.
+  /// </summary>
+  private static string _raiseUnobservedException() {
+    var marker = $"WhizbangUnobservedTest-{Guid.NewGuid():N}";
+    var abandoning = new Thread(() => _ = Task.FromException(new InvalidOperationException(marker)));
+    abandoning.Start();
+    abandoning.Join();
+    ReleaseCheck.Collect();
+    return marker;
+  }
+
+  /// <summary>Throws and catches a marker exception; first-chance handlers have run by the time the catch is entered.</summary>
+  private static string _throwAndCatchFirstChance() {
+    var marker = $"WhizbangFirstChanceTest-{Guid.NewGuid():N}";
+    try {
+      throw new FirstChanceMarkerException(marker);
+    } catch (FirstChanceMarkerException) {
+      return marker;
+    }
   }
 }

@@ -19,15 +19,14 @@ namespace Whizbang.Core.Tests;
 /// race against and no <c>[NotInParallel]</c> is needed here.
 ///
 /// <para>
-/// <c>InvokeDICallbacks</c>'s <c>_diRegistrations.Count == 0</c> guard needs the shared
-/// registration list to be empty, which it never is in this process: this assembly's generated
-/// <c>WhizbangIdProviderRegistration.g.cs</c> module initializer calls <c>RegisterDICallback</c>
-/// before any test runs. The test below empties the list through the registry's own
-/// take/restore seam and puts it back in a <c>finally</c>; it and everything else that touches
-/// these registrations share the <c>WhizbangIdProviderRegistry</c> parallel key.
+/// <c>InvokeDICallbacks</c>'s "nothing registered" guard is unreachable through the process-wide
+/// registration list, which this assembly's generated module initializer fills before any test
+/// runs. The tests below reach it through the overload that takes the registrations as an
+/// argument, so they never empty the shared list. An earlier version emptied it and put it back:
+/// any test calling <c>AddWhizbangIdProviders</c> or <c>AddWhizbang</c> in between, under another
+/// key, got no typed providers and failed with "No service for type IWhizbangIdProvider".
 /// </para>
 /// </remarks>
-[NotInParallel("WhizbangIdProviderRegistry")]
 public class WhizbangIdProviderRegistryCoverageTests {
   // A plain, un-attributed struct: it satisfies CreateProvider<TId>'s `where TId : struct`
   // constraint but carries no [WhizbangId] attribute, so no generated ModuleInitializer ever
@@ -53,39 +52,43 @@ public class WhizbangIdProviderRegistryCoverageTests {
   // then win over one the host registers itself later.
   [Test]
   public async Task InvokeDICallbacks_WithNoRegistrationsAtAll_RegistersNothingAsync() {
-    var taken = WhizbangIdProviderRegistry.TakeDICallbacksForTests();
-    try {
-      var services = new ServiceCollection();
+    var services = new ServiceCollection();
 
-      WhizbangIdProviderRegistry.InvokeDICallbacks(services);
+    WhizbangIdProviderRegistry.InvokeDICallbacks(services, []);
 
-      await Assert.That(services.Count).IsEqualTo(0)
-        .Because("with nothing registered there is no base provider to choose and no typed "
-          + "provider to build, so the collection must be left exactly as it was found");
-    } finally {
-      WhizbangIdProviderRegistry.RestoreDICallbacksForTests(taken);
-    }
+    await Assert.That(services.Count).IsEqualTo(0)
+      .Because("with nothing registered there is no base provider to choose and no typed "
+        + "provider to build, so the collection must be left exactly as it was found");
   }
 
   // The control: with a registration present the same call does add the base provider and run the
   // callback, so the empty result above is the guard's answer rather than the method doing
   // nothing in general.
+  // The race that dropped a merge-queue run: the "nothing registered" answer is asked of a list the
+  // caller hands in, and the process-wide registrations every host and every other test reads stay
+  // exactly as the module initializers left them.
+  [Test]
+  public async Task InvokeDICallbacks_WithNoRegistrationsAtAll_LeavesTheProcessRegistrationsInPlaceAsync() {
+    WhizbangIdProviderRegistry.InvokeDICallbacks(new ServiceCollection(), []);
+
+    var services = new ServiceCollection();
+    services.AddWhizbangIdProviders();
+    var typed = services.BuildServiceProvider().GetService<IWhizbangIdProvider<ValueObjects.RegistryTestId1>>();
+
+    await Assert.That(typed).IsNotNull()
+      .Because("asking about an empty list must not empty the list AddWhizbangIdProviders reads");
+  }
+
   [Test]
   public async Task InvokeDICallbacks_WithARegistration_AddsTheBaseProviderAndRunsItAsync() {
-    var taken = WhizbangIdProviderRegistry.TakeDICallbacksForTests();
-    try {
-      var ran = 0;
-      WhizbangIdProviderRegistry.RegisterDICallback((_, _) => ran++);
-      var services = new ServiceCollection();
+    var ran = 0;
+    var services = new ServiceCollection();
 
-      WhizbangIdProviderRegistry.InvokeDICallbacks(services);
+    WhizbangIdProviderRegistry.InvokeDICallbacks(services, [(_, _) => ran++]);
 
-      await Assert.That(ran).IsEqualTo(1)
-        .Because("the registered callback is what wires the typed providers");
-      await Assert.That(services.Any(d => d.ServiceType == typeof(IWhizbangIdProvider))).IsTrue()
-        .Because("the typed providers are built on a base provider, so one has to be registered");
-    } finally {
-      WhizbangIdProviderRegistry.RestoreDICallbacksForTests(taken);
-    }
+    await Assert.That(ran).IsEqualTo(1)
+      .Because("the registered callback is what wires the typed providers");
+    await Assert.That(services.Any(d => d.ServiceType == typeof(IWhizbangIdProvider))).IsTrue()
+      .Because("the typed providers are built on a base provider, so one has to be registered");
   }
 }

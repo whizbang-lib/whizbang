@@ -75,7 +75,7 @@ public class InterfaceCollectionRoundTripTests {
   [Arguments(false)]
   public async Task AnICollectionOfRecords_ReadsBackAsWrittenAsync(bool atomic) {
     Guid id = TrackedGuid.New();
-    var read = await _roundTripAsync("wh_per_collection_interface_document", id,
+    var read = await _roundTripAsync("wh_per_collection_interface_document__store", id,
       new CollectionInterfaceDocument { Id = id, Tags = [.. _tags] }, atomic);
 
     await Assert.That(read!.Tags).IsEquivalentTo(_tags);
@@ -86,7 +86,7 @@ public class InterfaceCollectionRoundTripTests {
   [Arguments(false)]
   public async Task AnIReadOnlyCollectionOfRecords_ReadsBackAsWrittenAsync(bool atomic) {
     Guid id = TrackedGuid.New();
-    var read = await _roundTripAsync("wh_per_read_only_collection_interface_document", id,
+    var read = await _roundTripAsync("wh_per_read_only_collection_interface_document__store", id,
       new ReadOnlyCollectionInterfaceDocument { Id = id, Tags = [.. _tags] }, atomic);
 
     await Assert.That(read!.Tags).IsEquivalentTo(_tags);
@@ -97,7 +97,7 @@ public class InterfaceCollectionRoundTripTests {
   [Arguments(false)]
   public async Task AnIEnumerableOfRecords_ReadsBackAsWrittenAsync(bool atomic) {
     Guid id = TrackedGuid.New();
-    var read = await _roundTripAsync("wh_per_enumerable_interface_document", id,
+    var read = await _roundTripAsync("wh_per_enumerable_interface_document__store", id,
       new EnumerableInterfaceDocument { Id = id, Tags = [.. _tags] }, atomic);
 
     await Assert.That(read!.Tags).IsEquivalentTo(_tags);

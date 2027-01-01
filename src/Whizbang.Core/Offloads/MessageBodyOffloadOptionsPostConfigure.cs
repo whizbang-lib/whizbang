@@ -51,6 +51,9 @@ internal sealed class MessageBodyOffloadOptionsPostConfigure(IConfiguration conf
     _int(section, nameof(MessageBodyOffloadOptions.PassiveSweepBatchSize), v => options.PassiveSweepBatchSize = v);
     _int(section, nameof(MessageBodyOffloadOptions.PassiveSweepMaxBatchesPerCycle), v => options.PassiveSweepMaxBatchesPerCycle = v);
     _timeSpan(section, nameof(MessageBodyOffloadOptions.DownloadTimeout), v => options.DownloadTimeout = v);
+    if (double.TryParse(section[nameof(MessageBodyOffloadOptions.KeyWrapBudgetWarningFraction)], NumberStyles.Float, CultureInfo.InvariantCulture, out var fraction)) {
+      options.KeyWrapBudgetWarningFraction = fraction;
+    }
   }
 
   private static void _text(IConfiguration section, string key, Action<string> apply) {

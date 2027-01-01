@@ -341,6 +341,42 @@ public class DapperWorkCoordinatorBroadTests : PostgresTestBase {
     await Assert.That(count).IsEqualTo(0L);
   }
 
+  /// <summary>
+  /// #2825: the events the drain sent without their position reach the completion, which records it on an event the
+  /// stamp marked "published with its sequence" while the row waited, and leaves an event sent with its position.
+  /// </summary>
+  [Test]
+  public async Task CompleteOutboxPublishedAsync_RecordsTheEventsSentWithoutTheirPositionAsync() {
+    IWorkCoordinator c = _build();
+    var stream = (Guid)TrackedGuid.New();
+    var raced = (Guid)TrackedGuid.New();
+    var positioned = (Guid)TrackedGuid.New();
+    await using var conn = new NpgsqlConnection(ConnectionString);
+    await conn.OpenAsync();
+    var version = 0;
+    foreach (var id in new[] { raced, positioned }) {
+      version++;
+      await conn.ExecuteAsync("""
+        INSERT INTO wh_event_store (event_id, stream_id, aggregate_id, aggregate_type, version, event_type, scope, created_at,
+                                    commit_sequence, published_with_sequence)
+        VALUES (@id, @stream, @stream, 'TestAggregate', @version, 'OrderCreated', NULL, NOW(), nextval('wh_commit_seq'), TRUE);
+        INSERT INTO wh_outbox (message_id, destination, message_type, envelope_type, event_data, metadata, status, attempts,
+                               created_at, stream_id, partition_number, is_event)
+        VALUES (@id, 'orders', 'OrderCreated', 'TestEnvelope', '{}', '{}', 1, 0, NOW(), @stream, 0, TRUE);
+        """, new { id, stream, version });
+    }
+
+    var affected = await c.CompleteOutboxPublishedAsync([raced, positioned], epochs: null, sentWithoutPosition: [raced], debugMode: false);
+
+    await Assert.That(affected).IsEqualTo(2);
+    await Assert.That(await conn.ExecuteScalarAsync<bool?>(
+      "SELECT published_with_sequence FROM wh_event_store WHERE event_id = @raced", new { raced })).IsFalse();
+    await Assert.That(await conn.ExecuteScalarAsync<bool?>(
+      "SELECT published_with_sequence FROM wh_event_store WHERE event_id = @positioned", new { positioned })).IsTrue();
+    await Assert.That(await c.CompleteOutboxPublishedAsync([], epochs: null, sentWithoutPosition: [raced], debugMode: false))
+      .IsEqualTo(0);
+  }
+
   [Test]
   public async Task CompleteOutboxPublishedAsync_DebugMode_RetainsRowAsync() {
     var c = _build();

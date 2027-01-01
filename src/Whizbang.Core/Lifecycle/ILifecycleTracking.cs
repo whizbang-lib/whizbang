@@ -43,12 +43,13 @@ public interface ILifecycleTracking {
 
   /// <summary>
   /// Advances to the next stage. Invokes receptors and processes tags.
-  /// For Detached stages: receptors fire-and-forget in their own scope.
+  /// For Detached stages: receptors fire-and-forget in their own scope, and run until the host stops.
   /// For Inline stages: awaits all receptors before returning.
   /// </summary>
   /// <param name="stage">The stage to advance to.</param>
   /// <param name="scopedProvider">Scoped service provider for receptor resolution.</param>
-  /// <param name="ct">Cancellation token.</param>
+  /// <param name="ct">Cancels an Inline stage. A Detached stage outlives the caller and never runs on this token: only
+  /// the host stopping ends it (#2661).</param>
   ValueTask AdvanceToAsync(
     LifecycleStage stage,
     IServiceProvider scopedProvider,

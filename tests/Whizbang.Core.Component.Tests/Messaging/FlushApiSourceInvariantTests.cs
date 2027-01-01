@@ -5,6 +5,7 @@ using System.IO;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
 using TUnit.Core;
+using Whizbang.Core.Tests.SourceGuards;
 
 namespace Whizbang.Core.Tests.Messaging;
 
@@ -23,13 +24,10 @@ public class FlushApiSourceInvariantTests {
 
   [Test]
   public async Task FlushMode_EnumFullyRemovedFromSourceTreeAsync() {
-    var hits = new List<string>();
-    foreach (var path in Directory.EnumerateFiles(Path.Combine(_repoRoot, "src"), "*.cs", SearchOption.AllDirectories)) {
-      var text = await File.ReadAllTextAsync(path);
-      if (text.Contains("FlushMode", StringComparison.Ordinal)) {
-        hits.Add(Path.GetRelativePath(_repoRoot, path));
-      }
-    }
+    var hits = SourceTree.Repository.Read("src", "*.cs")
+      .Where(f => f.Text.Contains("FlushMode", StringComparison.Ordinal))
+      .Select(f => f.Path)
+      .ToList();
     await Assert.That(hits).IsEmpty()
       .Because("FlushMode was intentionally deleted in favor of the two-method API. If this fires, someone reintroduced it — use FlushAsync (fire-and-forget) or FlushAndGetBatchAsync (force + return) instead.");
   }

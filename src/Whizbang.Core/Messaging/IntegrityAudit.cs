@@ -4,6 +4,7 @@
 using System;
 using System.Collections.Generic;
 using Whizbang.Core.Attributes;
+using Whizbang.Core.Events.System;
 
 namespace Whizbang.Core.Messaging;
 
@@ -36,6 +37,12 @@ public enum ManifestLevel {
 [PinnedId("c9f4b1e7-2a6d-4c38-9b05-7e1f8d3a6c92")]
 [SystemControlTag(Tag = Tags.SystemTags.CONTROL, Properties = [])]
 public sealed record RequestIntegrityManifest : ICommand, IControlPlaneMessage {
+  /// <summary>
+  /// #2657: the most <see cref="WrittenHereCandidates"/> one request carries, and the most an origin looks up: the proof
+  /// is asked again on the next re-check, so one request never grows with the surplus.
+  /// </summary>
+  public const int MAX_WRITTEN_HERE_CANDIDATES = 500;
+
   /// <summary>The auditing consumer's logical name — becomes the manifests' Target.</summary>
   public required string RequesterService { get; init; }
 
@@ -134,6 +141,127 @@ public sealed record RequestIntegrityManifest : ICommand, IControlPlaneMessage {
   /// </summary>
   /// <docs>resilience/stream-integrity#integrity-traces</docs>
   public string? TraceParent { get; init; }
+
+  /// <summary>
+  /// #2657: this requester's own service id, which an origin's store records as the origin of the events it received
+  /// from this requester. Sent with <see cref="WrittenHereCandidates"/>; null from a requester that predates them.
+  /// </summary>
+  /// <docs>resilience/stream-integrity#an-origin-proves-what-was-written-here</docs>
+  public Guid? RequesterServiceId { get; init; }
+
+  /// <summary>
+  /// #2657: events the requester stores under this origin in buckets where it counts more than this origin reported (a
+  /// surplus): events it may have written itself, that came back to it under this origin. The origin answers which of
+  /// them it holds as received from the requester (<see cref="IntegrityManifest.ReceivedFromRequester"/>), and the
+  /// requester returns exactly those to its own lane. Null or empty asks nothing; an origin that predates the field
+  /// ignores it and names nothing, so nothing moves.
+  /// </summary>
+  /// <docs>resilience/stream-integrity#an-origin-proves-what-was-written-here</docs>
+  public IReadOnlyList<Guid>? WrittenHereCandidates { get; init; }
+
+  /// <summary>
+  /// #2816: on a type-level audit ask, the seal the asker holds on this origin when it asks: how far it has verified the
+  /// origin's history. The origin records it as the asker's seal (<c>Sealing:CutWaitsForConsumers</c> reads it). A walk
+  /// that continues past an unverified window asks from where that window stopped, so the window's start is not the seal.
+  /// Null from an asker that predates the field; the origin then records the start of the first window of an audit only.
+  /// </summary>
+  /// <docs>resilience/stream-integrity#a-consumer-reports-the-seal-it-holds</docs>
+  public long? ConsumerSealedThrough { get; init; }
+
+  /// <summary>
+  /// #2815: on a windowed stream-level re-check, the streams of the ledger rows it re-checks. The origin answers those
+  /// streams alone, in one page, and echoes them (<see cref="IntegrityManifest.RequestedStreamIds"/>), so every row is
+  /// compared however many streams the type has in the window. Null asks for every stream of the types, paged; an origin
+  /// that predates the field answers so.
+  /// </summary>
+  /// <docs>resilience/stream-integrity#a-recheck-walks-a-wide-window</docs>
+  public IReadOnlyList<Guid>? StreamIds { get; init; }
+
+  /// <summary>
+  /// #2929: with <see cref="StreamIds"/> on a windowed stream-level ask, asks for each named stream's whole history from
+  /// <see cref="SinceSequence"/> to <see cref="UntilSequence"/> (null: the settled head) in one answer, which the origin's
+  /// window cap (<c>MaxAuditWindowSequences</c>) does not shorten: a fold of named streams costs their events, not the
+  /// window's width. Asked for the buckets a window left undecided because events are held there without the origin's
+  /// sequence: every held event of such a stream counts in every window, so only the stream's whole history decides it.
+  /// An origin that predates the field answers the capped window, and the bucket waits for the next audit, as before.
+  /// </summary>
+  /// <docs>resilience/stream-integrity#events-held-without-an-origin-sequence</docs>
+  public bool WholeStreams { get; init; }
+
+  /// <summary>
+  /// #3034: on a windowed stream-level ask, asks the origin to count, in each stream's digest of the window, the history of
+  /// the stream it holds only in its archive: its own events archived to the archive table or, indexed by position, to an
+  /// object store. A whole-stream archive needs no consumer seal by default (<c>Sealing:CutWaitsForConsumers</c>), so a
+  /// consumer missing an event of an archived stream mismatches the window at type level, where sealed epochs keep what a
+  /// cut removed, and without it the drill-down finds no stream to repair. Set only by a consumer that counts its own
+  /// archived history the same way (<see cref="IWorkCoordinator.CountsArchivedHistoryInWindows"/>); an origin that
+  /// predates the field answers as before and does not echo it (<see cref="IntegrityManifest.CountsArchivedHistory"/>).
+  /// </summary>
+  /// <docs>resilience/stream-integrity#a-window-counts-archived-history-at-stream-level</docs>
+  public bool CountsArchivedHistory { get; init; }
+
+  /// <summary>
+  /// #2813: on a type-level ask that continues a walk after a window the origin shortened to fit one chunk, how many
+  /// positions the origin should fold first: twice the shortened window's width, so a type-rich origin folds about what
+  /// it answers instead of its whole window cap before shortening again. The origin shortens further when even that does
+  /// not fit one chunk, and never folds past its cap. Null asks for the cap; an origin that predates the field ignores it.
+  /// </summary>
+  /// <docs>resilience/stream-integrity#a-window-is-answered-in-one-chunk</docs>
+  public long? WindowWidthHint { get; init; }
+
+  /// <summary>
+  /// #2813: how many positions the earlier windows of this audit's walk covered (0 on its first window), echoed on the
+  /// answer (<see cref="IntegrityManifest.AuditPositionsWalked"/>). The walk stops once it has covered
+  /// <see cref="StreamIntegrityOptions.MaxAuditWindowsPerAudit"/> times <see cref="StreamIntegrityOptions.MaxAuditWindowSequences"/>
+  /// positions, however many windows that took, so a type-rich origin's shortened windows do not slow its consumers'
+  /// catch-up. Null from an asker that predates the field.
+  /// </summary>
+  /// <docs>resilience/stream-integrity#a-window-is-answered-in-one-chunk</docs>
+  public long? AuditPositionsWalked { get; init; }
+
+  /// <summary>
+  /// #2865: on a type-level ask that narrows a window that did not match, the exclusive end of the range the window's
+  /// first unproven position lies in. The ask covers the first part of that range from the seal; the origin echoes the
+  /// value (<see cref="IntegrityManifest.NarrowingUntil"/>), so a match seals that part and the asker narrows what is left
+  /// of the range, and a mismatch narrows the part it asked for. Null on every other ask, and from an asker that predates
+  /// the field.
+  /// </summary>
+  /// <docs>resilience/stream-integrity#a-seal-advances-through-the-proven-prefix</docs>
+  public long? NarrowingUntil { get; init; }
+
+  /// <summary>
+  /// #2927: on a windowed type-level ask, true when the asker reads an answer whose window the origin aligned to its epoch
+  /// grid (<see cref="IntegrityManifest.EpochWidth"/>): over history the origin has sealed into epochs, a window starting or
+  /// ending inside an epoch would fold that part from the events still stored, without what a cut removed, while the asker
+  /// still holds them. False from an asker that predates the field, which the origin then answers over the exact window.
+  /// </summary>
+  /// <docs>resilience/stream-integrity#a-window-over-cut-history-follows-the-epochs</docs>
+  public bool AlignsToEpochs { get; init; }
+
+  /// <summary>
+  /// #2943: with <see cref="WrittenHereCandidates"/>, the streams of the surplus rows the candidates come from: the origin
+  /// answers the digest buckets it holds under the requester's lane for them
+  /// (<see cref="IntegrityManifest.RequesterLaneDigests"/>), which say exactly what it holds as received from the
+  /// requester when it no longer stores the events (a stream archived there). Null from a requester that predates it.
+  /// </summary>
+  /// <docs>resilience/stream-integrity#an-origin-proves-what-was-written-here</docs>
+  public IReadOnlyList<Guid>? WrittenHereStreams { get; init; }
+
+  /// <summary>
+  /// #3044: the most <see cref="StreamStartQuestions"/> one ask carries; the rest are asked on later audits.
+  /// </summary>
+  public const int MAX_STREAM_START_QUESTIONS = 500;
+
+  /// <summary>
+  /// #3044: on a type-level audit ask, streams of this origin whose start the asker cannot settle alone: it holds them from
+  /// a version above 1, and no cut it recorded says why (a cut before cuts recorded their floor, 460, left none). The
+  /// origin answers where it holds each from, live or archived, and how far it cut each
+  /// (<see cref="IntegrityManifest.StreamStarts"/>), so the asker tells a lost start, which repair resends, from a cut.
+  /// Null or empty asks nothing; an origin that predates the field ignores it and answers nothing, and the starts stay
+  /// unknown and are reported.
+  /// </summary>
+  /// <docs>resilience/stream-integrity#a-lost-first-event-is-told-from-a-cut</docs>
+  public IReadOnlyList<Guid>? StreamStartQuestions { get; init; }
 }
 
 /// <summary>
@@ -186,10 +314,11 @@ public sealed record IntegrityManifest : IEvent, IControlPlaneMessage {
   public Guid? ResumeAfterStreamId { get; init; }
 
   /// <summary>
-  /// #80-C: total chunks in this answer (0 = a legacy answer that never said). Chunks carry no
-  /// assembly protocol, so a receiver can only certify a window it provably saw ALL of — the seal
-  /// advances only on a single-chunk (<c>ChunkCount == 1</c>) clean window. Multi-chunk windows
-  /// still compare and repair; they just never certify.
+  /// #80-C: total chunks in this answer (0 = a legacy answer that never said). A receiver certifies only a window it
+  /// provably saw ALL of: the seal advances on a single-chunk (<c>ChunkCount == 1</c>) clean window, or (#3293) on a
+  /// windowed type-level answer in several chunks once every chunk of the one answer its <see cref="AnswerId"/> names
+  /// matched. Other multi-chunk windows still compare and repair; they just never certify. #2813: an origin shortens a
+  /// windowed type-level answer until it fits one chunk, and on its epoch grid no further than one epoch.
   /// </summary>
   public int ChunkCount { get; init; }
 
@@ -218,9 +347,19 @@ public sealed record IntegrityManifest : IEvent, IControlPlaneMessage {
   public long? RewrittenFrom { get; init; }
 
   /// <summary>
-  /// #2107: true when the origin shortened the window at its <see cref="StreamIntegrityOptions.MaxAuditWindowSequences"/>:
-  /// <see cref="ComputedThrough"/> is the end of the slice it answered, not its settled head, and more settled history
-  /// follows. A consumer that seals a clean capped window asks for the next one from <see cref="ComputedThrough"/>.
+  /// #2964: the rewrites after <see cref="RewrittenSinceGeneration"/> by event type (<see cref="IntegrityRewriteScope"/>), so
+  /// a consumer lowers its seal only for a rewrite of a type it consumes, and otherwise keeps it and adopts the generation.
+  /// <see cref="RewrittenFrom"/> stays the lowest of them all, for a consumer that predates this field. Null from an origin
+  /// that predates it, or that cannot vouch: the consumer then uses <see cref="RewrittenFrom"/>, as before.
+  /// </summary>
+  /// <docs>resilience/stream-integrity#a-rewrite-lowers-only-the-seals-of-the-types-it-touched</docs>
+  public IntegrityRewriteScope? RewriteScope { get; init; }
+
+  /// <summary>
+  /// #2107: true when the origin shortened the window at its <see cref="StreamIntegrityOptions.MaxAuditWindowSequences"/>,
+  /// or (#2813) so that a type-level answer fits one chunk: <see cref="ComputedThrough"/> is the end of the slice it
+  /// answered, not its settled head, and more settled history follows. A consumer that seals a clean capped window asks
+  /// for the next one from <see cref="ComputedThrough"/>.
   /// False on an uncapped answer and on an answer from an origin that predates the cap.
   /// </summary>
   /// <docs>resilience/stream-integrity#windowed-manifests</docs>
@@ -268,6 +407,136 @@ public sealed record IntegrityManifest : IEvent, IControlPlaneMessage {
   public bool PairHalted { get; init; }
 
   /// <summary>
+  /// #2657: of the request's <see cref="RequestIntegrityManifest.WrittenHereCandidates"/>, the events this origin holds
+  /// as received from the requester: the proof the requester wrote them. Carried on every chunk of the answer; null when
+  /// nothing was asked or none is held so, and from an origin that predates the field.
+  /// </summary>
+  /// <docs>resilience/stream-integrity#an-origin-proves-what-was-written-here</docs>
+  public IReadOnlyList<Guid>? ReceivedFromRequester { get; init; }
+
+  /// <summary>
+  /// #2815: on a windowed stream-level answer, the stream this page starts after: the ask's
+  /// <see cref="RequestIntegrityManifest.ResumeAfterStreamId"/>, or <see cref="Guid.Empty"/> for a window's first page.
+  /// With <see cref="ResumeAfterStreamId"/> (the page's last stream) it bounds the streams the page covered, so a re-check
+  /// knows that a stream inside those bounds the page did not name holds nothing in the window at the origin. Null on
+  /// every other answer, and from an origin that predates the field.
+  /// </summary>
+  /// <docs>resilience/stream-integrity#a-recheck-walks-a-wide-window</docs>
+  public Guid? PageAfterStreamId { get; init; }
+
+  /// <summary>
+  /// #2815: the echo of the ask's <see cref="RequestIntegrityManifest.StreamIds"/> when the origin answered only those
+  /// streams: the answer is then the whole of them over its window, and its silence about one of them means the origin
+  /// holds nothing of it there. Null on every other answer, and from an origin that predates the field.
+  /// </summary>
+  /// <docs>resilience/stream-integrity#a-recheck-walks-a-wide-window</docs>
+  public IReadOnlyList<Guid>? RequestedStreamIds { get; init; }
+
+  /// <summary>
+  /// #2927: the streams this origin cut before cuts carried their digest, each with the version the cut reached
+  /// (inclusive): the origin's answer describes only what it still holds of them, and nothing holds the digest of what it
+  /// removed. A consumer leaves its own events of such a stream from this origin at or below the version out of every
+  /// fold it compares with this answer, so both sides compare what both still hold; events above it are compared as
+  /// before, so a gap there is still found. Null from an origin that predates the field or has no such cut: a consumer
+  /// then compares everything it holds, and a surplus stays visible.
+  /// </summary>
+  /// <docs>resilience/stream-integrity#a-cut-that-carried-nothing-is-announced</docs>
+  public IReadOnlyList<StreamCutFloor>? CutFloors { get; init; }
+
+  /// <summary>
+  /// #3054: on a stream-level answer, the streams this chunk names whose archived history this origin cannot place in a
+  /// window (archive rows a prefix truncate wrote before it kept each event's place): no stream-level comparison of them
+  /// can be right. A consumer compares none of them, records each once as a stream no repair changes, and stops drilling
+  /// into it; the type-level window they sit in stays unsealed. Null from an origin that predates the field or has none: a
+  /// consumer then compares every stream, as before.
+  /// </summary>
+  /// <docs>resilience/stream-integrity#a-stream-the-origin-cannot-compare</docs>
+  public IReadOnlyList<Guid>? UncomparableStreamIds { get; init; }
+
+  /// <summary>
+  /// #2813: true when the origin answered less than its window cap because the answer would not fit one chunk, or it
+  /// folded only the width the ask hinted (<see cref="RequestIntegrityManifest.WindowWidthHint"/>). The next window of the
+  /// walk then hints twice this one's width. False otherwise, and from an origin that predates the field.
+  /// </summary>
+  /// <docs>resilience/stream-integrity#a-window-is-answered-in-one-chunk</docs>
+  public bool Shortened { get; init; }
+
+  /// <summary>
+  /// #3034: the echo of <see cref="RequestIntegrityManifest.CountsArchivedHistory"/>: this stream-level window counts the
+  /// origin's archived history of each stream it names. The asker then counts its own archived history of those streams
+  /// the same way; without the echo (an origin that predates it, or one that cannot) both sides count live history only.
+  /// </summary>
+  /// <docs>resilience/stream-integrity#a-window-counts-archived-history-at-stream-level</docs>
+  public bool CountsArchivedHistory { get; init; }
+
+  /// <summary>
+  /// #2813: the echo of the ask's <see cref="RequestIntegrityManifest.AuditPositionsWalked"/>. Null when the ask carried
+  /// none, and from an origin that predates the field; the walk then counts its windows instead.
+  /// </summary>
+  /// <docs>resilience/stream-integrity#a-window-is-answered-in-one-chunk</docs>
+  public long? AuditPositionsWalked { get; init; }
+
+  /// <summary>
+  /// #2865: the echo of the ask's <see cref="RequestIntegrityManifest.NarrowingUntil"/>: this answer covers the first part
+  /// of a window that did not match, so a match proves only that part and heals nothing beyond it, and the walk does not go
+  /// on from it. Null on every other answer, and from an origin that predates the field.
+  /// </summary>
+  /// <docs>resilience/stream-integrity#a-seal-advances-through-the-proven-prefix</docs>
+  public long? NarrowingUntil { get; init; }
+
+  /// <summary>
+  /// #2927: the width of the origin's epochs when it aligned this answer's window to them (the ask set
+  /// <see cref="RequestIntegrityManifest.AlignsToEpochs"/>), with <see cref="EpochSealedEnd"/>: a window over sealed epochs
+  /// starts and ends on an epoch boundary, so its fold includes what cuts removed there. Null when the window was not
+  /// aligned, and from an origin that predates the field.
+  /// </summary>
+  /// <docs>resilience/stream-integrity#a-window-over-cut-history-follows-the-epochs</docs>
+  public long? EpochWidth { get; init; }
+
+  /// <summary>
+  /// #2927: with <see cref="EpochWidth"/>, the end of the history the origin has sealed into epochs (exclusive): within it
+  /// the origin answers no window narrower than one epoch, so an asker narrowing toward a gap stops at the epoch.
+  /// </summary>
+  /// <docs>resilience/stream-integrity#a-window-over-cut-history-follows-the-epochs</docs>
+  public long? EpochSealedEnd { get; init; }
+
+  /// <summary>
+  /// #2943: the digest buckets the origin holds under the requester's lane for the ask's
+  /// <see cref="RequestIntegrityManifest.WrittenHereStreams"/>. The requester returns to its own lane the events it holds
+  /// under the origin that are not the origin's own (<see cref="OriginOwnEventIds"/>), when they fold to one of these
+  /// buckets exactly. Null when the ask named
+  /// no streams or the origin holds nothing under the requester's lane there, and from an origin that predates the field.
+  /// </summary>
+  /// <docs>resilience/stream-integrity#an-origin-proves-what-was-written-here</docs>
+  public IReadOnlyList<StreamDigest>? RequesterLaneDigests { get; init; }
+
+  /// <summary>
+  /// #3044: the answer to the ask's <see cref="RequestIntegrityManifest.StreamStartQuestions"/>, one entry per stream asked
+  /// about, on every chunk of the answer. Null when nothing was asked, and from an origin that predates the field: the asker
+  /// then leaves the starts unknown and reports them, never guessing.
+  /// </summary>
+  /// <docs>resilience/stream-integrity#a-lost-first-event-is-told-from-a-cut</docs>
+  public IReadOnlyList<StreamStartAnswer>? StreamStarts { get; init; }
+
+  /// <summary>
+  /// #2943: with <see cref="RequesterLaneDigests"/>, the origin's own events in those buckets (stored or archived). The
+  /// requester proposes as the events the origin holds under its lane those it holds under the origin that are not among
+  /// these, and returns them only when they fold to the bucket exactly. Null when no bucket was answered.
+  /// </summary>
+  /// <docs>resilience/stream-integrity#an-origin-proves-what-was-written-here</docs>
+  public IReadOnlyList<Guid>? OriginOwnEventIds { get; init; }
+
+  /// <summary>
+  /// #2946: on a stream-level answer folded over the whole history, the settle cutoff the origin folded against: it left
+  /// out the events created at or after this instant, by its own clock at the moment it folded. The asker's fold leaves out
+  /// the events it received at or after the same instant instead of measuring the settle window again at the later moment
+  /// it compares, when it would count events the answer could not. Null on a windowed or table answer (their bounds are
+  /// positions or update times) and from an origin that predates the field.
+  /// </summary>
+  /// <docs>resilience/stream-integrity#both-sides-leave-out-the-same-unsettled-events</docs>
+  public DateTimeOffset? SettledBefore { get; init; }
+
+  /// <summary>
   /// #2362: the sender's eligibility rules for the event types this message is about. The receiver compares them with its
   /// own over the types both name, and halts the pair on a mismatch. Null from a sender on a release that predates the
   /// field, which the receiver treats as a mismatch: it may count differently.
@@ -287,6 +556,32 @@ public sealed record IntegrityManifest : IEvent, IControlPlaneMessage {
   /// <summary>#2365: the id of the request this answers, echoed from it; null when the request named none.</summary>
   /// <docs>resilience/stream-integrity#integrity-traces</docs>
   public Guid? RequestId { get; init; }
+
+  /// <summary>
+  /// #3293: the id of the one answer this chunk is part of, on every chunk of a windowed type-level answer that goes out in
+  /// more than one (<see cref="ChunkCount"/> above 1), with the chunk's own <see cref="ChunkIndex"/>. The asker records each
+  /// chunk that matched under this id and certifies the window once every chunk of the answer matched: an id per answer, not
+  /// per request, so chunks of two answers to one request (an ask the inbox delivered twice) never complete each other.
+  /// Null on a one-chunk answer, on a part the transport limit split further (<see cref="IntegrityWireRules"/>), and from an
+  /// origin that predates the field; such a window is certified from one chunk only, as before.
+  /// </summary>
+  /// <docs>resilience/stream-integrity#an-answer-in-several-chunks-is-assembled</docs>
+  public Guid? AnswerId { get; init; }
+
+  /// <summary>
+  /// #3293: with <see cref="AnswerId"/>, this chunk's place in its answer, from 0 to <see cref="ChunkCount"/> less one.
+  /// Null whenever <see cref="AnswerId"/> is.
+  /// </summary>
+  /// <docs>resilience/stream-integrity#an-answer-in-several-chunks-is-assembled</docs>
+  public int? ChunkIndex { get; init; }
+
+  /// <summary>
+  /// #3293: with <see cref="AnswerId"/>, how many digests the whole answer holds across its chunks, so an asker that cannot
+  /// certify the window says how far over one chunk it is. Null whenever <see cref="AnswerId"/> is, and on the parts of a
+  /// chunk the transport limit split further, which keep the count of the answer they came from.
+  /// </summary>
+  /// <docs>resilience/stream-integrity#an-answer-in-several-chunks-is-assembled</docs>
+  public int? AnswerDigestCount { get; init; }
 
   /// <summary>
   /// #2365: the W3C <c>traceparent</c> of the origin's answer span, itself in the request's trace. The receiver's work on
@@ -337,6 +632,18 @@ public sealed record ScheduledIntegritySweep : ICommand {
 }
 
 /// <summary>
+/// #3293: what recording one matched chunk of an answer in several chunks found
+/// (<see cref="IWorkCoordinator.IntegrityRecordAnswerChunkAsync"/>).
+/// </summary>
+/// <param name="Completed">True only for the call whose chunk was the answer's last to match: every chunk of the answer has
+/// now matched, so its window is certified, and no other call for that answer returns true.</param>
+/// <param name="EarlierIncomplete">True when another answer for the same window of the same origin was recorded and has not
+/// completed: an earlier answer for the window was never certified, so the window stopped the seal at least once.</param>
+/// <docs>resilience/stream-integrity#an-answer-in-several-chunks-is-assembled</docs>
+/// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/IntegrityAnswerChunkSqlTests.cs</tests>
+public readonly record struct IntegrityAnswerChunkRecorded(bool Completed, bool EarlierIncomplete);
+
+/// <summary>
 /// #2262: what an origin vouches about its history since a generation: every rewrite of its own lane after
 /// <paramref name="SinceGeneration"/> touched nothing below <paramref name="RewrittenFrom"/> (null: nothing was rewritten
 /// since). A consumer's generation guard lowers its seal to <paramref name="RewrittenFrom"/> when the seal is above it,
@@ -346,7 +653,68 @@ public sealed record ScheduledIntegritySweep : ICommand {
 /// <param name="RewrittenFrom">The lowest rewritten position after it; null when nothing was rewritten.</param>
 /// <docs>resilience/stream-integrity</docs>
 /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/OriginRewriteFloorSqlTests.cs</tests>
-public sealed record IntegrityHistoryRewrite(long SinceGeneration, long? RewrittenFrom);
+public sealed record IntegrityHistoryRewrite(long SinceGeneration, long? RewrittenFrom) {
+  /// <summary>
+  /// #2964: what the rewrites after <see cref="SinceGeneration"/> touched, by event type, so a consumer lowers its seal
+  /// only for a rewrite of a type it consumes. Null from an engine that does not record it: every rewrite then counts.
+  /// </summary>
+  /// <docs>resilience/stream-integrity#a-rewrite-lowers-only-the-seals-of-the-types-it-touched</docs>
+  public IntegrityRewriteScope? Scope { get; init; }
+
+  /// <summary>
+  /// #3024: on the consumer's side, the rewritten ranges it counts (of the types it compares, and of unknown types), which
+  /// the generation guard subtracts from what the consumer verified: the seal falls to the first position they reached
+  /// below it, and the verified history they did not reach is kept. Null when the origin's answer carried no ranges: the
+  /// guard then lowers the seal to <see cref="RewrittenFrom"/>, as before.
+  /// </summary>
+  /// <docs>resilience/stream-integrity#a-seal-keeps-what-a-rewrite-did-not-reach</docs>
+  public IReadOnlyList<IntegrityRewriteRange>? Ranges { get; init; }
+}
+
+/// <summary>
+/// #2964: what an origin's rewrites of its own lane since a generation touched, by event type. A rewrite the origin knows
+/// the types of (a sealed epoch refolded because events of it changed: the buckets whose digest changed name them) is
+/// recorded per type; any other rewrite (a range of history, whatever it held) is recorded without types and lowers every
+/// consumer's seal. A consumer's floor is the lowest of <see cref="UnscopedFrom"/> and the floors of the types it consumes;
+/// none of them means nothing it verified was rewritten.
+/// </summary>
+/// <docs>resilience/stream-integrity#a-rewrite-lowers-only-the-seals-of-the-types-it-touched</docs>
+/// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/OriginRewriteTypeScopeSqlTests.cs</tests>
+public sealed record IntegrityRewriteScope {
+  /// <summary>The lowest position a rewrite whose types are not known touched; null when every rewrite named its types.</summary>
+  public long? UnscopedFrom { get; init; }
+
+  /// <summary>Per event type (the stored name, as digests carry it), the lowest position a rewrite of it touched.</summary>
+  public List<IntegrityTypeRewrite> Types { get; init; } = [];
+
+  /// <summary>
+  /// #3024: the ranges of the origin's own lane the rewrites reached, merged per type, so a consumer re-verifies those
+  /// ranges for the types it consumes and keeps its verification of the history between and above them. A range whose
+  /// <see cref="IntegrityRewriteRange.EventType"/> is null may hold any type; one whose
+  /// <see cref="IntegrityRewriteRange.Until"/> is null has no end known. <see cref="UnscopedFrom"/> and
+  /// <see cref="Types"/> stay the lowest of them, for a consumer that predates this field. Null from an origin that
+  /// predates it: the consumer then lowers its seal to the floor, as before.
+  /// </summary>
+  /// <docs>resilience/stream-integrity#a-rewrite-re-verifies-only-the-ranges-it-reached</docs>
+  public List<IntegrityRewriteRange>? Ranges { get; init; }
+}
+
+/// <summary>
+/// #3024: a range of an origin's own lane a rewrite reached, <c>[From, Until)</c>, for one event type.
+/// </summary>
+/// <param name="EventType">The stored event type name, as the origin's digests carry it; null when the rewrite's types are
+/// not known, so the range counts for every consumer.</param>
+/// <param name="From">The first position the rewrite reached.</param>
+/// <param name="Until">The end of the range, exclusive; null when no end is known, so the range reaches the head.</param>
+/// <docs>resilience/stream-integrity#a-rewrite-re-verifies-only-the-ranges-it-reached</docs>
+/// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/OriginRewriteRangeSqlTests.cs</tests>
+public sealed record IntegrityRewriteRange(string? EventType, long From, long? Until);
+
+/// <summary>#2964: the lowest position of an origin's own lane a rewrite of one event type touched.</summary>
+/// <param name="EventType">The stored event type name, as the origin's digests carry it.</param>
+/// <param name="RewrittenFrom">The lowest position a rewrite of it touched.</param>
+/// <docs>resilience/stream-integrity#a-rewrite-lowers-only-the-seals-of-the-types-it-touched</docs>
+public sealed record IntegrityTypeRewrite(string EventType, long RewrittenFrom);
 
 /// <summary>
 /// Stream-integrity #80-B: the result of a NEGOTIATED-SCOPE digest read — digests for a sequence
@@ -413,12 +781,13 @@ public sealed record IntegrityDivergenceDetected : IEvent, IControlPlaneMessage 
 /// Stream-integrity Phase L: a LOCAL coverage gap — a stream holds settled events a registered
 /// perspective should fold, but that perspective has no cursor on the stream and no pending work
 /// (typically: the perspective was born after the history). Repair is LOCAL (rebuild), never
-/// cross-service.
+/// cross-service. Ephemeral (#3356): an operational report in a stream of its own, kept for
+/// <c>Whizbang:Ephemeral:SystemEvents:Ttl</c> like the rewind and rebuild events.
 /// </summary>
 /// <docs>resilience/stream-integrity</docs>
 [PinnedId("b5e8d2a7-4f91-4c36-8a05-6d3c9e1b7f48")]
 [SystemControlTag(Tag = Tags.SystemTags.CONTROL, Properties = [])]
-public sealed record PerspectiveCoverageGapDetected : IEvent, IControlPlaneMessage {
+public sealed record PerspectiveCoverageGapDetected : IEphemeralSystemEvent, IControlPlaneMessage {
   /// <summary>Report stream (one per report).</summary>
   [StreamId]
   public required Guid ReportStreamId { get; init; }

@@ -13,6 +13,7 @@ using Whizbang.Core.Notifications;
 using Whizbang.Core.Observability;
 using Whizbang.Core.Signals;
 using Whizbang.Data.Postgres.Notifications;
+using Whizbang.Tests.PostgresNotifications;
 
 namespace Whizbang.Data.EFCore.Postgres.Tests;
 
@@ -69,11 +70,8 @@ public class CoordinationSignalsSqlTests : EFCoreTestBase {
     return (listener, payloads);
   }
 
-  private static async Task _awaitNotificationAsync(NpgsqlConnection listener, CancellationToken ct) {
-    using var deadline = CancellationTokenSource.CreateLinkedTokenSource(ct);
-    deadline.CancelAfter(_signalDeadline);
-    await listener.WaitAsync(deadline.Token);
-  }
+  private static Task _awaitNotificationAsync(NpgsqlConnection listener, CancellationToken ct) =>
+    PgNotificationWait.ExpectAsync(listener, _signalDeadline, "the signal's notification at commit", ct);
 
   [Test]
   public async Task PublishSignal_ADecision_IsRecordedWithItsPayload_AndNotifiedAtCommitAsync(CancellationToken cancellationToken) {

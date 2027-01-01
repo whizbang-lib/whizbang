@@ -37,6 +37,24 @@ internal static class PgSignalWire {
   /// <summary>A recorded multi-stream run; the payload is the run id.</summary>
   internal const string MULTI_STREAM_WORK_CHANNEL = "wh_multi_stream_work";
 
+  /// <summary>The persisted runtime operating state changed (#2712); the payload is its new sequence.</summary>
+  internal const string OPERATING_STATE_CHANNEL = "wh_operating_state";
+
+  /// <summary>A lock holding was released and its key handed off (#2714); the payload is the token.</summary>
+  internal const string LOCK_RELEASED_CHANNEL = "wh_lock_released";
+
+  /// <summary>A message was parked on a lock (#2714); the payload is its stream.</summary>
+  internal const string LOCK_WAITERS_CHANNEL = "wh_lock_waiters";
+
+  /// <summary>A service confirmed an addressed-delivery retirement (#2847); the payload is the retirement and the service.</summary>
+  internal const string ADDRESSED_RETIREMENT_CONFIRMED_CHANNEL = "wh_addressed_retirement_confirmed";
+
+  /// <summary>The subject key store's erasure feed has new entries (#2980); the payload is the feed's head sequence.</summary>
+  internal const string SUBJECT_ERASED_CHANNEL = "wh_subject_erased";
+
+  /// <summary>A run request was recorded (#3290); the payload is its id.</summary>
+  internal const string RUN_REQUEST_CHANNEL = "wh_run_request";
+
   /// <summary>One signal type's channel and its rebuild from a payload.</summary>
   /// <param name="SignalType">The signal type.</param>
   /// <param name="Channel">The channel it travels on.</param>
@@ -49,6 +67,12 @@ internal static class PgSignalWire {
     _payload<RoleReleasedSignal>(ROLE_RELEASED_CHANNEL),
     _payload<PartitionAssignmentPublishedSignal>(PARTITION_ASSIGNMENT_CHANNEL),
     _doorbell<MultiStreamWorkSignal>(MULTI_STREAM_WORK_CHANNEL),
+    _payload<Whizbang.Core.OperatingMode.OperatingStateChangedSignal>(OPERATING_STATE_CHANNEL),
+    _payload<Whizbang.Core.Locks.LockReleasedSignal>(LOCK_RELEASED_CHANNEL),
+    _payload<Whizbang.Core.Locks.LockWaiterParkedSignal>(LOCK_WAITERS_CHANNEL),
+    _payload<Whizbang.Core.Addressing.AddressedRetirementConfirmedSignal>(ADDRESSED_RETIREMENT_CONFIRMED_CHANNEL),
+    _payload<Whizbang.Core.DataProtection.SubjectErasedSignal>(SUBJECT_ERASED_CHANNEL),
+    _doorbell<Whizbang.Core.RunRequests.RunRequestSubmittedSignal>(RUN_REQUEST_CHANNEL),
   ];
 
   /// <summary>The binding for <paramref name="signalType"/>, or null when it travels on the bus's own channels.</summary>

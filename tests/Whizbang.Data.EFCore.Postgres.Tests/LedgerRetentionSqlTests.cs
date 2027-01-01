@@ -116,6 +116,11 @@ public class LedgerRetentionSqlTests : EFCoreTestBase {
       .Because("an operator who sets a window opts in to bounding it");
   }
 
+  /// <summary>
+  /// #3083: the trim keeps the configured number of entries by removing settled rows (here, rows a redelivery could not
+  /// change, marked unhealable), the least recently touched first; it never removes an open row
+  /// (IntegrityLedgerRetentionSqlTests).
+  /// </summary>
   [Test]
   public async Task IntegrityLedger_IsTrimmedToTheConfiguredCount_NewestKeptAsync() {
     await using var connection = await _openAsync();
@@ -123,8 +128,8 @@ public class LedgerRetentionSqlTests : EFCoreTestBase {
     var origin = Guid.CreateVersion7();
     foreach (var age in new[] { 3, 2, 1 }) {
       await connection.ExecuteAsync(
-        "INSERT INTO wh_integrity_ledger (origin_service_id, event_type, stream_id, origin_lo, origin_hi, local_lo, local_hi, last_touched) " +
-        "VALUES (@origin, @type, @stream, 0, 0, 0, 0, NOW() - make_interval(hours => @age))",
+        "INSERT INTO wh_integrity_ledger (origin_service_id, event_type, stream_id, origin_lo, origin_hi, local_lo, local_hi, last_touched, unhealable_at) " +
+        "VALUES (@origin, @type, @stream, 0, 0, 0, 0, NOW() - make_interval(hours => @age), NOW())",
         new { origin, type = $"T{age}", stream = Guid.CreateVersion7(), age });
     }
 
@@ -132,7 +137,7 @@ public class LedgerRetentionSqlTests : EFCoreTestBase {
 
     await Assert.That(await connection.QueryAsync<string>($"SELECT event_type FROM wh_integrity_ledger WHERE origin_service_id = '{origin}'"))
       .IsEquivalentTo(["T1", "T2"])
-      .Because("the trim keeps the configured number of entries, the most recently touched first");
+      .Because("the trim keeps the configured number of entries, removing settled rows, the least recently touched first");
     await Assert.That(results["trim_integrity_ledger"].Rows).IsEqualTo(1L);
   }
 

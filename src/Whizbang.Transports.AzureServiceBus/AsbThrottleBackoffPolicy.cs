@@ -18,7 +18,7 @@ namespace Whizbang.Transports.AzureServiceBus;
 /// <param name="baseDelay">First pause (the broker's own guidance is ~2 seconds).</param>
 /// <param name="maxDelay">Pause ceiling — an unbounded pause would turn a blip into an outage.</param>
 /// <param name="quietReset">A throttle after this much quiet is a NEW incident (streak resets).</param>
-/// <docs>transports/azure-service-bus</docs>
+/// <docs>messaging/transports/azure-service-bus</docs>
 /// <tests>tests/Whizbang.Transports.AzureServiceBus.Tests/AsbThrottleBackoffPolicyTests.cs</tests>
 public sealed class AsbThrottleBackoffPolicy(TimeSpan baseDelay, TimeSpan maxDelay, TimeSpan quietReset) {
   private readonly Lock _lock = new();
@@ -58,6 +58,21 @@ public sealed class AsbThrottleBackoffPolicy(TimeSpan baseDelay, TimeSpan maxDel
       }
       _pauseInFlight = true;
       return true;
+    }
+  }
+
+  /// <summary>
+  /// True while a throttle pause holds a processor stopped. The adaptive acceptor recycle waits
+  /// for it to end (issue #2654): a fresh processor started mid-pause would accept against the
+  /// throttle the pause exists to shed, and the pause would later restart a processor that has
+  /// already been replaced.
+  /// </summary>
+  /// <tests>tests/Whizbang.Transports.AzureServiceBus.Tests/AsbThrottleBackoffPolicyTests.cs:IsPauseInFlight_TracksTheSingleFlightPauseAsync</tests>
+  public bool IsPauseInFlight {
+    get {
+      lock (_lock) {
+        return _pauseInFlight;
+      }
     }
   }
 

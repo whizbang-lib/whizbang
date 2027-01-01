@@ -1,0 +1,16 @@
+<Project>
+  <!-- The standalone samples' targets: the root Directory.Build.targets, which a Directory.Build.targets here would
+       otherwise hide, and what a native AOT publish of a library sample needs (#3117). -->
+  <Import Project="$([MSBuild]::GetPathOfFileAbove('Directory.Build.targets', '$(MSBuildThisFileDirectory)../'))" />
+
+  <!-- Some samples are libraries: the shapes a consuming service would write, with no host of their own. A native AOT
+       publish of a library compiles nothing unless asked for a native library, so it would pass without the native
+       compiler ever reading the code. Publish them as a shared native library with the sample assembly rooted, so the
+       compiler compiles all of it, and what it reaches in Whizbang, and reports every trim and AOT warning there. -->
+  <PropertyGroup Condition="'$(WhizbangSamplesPublishAot)' == 'true' and '$(OutputType)' == 'Library'">
+    <NativeLib>Shared</NativeLib>
+  </PropertyGroup>
+  <ItemGroup Condition="'$(WhizbangSamplesPublishAot)' == 'true' and '$(OutputType)' == 'Library'">
+    <TrimmerRootAssembly Include="$(AssemblyName)" />
+  </ItemGroup>
+</Project>

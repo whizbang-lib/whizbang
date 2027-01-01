@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -62,7 +63,8 @@ public class DbContextNotificationConnectionStringFallbackIntegrationTests : EFC
   [Test]
   public async Task FallbackConnectionString_OpensAgainstPostgres_AfterDbContextHasOpenedAsync() {
     var services = new ServiceCollection();
-    services.AddDbContext<WorkCoordinationDbContext>(o => o.UseNpgsql(ConnectionString));
+    // EF Core fails the 21st provider a process builds; ignore it so this result never depends on what shares the shard (#2748).
+    services.AddDbContext<WorkCoordinationDbContext>(o => o.UseNpgsql(ConnectionString).ConfigureWarnings(w => w.Ignore(CoreEventId.ManyServiceProvidersCreatedWarning)));
     await using var sp = services.BuildServiceProvider();
 
     // Drive the DbContext through an actual round-trip to the server — this is what
@@ -111,7 +113,8 @@ public class DbContextNotificationConnectionStringFallbackIntegrationTests : EFC
   [Test]
   public async Task PgCommitOrderStamperWorker_ResolvesAndOpensViaDbContextFallbackAsync() {
     var services = new ServiceCollection();
-    services.AddDbContext<WorkCoordinationDbContext>(o => o.UseNpgsql(ConnectionString));
+    // EF Core fails the 21st provider a process builds; ignore it so this result never depends on what shares the shard (#2748).
+    services.AddDbContext<WorkCoordinationDbContext>(o => o.UseNpgsql(ConnectionString).ConfigureWarnings(w => w.Ignore(CoreEventId.ManyServiceProvidersCreatedWarning)));
     await using var sp = services.BuildServiceProvider();
 
     // Pre-open the DbContext connection like a typical service would on startup
@@ -190,7 +193,8 @@ public class DbContextNotificationConnectionStringFallbackIntegrationTests : EFC
   public async Task FallbackConnectionString_HandlesUseNpgsqlConnectionOverload_PreOpenAsync() {
     var sharedConn = new NpgsqlConnection(ConnectionString);
     var services = new ServiceCollection();
-    services.AddDbContext<WorkCoordinationDbContext>(o => o.UseNpgsql(sharedConn));
+    // EF Core fails the 21st provider a process builds; ignore it so this result never depends on what shares the shard (#2748).
+    services.AddDbContext<WorkCoordinationDbContext>(o => o.UseNpgsql(sharedConn).ConfigureWarnings(w => w.Ignore(CoreEventId.ManyServiceProvidersCreatedWarning)));
     await using var sp = services.BuildServiceProvider();
 
     var fallback = new DbContextNotificationConnectionStringFallback(sp, typeof(WorkCoordinationDbContext));

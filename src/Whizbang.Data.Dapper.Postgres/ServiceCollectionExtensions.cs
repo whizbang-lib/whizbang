@@ -8,8 +8,11 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Logging;
 using Whizbang.Core;
+using Whizbang.Core.Configuration;
 using Whizbang.Core.Data;
+using Whizbang.Core.Dispatch;
 using Whizbang.Core.Messaging;
+using Whizbang.Core.Notifications;
 using Whizbang.Core.Observability;
 using Whizbang.Core.Perspectives;
 using Whizbang.Core.Policies;
@@ -17,6 +20,7 @@ using Whizbang.Core.Sequencing;
 using Whizbang.Data.Dapper.Custom;
 using Whizbang.Data.Postgres;
 using Whizbang.Data.Postgres.MultiStream;
+using Whizbang.Data.Postgres.Notifications;
 using Whizbang.Data.Postgres.Observability;
 using Whizbang.Data.Postgres.Schema;
 
@@ -68,6 +72,56 @@ public static class ServiceCollectionExtensions {
     bool initializeSchema,
     KeyValuePair<string, string>[] perspectiveEntries) {
     return AddWhizbangPostgres(services, connectionString, jsonOptions, initializeSchema, perspectiveEntries, configureOptions: null);
+  }
+
+  /// <summary>
+  /// Registers all Whizbang PostgreSQL stores over a named <c>ConnectionStrings</c> entry (#2940), so the connection takes
+  /// that entry's keys as the EF Core driver's does: <c>Whizbang:Postgres:&lt;name&gt;:CommandTimeoutSeconds</c>;
+  /// <c>Whizbang:Postgres:&lt;name&gt;:TransactionPooler</c>, which keeps a connection behind a transaction-mode pooler
+  /// open long and warm (<c>Whizbang:ConnectionLanes:PooledIdleLifetimeSeconds</c> and <c>PooledMinPoolSize</c>); the
+  /// maintenance lane's <c>&lt;name&gt;-maintenance</c> and <c>&lt;name&gt;-direct</c>; and the signal and coordination
+  /// lanes' variants of the same name, unless <c>Whizbang:Database:ConnectionStringKey</c> names another.
+  /// </summary>
+  /// <param name="services">The service collection to register services with.</param>
+  /// <param name="configuration">The host configuration the entry is read from.</param>
+  /// <param name="connectionStringName">The <c>ConnectionStrings</c> entry, such as <c>db</c>.</param>
+  /// <param name="jsonOptions">The JSON serializer options configured with the application's WhizbangJsonContext.</param>
+  /// <param name="initializeSchema">Whether to automatically initialize the Whizbang schema on startup.</param>
+  /// <param name="perspectiveEntries">Per-perspective SQL entries from <c>PerspectiveSchemas.Entries</c>.</param>
+  /// <param name="configureOptions">Optional configuration of the driver's options.</param>
+  /// <returns>The service collection for chaining.</returns>
+  /// <exception cref="InvalidOperationException">No connection string is configured under the name.</exception>
+  /// <docs>operations/configuration/configuration-reference#transaction-mode-poolers</docs>
+  /// <tests>tests/Whizbang.Data.Dapper.Postgres.Tests/DapperMaintenanceLaneTests.cs:ANamedConnection_MarkedBehindATransactionPooler_GetsTheKeepWarmDefaultsAsync</tests>
+  /// <tests>tests/Whizbang.Data.Dapper.Postgres.Tests/DapperMaintenanceLaneTests.cs:ANamedConnection_TakesItsMaintenanceVariant_ForTheLaneAsync</tests>
+  public static IServiceCollection AddWhizbangPostgres(
+    this IServiceCollection services,
+    IConfiguration configuration,
+    string connectionStringName,
+    JsonSerializerOptions jsonOptions,
+    bool initializeSchema,
+    KeyValuePair<string, string>[] perspectiveEntries,
+    Action<PostgresOptions>? configureOptions = null) {
+    ArgumentNullException.ThrowIfNull(configuration);
+    ArgumentException.ThrowIfNullOrWhiteSpace(connectionStringName);
+    // Through the one resolver (#2917): the pooled role reads the entry itself.
+    var resolution = WhizbangConnectionStrings.Resolve(configuration, new ConnectionStringRequest(ConnectionRole.Pooled, connectionStringName));
+    if (resolution.ConnectionString is not { } configured) {
+      throw new InvalidOperationException(
+        $"No connection string is configured under ConnectionStrings:{connectionStringName}, which the Whizbang Dapper driver was registered with.");
+    }
+    var builder = new Npgsql.NpgsqlConnectionStringBuilder(configured);
+    PostgresCommandTimeouts.Apply(configuration, connectionStringName, builder);
+    PostgresTransactionPooler.Apply(configuration, connectionStringName, builder);
+    var connectionString = builder.ConnectionString;
+    // Registered first, so the registration below keeps the name the lane resolves its variants from.
+    services.TryAddSingleton(new DapperConnectionTarget(connectionString, connectionStringName));
+    services.AddOptions<WhizbangNotificationOptions>().PostConfigure(options => {
+      if (string.IsNullOrWhiteSpace(options.ConnectionStringKey)) {
+        options.ConnectionStringKey = connectionStringName;
+      }
+    });
+    return AddWhizbangPostgres(services, connectionString, jsonOptions, initializeSchema, perspectiveEntries, configureOptions);
   }
 
   /// <summary>
@@ -128,9 +182,12 @@ public static class ServiceCollectionExtensions {
       new PostgresSchemaInitializer(connectionString, perspectiveEntries) {
         // The registry rows row retention enrolls from, for every perspective the host's assemblies declared (#1548).
         PerspectiveRegistry = Whizbang.Core.Perspectives.PerspectiveRegistryPayloads.Registered,
+        // Standard perspectives and their collective/fan-out routes for wh_message_associations reconciliation (#3021).
+        PerspectiveRunnerRegistry = sp.GetService<IPerspectiveRunnerRegistry>(),
+        Services = sp,
         // What each table's model declares, read with the options the stores read with (#1874).
         DeclaredKeyTables = Whizbang.Data.Postgres.Perspectives.DeclaredKeyTable.ForSerializedModels(
-          Whizbang.Core.Perspectives.PerspectiveDocumentModels.Registered, jsonOptions),
+          Whizbang.Core.Perspectives.PerspectiveDocumentModels.GetRegistered(), jsonOptions),
         ManagedObjects = managedObjects is null
           ? null
           : ManagedSchemaHostPass.Declared(ManagedSchemaObjectSet.FromDeclarations(managedObjects), sp),
@@ -156,6 +213,7 @@ public static class ServiceCollectionExtensions {
     // Register database infrastructure
     services.AddSingleton<IDbConnectionFactory>(_ =>
       new PostgresConnectionFactory(connectionString));
+    _addMaintenanceLane(services, connectionString);
 
     // TURNKEY: which Postgres extensions this database can use, probed and reported at startup.
     _addExtensionProbe(services, connectionString);
@@ -172,7 +230,6 @@ public static class ServiceCollectionExtensions {
     _addStreamLifecycleBackfill(services, connectionString);
     _addUnsequencedDigestCompaction(services, connectionString);
     _addPartitionMaintenance(services, connectionString);
-    services.AddSingleton<IDbExecutor, DapperDbExecutor>();
 
     services.AddSingleton(options);
     // The documented cap on concurrent coordinator calls; the worker pipeline builds its gate from
@@ -183,7 +240,8 @@ public static class ServiceCollectionExtensions {
 
     services.TryAddSingleton<IPolicyEngine, PolicyEngine>();
 
-    services.AddSingleton<IJsonbPersistenceAdapter<Whizbang.Core.Observability.IMessageEnvelope>, EventEnvelopeJsonbAdapter>();
+    services.AddSingleton<IJsonbPersistenceAdapter<Whizbang.Core.Observability.IMessageEnvelope>>(sp => new EventEnvelopeJsonbAdapter(
+      sp.GetRequiredService<JsonSerializerOptions>(), sp.GetService<Whizbang.Core.DataProtection.ProtectedPayloadLeases>()));
     services.AddSingleton<JsonbSizeValidator>();
 
     // Registered as a FACTORY, not a type. A type-based registration is activated reflectively,
@@ -194,7 +252,14 @@ public static class ServiceCollectionExtensions {
       new DapperWorkCoordinator(
         connectionString,
         jsonOptions,
-        sp.GetService<ILogger<DapperWorkCoordinator>>()));
+        sp.GetService<ILogger<DapperWorkCoordinator>>(),
+        guidOrdering: sp.GetService<Whizbang.Core.Validation.GuidOrderingValidator>(),
+        // #2554, #2556: the fenced writes and the claims that waited for a map are counted on the coordinator's meter.
+        metrics: sp.GetService<Whizbang.Core.Observability.WorkCoordinatorMetrics>(),
+        // #2556: the process's tenure ledger, so every write names the epoch its work was claimed under.
+        tenures: sp.GetService<Whizbang.Core.Messaging.PartitionTenures>(),
+        // #3087: the integrity capability level the host registered, which every beat says.
+        integrity: sp.GetService<Whizbang.Core.Addressing.IntegrityCapabilityAnnouncement>()));
     services.AddSingleton<IRequestResponseStore, DapperPostgresRequestResponseStore>();
     // #2359: records past their own expiry are removed every maintenance cycle; the store's expiry had no caller.
     services.TryAddEnumerable(ServiceDescriptor.Scoped<global::Whizbang.Core.Workers.IMaintenanceStep,
@@ -215,6 +280,8 @@ public static class ServiceCollectionExtensions {
         connectionString,
         sp.GetRequiredService<Microsoft.Extensions.Options.IOptions<PerspectiveStreamLockOptions>>(),
         sp.GetService<ILogger<DapperPerspectiveStreamLocker>>()));
+    // #2788: a rebuild in place of a perspective that never shows a stale order holds the streams it rewrites.
+    services.TryAddSingletonOverNullDefault<IPerspectiveRebuildHolds>(_ => new DapperPerspectiveRebuildHolds(connectionString));
 
     services.DecorateEventStoreWithSyncTracking();
 
@@ -241,9 +308,16 @@ public static class ServiceCollectionExtensions {
     // rows into wh_dead_letters. The store is singleton-safe (only stashes the
     // connection string at construction; opens connections on demand).
     _addDeadLetterStore(services, connectionString);
+    // PublishOnceAsync's claim store and the general claim prune, as the EF Core driver registers them.
+    _addClaimedEmissionStore(services, connectionString);
     _addDeadLetterRecoveryService(services, connectionString);
     _addPerspectiveTableSwapper(services, connectionString);
     _addTableStatistics(services, connectionString);
+
+    // #2559: role assignment and the elected partition assigner, through the one registration the EF Core driver calls
+    // too, so the drivers cannot drift: each exclusive duty is held by one instance, and claims present the published
+    // map. The schema bootstrap does not elect a migrator here; every instance migrates under the schema lock in turn.
+    services.AddWhizbangPostgresCoordination(connectionString);
 
     // #1358: multi-stream commands, over this connection string; the worker polls, as there is no listen connection.
     services.AddWhizbangMultiStreamCommands(connectionString);
@@ -256,6 +330,11 @@ public static class ServiceCollectionExtensions {
     // receptor that rebuilds the requested perspectives, and a whole-perspective blue-green rebuild runs on the
     // background rebuild worker. It had no handler on this driver, so the command rebuilt nothing.
     services.AddRebuildCommandHandling();
+    // The offloaded-body key re-wrap command (#2792), as the EF Core driver registers it.
+    services.AddOffloadedBodyKeyRewrap();
+
+    // TURNKEY: perspective stores, runner callbacks, and work coordinator strategy (#3021).
+    _addTurnkeyPerspectivesAndStrategy(services, connectionString, jsonOptions);
 
     // Reconcile wh_message_type_registry against the compile-time IMessageTypeCatalog.
     // Runs only when the schema was just initialized here (we know the table exists) and
@@ -309,8 +388,10 @@ public static class ServiceCollectionExtensions {
     _addSchemaInitialization(services, connectionString, options, initializeSchema, sp =>
       new PostgresSchemaInitializer(connectionString, perspectiveSchemaSql) {
         PerspectiveRegistry = Whizbang.Core.Perspectives.PerspectiveRegistryPayloads.Registered,
+        PerspectiveRunnerRegistry = sp.GetService<IPerspectiveRunnerRegistry>(),
+        Services = sp,
         DeclaredKeyTables = Whizbang.Data.Postgres.Perspectives.DeclaredKeyTable.ForSerializedModels(
-          Whizbang.Core.Perspectives.PerspectiveDocumentModels.Registered, jsonOptions),
+          Whizbang.Core.Perspectives.PerspectiveDocumentModels.GetRegistered(), jsonOptions),
         Instance = sp.GetRequiredService<IServiceInstanceProvider>(),
         // #2126: the registration records the connection mode and the liveness window the rule judges it by.
         RegistrationLiveness = Whizbang.Data.Postgres.InstanceRegistrationLiveness.Of(sp),
@@ -321,6 +402,7 @@ public static class ServiceCollectionExtensions {
     // Register database infrastructure
     services.AddSingleton<IDbConnectionFactory>(_ =>
       new PostgresConnectionFactory(connectionString));
+    _addMaintenanceLane(services, connectionString);
 
     // TURNKEY: which Postgres extensions this database can use, probed and reported at startup.
     _addExtensionProbe(services, connectionString);
@@ -337,7 +419,6 @@ public static class ServiceCollectionExtensions {
     _addStreamLifecycleBackfill(services, connectionString);
     _addUnsequencedDigestCompaction(services, connectionString);
     _addPartitionMaintenance(services, connectionString);
-    services.AddSingleton<IDbExecutor, DapperDbExecutor>();
 
     // Register PostgresOptions for components that need retry settings
     services.AddSingleton(options);
@@ -353,7 +434,8 @@ public static class ServiceCollectionExtensions {
     services.TryAddSingleton<IPolicyEngine, PolicyEngine>();
 
     // Register JSONB persistence infrastructure
-    services.AddSingleton<IJsonbPersistenceAdapter<Whizbang.Core.Observability.IMessageEnvelope>, EventEnvelopeJsonbAdapter>();
+    services.AddSingleton<IJsonbPersistenceAdapter<Whizbang.Core.Observability.IMessageEnvelope>>(sp => new EventEnvelopeJsonbAdapter(
+      sp.GetRequiredService<JsonSerializerOptions>(), sp.GetService<Whizbang.Core.DataProtection.ProtectedPayloadLeases>()));
     services.AddSingleton<JsonbSizeValidator>();
 
     // Register Whizbang stores
@@ -366,7 +448,14 @@ public static class ServiceCollectionExtensions {
       new DapperWorkCoordinator(
         connectionString,
         jsonOptions,
-        sp.GetService<ILogger<DapperWorkCoordinator>>()));
+        sp.GetService<ILogger<DapperWorkCoordinator>>(),
+        guidOrdering: sp.GetService<Whizbang.Core.Validation.GuidOrderingValidator>(),
+        // #2554, #2556: the fenced writes and the claims that waited for a map are counted on the coordinator's meter.
+        metrics: sp.GetService<Whizbang.Core.Observability.WorkCoordinatorMetrics>(),
+        // #2556: the process's tenure ledger, so every write names the epoch its work was claimed under.
+        tenures: sp.GetService<Whizbang.Core.Messaging.PartitionTenures>(),
+        // #3087: the integrity capability level the host registered, which every beat says.
+        integrity: sp.GetService<Whizbang.Core.Addressing.IntegrityCapabilityAnnouncement>()));
     services.AddSingleton<IRequestResponseStore, DapperPostgresRequestResponseStore>();
     // #2359: records past their own expiry are removed every maintenance cycle; the store's expiry had no caller.
     services.TryAddEnumerable(ServiceDescriptor.Scoped<global::Whizbang.Core.Workers.IMaintenanceStep,
@@ -387,6 +476,8 @@ public static class ServiceCollectionExtensions {
         connectionString,
         sp.GetRequiredService<Microsoft.Extensions.Options.IOptions<PerspectiveStreamLockOptions>>(),
         sp.GetService<ILogger<DapperPerspectiveStreamLocker>>()));
+    // #2788: a rebuild in place of a perspective that never shows a stale order holds the streams it rewrites.
+    services.TryAddSingletonOverNullDefault<IPerspectiveRebuildHolds>(_ => new DapperPerspectiveRebuildHolds(connectionString));
 
     // TURNKEY: Wrap IEventStore with sync tracking decorator
     // This enables perspective synchronization by tracking emitted events
@@ -416,9 +507,16 @@ public static class ServiceCollectionExtensions {
     // rows into wh_dead_letters. The store is singleton-safe (only stashes the
     // connection string at construction; opens connections on demand).
     _addDeadLetterStore(services, connectionString);
+    // PublishOnceAsync's claim store and the general claim prune, as the EF Core driver registers them.
+    _addClaimedEmissionStore(services, connectionString);
     _addDeadLetterRecoveryService(services, connectionString);
     _addPerspectiveTableSwapper(services, connectionString);
     _addTableStatistics(services, connectionString);
+
+    // #2559: role assignment and the elected partition assigner, through the one registration the EF Core driver calls
+    // too, so the drivers cannot drift: each exclusive duty is held by one instance, and claims present the published
+    // map. The schema bootstrap does not elect a migrator here; every instance migrates under the schema lock in turn.
+    services.AddWhizbangPostgresCoordination(connectionString);
 
     // #1358: multi-stream commands, over this connection string; the worker polls, as there is no listen connection.
     services.AddWhizbangMultiStreamCommands(connectionString);
@@ -431,6 +529,11 @@ public static class ServiceCollectionExtensions {
     // receptor that rebuilds the requested perspectives, and a whole-perspective blue-green rebuild runs on the
     // background rebuild worker. It had no handler on this driver, so the command rebuilt nothing.
     services.AddRebuildCommandHandling();
+    // The offloaded-body key re-wrap command (#2792), as the EF Core driver registers it.
+    services.AddOffloadedBodyKeyRewrap();
+
+    // TURNKEY: perspective stores, runner callbacks, and work coordinator strategy (#3021).
+    _addTurnkeyPerspectivesAndStrategy(services, connectionString, jsonOptions);
 
     // See the first overload for the rationale: the prior `services.BuildServiceProvider()`
     // + `using` pattern silently disposed the host's shared ConfigurationManager. Defer
@@ -455,8 +558,7 @@ public static class ServiceCollectionExtensions {
     new(connectionString, () => createInitializer(sp),
       sp.GetService<Whizbang.Core.Versioning.IApplicationVersionProvider>()?.ApplicationVersion.Recorded,
       sp.GetRequiredService<Whizbang.Core.Observability.IServiceInstanceProvider>().InstanceId,
-      Whizbang.Core.Versioning.UpgradeOrder.IsIncompatibilityOverridden(sp.GetService<Microsoft.Extensions.Configuration.IConfiguration>()),
-      Whizbang.Core.Versioning.UpgradeOrder.IsLossyRollbackAllowed(sp.GetService<Microsoft.Extensions.Configuration.IConfiguration>()));
+      Whizbang.Core.Versioning.UpgradeOrder.ReadOverrides(sp.GetService<Microsoft.Extensions.Configuration.IConfiguration>()));
 
   /// <summary>
   /// Records the schema work for host start: the shared schema initializer runs this driver's runner, then opens the
@@ -481,6 +583,11 @@ public static class ServiceCollectionExtensions {
     services.TryAddSingletonOverNullDefault<Whizbang.Core.Startup.IStartupAssessor>(sp => _assessor(sp, connectionString, createInitializer));
     // #2022: the online instances' versions, from the same read, for a newer instance's announcement.
     services.TryAddSingleton<Whizbang.Core.Versioning.IOnlineVersionReader>(sp => _assessor(sp, connectionString, createInitializer));
+    // #2595: the fleet section and each instance's assignment, through the reader the EF Core driver shares. The Dapper
+    // driver had no fleet source, so its stand-by handshake and status surface saw no fleet.
+    services.TryAddSingleton(_ => new DapperPostgresStartupFleetStatusSource(connectionString));
+    services.TryAddSingleton<Whizbang.Core.Startup.IStartupFleetStatusSource>(sp => sp.GetRequiredService<DapperPostgresStartupFleetStatusSource>());
+    services.TryAddSingleton<Whizbang.Core.Startup.IInstanceAssignmentReader>(sp => sp.GetRequiredService<DapperPostgresStartupFleetStatusSource>());
     if (initializeSchema) {
       services.AddSingleton<ISchemaInitializationRunner>(sp => new DapperSchemaInitializationRunner(
         connectionString,
@@ -514,7 +621,6 @@ public static class ServiceCollectionExtensions {
   private static DapperPostgresEventStore _newEventStore(IServiceProvider sp) =>
     new(
       sp.GetRequiredService<IDbConnectionFactory>(),
-      sp.GetRequiredService<IDbExecutor>(),
       sp.GetRequiredService<JsonSerializerOptions>(),
       sp.GetRequiredService<IJsonbPersistenceAdapter<Whizbang.Core.Observability.IMessageEnvelope>>(),
       sp.GetRequiredService<JsonbSizeValidator>(),
@@ -522,20 +628,26 @@ public static class ServiceCollectionExtensions {
       sp.GetService<IPerspectiveInvoker>(),
       sp.GetRequiredService<ILogger<DapperPostgresEventStore>>(),
       // #1546: an appended event's kind is the one the dispatch path stamps, [Ephemeral] on a type included.
-      sp.GetService<Whizbang.Core.IEphemeralModeResolver>());
+      sp.GetService<Whizbang.Core.IEphemeralModeResolver>(),
+      // #2528: the time-ordering check for appended event ids, with the configured severity.
+      sp.GetService<Whizbang.Core.Validation.GuidOrderingValidator>(),
+      // #2850: the keys of protected payloads, resolved before each is written or read.
+      sp.GetService<Whizbang.Core.DataProtection.ProtectedPayloadLeases>());
 
   /// <summary>
   /// Registers the purge markers that keep a purged perspective row purged (<see cref="IPerspectivePurgeMarkerStore"/>)
   /// and the operator stream purge (<see cref="IStreamPurger"/>), both the shared Postgres implementations over a
   /// connection of their own per call, and the repair for composite children filed under the composite's stream
-  /// (<see cref="IFanoutChildRefiler"/>, #1798), and the built-in archive store (<c>IArchiveStore</c>, WS-3 S7). A host's
-  /// own registration wins.
+  /// (<see cref="IFanoutChildRefiler"/>, #1798), the re-sequence of received streams stored out of their origin's order
+  /// (<see cref="IReceivedStreamResequencer"/>, #1629), and the built-in archive store (<c>IArchiveStore</c>, WS-3 S7). A
+  /// host's own registration wins.
   /// </summary>
   /// <param name="services">The service collection.</param>
   /// <param name="connectionString">The service's database.</param>
   /// <docs>operations/infrastructure/purging-streams</docs>
   /// <tests>tests/Whizbang.Data.Dapper.Postgres.Tests/DapperStreamPurgeTests.cs:AddWhizbangPostgres_RegistersPurgeMarkersAndStreamPurger_BothOverloadsAsync</tests>
   /// <tests>tests/Whizbang.Data.Dapper.Postgres.Tests/DapperArchiveStoreTests.cs:AddWhizbangPostgres_RegistersTheTableArchiveStore_AndTheTruncateWritesThroughItAsync</tests>
+  /// <tests>tests/Whizbang.Data.Dapper.Postgres.Tests/DapperStreamPurgeTests.cs:Resequence_OnADapperMigratedDatabase_StoresAReceivedStreamInItsOriginsOrderAsync</tests>
   /// <tests>tests/Whizbang.Data.Dapper.Postgres.Tests/DapperStreamSealingTests.cs:Finalize_ThroughTheRegisteredFinalizer_SealsTheStream_AndTheNextAppendThrowsAsync</tests>
   internal static void AddStreamPurge(IServiceCollection services, string connectionString) {
     services.TryAddSingleton<IPerspectivePurgeMarkerStore>(_ =>
@@ -544,30 +656,114 @@ public static class ServiceCollectionExtensions {
       new PostgresStreamPurger(
         ct => OpenConnectionAsync(connectionString, ct),
         logger: sp.GetService<ILogger<PostgresStreamPurger>>(),
-        integrityMetrics: sp.GetService<Whizbang.Core.Observability.StreamIntegrityMetrics>()));
-    // The built-in archive store (WS-3 S7): the prefix truncate's archive path writes through it; a blob store
-    // registered first wins.
+        integrityMetrics: sp.GetService<Whizbang.Core.Observability.StreamIntegrityMetrics>()) {
+        CollectiveMetrics = sp.GetService<Whizbang.Core.Observability.PerspectiveMetrics>(),
+      });
+    // A closed saga run's progress is reclaimed behind its bookkeeping (#2695), each call on a connection of its own.
+    services.TryAddSingleton<IClosedRunReclaimer>(_ => new PostgresClosedRunReclaimer(ct => OpenConnectionAsync(connectionString, ct)));
+    // The built-in archive store (WS-3 S7): the prefix truncate's archive path writes through it.
     services.TryAddSingleton(_ => new PostgresArchiveConnection(ct => OpenConnectionAsync(connectionString, ct), Schema: null));
+    // #2913: heavy maintenance and integrity work is admitted server-wide, through the same database.
+    PostgresHeavyWorkAdmission.Register(services);
+    // The erasure cascade's work in this database (#2980).
+    Whizbang.Data.Postgres.DataProtection.PostgresSubjectErasureRegistration.Register(services);
     // What a rebuild knows of each stream's archive (#1931), read from the lifecycle ledger.
     services.TryAddSingleton<global::Whizbang.Core.Archival.IArchivedStreamExtents>(sp =>
       new PostgresArchivedStreamExtents(sp.GetRequiredService<PostgresArchiveConnection>()));
     // What a snapshot of a row with collectives reads to record how far they are complete (#1963).
     services.TryAddSingleton<global::Whizbang.Core.Perspectives.ICollectiveSnapshotFence>(sp =>
       new PostgresCollectiveSnapshotFence(sp.GetRequiredService<PostgresArchiveConnection>()));
-    services.TryAddSingleton<global::Whizbang.Core.Archival.IArchiveStore>(sp => {
-      var database = sp.GetRequiredService<PostgresArchiveConnection>();
-      return new PostgresTableArchiveStore(database.Open, database.Schema, sp.GetService<ILogger<PostgresTableArchiveStore>>());
-    });
+    // #2503: the archive coordinator when a storage provider selected an object store (it moves objects only; the
+    // transaction is the driver's), otherwise the table store.
+    services.TryAddSingleton<global::Whizbang.Core.Archival.IArchiveStore>(PostgresArchiveStores.Create);
+    // #2870: the replicas' repair step and the backfill command's receptor; nothing without replicas.
+    services.AddWhizbangArchiveReplicas();
+    // #3290: on-demand runs: the request store and the receptor of the run-now commands.
+    Whizbang.Data.Postgres.RunRequests.RunRequestRegistration.AddWhizbangPostgresRunRequests(services);
     // The maintenance step that performs the restores an AutoRestore append queued (#1738), through whichever archive store
     // is registered.
     services.TryAddEnumerable(ServiceDescriptor.Scoped<global::Whizbang.Core.Workers.IMaintenanceStep, ArchiveRestoreRequestStep>(
       ArchiveRestoreRequestStep.FromServices));
+    // #2701: the positions of events an object store archive holds from before the archive kept them, read from the objects.
+    services.TryAddEnumerable(ServiceDescriptor.Scoped<global::Whizbang.Core.Workers.IMaintenanceStep, ArchivedPositionIndexStep>(
+      ArchivedPositionIndexStep.FromServices));
+    // An operator's exclusion of received events from integrity checks (#2588): the API, and the maintenance step that
+    // applies its queued requests in bounded batches.
+    services.TryAddSingleton<global::Whizbang.Core.Messaging.IIntegrityExclusions>(PostgresIntegrityExclusions.FromServices);
+    // An operator's settlement of the identity-unresolved rows of an origin that will never name its children's ids (#3070).
+    services.TryAddSingleton<global::Whizbang.Core.Messaging.IIdentityUnresolvedSettlement>(PostgresIdentityUnresolvedSettlement.FromServices);
+    // A store's legacy composite children by state, and the operator's cleanup of the duplicates among them (#3184), which
+    // queues an integrity exclusion the step below applies.
+    services.TryAddSingleton<global::Whizbang.Core.Messaging.ILegacyCompositeChildren>(PostgresLegacyCompositeChildren.FromServices);
+    // The operator's cleanup of this service's own events stored as received from another service (#3246), which queues an
+    // integrity exclusion the step below applies. Never run by the framework itself.
+    services.TryAddSingleton<global::Whizbang.Core.Messaging.IReturnedOwnEventCleanup>(PostgresReturnedOwnEventCleanup.FromServices);
+    // The drain sends an ordinary composite with each child's origin position, read from this store (#3216).
+    services.TryAddSingleton<global::Whizbang.Core.Messaging.ICompositeChildPositions>(PostgresCompositeChildPositions.FromServices);
+    services.TryAddEnumerable(ServiceDescriptor.Scoped<global::Whizbang.Core.Workers.IMaintenanceStep, IntegrityExclusionStep>(
+      IntegrityExclusionStep.FromServices));
+    // #3184 into #3164: each cycle states the legacy duplicates an operator can clear in the integrity health report, as a
+    // health fact recorded from the identification's own count. After the exclusion step, so a cleanup applied
+    // this cycle is counted at once.
+    services.TryAddEnumerable(ServiceDescriptor.Scoped<global::Whizbang.Core.Workers.IMaintenanceStep, LegacyCompositeChildHealthStep>());
     // The maintenance step that distills staged event metadata into routes and traces (#1726).
     services.TryAddEnumerable(ServiceDescriptor.Scoped<global::Whizbang.Core.Workers.IMaintenanceStep, MetadataDistillationStep>(
       MetadataDistillationStep.FromServices));
     // The maintenance step that converts rows written with full metadata before slim stored metadata (#1727).
+    // #2323: the trim gate, ahead of the history conversion, so the cycle that opens it starts trimming history.
+    services.TryAddEnumerable(ServiceDescriptor.Scoped<global::Whizbang.Core.Workers.IMaintenanceStep, MetadataTrimGateStep>(
+      MetadataTrimGateStep.FromServices));
+    // #2994: the stream order gate latches rule 2 (an origin's events ordered by their origin stream version) once every
+    // live instance has reached it, and every replay of this service reads the rule in force from its store.
+    services.TryAddEnumerable(ServiceDescriptor.Scoped<global::Whizbang.Core.Workers.IMaintenanceStep, StreamOrderGateStep>(
+      StreamOrderGateStep.FromServices));
+    // #3063: the perspective lives gate, the stepped key migration of tables an earlier release created, and the one-time
+    // [SoftDeleteMarker] backfill.
+    services.TryAddEnumerable(ServiceDescriptor.Scoped<global::Whizbang.Core.Workers.IMaintenanceStep, global::Whizbang.Data.Postgres.Perspectives.PerspectiveLivesGateStep>(
+      global::Whizbang.Data.Postgres.Perspectives.PerspectiveLivesGateStep.FromServices));
+    // TURNKEY: #3028: the collective stamping gate opens stamping once every live instance stamps, under the maintainer
+    // duty.
+    // <docs>fundamentals/messaging/collective-events</docs>
+    services.TryAddEnumerable(ServiceDescriptor.Scoped<global::Whizbang.Core.Workers.IMaintenanceStep, global::Whizbang.Data.Postgres.Collective.CollectiveStampingGateStep>(
+      global::Whizbang.Data.Postgres.Collective.CollectiveStampingGateStep.FromServices));
+    // TURNKEY: #3028 D4: stamps below their records' replay floors are pruned, bounded per batch and per cycle.
+    // <docs>fundamentals/messaging/collective-events#stamp-retention</docs>
+    services.TryAddEnumerable(ServiceDescriptor.Scoped<global::Whizbang.Core.Workers.IMaintenanceStep, global::Whizbang.Data.Postgres.Collective.CollectiveStampPruneStep>(
+      global::Whizbang.Data.Postgres.Collective.CollectiveStampPruneStep.FromServices));
+    services.TryAddEnumerable(ServiceDescriptor.Scoped<global::Whizbang.Core.Workers.IMaintenanceStep, global::Whizbang.Data.Postgres.Perspectives.PerspectiveLifeKeyMigrationStep>(
+      global::Whizbang.Data.Postgres.Perspectives.PerspectiveLifeKeyMigrationStep.FromServices));
+    services.TryAddEnumerable(ServiceDescriptor.Scoped<global::Whizbang.Core.Workers.IMaintenanceStep, global::Whizbang.Data.Postgres.Perspectives.PerspectiveSoftDeleteBackfillStep>());
+    // #3063: deleted records of a perspective kept under DeletedLivesRetention.ArchiveSeparately move to their archive.
+    services.TryAddEnumerable(ServiceDescriptor.Scoped<global::Whizbang.Core.Workers.IMaintenanceStep, global::Whizbang.Data.Postgres.Perspectives.PerspectiveDeletedLivesArchiveStep>(
+      global::Whizbang.Data.Postgres.Perspectives.PerspectiveDeletedLivesArchiveStep.FromServices));
+    services.TryAddSingleton<global::Whizbang.Core.Perspectives.IStreamOrderRuleSource>(PostgresStreamOrderRuleSource.FromServices);
+    // #2518: the strong-id document gate, asked each cycle, so this instance's heartbeat says it writes strong ids as
+    // UUID strings once the fleet reads them, and an Entity Framework instance's rewrite in the same schema is not held.
+    services.TryAddEnumerable(ServiceDescriptor.Scoped<global::Whizbang.Core.Workers.IMaintenanceStep, StrongIdDocumentGateStep>(
+      StrongIdDocumentGateStep.FromServices));
     services.TryAddEnumerable(ServiceDescriptor.Scoped<global::Whizbang.Core.Workers.IMaintenanceStep, MetadataHistoryConversionStep>(
       MetadataHistoryConversionStep.FromServices));
+    // #2625: the packing gate writes this service's event vector paths and opens packed vectors in stored bodies once
+    // every live instance reads them.
+    services.TryAddEnumerable(ServiceDescriptor.Scoped<global::Whizbang.Core.Workers.IMaintenanceStep, VectorPackingGateStep>(
+      VectorPackingGateStep.FromServices));
+    // #2773: the read contract window closes once every live instance reads read contracts.
+    services.TryAddEnumerable(ServiceDescriptor.Scoped<global::Whizbang.Core.Workers.IMaintenanceStep, ReadContractWindowStep>(
+      ReadContractWindowStep.FromServices));
+    // #2627: after the gate, the step that packs the vector bodies stored before it opened, and unpacks every stored
+    // body while an operator's unpack request is open.
+    services.TryAddEnumerable(ServiceDescriptor.Scoped<global::Whizbang.Core.Workers.IMaintenanceStep, StoredVectorConversionStep>(
+      StoredVectorConversionStep.FromServices));
+    // #2630, #2631: the shared vector fields' maintenance: conversions in either direction, the drop of a field turned off
+    // once every instance has seen it settle, and the reclaim of the vectors no row references any more.
+    services.TryAddEnumerable(ServiceDescriptor.Scoped<global::Whizbang.Core.Workers.IMaintenanceStep, SharedVectorMaintenanceStep>(
+      SharedVectorMaintenanceStep.FromServices));
+    // #2625: before an instance becomes ready, it must still read every vector path its stored bodies hold packed.
+    services.TryAddEnumerable(ServiceDescriptor.Singleton<global::Whizbang.Core.Startup.IStartupStep, StoredVectorReadersStartupStep>(
+      StoredVectorReadersStartupStep.FromServices));
+    // #3028: each model a collective handler names is registered when the host starts, before any eviction of this build.
+    services.TryAddEnumerable(ServiceDescriptor.Singleton<global::Whizbang.Core.Startup.IStartupStep, global::Whizbang.Data.Postgres.Collective.CollectiveModelRegistrationStartupStep>(
+      static sp => new global::Whizbang.Data.Postgres.Collective.CollectiveModelRegistrationStartupStep(sp)));
     // #2326: the maintenance step that converts audit records written before the pointer default to the pointer form.
     services.TryAddEnumerable(ServiceDescriptor.Scoped<global::Whizbang.Core.Workers.IMaintenanceStep, AuditBodyConversionStep>(
       AuditBodyConversionStep.FromServices));
@@ -577,12 +773,28 @@ public static class ServiceCollectionExtensions {
     // #2206: the maintenance step that reclassifies the history an [Ephemeral] type stored before its declaration, opt-in.
     services.TryAddEnumerable(ServiceDescriptor.Scoped<global::Whizbang.Core.Workers.IMaintenanceStep, EphemeralHistoryReclassifyStep>(
       EphemeralHistoryReclassifyStep.FromServices));
+    // #2329: the maintenance step that purges the stored events of the retired event types, in bounded batches.
+    services.TryAddEnumerable(ServiceDescriptor.Scoped<global::Whizbang.Core.Workers.IMaintenanceStep, RetiredEventTypePurgeStep>(
+      RetiredEventTypePurgeStep.FromServices));
+    // #2601: the maintenance step that removes the cursors, queued rows and snapshots of perspectives no service runs.
+    // #2811: the maintenance step that queues the work carrying a rewind flag no queued work carries.
+    services.TryAddEnumerable(ServiceDescriptor.Scoped<global::Whizbang.Core.Workers.IMaintenanceStep, global::Whizbang.Core.Workers.FlaggedRewindCarryStep>(
+      global::Whizbang.Core.Workers.FlaggedRewindCarryStep.FromServices));
+    // #2810, Transitional: remove before 1.0. The one-time replay-order catch-up (declares by default, capped per pass).
+    services.TryAddEnumerable(ServiceDescriptor.Scoped<global::Whizbang.Core.Workers.IMaintenanceStep, ReplayOrderCatchUpStep>(
+      ReplayOrderCatchUpStep.FromServices));
+    services.TryAddEnumerable(ServiceDescriptor.Scoped<global::Whizbang.Core.Workers.IMaintenanceStep, UnregisteredPerspectiveCleanupStep>(
+      UnregisteredPerspectiveCleanupStep.FromServices));
     // #2116: the maintenance step that re-attributes stored events recorded under an origin that does not own their type.
     services.TryAddEnumerable(ServiceDescriptor.Scoped<global::Whizbang.Core.Workers.IMaintenanceStep, MisattributedOriginCorrectionStep>(
       MisattributedOriginCorrectionStep.FromServices));
+    // #2573: the one-off maintenance step that returns events written here, stored under another origin, to the local lane.
+    services.TryAddEnumerable(ServiceDescriptor.Scoped<global::Whizbang.Core.Workers.IMaintenanceStep, WrittenHereOriginRestorationStep>(
+      WrittenHereOriginRestorationStep.FromServices));
     // #1734: the scheduled disposition of sealed streams, on the same database as the archive store.
     services.TryAddSingleton<global::Whizbang.Core.Lifecycle.IStreamDispositionLedger>(sp =>
-      new PostgresStreamDispositionLedger(sp.GetRequiredService<PostgresArchiveConnection>()));
+      new PostgresStreamDispositionLedger(
+        sp.GetRequiredService<PostgresArchiveConnection>(), sp.GetService<ILogger<PostgresStreamDispositionLedger>>()));
     services.TryAddEnumerable(ServiceDescriptor.Scoped<global::Whizbang.Core.Workers.IMaintenanceStep, global::Whizbang.Core.Lifecycle.StreamDispositionStep>(
       global::Whizbang.Core.Lifecycle.StreamDispositionStep.FromServices));
     // The stream finalizer (WS-3 S4), on the host's clock: sealing a stream is a developer's call, and every write path
@@ -606,6 +818,14 @@ public static class ServiceCollectionExtensions {
         jsonOptions: global::Whizbang.Core.Serialization.JsonContextRegistry.CreateCombinedOptions(),
         schema: null,
         logger: sp.GetService<ILogger<PostgresFanoutChildRefiler>>()));
+    services.TryAddSingleton<IReceivedStreamResequencer>(sp =>
+      new PostgresReceivedStreamResequencer(
+        ct => OpenConnectionAsync(connectionString, ct),
+        schema: null,
+        logger: sp.GetService<ILogger<PostgresReceivedStreamResequencer>>()));
+    // The same repair on a schedule (#1627), a singleton maintenance step that keeps its lap's position.
+    services.TryAddEnumerable(ServiceDescriptor.Singleton<global::Whizbang.Core.Workers.IMaintenanceStep, global::Whizbang.Core.Workers.ReceivedStreamResequenceStep>(
+      global::Whizbang.Core.Workers.ReceivedStreamResequenceStep.FromServices));
   }
 
   /// <summary>
@@ -620,6 +840,16 @@ public static class ServiceCollectionExtensions {
   internal static string ProbeDatabaseName(string connectionString) =>
     new Npgsql.NpgsqlConnectionStringBuilder(connectionString).Database
       ?? Whizbang.Core.Naming.WhizbangNamingConvention.DEFAULT_CONNECTION_STRING_NAME;
+
+  // #2940: the maintenance lane, as the EF Core driver registers it (#2910). On the maintainer-role holder the role-gated
+  // workers' scopes run on its slots: the coordinator on the slot's connection, and every store and step that opens its
+  // own connection on a clone of it (DapperConnections). The scoped holder lets the shared steps find the slot.
+  private static void _addMaintenanceLane(IServiceCollection services, string connectionString) {
+    ConnectionLaneRegistration.AddLaneOptions(services);
+    services.TryAddScoped<Whizbang.Core.Workers.MaintenanceLaneConnection>();
+    services.TryAddSingleton(new DapperConnectionTarget(connectionString, Name: null));
+    services.TryAddSingleton(DapperMaintenanceLane.Build);
+  }
 
   /// <summary>
   /// Registers this driver's database as a scope of the Postgres capability provider, which reports at
@@ -716,6 +946,24 @@ public static class ServiceCollectionExtensions {
   /// <see cref="Npgsql.NpgsqlConnection"/> per <c>MoveAsync</c> call.
   /// </summary>
   /// <tests>tests/Whizbang.Data.Dapper.Postgres.Tests/ServiceCollectionExtensions_DeadLetterRegistrationTests.cs:AddDeadLetterStore_RegistersDeadLetterStoreAsSingletonAsync</tests>
+  /// <summary>
+  /// Registers <see cref="IClaimedEmissionStore"/> over this connection string, so <c>PublishOnceAsync</c> (saga
+  /// completion and finality, idempotent emissions) works on the Dapper driver as on the EF Core one, and the
+  /// general claim prune, so the claims it takes do not grow the table for good. Idempotent: a store the host
+  /// registered first is kept, and the prune is registered once.
+  /// </summary>
+  /// <docs>fundamentals/dispatcher/publish-once</docs>
+  /// <tests>tests/Whizbang.Data.Dapper.Postgres.Tests/DapperClaimedEmissionStoreTests.cs:AddClaimedEmissionStore_RegistersTheStoreAndTheGeneralPruneOnceAsync</tests>
+  /// <tests>tests/Whizbang.Data.Dapper.Postgres.Tests/DapperClaimedEmissionStoreTests.cs:AddClaimedEmissionStore_OnAHostWithoutLogging_StillBuildsThePruneStepAsync</tests>
+  internal static void _addClaimedEmissionStore(IServiceCollection services, string connectionString) {
+    services.TryAddScoped<IClaimedEmissionStore>(_ => new DapperClaimedEmissionStore(connectionString));
+    services.TryAddEnumerable(ServiceDescriptor.Scoped<Whizbang.Core.Workers.IMaintenanceStep, Whizbang.Core.Workers.ClaimedEmissionPruneStep>(sp =>
+      new Whizbang.Core.Workers.ClaimedEmissionPruneStep(
+        sp.GetService<ILogger<Whizbang.Core.Workers.ClaimedEmissionPruneStep>>()
+          ?? Microsoft.Extensions.Logging.Abstractions.NullLogger<Whizbang.Core.Workers.ClaimedEmissionPruneStep>.Instance,
+        sp.GetService<TimeProvider>())));
+  }
+
   internal static void _addDeadLetterStore(IServiceCollection services, string connectionString) {
     services.TryAddSingletonOverNullDefault<IDeadLetterStore>(sp =>
       new DapperDeadLetterStore(
@@ -733,12 +981,93 @@ public static class ServiceCollectionExtensions {
   /// <docs>operations/dead-letter-queue/recovery</docs>
   /// <tests>tests/Whizbang.Data.Dapper.Postgres.Tests/DapperArchiveRestoreRedriveTests.cs:AddWhizbangPostgres_AnAwaitingRestoreDeadLetter_IsRedrivenThroughTheOutbox_OnceItsRestoreCompletesAsync</tests>
   internal static void _addDeadLetterRecoveryService(IServiceCollection services, string connectionString) =>
-    services.TryAddScoped<IDeadLetterRecoveryService>(sp =>
-      new Whizbang.Data.Postgres.PostgresDeadLetterRecoveryService(
+    services.TryAddScoped<IDeadLetterRecoveryService>(sp => {
+      var recovery = new Whizbang.Data.Postgres.PostgresDeadLetterRecoveryService(
         async ct => await OpenConnectionAsync(connectionString, ct).ConfigureAwait(false),
         ownsConnection: true,
         // This driver's SQL names the framework's objects bare and reaches them through the connection's search path.
         static name => name,
         sp.GetService<WorkCoordinatorGate>(),
-        sp.GetRequiredService<Microsoft.Extensions.Options.IOptions<Whizbang.Core.Workers.ClaimWorkerOptions>>().Value.PartitionCount));
+        sp.GetRequiredService<Microsoft.Extensions.Options.IOptions<Whizbang.Core.Workers.ClaimWorkerOptions>>().Value.PartitionCount);
+      // #2832: a recovery refused again as a derived-id collision is counted and logged like any other refusal.
+      recovery.ReportCollisionsTo(sp.GetService<Whizbang.Core.Observability.WorkCoordinatorMetrics>(),
+        sp.GetService<Microsoft.Extensions.Logging.ILogger<Whizbang.Data.Postgres.DerivedIdCollisionNotices.RefusalScope>>());
+      return recovery;
+    });
+
+  private static void _addTurnkeyPerspectivesAndStrategy(
+      IServiceCollection services,
+      string connectionString,
+      JsonSerializerOptions jsonOptions) {
+    // Register only the lightweight defaults/options needed for turnkey perspective stores, callbacks, and
+    // WorkCoordinatorStrategy without pulling in the full worker pipeline (which adds WhizbangRunPermit and
+    // capability providers belonging to AddWhizbang() / AddWhizbangWorkers(), matching the EF Core driver) (#3021).
+    services.TryAddWhizbangDefaults();
+    services.AddOptions<WorkCoordinatorOptions>();
+    services.TryAddSingleton(sp => sp.GetRequiredService<Microsoft.Extensions.Options.IOptions<WorkCoordinatorOptions>>().Value);
+    services.AddOptions<Whizbang.Core.Tracing.TracingOptions>();
+    services.TryAddSingleton<Whizbang.Core.ITimeProvider, Whizbang.Core.SystemTimeProvider>();
+    services.TryAddSingleton<Whizbang.Core.Perspectives.Sync.IPerspectiveSyncSignaler, Whizbang.Core.Perspectives.Sync.LocalSyncSignaler>();
+    services.TryAddSingleton<Whizbang.Core.Perspectives.Sync.ISyncEventTracker, Whizbang.Core.Perspectives.Sync.SyncEventTracker>();
+    services.TryAddSingleton<IGenerationProvider, DefaultGenerationProvider>();
+    services.TryAddSingleton<IPerspectiveChannelWriter, PerspectiveChannelWriter>();
+    // #3218: the in-flight marker's age is the claim's setting, as where the worker pipeline registers the channel.
+    services.TryAddSingleton<IPerspectiveDrainChannel>(
+      sp => new PerspectiveDrainChannel(
+        sp.GetService<TimeProvider>(),
+        TimeSpan.FromSeconds(sp.GetRequiredService<Microsoft.Extensions.Options.IOptions<Whizbang.Core.Workers.ClaimWorkerOptions>>().Value.InFlightDrainMaxAgeSeconds)));
+    services.TryAddSingleton<Whizbang.Core.Workers.PerspectiveCompletionFlushWorker>();
+    services.TryAddSingleton<Whizbang.Core.Workers.FailureFlushWorker>();
+    services.TryAddSingleton<Whizbang.Core.Workers.LeaseRenewalWorker>();
+    services.TryAddSingleton<Whizbang.Core.Workers.IPerspectiveCompletionChannel>(sp => sp.GetRequiredService<Whizbang.Core.Workers.PerspectiveCompletionFlushWorker>());
+    services.TryAddSingleton<Whizbang.Core.Workers.IFailureChannel>(sp => sp.GetRequiredService<Whizbang.Core.Workers.FailureFlushWorker>());
+    services.TryAddSingleton<Whizbang.Core.Workers.ILeaseRenewalChannel>(sp => sp.GetRequiredService<Whizbang.Core.Workers.LeaseRenewalWorker>());
+    services.TryAddSingleton<IWorkNotificationListener, NoOpWorkNotificationListener>();
+    services.TryAddScoped<IWorkFlusher>(sp => (IWorkFlusher)sp.GetRequiredService<IWorkCoordinatorStrategy>());
+
+    services.TryAddSingleton<IPerspectiveStoreFactory>(_ =>
+      new DapperPerspectiveStoreFactory(connectionString, jsonOptions));
+
+    services.TryAddSingleton<IntervalWorkCoordinatorStrategy>(sp => new IntervalWorkCoordinatorStrategy(
+      coordinator: null,
+      sp.GetRequiredService<IServiceInstanceProvider>(),
+      sp.GetRequiredService<WorkCoordinatorOptions>(),
+      sp.GetRequiredService<ILogger<IntervalWorkCoordinatorStrategy>>(),
+      sp.GetRequiredService<IServiceScopeFactory>(),
+      lifecycleMessageDeserializer: sp.GetRequiredService<ILifecycleMessageDeserializer>(),
+      tracingOptions: sp.GetRequiredService<Microsoft.Extensions.Options.IOptionsMonitor<Whizbang.Core.Tracing.TracingOptions>>(),
+      workChannelWriter: sp.GetRequiredService<IWorkChannelWriter>(),
+      inboxChannelWriter: sp.GetRequiredService<IInboxChannelWriter>(),
+      detachedWork: sp.GetRequiredService<DetachedLifecycleWork>(),
+      deferredChannel: sp.GetRequiredService<IDeferredOutboxChannel>(),
+      metrics: sp.GetService<WorkCoordinatorMetrics>(),
+      lifecycleMetrics: sp.GetService<LifecycleMetrics>(),
+      guidOrdering: sp.GetService<Whizbang.Core.Validation.GuidOrderingValidator>()));
+    services.TryAddSingleton<BatchWorkCoordinatorStrategy>(sp => new BatchWorkCoordinatorStrategy(
+      coordinator: null,
+      sp.GetRequiredService<IServiceInstanceProvider>(),
+      sp.GetRequiredService<WorkCoordinatorOptions>(),
+      sp.GetRequiredService<ILogger<BatchWorkCoordinatorStrategy>>(),
+      sp.GetRequiredService<IServiceScopeFactory>(),
+      lifecycleMessageDeserializer: sp.GetRequiredService<ILifecycleMessageDeserializer>(),
+      tracingOptions: sp.GetRequiredService<Microsoft.Extensions.Options.IOptionsMonitor<Whizbang.Core.Tracing.TracingOptions>>(),
+      workChannelWriter: sp.GetRequiredService<IWorkChannelWriter>(),
+      detachedWork: sp.GetRequiredService<DetachedLifecycleWork>(),
+      deferredChannel: sp.GetRequiredService<IDeferredOutboxChannel>(),
+      metrics: sp.GetService<WorkCoordinatorMetrics>(),
+      lifecycleMetrics: sp.GetService<LifecycleMetrics>(),
+      guidOrdering: sp.GetService<Whizbang.Core.Validation.GuidOrderingValidator>()));
+    services.TryAddScoped<IWorkCoordinatorStrategy>(sp => {
+      var workOptions = sp.GetRequiredService<WorkCoordinatorOptions>();
+      IWorkCoordinatorStrategy inner = workOptions.Strategy switch {
+        WorkCoordinatorStrategy.Interval => new NonDisposingStrategyAdapter(sp.GetRequiredService<IntervalWorkCoordinatorStrategy>()),
+        WorkCoordinatorStrategy.Batch => new NonDisposingStrategyAdapter(sp.GetRequiredService<BatchWorkCoordinatorStrategy>()),
+        _ => WorkCoordinatorStrategyFactory.Create(workOptions.Strategy, sp),
+      };
+      return WorkCoordinatorStrategyFactory.WrapWithStreamAffinity(inner, sp);
+    });
+
+    // TURNKEY: invoke perspective runner callbacks registered by source-generated module initializers (#3021).
+    PerspectiveRunnerCallbackRegistry.InvokeRegistration(services);
+  }
 }

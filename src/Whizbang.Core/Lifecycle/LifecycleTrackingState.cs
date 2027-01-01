@@ -130,6 +130,19 @@ internal sealed partial class LifecycleTrackingState(
     }
   }
 
+  /// <summary>
+  /// Replay mode propagated from the worker before advancing terminal stages (#3129).
+  /// </summary>
+  /// <docs>fundamentals/receptors/lifecycle-receptors#processing-mode</docs>
+  /// <tests>tests/Whizbang.Core.Component.Tests/Workers/PerspectiveWorkerDeepPathChannelTests.BranchCoverage.cs:FirePostLifecycleDetached_WithRealLifecycleCoordinator_PropagatesIsNewFalseAndReplayModeAsync</tests>
+  internal Messaging.ProcessingMode? ProcessingMode { get; set; }
+
+  /// <summary>
+  /// Whether the tracked event is newly processed (<see langword="true"/>) or was already processed
+  /// before a replay (<see langword="false"/>). Defaults to <see langword="true"/> for live events.
+  /// </summary>
+  internal bool IsNewEvent { get; set; } = true;
+
   /// <inheritdoc/>
   public async ValueTask AdvanceToAsync(
     LifecycleStage stage,
@@ -160,35 +173,45 @@ internal sealed partial class LifecycleTrackingState(
       StreamId = _streamId,
       PerspectiveType = _perspectiveType,
       MessageSource = _source,
-      AttemptNumber = 1
+      AttemptNumber = 1,
+      ProcessingMode = ProcessingMode,
+      IsNewEvent = IsNewEvent
     };
 
     if (stage.IsDetached()) {
       // Detached stages: fire-and-forget with own DI scope.
       // The receptor runs independently — if it calls WaitForStreamAsync, it blocks its own task, not the pipeline.
+      // The stage outlives the caller, so it never runs on the caller's token: a lease canceled when the dispatch
+      // returns, or a request that ended, dropped it without a trace (#2661). Only the host stopping ends it, after the
+      // grace period (#2683), and the task is started without a token so a stage the stop ends is still logged.
       _recordStage(stage, stageStopwatch, startedAt);
       var scopeFactory = scopedProvider.GetRequiredService<IServiceScopeFactory>();
+      var detachedCt = DetachedStageCancellation.HostStopping(scopedProvider);
       var detachedTask = Task.Run(async () => {
+        // Not part of the unit of work of the step that started it; its own handling holds its writes (#2944)
+        DispatchOutboxCollector.ClearForDetachedWork();
         try {
           await using var detachedScope = scopeFactory.CreateAsyncScope();
-          await SecurityContextHelper.EstablishFullContextAsync(_envelope, detachedScope.ServiceProvider, ct);
+          await SecurityContextHelper.EstablishFullContextAsync(_envelope, detachedScope.ServiceProvider, detachedCt);
           var detachedInvoker = detachedScope.ServiceProvider.GetService<IReceptorInvoker>();
           if (detachedInvoker is null) {
             return;
           }
-          await detachedInvoker.InvokeAsync(_envelope, stage, context, ct).ConfigureAwait(false);
-        } catch (OperationCanceledException) when (ct.IsCancellationRequested) {
-          // Graceful shutdown
+          await detachedInvoker.InvokeAsync(_envelope, stage, context, detachedCt).ConfigureAwait(false);
+        } catch (OperationCanceledException) when (detachedCt.IsCancellationRequested) {
+          LogDetachedStageStopped(_logger, stage, _envelope.MessageId.Value);
         } catch (Exception ex) {
           // Errors normally surface via receptor telemetry, but a throw BEFORE telemetry (DI scope /
           // security-context failure) would fail the detached stage invisibly — always log it via the
           // injected logger (NullLogger no-ops only for manual construction / a log-free host).
           LogDetachedStageError(_logger, ex, stage, _envelope.MessageId.Value);
         }
-      }, ct);
+      }, CancellationToken.None);
       lock (_lock) {
         _detachedTasks.Add(detachedTask);
       }
+      // Recorded with the host, so its stop waits for the stage for the grace period before disposing the provider (#2683)
+      scopedProvider.GetService<DetachedLifecycleWork>()?.Track(detachedTask);
     } else {
       // Inline stages: await directly — blocks the pipeline until all receptors complete
       await invoker.InvokeAsync(_envelope, stage, context, ct).ConfigureAwait(false);
@@ -217,4 +240,10 @@ internal sealed partial class LifecycleTrackingState(
     Message = "Detached lifecycle stage {Stage} failed for message {MessageId}"
   )]
   private static partial void LogDetachedStageError(ILogger logger, Exception ex, LifecycleStage stage, Guid messageId);
+
+  [LoggerMessage(
+    Level = LogLevel.Information,
+    Message = "Detached lifecycle stage {Stage} for message {MessageId} did not finish: the host is stopping"
+  )]
+  private static partial void LogDetachedStageStopped(ILogger logger, LifecycleStage stage, Guid messageId);
 }

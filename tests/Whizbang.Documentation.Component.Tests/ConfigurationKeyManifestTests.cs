@@ -6,7 +6,6 @@ using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Options;
-using Whizbang.Archive.AzureBlob;
 using Whizbang.Core;
 using Whizbang.Core.Capabilities;
 using Whizbang.Core.Health;
@@ -21,8 +20,8 @@ using Whizbang.Core.Workers;
 using Whizbang.Data.Postgres;
 using Whizbang.Data.Postgres.Notifications;
 using Whizbang.Hosting.AspNet;
-using Whizbang.Offloads.AzureBlob;
 using Whizbang.Sagas;
+using Whizbang.Storage.AzureBlob;
 using Whizbang.Transports.AzureServiceBus;
 using Whizbang.Transports.HotChocolate;
 using Whizbang.Transports.HotChocolate.Middleware;
@@ -73,6 +72,17 @@ public class ConfigurationKeyManifestTests {
       ["Whizbang:BodyOffload:CipherName"] = "aes-gcm",
       ["Whizbang:BodyOffload:Cipher:KeyId"] = "manifest-key",
       ["Whizbang:BodyOffload:Cipher:KeyEncryptionKey"] = Convert.ToBase64String(new byte[32]),
+      // A retired key (#2792): the list index is the consumer's, so it records as '*'.
+      [$"Whizbang:BodyOffload:Cipher:RetiredKeys:{ConfigurationKeyRecorder.PLACEHOLDER}:KeyId"] = "manifest-retired-key",
+      [$"Whizbang:BodyOffload:Cipher:RetiredKeys:{ConfigurationKeyRecorder.PLACEHOLDER}:KeyEncryptionKey"] = Convert.ToBase64String(new byte[32]),
+      // An archive replica (#2870), in the new section and the earlier one: the list index is the consumer's.
+      [$"Whizbang:Storage:AzureBlob:Archive:Replicas:{ConfigurationKeyRecorder.PLACEHOLDER}:ContainerName"] = "manifest-replica",
+      [$"Whizbang:Archive:AzureBlob:Replicas:{ConfigurationKeyRecorder.PLACEHOLDER}:ContainerName"] = "manifest-replica",
+      // #2852: a trusted external issuer of the central service: the list index is the consumer's.
+      [$"Whizbang:Central:TrustedIssuers:{ConfigurationKeyRecorder.PLACEHOLDER}:Issuer"] = "https://manifest.example",
+      // A retention policy (#3009): the list index is the consumer's, so it records as '*'.
+      [$"Whizbang:DataProtection:Retention:Policies:{ConfigurationKeyRecorder.PLACEHOLDER}:DataClass"] = "PersonalData",
+      [$"Whizbang:DataProtection:Retention:Policies:{ConfigurationKeyRecorder.PLACEHOLDER}:Period"] = "30.00:00:00",
     };
     foreach (var (key, value) in values ?? new Dictionary<string, string>()) {
       seeds[key] = value;
@@ -101,18 +111,28 @@ public class ConfigurationKeyManifestTests {
     services.AddWhizbangScope();
     services.AddAzureServiceBusTransport(FAKE_SERVICE_BUS);
     services.AddRabbitMQTransport("amqp://guest:guest@localhost:5672/");
-    services.AddWhizbangAzureBlobOffloadsFromConfiguration(configuration);
-    services.AddWhizbangAzureBlobArchive(configuration);
+    // #2502: the Azure Blob package, as a host that references it gets it: its new keys and the earlier packages' keys.
+    services.AddWhizbangAzureBlobStorage();
     services.AddWhizbangManagedHealth();
     services.AddWhizbangRunControl();
     services.AddWhizbangMessageSecurity();
     services.AddSystemEvents();
     services.AddWhizbangPinnedWorkerPool(_ => { });
+    // #2875: the separate-database subject key store and the key cache over it.
+    Whizbang.Data.Postgres.DataProtection.SubjectKeyDatabaseServiceCollectionExtensions.AddWhizbangSubjectKeyDatabase(services);
     // The table statistics settings are bound by the registration both data drivers call; the provider is
     // the driver's and is never built here.
     Whizbang.Core.Observability.TableStatisticsServiceCollectionExtensions.AddWhizbangTableStatistics(
       services, (_, _) => throw new InvalidOperationException("the manifest harness builds no provider"));
-    services.AddGraphQLServer().AddWhizbangStartupStatus();
+    // #2913: the heavy-work settings are bound by the registration both data drivers call; the admission is the
+    // driver's and is never built here.
+    services.AddWhizbangHeavyWorkAdmission(_ => throw new InvalidOperationException("the manifest harness builds no admission"));
+    services.AddGraphQLServer().WithoutRequestTimeLimit().AddWhizbangStartupStatus();
+    // #2852: the central service, as a host that holds the role registers it (its client is composed apart below: one
+    // service never registers both).
+    Whizbang.Central.CentralServiceCollectionExtensions.AddWhizbangCentral(services);
+    // #3065: the central service's Azure Key Vault backend, as a host that keeps its key encryption key there registers it.
+    Whizbang.Central.AzureKeyVault.AzureKeyVaultCentralServiceCollectionExtensions.AddWhizbangCentralAzureKeyVault(services);
 
     await using var provider = services.BuildServiceProvider();
     foreach (var optionsType in _configuredOptionsTypes(services)) {
@@ -151,6 +171,36 @@ public class ConfigurationKeyManifestTests {
     _tryResolve(() => CapabilityAutoProvision.Resolve(
       new CapabilityId(ConfigurationKeyRecorder.PLACEHOLDER, ConfigurationKeyRecorder.PLACEHOLDER), new CapabilityOptions(), configuration),
       nameof(CapabilityAutoProvision));
+
+    // #2712: the operating-mode binder reads each capability's outcome under each configured mode: two levels of
+    // consumer-chosen names (the mode, the capability), one below the placeholder the recorder enumerates.
+    _tryResolve(() => configuration[Whizbang.Core.OperatingMode.OperatingModeOptions.MODES_SECTION + ":" + ConfigurationKeyRecorder.PLACEHOLDER
+      + ":Capabilities:" + ConfigurationKeyRecorder.PLACEHOLDER], "OperatingModeCapabilities");
+    // ...and each allowlist entry under each capability under each mode.
+    _tryResolve(() => configuration[Whizbang.Core.OperatingMode.OperatingModeOptions.MODES_SECTION + ":" + ConfigurationKeyRecorder.PLACEHOLDER
+      + ":Allowlists:" + ConfigurationKeyRecorder.PLACEHOLDER + ":" + ConfigurationKeyRecorder.PLACEHOLDER], "OperatingModeAllowlists");
+
+    // #2875: the subject key cache's options are built from configuration by a factory registered as IOptions<>.
+    _tryResolve(() => provider.GetService<IOptions<Whizbang.Core.DataProtection.SubjectKeyCacheOptions>>()?.Value, "SubjectKeyCacheOptions");
+    // #2918: the projection storage default is read by a factory registered as IOptions<> with the pipeline defaults.
+    _tryResolve(() => provider.GetService<IOptions<Whizbang.Core.DataProtection.DataProtectionOptions>>()?.Value, "DataProtectionOptions");
+    // #2980: the erasure feed follower's options are read from configuration by a factory registered as IOptions<>.
+    _tryResolve(() => provider.GetService<IOptions<Whizbang.Core.DataProtection.SubjectErasureFollowerOptions>>()?.Value,
+      "SubjectErasureFollowerOptions");
+    // #3009: the retention sweep's options and policies are read from configuration by a factory registered as IOptions<>.
+    _tryResolve(() => provider.GetService<IOptions<Whizbang.Core.DataProtection.SubjectRetentionOptions>>()?.Value,
+      "SubjectRetentionOptions");
+
+    // #2852: the central-service client, composed as a service that calls the central service registers it.
+    var client = new ServiceCollection().AddSingleton<IConfiguration>(configuration);
+    Whizbang.Central.Client.CentralClientServiceCollectionExtensions.AddWhizbangCentralClient(client);
+    await using (var clientProvider = client.BuildServiceProvider()) {
+      _tryResolve(() => clientProvider.GetService<Whizbang.Central.Client.CentralClientOptions>(), "CentralClientOptions");
+    }
+
+    // #3298: the protected storage-change reconcile's timings are read by the registration both Postgres drivers call,
+    // which builds a database connection, so they are read here the way it reads them.
+    _tryResolve(() => Whizbang.Data.Postgres.DataProtection.ProtectedStorageChangeOptions.Read(configuration), "ProtectedStorageChangeOptions");
 
     // The managed-object reconcile reads its settings by hand at schema initialization and in its maintenance step.
     _tryResolve(() => Whizbang.Data.Postgres.Schema.ManagedSchemaSettings.Read(configuration), "ManagedSchemaSettings");
@@ -231,6 +281,12 @@ public class ConfigurationKeyManifestTests {
     // The lossy-rollback switch (#2122), read beside the override when a Postgres driver builds its assessor;
     // UpgradeOrderTests reads it.
     "Whizbang:Startup:AllowLossyRollback",
+    // The per-side overrides (#2553), read beside the shared ones through UpgradeOrder.ReadOverrides when a Postgres
+    // driver builds its assessor; UpgradeOrderTests reads them.
+    "Whizbang:Startup:Platform:OverrideIncompatibility",
+    "Whizbang:Startup:Application:OverrideIncompatibility",
+    "Whizbang:Startup:Platform:AllowLossyRollback",
+    "Whizbang:Startup:Application:AllowLossyRollback",
   ];
 
   /// <summary>
@@ -241,6 +297,21 @@ public class ConfigurationKeyManifestTests {
     "ConnectionStrings:*",
     "Whizbang:BodyOffload:Cipher:KeyEncryptionKey",
     "Whizbang:BodyOffload:Cipher:PreviousKeyEncryptionKey",
+    "Whizbang:BodyOffload:Cipher:RetiredKeys:*:KeyEncryptionKey",
+    // #2502: bound into the features nested in AzureBlobStorageOptions (the earlier packages' keys under the new ones), so
+    // the read-back of its top-level SensitiveString finds only the shared account's.
+    "Whizbang:Archive:AzureBlob:ConnectionString",
+    "Whizbang:Offloads:AzureBlob:*:ConnectionString",
+    "Whizbang:Storage:AzureBlob:Archive:ConnectionString",
+    "Whizbang:Storage:AzureBlob:Offloads:ConnectionString",
+    // #3065: the key database's settings are built by its registration's factory, not bound as options, so the harness
+    // cannot read them back: its connection string, its key encryption key, and the subject peppers.
+    "Whizbang:DataProtection:KeyDatabase:ConnectionString",
+    "Whizbang:DataProtection:KeyDatabase:KeyEncryptionKey",
+    "Whizbang:DataProtection:KeyDatabase:SubjectPepper",
+    "Whizbang:DataProtection:KeyDatabase:RetiredSubjectPeppers:*:Pepper",
+    // #3089: a key encryption key a rotation retired, read by the same factory.
+    "Whizbang:DataProtection:KeyDatabase:RetiredKeyEncryptionKeys:*:Key",
   ];
 
   private const string SENTINEL = "sentinel:";
@@ -325,6 +396,14 @@ public class ConfigurationKeyManifestTests {
 
     await Assert.That(expected.Count).IsGreaterThan(100).Because("the defaults must be read, or the comparison proves nothing");
     await Assert.That(expected).Contains("Whizbang:Workers:CoalescingOutbox:Partitions=4");
+    // A default held by a nested options object a feature leaves unset (#2502), and by the earlier key that still binds it.
+    foreach (var section in new[] { "Whizbang:Storage:AzureBlob:Archive", "Whizbang:Archive:AzureBlob" }) {
+      await Assert.That(expected).Contains($"{section}:CompressionLevel=4").And.Contains($"{section}:ConnectionName=default")
+        .And.Contains($"{section}:ContainerName=whizbang-archive").And.Contains($"{section}:MaxEventsPerChunk=10000")
+        .And.Contains($"{section}:LocationMismatch=Error")
+        .Because("a nested options object's defaults must reach the startup settings report");
+    }
+    await Assert.That(expected).Contains("Whizbang:Storage:AzureBlob:Offloads:ContainerName=whizbang-offload-bodies");
     await Assert.That(listed).IsEquivalentTo(expected)
       .Because("a default in code changed; regenerate Baselines/configuration-defaults.txt with WHIZBANG_UPDATE_CONFIGURATION_KEYS=1");
   }
@@ -356,6 +435,14 @@ public class ConfigurationKeyManifestTests {
             }
             break;
           }
+        }
+      }
+    }
+    foreach (var key in manifested) {
+      foreach (var (earlier, now) in _movedSections) {
+        if (key.StartsWith(earlier, StringComparison.OrdinalIgnoreCase)
+            && defaults.TryGetValue(now + key[earlier.Length..], out var moved)) {
+          defaults.TryAdd(key, moved);
         }
       }
     }
@@ -397,10 +484,27 @@ public class ConfigurationKeyManifestTests {
       if (property is null) {
         return false;
       }
-      value = property.GetValue(value);
+      // A nested options object a feature leaves unset (#2502: AzureBlobStorageOptions.Archive) holds, once set, what a
+      // new one of its type holds: its keys default to that.
+      value = property.GetValue(value) ?? _freshNested(property.PropertyType);
     }
     return true;
   }
+
+  // A new instance of a nested options type, or null for a type that is not one (no public parameterless constructor).
+  private static object? _freshNested(Type type) =>
+    type.IsClass && type != typeof(string) && type.Namespace?.StartsWith("Whizbang", StringComparison.Ordinal) == true
+      && type.GetConstructor(Type.EmptyTypes) is not null
+      ? Activator.CreateInstance(type)
+      : null;
+
+  /// <summary>
+  /// Sections a package moved, still read under their earlier name (#2502): each earlier key reports the default of the key
+  /// it moved to, since both bind the same setting.
+  /// </summary>
+  private static readonly (string Earlier, string Now)[] _movedSections = [
+    ("Whizbang:Archive:AzureBlob:", "Whizbang:Storage:AzureBlob:Archive:"),
+  ];
 
   /// <summary>A default as configuration would spell it; null for no value or one that is not a single setting.</summary>
   private static string? _format(object? value) => value switch {

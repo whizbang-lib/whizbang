@@ -20,7 +20,9 @@ namespace Whizbang.Core.Messaging;
 /// <param name="jsonOptions">The host's JSON serializer options. Every read uses them with every registered
 /// context behind their resolver (see <c>JsonContextRegistry.WithCompleteChain</c>), so a host whose
 /// options chain only some contexts still reads what the transport stored. If null, the registry alone.</param>
-public sealed class JsonLifecycleMessageDeserializer(JsonSerializerOptions? jsonOptions = null) : ILifecycleMessageDeserializer {
+public sealed class JsonLifecycleMessageDeserializer(
+    JsonSerializerOptions? jsonOptions = null, DataProtection.ProtectedPayloadLeases? protectedPayloads = null) : ILifecycleMessageDeserializer {
+  private readonly DataProtection.ProtectedPayloadLeases _protectedPayloads = protectedPayloads ?? DataProtection.ProtectedPayloadLeases.None;
   private readonly JsonSerializerOptions? _hostOptions = jsonOptions;
 
   /// <summary>
@@ -118,6 +120,8 @@ public sealed class JsonLifecycleMessageDeserializer(JsonSerializerOptions? json
 
     // Deserialize the JsonElement to the target type
     try {
+      // #2850: a protected payload is read under its keys, resolved here for every lifecycle and receive path.
+      using var keys = _protectedPayloads.EnterForRead(jsonTypeInfo.Type, jsonElement);
       var message = jsonElement.Deserialize(jsonTypeInfo)
         ?? throw new InvalidOperationException(
           $"Deserialization of type '{messageTypeName}' returned null. " +

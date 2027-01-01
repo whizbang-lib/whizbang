@@ -1,9 +1,11 @@
 // Copyright (c) whizbang-lib contributors.
 // SPDX-License-Identifier: MIT
 
+using System.Data.Common;
 using System.Text.Json;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Time.Testing;
 using TUnit.Assertions;
@@ -495,7 +497,8 @@ public class CoalesceShipWorkerTests {
       IWorkCoordinator coordinator,
       CoalesceGroupResolver? resolver,
       FakeTimeProvider time,
-      Whizbang.Core.RunControl.WhizbangRunPermit? permit = null) {
+      Whizbang.Core.RunControl.WhizbangRunPermit? permit = null,
+      ILogger<CoalesceShipWorker>? logger = null) {
     var services = new ServiceCollection();
     services.AddSingleton<IWorkCoordinator>(coordinator);
     services.AddSingleton<IEnvelopeSerializer>(new EnvelopeSerializer(
@@ -506,7 +509,7 @@ public class CoalesceShipWorkerTests {
     return new CoalesceShipWorker(
       scopeFactory: sp.GetRequiredService<IServiceScopeFactory>(),
       instanceProvider: new Whizbang.Core.Observability.ServiceInstanceProvider(configuration: new ConfigurationBuilder().Build()),
-      logger: NullLogger<CoalesceShipWorker>.Instance,
+      logger: logger ?? NullLogger<CoalesceShipWorker>.Instance,
       compositeFactory: new CompositeFactory(),
       coalesceResolver: resolver,
       timeProvider: time,
@@ -919,6 +922,122 @@ public class CoalesceShipWorkerTests {
         .Because("each folded single's stream id rides the wire — the composite is transport "
                + "packaging, not a stream-identity rewrite");
     }
+  }
+
+  [Test]
+  [Timeout(30000)]
+  public async Task ExecuteAsync_TransientDbTickAndRecoveryFailures_LogWarningNotErrorAsync(CancellationToken testToken) {
+    var time = new SignalingTimeProvider(_testNow);
+    var logger = new CapturingCoalesceLogger();
+    var coordinator = new TransientThenHealthyCoalesceCoordinator(
+      recoveryFailure: new FakeTransientDbException("query_wait_timeout", "08P01", isTransient: true),
+      tickFailure: new FakeTransientDbException("query_wait_timeout", "08P01", isTransient: true));
+    var worker = _buildWorker(coordinator, _oneGroupResolver(time), time, logger: logger);
+    using var cts = new CancellationTokenSource();
+
+    await worker.StartAsync(cts.Token);
+    await time.WaitForTimerAsync(testToken);
+    time.Advance(TimeSpan.FromSeconds(30));
+    await coordinator.StatsSucceeded.Task.WaitAsync(TimeSpan.FromSeconds(10), testToken);
+
+    await cts.CancelAsync();
+    await worker.StopAsync(CancellationToken.None);
+
+    var errors = logger.Entries.Where(e => e.Level == LogLevel.Error).ToList();
+    var warnings = logger.Entries.Where(e => e.Level == LogLevel.Warning).ToList();
+    await Assert.That(errors).IsEmpty()
+      .Because("transient database/pool saturation (08P01) that recovers on the next tick is a Warning, not an unhandled application Error");
+    await Assert.That(warnings.Count).IsGreaterThanOrEqualTo(2)
+      .Because("both the transient recovery failure and the transient tick failure are logged at Warning with their SQLSTATE/reason");
+    await Assert.That(warnings.All(w => w.Message.Contains("08P01", StringComparison.Ordinal))).IsTrue();
+  }
+
+  [Test]
+  [Timeout(30000)]
+  public async Task ExecuteAsync_NonTransientTickFailure_StillLogsErrorAsync(CancellationToken testToken) {
+    var time = new SignalingTimeProvider(_testNow);
+    var logger = new CapturingCoalesceLogger();
+    var coordinator = new TransientThenHealthyCoalesceCoordinator(
+      recoveryFailure: null,
+      tickFailure: new InvalidOperationException("bug in coordinator"));
+    var worker = _buildWorker(coordinator, _oneGroupResolver(time), time, logger: logger);
+    using var cts = new CancellationTokenSource();
+
+    await worker.StartAsync(cts.Token);
+    await time.WaitForTimerAsync(testToken);
+    time.Advance(TimeSpan.FromSeconds(30));
+    await coordinator.StatsSucceeded.Task.WaitAsync(TimeSpan.FromSeconds(10), testToken);
+
+    await cts.CancelAsync();
+    await worker.StopAsync(CancellationToken.None);
+
+    await Assert.That(logger.Entries.Any(e => e.Level == LogLevel.Error)).IsTrue()
+      .Because("a non-transient defect must still log at Error");
+  }
+
+  [System.Diagnostics.CodeAnalysis.SuppressMessage("Roslynator", "RCS1194:Implement exception constructors",
+    Justification = "Standard constructors are present; test exception is thrown in-process and never serialized.")]
+  private sealed class FakeTransientDbException : DbException {
+    public FakeTransientDbException() { }
+    public FakeTransientDbException(string message) : base(message) { }
+    public FakeTransientDbException(string message, Exception innerException) : base(message, innerException) { }
+    public FakeTransientDbException(string message, string sqlState, bool isTransient) : base(message) {
+      SqlState = sqlState;
+      IsTransient = isTransient;
+    }
+
+    public override string? SqlState { get; }
+    public override bool IsTransient { get; }
+  }
+
+  private sealed class CapturingCoalesceLogger : ILogger<CoalesceShipWorker> {
+    private readonly Lock _lock = new();
+    public List<(LogLevel Level, string Message)> Entries { get; } = [];
+    public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
+    public bool IsEnabled(LogLevel logLevel) => true;
+    public void Log<TState>(LogLevel logLevel, Microsoft.Extensions.Logging.EventId eventId, TState state, Exception? exception, Func<TState, Exception?, string> formatter) {
+      lock (_lock) {
+        Entries.Add((logLevel, formatter(state, exception)));
+      }
+    }
+  }
+
+  private sealed class SignalingTimeProvider(DateTimeOffset startDateTime) : FakeTimeProvider(startDateTime) {
+    private readonly TaskCompletionSource _timerCreated = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period) {
+      var timer = base.CreateTimer(callback, state, dueTime, period);
+      _timerCreated.TrySetResult();
+      return timer;
+    }
+    public Task WaitForTimerAsync(CancellationToken ct) => _timerCreated.Task.WaitAsync(TimeSpan.FromSeconds(5), ct);
+  }
+
+  private sealed class TransientThenHealthyCoalesceCoordinator(Exception? recoveryFailure, Exception? tickFailure) : IWorkCoordinator {
+    private int _recoveryAttempts;
+    private int _statsAttempts;
+    public TaskCompletionSource StatsSucceeded { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+    public Task<IReadOnlyList<CoalesceGroupStats>> GetPendingCoalesceGroupStatsAsync(CancellationToken cancellationToken = default) {
+      if (Interlocked.Increment(ref _statsAttempts) == 1 && tickFailure is not null) {
+        return Task.FromException<IReadOnlyList<CoalesceGroupStats>>(tickFailure);
+      }
+      StatsSucceeded.TrySetResult();
+      return Task.FromResult<IReadOnlyList<CoalesceGroupStats>>([]);
+    }
+
+    public Task<int> ReleaseMaturedCoalesceAsync(string group, CancellationToken cancellationToken = default) {
+      if (Interlocked.Increment(ref _recoveryAttempts) == 1 && recoveryFailure is not null) {
+        return Task.FromException<int>(recoveryFailure);
+      }
+      return Task.FromResult(0);
+    }
+
+    public Task DeregisterInstanceAsync(Guid instanceId, CancellationToken cancellationToken = default) => Task.CompletedTask;
+    public Task<WorkCoordinatorStatistics> GatherStatisticsAsync(CancellationToken cancellationToken = default) => Task.FromResult(new WorkCoordinatorStatistics());
+    public Task<PerspectiveCursorInfo?> GetPerspectiveCursorAsync(Guid streamId, string perspectiveName, CancellationToken cancellationToken = default) => Task.FromResult<PerspectiveCursorInfo?>(null);
+    public Task ReportPerspectiveCompletionAsync(PerspectiveCursorCompletion completion, CancellationToken cancellationToken = default) => Task.CompletedTask;
+    public Task ReportPerspectiveFailureAsync(PerspectiveCursorFailure failure, CancellationToken cancellationToken = default) => Task.CompletedTask;
+    public Task StoreInboxMessagesAsync(InboxMessage[] messages, int partitionCount, CancellationToken cancellationToken = default) => Task.CompletedTask;
   }
 
 }

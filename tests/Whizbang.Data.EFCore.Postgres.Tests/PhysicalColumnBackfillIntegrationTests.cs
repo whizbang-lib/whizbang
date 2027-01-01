@@ -6,6 +6,7 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Threading.Tasks;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Diagnostics;
 using Npgsql;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
@@ -36,7 +37,7 @@ namespace Whizbang.Data.EFCore.Postgres.Tests;
 /// </remarks>
 [Category("Integration")]
 [Category("Shard2")]
-public class PhysicalColumnBackfillIntegrationTests : IAsyncDisposable {
+public class PhysicalColumnBackfillIntegrationTests {
   static PhysicalColumnBackfillIntegrationTests() {
     AppContext.SetSwitch("Npgsql.EnableLegacyTimestampBehavior", false);
   }
@@ -120,12 +121,8 @@ public class PhysicalColumnBackfillIntegrationTests : IAsyncDisposable {
     }
   }
 
-  public async ValueTask DisposeAsync() {
-    await TeardownAsync();
-    GC.SuppressFinalize(this);
-  }
-
-  private TestDbContext _context() => new(new DbContextOptionsBuilder<TestDbContext>().UseNpgsql(_connectionString).Options);
+  // EF Core fails the 21st provider a process builds; ignore it so this result never depends on what shares the shard (#2748).
+  private TestDbContext _context() => new(new DbContextOptionsBuilder<TestDbContext>().UseNpgsql(_connectionString).ConfigureWarnings(w => w.Ignore(CoreEventId.ManyServiceProvidersCreatedWarning)).Options);
 
   private async Task _writeAsync(PhysicalBackfillModel m) {
     await using var ctx = _context();

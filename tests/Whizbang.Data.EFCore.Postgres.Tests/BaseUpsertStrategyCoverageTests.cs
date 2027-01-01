@@ -4,6 +4,7 @@
 using System.Reflection;
 using System.Text.Json;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Diagnostics;
 using Npgsql;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
@@ -109,6 +110,47 @@ public class BaseUpsertStrategyCoverageTests {
     }
   }
 
+  /// <summary>Records whether each saved perspective row's scope was marked modified.</summary>
+  private sealed class ScopeModifiedRecorder : SaveChangesInterceptor {
+    public List<bool> ScopeModified { get; } = [];
+
+    public override ValueTask<InterceptionResult<int>> SavingChangesAsync(
+        DbContextEventData eventData, InterceptionResult<int> result, CancellationToken cancellationToken = default) {
+      foreach (var entry in eventData.Context!.ChangeTracker.Entries<PerspectiveRow<HookableModel>>()) {
+        if (entry.State == EntityState.Modified) {
+          ScopeModified.Add(entry.Property(e => e.Scope).IsModified);
+        }
+      }
+      return base.SavingChangesAsync(eventData, result, cancellationToken);
+    }
+  }
+
+  // The Entity Framework path (the fallback when the atomic statement cannot run) leaves a converted scope out of an
+  // UPDATE, as it always left the complex one out (dotnet/efcore#40026, #3297): writing back the scope it read would
+  // undo a rescoping committed in between.
+  [Test]
+  public async Task Upsert_UpdateOfARowWithAConvertedScope_LeavesTheScopeUnmodifiedUnlessForcedAsync() {
+    var recorder = new ScopeModifiedRecorder();
+    var options = new DbContextOptionsBuilder<HookableDbContext>()
+      .UseInMemoryDatabase($"hookable-{TrackedGuid.New()}")
+      .ConfigureWarnings(w => w.Ignore(CoreEventId.ManyServiceProvidersCreatedWarning))
+      .AddInterceptors(recorder)
+      .Options;
+    var strategy = new InMemoryUpsertStrategy();
+    Guid testId = TrackedGuid.New();
+    var metadata = new PerspectiveMetadata { EventType = "Test", EventId = TrackedGuid.New().ToString(), Timestamp = new DateTime(2026, 1, 1, 0, 0, 0, DateTimeKind.Utc) };
+
+    foreach (var (status, force) in new[] { ("Created", false), ("Updated", false), ("Rescoped", true) }) {
+      await using var context = new HookableDbContext(options);
+      await strategy.UpsertPerspectiveRowAsync(
+        context, "wh_per_hookable_model", testId, new HookableModel { Status = status }, metadata,
+        new PerspectiveScope { TenantId = "tenant-" + status }, forceUpdateScope: force);
+    }
+
+    await Assert.That(recorder.ScopeModified).IsEquivalentTo([false, true])
+      .Because("an ordinary update leaves the scope alone and a rescoping update writes it");
+  }
+
   private sealed class RecordingSetPropertyHook(Action<IApplyHookBuilder<HookableModel>, ApplyHookContext> body)
       : IApplyHook<HookableModel> {
     public void Configure(IApplyHookBuilder<HookableModel> builder, ApplyHookContext context) => body(builder, context);
@@ -126,8 +168,10 @@ public class BaseUpsertStrategyCoverageTests {
       PerEventApplyHooks.Registry = WhizbangApplyHooks.CreatePerEventWithDefaults()
         .Register<HookableModel>(new RecordingSetPropertyHook((b, _) => b.SetProperty(m => m.Status, "HookApplied")));
 
+      // EF Core fails the 21st provider a process builds; ignore it so this result never depends on what shares the shard (#2748).
       var options = new DbContextOptionsBuilder<HookableDbContext>()
         .UseInMemoryDatabase($"hookable-{Guid.NewGuid()}")
+        .ConfigureWarnings(w => w.Ignore(CoreEventId.ManyServiceProvidersCreatedWarning))
         .Options;
       await using var context = new HookableDbContext(options);
       var strategy = new InMemoryUpsertStrategy();
@@ -162,8 +206,10 @@ public class BaseUpsertStrategyCoverageTests {
       PerEventApplyHooks.Registry = WhizbangApplyHooks.CreatePerEventWithDefaults()
         .Register<HookableModel>(new RecordingSetPropertyHook((b, _) => b.SetColumn(ApplyHookColumns.UPDATED_AT, null)));
 
+      // EF Core fails the 21st provider a process builds; ignore it so this result never depends on what shares the shard (#2748).
       var options = new DbContextOptionsBuilder<HookableDbContext>()
         .UseInMemoryDatabase($"hookable-{Guid.NewGuid()}")
+        .ConfigureWarnings(w => w.Ignore(CoreEventId.ManyServiceProvidersCreatedWarning))
         .Options;
       await using var context = new HookableDbContext(options);
       var strategy = new InMemoryUpsertStrategy();
@@ -199,8 +245,10 @@ public class BaseUpsertStrategyCoverageTests {
       PerEventApplyHooks.Registry = WhizbangApplyHooks.CreatePerEventWithDefaults()
         .Register<HookableModel>(new RecordingSetPropertyHook((b, _) => b.SetColumn(ApplyHookColumns.UPDATED_AT, sentinel)));
 
+      // EF Core fails the 21st provider a process builds; ignore it so this result never depends on what shares the shard (#2748).
       var options = new DbContextOptionsBuilder<HookableDbContext>()
         .UseInMemoryDatabase($"hookable-{Guid.NewGuid()}")
+        .ConfigureWarnings(w => w.Ignore(CoreEventId.ManyServiceProvidersCreatedWarning))
         .Options;
       await using var context = new HookableDbContext(options);
       var strategy = new InMemoryUpsertStrategy();
@@ -269,7 +317,10 @@ public class BaseUpsertStrategyCoverageIntegrationTests : EFCoreTestBase {
   /// <summary>The widget model's entry in the process-wide TTL registry, which these tests set and take away.</summary>
   internal const string WIDGET_TTL_KEY = "PerspectiveTtlRegistry.UpsertCoverageWidgetModel";
 
-  private const string WIDGET_TABLE = "wh_per_upsert_coverage_widget";
+  private const string WIDGET_TABLE = "wh_per_upsert_coverage_widget__store";
+
+  // The widget model's name as the collective tables key it.
+  private static readonly string _widgetModel = TypeNameFormatter.FormatClrTypeName(typeof(UpsertCoverageWidgetModel));
 
   [After(Test)]
   public Task ResetProcessWideStateAsync() {
@@ -284,7 +335,7 @@ public class BaseUpsertStrategyCoverageIntegrationTests : EFCoreTestBase {
     await using var conn = new NpgsqlConnection(ConnectionString);
     await conn.OpenAsync();
     await using var cmd = new NpgsqlCommand($@"
-      DROP TABLE IF EXISTS {WIDGET_TABLE};
+      DROP TABLE IF EXISTS {WIDGET_TABLE} CASCADE;
       CREATE TABLE {WIDGET_TABLE} (
         id UUID NOT NULL PRIMARY KEY,
         data JSONB NOT NULL, metadata JSONB NOT NULL, scope JSONB NOT NULL,
@@ -296,7 +347,8 @@ public class BaseUpsertStrategyCoverageIntegrationTests : EFCoreTestBase {
   }
 
   private UpsertCoverageWidgetDbContext _createWidgetDbContext(EntityFrameworkCommandCounter? counter = null) {
-    var builder = new DbContextOptionsBuilder<UpsertCoverageWidgetDbContext>().UseNpgsql(ConnectionString);
+    // EF Core fails the 21st provider a process builds; ignore it so this result never depends on what shares the shard (#2748).
+    var builder = new DbContextOptionsBuilder<UpsertCoverageWidgetDbContext>().UseNpgsql(ConnectionString).ConfigureWarnings(w => w.Ignore(CoreEventId.ManyServiceProvidersCreatedWarning));
     if (counter is not null) {
       builder.AddInterceptors(counter);
     }
@@ -537,8 +589,9 @@ public class BaseUpsertStrategyCoverageIntegrationTests : EFCoreTestBase {
   [Test]
   public async Task Upsert_ThroughAContextThatDoesNotMapTheRow_WritesTheNamedTableViaTheAtomicPathAsync() {
     await _createWidgetTableAsync();
+    // EF Core fails the 21st provider a process builds; ignore it so this result never depends on what shares the shard (#2748).
     await using var context = new UnmappedDbContext(
-      new DbContextOptionsBuilder<UnmappedDbContext>().UseNpgsql(ConnectionString).Options);
+      new DbContextOptionsBuilder<UnmappedDbContext>().UseNpgsql(ConnectionString).ConfigureWarnings(w => w.Ignore(CoreEventId.ManyServiceProvidersCreatedWarning)).Options);
     var strategy = new PostgresUpsertStrategy();
     var testId = Guid.CreateVersion7();
     var reference = Guid.CreateVersion7();
@@ -558,6 +611,170 @@ public class BaseUpsertStrategyCoverageIntegrationTests : EFCoreTestBase {
 
     await Assert.That(name).IsEqualTo("Unmapped");
     await Assert.That(refId).IsEqualTo(reference);
+  }
+
+  // The branches of the atomic write that a scope in flight turns on (#3028 decisions and absences, #3063 lives, #928
+  // versions) take the table by name too, so each still writes through a context that maps no row. With no mapping
+  // there is no EF schema, and the framework tables they touch resolve through the search path, as the row's table does.
+  [Test]
+  public async Task Upsert_ThroughAContextThatDoesNotMapTheRow_WritesTheDecisionsItCarriesAsync() {
+    await _createWidgetTableAsync();
+    var row = Guid.CreateVersion7();
+    await using var conn = new NpgsqlConnection(ConnectionString);
+    await conn.OpenAsync();
+    var model = await _scalarAsync<int>(conn, "SELECT wh_collective_model_key($1)", _widgetModel);
+    var apply = await _scalarAsync<long>(conn,
+      "INSERT INTO wh_collective_apply_progress (event_id, entry_key, completed, applied_at, stamped) "
+      + "VALUES ($1, 'H.Apply:M', true, now(), true) RETURNING apply_id", Guid.CreateVersion7());
+    await _executeAsync(conn,
+      "INSERT INTO wh_collective_stamps (model_key, row_id, life_id, apply_id, anchor_event_id) VALUES ($1, $2, $3, $4, NULL)",
+      model, row, Guid.Empty, apply);
+    var decisions = new CollectiveRowDecisionSet(_widgetModel, "Tests.UnmappedPerspective", null, [
+      new CollectiveRowDecision(apply, Reached: false, WasReached: true, null, null),
+    ]);
+
+    using (CollectiveRowDecisions.Begin(row, decisions)) {
+      await _upsertThroughUnmappedContextAsync(ConnectionString, WIDGET_TABLE, row, new UpsertCoverageWidgetModel { Id = row, Name = "decided" });
+    }
+
+    await Assert.That(await _scalarAsync<string>(conn, $"SELECT data->>'Name' FROM {WIDGET_TABLE} WHERE id = $1", row)).IsEqualTo("decided");
+    await Assert.That(await _scalarAsync<long>(conn, "SELECT count(*) FROM wh_collective_stamps WHERE apply_id = $1", apply))
+      .IsEqualTo(0L).Because("the decision of not reached rode in the row's statement and deleted the apply's stamp");
+  }
+
+  [Test]
+  public async Task Upsert_ThroughAContextThatDoesNotMapTheRow_RecordsTheAbsenceItCarriesAsync() {
+    await _createWidgetTableAsync();
+    var row = Guid.CreateVersion7();
+    var left = Guid.CreateVersion7();
+    var change = new CollectiveRowAbsenceChange(_widgetModel, ["Tests.Collective"], "Tests.UnmappedPerspective") {
+      Departure = new CollectiveAbsenceDeparture(CollectiveAbsenceKind.SoftDeleted, Guid.Empty, "tenant-a", left, null),
+    };
+
+    using (CollectiveRowAbsences.Begin(row, change)) {
+      await _upsertThroughUnmappedContextAsync(ConnectionString, WIDGET_TABLE, row, new UpsertCoverageWidgetModel { Id = row, Name = "deleted" });
+    }
+
+    await using var conn = new NpgsqlConnection(ConnectionString);
+    await conn.OpenAsync();
+    await Assert.That(await _scalarAsync<string>(conn, $"SELECT data->>'Name' FROM {WIDGET_TABLE} WHERE id = $1", row)).IsEqualTo("deleted");
+    await Assert.That(await _scalarAsync<string>(conn,
+        "SELECT kind || ':' || (left_event_id = $2) || ':' || tenant FROM wh_collective_absences WHERE row_id = $1 AND returned_mark IS NULL",
+        row, left))
+      .IsEqualTo("1:true:tenant-a").Because("the record's departure was recorded in the row's statement");
+  }
+
+  [Test]
+  public async Task Upsert_ThroughAContextThatDoesNotMapTheRow_PutsAnArchivedRecordBack_UnderTheNamedTableAsync() {
+    await using var db = await Perspectives.LivesDatabase.CreateAsync("unmap_undel");
+    var stream = Guid.CreateVersion7();
+    var deleting = Guid.CreateVersion7();
+    await Perspectives.SoftDeleteStoreSqlTests._insertAsync(db, stream, deleting, DateTimeOffset.UnixEpoch.AddDays(1), "archived");
+    await db.ExecuteAsync("SELECT wh_archive_deleted_lives(@t, interval '1 day', 1000)", ("t", Perspectives.LivesDatabase.ORDER_TABLE));
+
+    using (PerspectiveRowLife.Begin(stream, new PerspectiveLifeWrite(deleting, PerspectiveLives.LiveKey, null))) {
+      await _upsertThroughUnmappedContextAsync(db.ConnectionString, Perspectives.LivesDatabase.ORDER_TABLE, stream,
+        new LivesOrder { OrderId = stream, Name = "restored", Changes = 2 });
+    }
+
+    var lives = await db.LivesAsync(Perspectives.LivesDatabase.ORDER_TABLE, stream);
+    await Assert.That(lives.Count).IsEqualTo(1);
+    await Assert.That(lives[0].DeletedId).IsEqualTo(PerspectiveLives.LiveKey).Because("the undelete put the archived record back, then moved it");
+    await Assert.That(await db.ScalarAsync<long>("SELECT count(*) FROM wh_perspective_archived_lives WHERE stream_id = @id", ("id", stream)))
+      .IsEqualTo(0L).Because("with no mapping, the named table is the store the record was archived under");
+  }
+
+  [Test]
+  public async Task Upsert_ThroughAContextThatDoesNotMapTheRow_OnAVersionTheRowNoLongerHas_IsRefusedAsAConflictAsync() {
+    await _createWidgetTableAsync();
+    var row = Guid.CreateVersion7();
+    await _upsertThroughUnmappedContextAsync(ConnectionString, WIDGET_TABLE, row, new UpsertCoverageWidgetModel { Id = row, Name = "first" });
+    await using var context = _unmappedContext(ConnectionString);
+    var stale = PerspectiveRowVersion.Of(1);
+
+    await Assert.That(async () => await new PostgresUpsertStrategy().UpsertPerspectiveRowAsync(
+        context, WIDGET_TABLE, row, new UpsertCoverageWidgetModel { Id = row, Name = "second" },
+        new PerspectiveMetadata { EventType = "WidgetRenamed", EventId = Guid.CreateVersion7().ToString(), Timestamp = DateTime.UnixEpoch },
+        new PerspectiveScope(), forceUpdateScope: false, stale))
+      .Throws<PerspectiveRowConflictException>().Because("the refused write is explained from the named table, live record or not");
+  }
+
+  // A write that moves a record between lives (#3063) never falls back to the Entity Framework path, which cannot write a
+  // life: its failure, here a move onto a key another record holds, is the database's own error, raised as it is.
+  [Test]
+  public async Task ALifeWriteThatFails_IsRaisedAsTheDatabasesError_NeverFallenBackFromAsync() {
+    await using var db = await Perspectives.LivesDatabase.CreateAsync("cov_life_fail");
+    var stream = Guid.CreateVersion7();
+    var deleting = Guid.CreateVersion7();
+    await Perspectives.SoftDeleteStoreSqlTests._insertAsync(db, stream, PerspectiveLives.LiveKey, null, "live");
+    await Perspectives.SoftDeleteStoreSqlTests._insertAsync(db, stream, deleting, DateTimeOffset.UnixEpoch, "deleted");
+    await using var context = db.Context();
+
+    PostgresException? moved;
+    using (PerspectiveRowLife.Begin(stream, new PerspectiveLifeWrite(PerspectiveLives.LiveKey, deleting, DateTimeOffset.UnixEpoch))) {
+      moved = await Assert.ThrowsAsync<PostgresException>(() => new PostgresUpsertStrategy().UpsertPerspectiveRowAsync(
+        context, Perspectives.LivesDatabase.ORDER_TABLE, stream, new LivesOrder { OrderId = stream, Name = "moved" },
+        new PerspectiveMetadata { EventType = "Deleted", EventId = deleting.ToString("D"), Timestamp = DateTime.UnixEpoch },
+        new PerspectiveScope()));
+    }
+
+    await Assert.That(moved!.SqlState).IsEqualTo(PostgresErrorCodes.UniqueViolation);
+  }
+
+  // The atomic write falls back to the Entity Framework path when Npgsql cannot write a value, and catches only the exception
+  // Npgsql reports that with: an InvalidCastException, whose inner NotSupportedException (a jsonb value it cannot serialize)
+  // never reaches the catch on its own. If Npgsql ever threw it bare, this fails, and the catch must take it again.
+  [Test]
+  public async Task Npgsql_ReportsAValueItCannotWrite_AsAnInvalidCastException_NeverABareNotSupportedExceptionAsync() {
+    async Task<Exception?> writeAsync(NpgsqlParameter parameter) {
+      await using var connection = new NpgsqlConnection(ConnectionString);
+      await connection.OpenAsync();
+      await using var command = new NpgsqlCommand("SELECT @p IS NULL", connection);
+      command.Parameters.Add(parameter);
+      try {
+        await command.ExecuteScalarAsync();
+        return null;
+      } catch (Exception ex) {
+        return ex;
+      }
+    }
+
+    var untyped = await writeAsync(new NpgsqlParameter("p", new { Unwritable = 1 }));
+    var jsonb = await writeAsync(new NpgsqlParameter("p", NpgsqlTypes.NpgsqlDbType.Jsonb) { Value = new { Unwritable = 1 } });
+
+    await Assert.That(untyped).IsTypeOf<InvalidCastException>();
+    await Assert.That(jsonb).IsTypeOf<InvalidCastException>();
+    await Assert.That(jsonb!.InnerException).IsTypeOf<NotSupportedException>();
+  }
+
+  private static UnmappedDbContext _unmappedContext(string connectionString) =>
+    // EF Core fails the 21st provider a process builds; ignore it so this result never depends on what shares the shard (#2748).
+    new(new DbContextOptionsBuilder<UnmappedDbContext>().UseNpgsql(connectionString)
+      .ConfigureWarnings(w => w.Ignore(CoreEventId.ManyServiceProvidersCreatedWarning)).Options);
+
+  private static async Task _upsertThroughUnmappedContextAsync<TModel>(string connectionString, string table, Guid id, TModel model)
+      where TModel : class {
+    await using var context = _unmappedContext(connectionString);
+    await new PostgresUpsertStrategy().UpsertPerspectiveRowAsync(
+      context, table, id, model,
+      new PerspectiveMetadata { EventType = "Changed", EventId = Guid.CreateVersion7().ToString(), Timestamp = DateTime.UnixEpoch },
+      new PerspectiveScope());
+  }
+
+  private static async Task _executeAsync(NpgsqlConnection conn, string sql, params object[] args) {
+    await using var command = new NpgsqlCommand(sql, conn);
+    foreach (var arg in args) {
+      command.Parameters.Add(new NpgsqlParameter { Value = arg });
+    }
+    await command.ExecuteNonQueryAsync();
+  }
+
+  private static async Task<T> _scalarAsync<T>(NpgsqlConnection conn, string sql, params object[] args) {
+    await using var command = new NpgsqlCommand(sql, conn);
+    foreach (var arg in args) {
+      command.Parameters.Add(new NpgsqlParameter { Value = arg });
+    }
+    return (T)(await command.ExecuteScalarAsync())!;
   }
 
   // If the atomic path stopped binding the expires_at parameter for a TTL-registered model, a TtlRow

@@ -21,12 +21,21 @@ internal sealed class RecordingDispatcher : IDispatcher {
   public int OptionsCallCount { get; private set; }
   public int PublishOnceCallCount { get; private set; }
   public DispatchOptions? LastCapturedOptions { get; private set; }
+
+  /// <summary>The ambient scope a publish with options was made in.</summary>
+  public Whizbang.Core.Lenses.PerspectiveScope? LastOptionsScope { get; private set; }
   public string? LastPublishOnceClaimKey { get; private set; }
   public Whizbang.Core.Lenses.PerspectiveScope? LastPublishOnceScope { get; private set; }
   public List<(string ClaimKey, object? Event, Whizbang.Core.Lenses.PerspectiveScope? Scope)> PublishOnceCalls { get; } = [];
 
+  /// <summary>The holder of each <c>PublishOnceAsync</c> that named one, by claim key.</summary>
+  public Dictionary<string, Guid> PublishOnceHolders { get; } = new(StringComparer.Ordinal);
+
+  /// <summary>When set, a publish with options fails with this exception.</summary>
+  public Exception? FailOptionsPublish { get; set; }
+
   private static DeliveryReceipt _noopReceipt() =>
-    DeliveryReceipt.Accepted(new MessageId(Guid.NewGuid()), destination: "test");
+    DeliveryReceipt.Accepted(Whizbang.Core.ValueObjects.MessageId.New(), destination: "test");
 
   public Task<IDeliveryReceipt> PublishAsync<TEvent>(TEvent eventData) {
     SimpleCallCount++;
@@ -36,6 +45,10 @@ internal sealed class RecordingDispatcher : IDispatcher {
   public Task<IDeliveryReceipt> PublishAsync<TEvent>(TEvent eventData, DispatchOptions options) {
     OptionsCallCount++;
     LastCapturedOptions = options;
+    LastOptionsScope = Whizbang.Core.Security.ScopeContextAccessor.CurrentContext?.Scope;
+    if (FailOptionsPublish is { } failure) {
+      return Task.FromException<IDeliveryReceipt>(failure);
+    }
     return Task.FromResult<IDeliveryReceipt>(_noopReceipt());
   }
 
@@ -45,6 +58,11 @@ internal sealed class RecordingDispatcher : IDispatcher {
     LastPublishOnceScope = Whizbang.Core.Security.ScopeContextAccessor.CurrentContext?.Scope;
     PublishOnceCalls.Add((claimKey, eventData, LastPublishOnceScope));
     return Task.FromResult(true);
+  }
+
+  public Task<bool> PublishOnceAsync<TEvent>(string claimKey, TEvent eventData, Guid claimedById, CancellationToken cancellationToken = default) {
+    PublishOnceHolders[claimKey] = claimedById;
+    return PublishOnceAsync(claimKey, eventData, cancellationToken);
   }
 
   // Everything else — throws if exercised.

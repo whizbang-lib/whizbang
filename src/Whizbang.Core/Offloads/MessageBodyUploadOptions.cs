@@ -43,4 +43,12 @@ public sealed record MessageBodyUploadOptions {
   /// typed options don't cover; providers document the keys they recognize.
   /// </summary>
   public IReadOnlyDictionary<string, object?>? ProviderHints { get; init; }
+
+  /// <summary>
+  /// The descriptor of a sealed body, which a store that keeps descriptors (<see cref="IMessageBodyStore.StoresCipherDescriptors"/>)
+  /// stores beside it, so a re-wrap can later move it to a newer key without the claim (#2792). Null for an unsealed body.
+  /// A store that keeps no descriptors ignores it.
+  /// </summary>
+  /// <docs>fundamentals/security/cryptography#rewrap-command</docs>
+  public MessageBodyCipherDescriptor? Cipher { get; init; }
 }

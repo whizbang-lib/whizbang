@@ -78,10 +78,10 @@ public class DapperCollectiveUnitTests {
 
   [Test]
   public async Task ScopeFilter_GreaterThan_CompilesToANumericComparisonAsync() {
-    // Once refused; ordering comparisons are supported now (#965), reading the key as a number.
+    // Once refused; ordering comparisons are supported now (#965), reading the key as its store type (#2823).
     Expression<Func<PerspectiveRow<JobModel>, bool>> filter = row => row.Data.ViewCount > 5;
     var result = CollectivePredicateSqlCompiler<JobModel>.Compile(filter);
-    await Assert.That(result.SqlFragment).IsEqualTo("(data->>'ViewCount')::numeric > @where_viewcount");
+    await Assert.That(result.SqlFragment).IsEqualTo("((data ->> 'ViewCount')::integer) > @where_viewcount");
     await Assert.That(result.Parameters["where_viewcount"]).IsEqualTo(5L);
   }
 
@@ -90,7 +90,8 @@ public class DapperCollectiveUnitTests {
     // A consumer's cohort handlers use `!=` (e.g. r.Data.Status != "Archived"); the compiler must emit SQL `<>`.
     Expression<Func<PerspectiveRow<JobModel>, bool>> filter = row => row.Data.Status != "Archived";
     var result = CollectivePredicateSqlCompiler<JobModel>.Compile(filter);
-    await Assert.That(result.SqlFragment).IsEqualTo("data->>'Status' <> @where_status");
+    // A null Status is not "Archived" in C#, so the null rows stay in the cohort (#3000).
+    await Assert.That(result.SqlFragment).IsEqualTo("(data->>'Status' <> @where_status OR data->>'Status' IS NULL)");
     await Assert.That(result.Parameters["where_status"]).IsEqualTo("Archived");
   }
 
@@ -183,13 +184,14 @@ public class DapperCollectiveUnitTests {
       filter, parameterPrefix: "where", outerTableName: "wh_per_job");
 
     await Assert.That(result.SqlFragment).IsEqualTo(
-      "EXISTS (SELECT 1 FROM wh_per_status s WHERE (s.id = wh_per_job.id AND s.data->>'Status' IN (@where_status_0, @where_status_1, @where_status_2)))");
+      "EXISTS (SELECT 1 FROM wh_per_status s WHERE (s.id = wh_per_job.id AND ((s.data ->> 'Status')::integer) IN (@where_status_0, @where_status_1, @where_status_2)))");
     // Enum values serialize to their UNDERLYING INT (Draft=0, Approved=1, Published=2) — EF's
-    // ComplexProperty().ToJson() stores a plain enum as its number, so `data->>'Status'` is "0"/"1"/"2", NOT
-    // the name. Compiling to the name would match zero rows (a production collective template bug).
-    await Assert.That(result.Parameters["where_status_0"]).IsEqualTo("0");
-    await Assert.That(result.Parameters["where_status_1"]).IsEqualTo("1");
-    await Assert.That(result.Parameters["where_status_2"]).IsEqualTo("2");
+    // ComplexProperty().ToJson() stores a plain enum as its number, so the member is read as that number's store type
+    // and bound as the number, NOT the name. Compiling to the name would match zero rows (a production collective
+    // template bug).
+    await Assert.That(result.Parameters["where_status_0"]).IsEqualTo(0L);
+    await Assert.That(result.Parameters["where_status_1"]).IsEqualTo(1L);
+    await Assert.That(result.Parameters["where_status_2"]).IsEqualTo(2L);
   }
 
   [Test]
@@ -322,7 +324,7 @@ public class DapperCollectiveUnitTests {
     var entry = _entryFor<EvtB>(); // entry says EvtB but we pass EvtA
     await Assert.That(() => DapperCollectiveEventApplier<JobModel>.ApplyAsync(
         entry, new Handler(), new EvtA { Scope = new TenantCollectiveScope("t") },
-        new TenantCollectiveScopeResolver(), new Factory(), "wh_per_x", _noSiblings, CollectiveApplyOptions.Default, default))
+        new TenantCollectiveScopeResolver(), new Factory(), "wh_per_x", _noSiblings, CollectiveDefaults.BuiltIn(), default))
       .Throws<ArgumentException>();
   }
 
@@ -331,7 +333,7 @@ public class DapperCollectiveUnitTests {
     var entry = _entryFor<EvtA>();
     await Assert.That(() => DapperCollectiveEventApplier<JobModel>.ApplyAsync(
         entry, new Handler(), new EvtA { Scope = new OtherScope() },
-        new TenantCollectiveScopeResolver(), new Factory(), "wh_per_x", _noSiblings, CollectiveApplyOptions.Default, default))
+        new TenantCollectiveScopeResolver(), new Factory(), "wh_per_x", _noSiblings, CollectiveDefaults.BuiltIn(), default))
       .Throws<ArgumentException>();
   }
 
@@ -340,7 +342,7 @@ public class DapperCollectiveUnitTests {
     var entry = _entryFor<EvtA>();
     await Assert.That(() => DapperCollectiveEventApplier<JobModel>.ApplyAsync(
         entry, new Handler(), new EvtA { Scope = new TenantCollectiveScope("t") },
-        new TenantCollectiveScopeResolver(), null!, "wh_per_x", _noSiblings, CollectiveApplyOptions.Default, default))
+        new TenantCollectiveScopeResolver(), null!, "wh_per_x", _noSiblings, CollectiveDefaults.BuiltIn(), default))
       .Throws<ArgumentNullException>();
   }
 
@@ -397,6 +399,8 @@ public class DapperCollectiveUnitTests {
     await Assert.That(sp.GetService<ICollectiveDispatcher>()).IsNotNull();
     await Assert.That(sp.GetService<ICollectiveSessionAccessor>()).IsTypeOf<DapperCollectiveSessionAccessor>();
     await Assert.That(sp.GetServices<ICollectiveScopeResolver>().Any(r => r.ScopeKind == "tenant")).IsTrue();
+    await Assert.That(sp.GetServices<ICollectiveScopeResolver>().Any(r => r.ScopeKind == FanOutScope.KIND)).IsTrue()
+      .Because("#2620: the perspectives' fan-outs run through the same dispatcher, scoped to their key and tenant");
     await Assert.That(sp.GetServices<ICollectiveEventExecutor>().Any(e => e.ModelType == typeof(JobModel))).IsTrue();
   }
 
@@ -488,7 +492,7 @@ public class DapperCollectiveUnitTests {
 
     var registry = sp.GetRequiredService<DapperCollectiveTableRegistry>();
 
-    await Assert.That(registry.Tables[typeof(JobModel)]).IsEqualTo("wh_per_job");
+    await Assert.That(registry.Tables[typeof(JobModel)]).IsEqualTo("wh_per_job__store").Because("#2773: the read model's name resolves to its store");
   }
 
   [Test]
@@ -510,8 +514,8 @@ public class DapperCollectiveUnitTests {
 
     var registry = sp.GetRequiredService<DapperCollectiveTableRegistry>();
 
-    await Assert.That(registry.Tables[typeof(JobModel)]).IsEqualTo("wh_per_job");
-    await Assert.That(registry.Tables[typeof(StatusModel)]).IsEqualTo("wh_per_status");
+    await Assert.That(registry.Tables[typeof(JobModel)]).IsEqualTo("wh_per_job__store").Because("#2773: the read model's name resolves to its store");
+    await Assert.That(registry.Tables[typeof(StatusModel)]).IsEqualTo("wh_per_status__store");
   }
 
   // ============================================================
@@ -535,7 +539,7 @@ public class DapperCollectiveUnitTests {
     await Assert.That(() => DapperCollectiveEventApplier<JobModel>.ApplyAsync(
         wrongModelEntry, new Handler(), new EvtA { Scope = new TenantCollectiveScope("t") },
         new TenantCollectiveScopeResolver(), new Factory(), "wh_per_x", _noSiblings,
-        CollectiveApplyOptions.Default, default))
+        CollectiveDefaults.BuiltIn(), default))
       .Throws<ArgumentException>()
       .WithMessageContaining(nameof(OtherModel));
   }
@@ -553,7 +557,7 @@ public class DapperCollectiveUnitTests {
     await Assert.That(() => DapperCollectiveEventApplier<JobModel>.ApplyAsync(
         nullSpecEntry, new Handler(), new EvtA { Scope = new TenantCollectiveScope("t") },
         new TenantCollectiveScopeResolver(), new Factory(), "wh_per_x", _noSiblings,
-        CollectiveApplyOptions.Default, default))
+        CollectiveDefaults.BuiltIn(), default))
       .Throws<InvalidOperationException>()
       .WithMessageContaining(nameof(Handler));
   }
@@ -570,7 +574,7 @@ public class DapperCollectiveUnitTests {
     await Assert.That(() => DapperCollectiveEventApplier<JobModel>.ApplyAsync(
         wrongSpecEntry, new Handler(), new EvtA { Scope = new TenantCollectiveScope("t") },
         new TenantCollectiveScopeResolver(), new Factory(), "wh_per_x", _noSiblings,
-        CollectiveApplyOptions.Default, default))
+        CollectiveDefaults.BuiltIn(), default))
       .Throws<InvalidOperationException>();
   }
 
@@ -587,7 +591,7 @@ public class DapperCollectiveUnitTests {
     await Assert.That(() => DapperCollectiveEventApplier<JobModel>.ApplyAsync(
         wrongModelEntry, new Handler(), new EvtA { Scope = new TenantCollectiveScope("t") },
         new TenantCollectiveScopeResolver(), new Factory(), "wh_per_x", _noSiblings,
-        CollectiveApplyOptions.Default, default))
+        CollectiveDefaults.BuiltIn(), default))
       .Throws<ArgumentException>()
       .Because("the factory throws when used — reaching it would mean validation ran too late");
   }

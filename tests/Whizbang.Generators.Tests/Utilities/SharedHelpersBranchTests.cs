@@ -106,6 +106,8 @@ public class SharedHelpersBranchTests {
   [Arguments(6, "double precision")]
   [Arguments(7, "boolean")]
   [Arguments(8, "uuid")]
+  [Arguments(9, "uuid")]
+  [Arguments(10, "character(1)")]
   [Arguments(99, null)]
   public async Task StoreType_MapsEachCast_AndNothingElseAsync(int cast, string? expected) {
     await Assert.That(JsonIndexSql.StoreType((JsonIndexCast)cast)).IsEqualTo(expected);
@@ -126,8 +128,8 @@ public class SharedHelpersBranchTests {
     var qualified = JsonIndexSql.ColumnSearchStatement("status", "app.wh_per_order", "order");
     var bare = JsonIndexSql.ColumnSearchStatement("status", "wh_per_order", "order");
 
-    await Assert.That(qualified).Contains("app.wh_fold(status)");
-    await Assert.That(bare).Contains("(wh_fold(status)");
+    await Assert.That(qualified).Contains("app.wh_fold(\"status\")");
+    await Assert.That(bare).Contains("(wh_fold(\"status\")");
   }
 
   /// <summary>Without a rewrite for plain statements, each is appended as written.</summary>

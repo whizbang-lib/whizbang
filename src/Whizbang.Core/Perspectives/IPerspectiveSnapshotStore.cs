@@ -73,6 +73,32 @@ public interface IPerspectiveSnapshotStore {
     CreateSnapshotAsync(streamId, perspectiveName, snapshotEventId, snapshotCommitSequence, snapshotData, ct);
 
   /// <summary>
+  /// Creates a snapshot that records both collective marks (#3028 I5): the commit sequence through which the row's
+  /// collectives before stamping were complete (#1963), and the highest stamp it holds, so a replay from it folds the
+  /// row's stamps above that mark and no other. The default falls through to the write of the first mark alone, so a
+  /// store written before stamp marks keeps compiling, and a replay from its snapshots folds the stamps anchored at the
+  /// snapshot's event or after it.
+  /// </summary>
+  /// <param name="streamId">Stream the snapshot belongs to.</param>
+  /// <param name="perspectiveName">Perspective name.</param>
+  /// <param name="snapshotEventId">Last event included in this snapshot.</param>
+  /// <param name="snapshotCommitSequence">That event's commit sequence, or null.</param>
+  /// <param name="snapshotData">Serialized model state as JSON.</param>
+  /// <param name="marks">The snapshot's collective marks.</param>
+  /// <param name="ct">Cancellation token.</param>
+  /// <docs>fundamentals/messaging/collective-events#stamped-applies-on-replay</docs>
+  Task CreateSnapshotAsync(
+      Guid streamId,
+      string perspectiveName,
+      Guid snapshotEventId,
+      long? snapshotCommitSequence,
+      JsonDocument snapshotData,
+      CollectiveSnapshotMarks marks,
+      CancellationToken ct = default) =>
+    CreateSnapshotAsync(streamId, perspectiveName, snapshotEventId, snapshotCommitSequence, snapshotData,
+      marks.CollectivesThroughSequence, ct);
+
+  /// <summary>
   /// Gets the latest snapshot for a stream/perspective pair.
   /// Returns null if no snapshots exist.
   /// </summary>
@@ -228,6 +254,89 @@ public interface IPerspectiveSnapshotStore {
   /// <param name="perspectiveName">Perspective name</param>
   /// <param name="ct">Cancellation token</param>
   Task DeleteAllSnapshotsAsync(Guid streamId, string perspectiveName, CancellationToken ct = default);
+
+  /// <summary>
+  /// Writes the stream's tip snapshot (#2463): the one snapshot a perspective that applies both ephemeral and durable
+  /// events keeps near its cursor, beside its floor. The tip replaces the stream's previous tip, is kept only above the
+  /// stream's newest floor, never takes the place of a floor written at the same event, and never counts as a floor for
+  /// the reap. The default stores nothing: a store that keeps no tips leaves such a perspective with its floor alone, as
+  /// before.
+  /// </summary>
+  /// <param name="streamId">Stream the snapshot belongs to.</param>
+  /// <param name="perspectiveName">Perspective name.</param>
+  /// <param name="snapshotEventId">Last event included in this snapshot.</param>
+  /// <param name="snapshotCommitSequence">That event's commit sequence, or null.</param>
+  /// <param name="snapshotData">Serialized model state as JSON.</param>
+  /// <param name="collectivesThroughSequence">The commit sequence through which the row's collectives were complete, or
+  /// null for none recorded.</param>
+  /// <param name="ct">Cancellation token.</param>
+  /// <docs>fundamentals/events/ephemeral-events#the-tip-snapshot</docs>
+  /// <tests>tests/Whizbang.Core.Unit.Perspectives.Tests/Perspectives/TipSnapshotRunnerTests.cs</tests>
+  /// <tests>tests/Whizbang.Core.Unit.Perspectives.Tests/Perspectives/PerspectiveSnapshotAndRewindTests.cs:CreateTipSnapshotAsync_DefaultImpl_StoresNothingAsync</tests>
+  Task CreateTipSnapshotAsync(
+      Guid streamId,
+      string perspectiveName,
+      Guid snapshotEventId,
+      long? snapshotCommitSequence,
+      JsonDocument snapshotData,
+      long? collectivesThroughSequence,
+      CancellationToken ct = default) =>
+    Task.CompletedTask;
+
+  /// <summary>
+  /// <see cref="CreateTipSnapshotAsync(Guid, string, Guid, long?, JsonDocument, long?, CancellationToken)"/> with both
+  /// collective marks (#3028 I5). The default writes the first mark alone.
+  /// </summary>
+  /// <param name="streamId">Stream the snapshot belongs to.</param>
+  /// <param name="perspectiveName">Perspective name.</param>
+  /// <param name="snapshotEventId">Last event included in this snapshot.</param>
+  /// <param name="snapshotCommitSequence">That event's commit sequence, or null.</param>
+  /// <param name="snapshotData">Serialized model state as JSON.</param>
+  /// <param name="marks">The snapshot's collective marks.</param>
+  /// <param name="ct">Cancellation token.</param>
+  /// <docs>fundamentals/messaging/collective-events#stamped-applies-on-replay</docs>
+  Task CreateTipSnapshotAsync(
+      Guid streamId,
+      string perspectiveName,
+      Guid snapshotEventId,
+      long? snapshotCommitSequence,
+      JsonDocument snapshotData,
+      CollectiveSnapshotMarks marks,
+      CancellationToken ct = default) =>
+    CreateTipSnapshotAsync(streamId, perspectiveName, snapshotEventId, snapshotCommitSequence, snapshotData,
+      marks.CollectivesThroughSequence, ct);
+
+  /// <summary>
+  /// The floor a rewind or the reap-boundary bootstrap restores from, never a tip (#2463): the snapshot
+  /// <see cref="GetSnapshotFloorAsync"/> selects among the stream's floors alone. A rewind reads it when the tip placed
+  /// before its late event cannot be restored, and the reap-boundary bootstrap folds from it, so the floor never depends
+  /// on a tip. The default is <see cref="GetSnapshotFloorAsync"/>: a store that keeps no tips holds only floors.
+  /// </summary>
+  /// <param name="streamId">The stream.</param>
+  /// <param name="perspectiveName">The perspective.</param>
+  /// <param name="beforeEventId">The event the floor must sit before.</param>
+  /// <param name="ct">Cancellation.</param>
+  /// <docs>fundamentals/events/ephemeral-events#the-tip-snapshot</docs>
+  /// <tests>tests/Whizbang.Core.Unit.Perspectives.Tests/Perspectives/TipSnapshotRunnerTests.cs</tests>
+  Task<PerspectiveSnapshotFloor?> GetFloorSnapshotAsync(
+      Guid streamId, string perspectiveName, Guid beforeEventId, CancellationToken ct = default) =>
+    GetSnapshotFloorAsync(streamId, perspectiveName, beforeEventId, ct);
+
+  /// <summary>
+  /// Removes the stream's tip when it sits at or above <paramref name="eventId"/> in the stream (#2463): a tip taken
+  /// before a late event landed below it holds a fold without that event, so a later rewind restoring it would leave the
+  /// row short of it. A tip, or an event, the store cannot place in the stream is removed too. The default removes
+  /// nothing: a store that keeps no tips has none to remove.
+  /// </summary>
+  /// <param name="streamId">The stream.</param>
+  /// <param name="perspectiveName">The perspective.</param>
+  /// <param name="eventId">The late event.</param>
+  /// <param name="ct">Cancellation.</param>
+  /// <docs>fundamentals/events/ephemeral-events#the-tip-snapshot</docs>
+  /// <tests>tests/Whizbang.Core.Unit.Perspectives.Tests/Perspectives/TipSnapshotRunnerTests.cs</tests>
+  /// <tests>tests/Whizbang.Core.Unit.Perspectives.Tests/Perspectives/PerspectiveSnapshotAndRewindTests.cs:DeleteTipSnapshotFromAsync_DefaultImpl_RemovesNothingAsync</tests>
+  Task DeleteTipSnapshotFromAsync(Guid streamId, string perspectiveName, Guid eventId, CancellationToken ct = default) =>
+    Task.CompletedTask;
 }
 
 /// <summary>
@@ -290,6 +399,20 @@ public sealed record PerspectiveSnapshotFloor(Guid SnapshotEventId, int? Snapsho
   public long? CollectivesThroughSequence { get; init; }
 
   /// <summary>
+  /// The highest stamp the snapshot holds (#3028 I5), or null for a snapshot that records none (one an earlier release
+  /// wrote).
+  /// </summary>
+  /// <docs>fundamentals/messaging/collective-events#stamped-applies-on-replay</docs>
+  public long? StampMark { get; init; }
+
+  /// <summary>
+  /// True when this is the stream's tip snapshot (#2463), the one a perspective applying both ephemeral and durable
+  /// events keeps near its cursor; false for a floor. A rewind that cannot restore a tip falls back to the floor.
+  /// </summary>
+  /// <docs>fundamentals/events/ephemeral-events#the-tip-snapshot</docs>
+  public bool IsTip { get; init; }
+
+  /// <summary>
   /// True when no archived event lies after the snapshot (#1734): no archive covers it, or it was taken at the last version
   /// the archive holds (the base a stream's new generation continues from, so everything after it is hot). A rebuild that
   /// reads no archived data starts only from such a snapshot; one strictly inside the archive, or one that records no
@@ -300,3 +423,12 @@ public sealed record PerspectiveSnapshotFloor(Guid SnapshotEventId, int? Snapsho
   /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/Perspectives/ArchiveReadThroughIntegrationTests.cs:Rebuild_ByDefault_AfterANewGeneration_StartsFromTheSnapshotAtTheArchiveBoundary_AndReplaysOnlyTheLiveTailAsync</tests>
   public bool IsLive => ArchivedThroughVersion is not { } through || (SnapshotVersion is { } version && version >= through);
 }
+
+/// <summary>
+/// The marks a snapshot of a row with collectives records (#1963, #3028 I5).
+/// </summary>
+/// <param name="CollectivesThroughSequence">The commit sequence through which the row's collectives before stamping were
+/// complete, or null for none recorded.</param>
+/// <param name="StampMark">The highest stamp the snapshot holds (zero for none), or null for none recorded.</param>
+/// <docs>fundamentals/messaging/collective-events#stamped-applies-on-replay</docs>
+public readonly record struct CollectiveSnapshotMarks(long? CollectivesThroughSequence, long? StampMark);

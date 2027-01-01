@@ -53,7 +53,7 @@ public partial class RedeliveryRequestReceptorTests {
     var typeFilter = new List<string> { "Contracts.ProbeHappened" };
     var streamFilter = new List<Guid> { streamId };
     await receptor.HandleAsync(new RequestRedeliveryCommand {
-      RuleFingerprint = IntegrityPairGuard.Fallback.Stamp(null),
+      RuleFingerprint = RuleFingerprint.From(CatalogRuleFingerprintSource.Empty.RulesFor(null)),
       TenantScope = "tenant-a",
       EventTypes = typeFilter,
       StreamIds = streamFilter,
@@ -103,7 +103,7 @@ public partial class RedeliveryRequestReceptorTests {
       sp.GetRequiredService<IServiceScopeFactory>(), NullLogger<RedeliveryRequestReceptor>.Instance);
 
     await receptor.HandleAsync(new RequestRedeliveryCommand {
-      RuleFingerprint = IntegrityPairGuard.Fallback.Stamp(null),
+      RuleFingerprint = RuleFingerprint.From(CatalogRuleFingerprintSource.Empty.RulesFor(null)),
       MaxEvents = 50_000,
       RequesterService = "svc",
       Topic = "t"
@@ -113,7 +113,7 @@ public partial class RedeliveryRequestReceptorTests {
                "(SelectPageSize defaults above this cap, so the first page IS the cap).");
 
     await receptor.HandleAsync(new RequestRedeliveryCommand {
-      RuleFingerprint = IntegrityPairGuard.Fallback.Stamp(null),
+      RuleFingerprint = RuleFingerprint.From(CatalogRuleFingerprintSource.Empty.RulesFor(null)),
       MaxEvents = null,
       RequesterService = "svc",
       Topic = "t"
@@ -142,7 +142,7 @@ public partial class RedeliveryRequestReceptorTests {
     var receptor = new RedeliveryRequestReceptor(
       sp.GetRequiredService<IServiceScopeFactory>(), NullLogger<RedeliveryRequestReceptor>.Instance);
 
-    await receptor.HandleAsync(new RequestRedeliveryCommand { RuleFingerprint = IntegrityPairGuard.Fallback.Stamp(null), RequesterService = "svc", Topic = "t" });
+    await receptor.HandleAsync(new RequestRedeliveryCommand { RuleFingerprint = RuleFingerprint.From(CatalogRuleFingerprintSource.Empty.RulesFor(null)), RequesterService = "svc", Topic = "t" });
 
     // Memory bound: every select asked for at most one page.
     foreach (var request in coordinator.Requests) {
@@ -164,53 +164,62 @@ public partial class RedeliveryRequestReceptorTests {
   public async Task Receptor_ConcurrentRequests_BuildOneAtATimeAsync() {
     var coordinator = new SelectingCoordinator();
     var transport = new CaptureTransport();
-    var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-    coordinator.BlockFirstSelect = gate;
-    await using var sp = _buildProvider(coordinator, transport);
+    var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+    coordinator.BlockFirstSelect = release;
+    // The service's own gate, so no other build in the process can hold it.
+    var buildGate = new RedeliveryBuildGate();
+    await using var sp = _buildProvider(coordinator, transport, buildGate: buildGate);
     var receptor = new RedeliveryRequestReceptor(
       sp.GetRequiredService<IServiceScopeFactory>(), NullLogger<RedeliveryRequestReceptor>.Instance);
 
-    // A enters its select synchronously and parks on the gate INSIDE the build.
-    var taskA = receptor.HandleAsync(new RequestRedeliveryCommand {
-      RuleFingerprint = IntegrityPairGuard.Fallback.Stamp(null),
+    // A builds: it holds the gate and parks inside its select.
+    var taskA = _handleAsync(receptor, new RequestRedeliveryCommand {
+      RuleFingerprint = RuleFingerprint.From(CatalogRuleFingerprintSource.Empty.RulesFor(null)),
       EventTypes = ["A"],
       RequesterService = "svc-a",
       Topic = "t"
     });
-    await Assert.That(coordinator.SelectLog).IsEquivalentTo(["A"]);
+    await coordinator.FirstSelectEntered.Task;
+    await Assert.That(buildGate.Building).IsTrue();
 
-    // B starts while A holds the build gate: without the gate it would enter its select
-    // synchronously right here and the log would already show "B".
-    var taskB = receptor.HandleAsync(new RequestRedeliveryCommand {
-      RuleFingerprint = IntegrityPairGuard.Fallback.Stamp(null),
+    // B arrives while A builds: it waits at the gate, and its select has not begun.
+    var taskB = _handleAsync(receptor, new RequestRedeliveryCommand {
+      RuleFingerprint = RuleFingerprint.From(CatalogRuleFingerprintSource.Empty.RulesFor(null)),
       EventTypes = ["B"],
       RequesterService = "svc-b",
       Topic = "t"
     });
+    await buildGate.WhenQueuedAsync(1);
     await Assert.That(coordinator.SelectLog).IsEquivalentTo(["A"])
-      .Because("one repair build at a time per process — concurrent request bursts multiplying " +
+      .Because("one repair build at a time per service: concurrent request bursts multiplying " +
                "page+serialization footprints is exactly what OOM-killed origins.");
 
-    gate.SetResult();
+    release.SetResult();
     await taskA;
     await taskB;
     await Assert.That(coordinator.SelectLog[0]).IsEqualTo("A");
     await Assert.That(coordinator.SelectLog).Contains("B")
       .Because("the queued request still runs to completion once the gate frees.");
+    await Assert.That(buildGate.Building).IsFalse();
   }
 
   [Test]
-  public async Task Receptor_EmptySelection_PublishesNothingAsync() {
+  public async Task Receptor_EmptySelection_AnswersWithOneEmptyBundleAsync() {
     var coordinator = new SelectingCoordinator();   // Selection stays empty
     var transport = new CaptureTransport();
-    await using var sp = _buildProvider(coordinator, transport);
+    var serializer = new CaptureSerializer();
+    await using var sp = _buildProvider(coordinator, transport, serializer);
     var receptor = new RedeliveryRequestReceptor(
       sp.GetRequiredService<IServiceScopeFactory>(), NullLogger<RedeliveryRequestReceptor>.Instance);
 
-    await receptor.HandleAsync(new RequestRedeliveryCommand { RuleFingerprint = IntegrityPairGuard.Fallback.Stamp(null), RequesterService = "svc", Topic = "t" });
+    await receptor.HandleAsync(new RequestRedeliveryCommand { RuleFingerprint = RuleFingerprint.From(CatalogRuleFingerprintSource.Empty.RulesFor(null)), RequesterService = "svc", Topic = "t" });
 
-    await Assert.That(transport.Published.Count).IsEqualTo(0)
-      .Because("nothing selected means nothing to repair — no empty bundles on the wire.");
+    await Assert.That(transport.Published.Count).IsEqualTo(1)
+      .Because("#2703: a request is always answered; nothing selected is an empty answer, never silence");
+    var bundle = serializer.Captured.Single().Payload;
+    await Assert.That(bundle.InnerEventIds).IsEmpty();
+    await Assert.That((bundle.AnswerContinues, bundle.AnswerBundleCount)).IsEqualTo((false, (int?)1));
+    await Assert.That(bundle.NotServedEventTypes).IsNull().Because("the request named no type");
   }
 
   [Test]
@@ -228,7 +237,7 @@ public partial class RedeliveryRequestReceptorTests {
       sp.GetRequiredService<IServiceScopeFactory>(), NullLogger<RedeliveryRequestReceptor>.Instance);
 
     // Must not throw — a host without the re-delivery infrastructure ignores the command.
-    await receptor.HandleAsync(new RequestRedeliveryCommand { RuleFingerprint = IntegrityPairGuard.Fallback.Stamp(null), RequesterService = "svc", Topic = "t" });
+    await receptor.HandleAsync(new RequestRedeliveryCommand { RuleFingerprint = RuleFingerprint.From(CatalogRuleFingerprintSource.Empty.RulesFor(null)), RequesterService = "svc", Topic = "t" });
 
     await Assert.That(transport.Published).IsEmpty()
       .Because("an origin that cannot select anything has nothing to repair with — it must ignore the "
@@ -305,7 +314,7 @@ public partial class RedeliveryRequestReceptorTests {
   // ── helpers / fakes ─────────────────────────────────────────────────────
 
   private static RequestRedeliveryCommand _request(Guid streamId) => new() {
-    RuleFingerprint = IntegrityPairGuard.Fallback.Stamp(null),
+    RuleFingerprint = RuleFingerprint.From(CatalogRuleFingerprintSource.Empty.RulesFor(null)),
     TenantScope = "tenant-a",
     EventTypes = ["Contracts.ProbeHappened"],
     StreamIds = [streamId],
@@ -357,6 +366,27 @@ public partial class RedeliveryRequestReceptorTests {
     await Assert.That(serializer.Captured.Select(c => c.Payload.OperatorRequested)).IsEquivalentTo([true]);
   }
 
+  /// <summary>
+  /// #2867: every answer selects only events this service wrote (#2032), so every bundle says its writer answered, and a
+  /// receiver counts that claim like a first hop instead of giving the children to their namespace's owner.
+  /// </summary>
+  [Test]
+  public async Task Receptor_MarksEveryBundleAnsweredByItsWriterAsync() {
+    var coordinator = new SelectingCoordinator();
+    var transport = new CaptureTransport();
+    var serializer = new CaptureSerializer();
+    var streamId = TrackedGuid.New().Value;
+    coordinator.Selection = [_evt(streamId, TrackedGuid.New().Value, 1)];
+    await using var sp = _buildProvider(coordinator, transport, serializer, repairMode: IntegrityRepairMode.ReportOnly);
+    var receptor = new RedeliveryRequestReceptor(
+      sp.GetRequiredService<IServiceScopeFactory>(), NullLogger<RedeliveryRequestReceptor>.Instance);
+
+    await receptor.HandleAsync(_request(streamId) with { OperatorRequested = true });
+
+    await Assert.That(coordinator.Requests[0].AuthoredBy).IsNotNull().Because("precondition: the selection is the writer's own");
+    await Assert.That(serializer.Captured.Select(c => c.Payload.AnsweredByWriter)).IsEquivalentTo([true]);
+  }
+
   [Test]
   public async Task Receptor_WithNoIntegrityOptionsRegistered_DeclinesAsTheReportOnlyDefaultAsync() {
     var coordinator = new SelectingCoordinator();
@@ -396,11 +426,18 @@ public partial class RedeliveryRequestReceptorTests {
       .Because("with no options registered the answer takes the default integrity time to live");
   }
 
+  // A request handled as a task the test can hold while it watches the gate.
+  private static async Task _handleAsync(RedeliveryRequestReceptor receptor, RequestRedeliveryCommand command) =>
+    await receptor.HandleAsync(command);
+
   private static ServiceProvider _buildProvider(
       SelectingCoordinator coordinator, CaptureTransport transport,
       CaptureSerializer? serializer = null, RedeliveryPumpOptions? options = null,
-      IntegrityRepairMode? repairMode = IntegrityRepairMode.AutoRepairCapped) {
+      IntegrityRepairMode? repairMode = IntegrityRepairMode.AutoRepairCapped, RedeliveryBuildGate? buildGate = null) {
     var services = new ServiceCollection();
+    if (buildGate is not null) {
+      services.AddSingleton(buildGate);
+    }
     services.AddSingleton<IWorkCoordinator>(coordinator);
     services.AddSingleton<ITransport>(transport);
     services.AddSingleton<IEnvelopeSerializer>(serializer ?? new CaptureSerializer());
@@ -438,11 +475,24 @@ public partial class RedeliveryRequestReceptorTests {
     public List<RedeliveryRequest> Requests { get; } = [];
     public List<string> SelectLog { get; } = [];
     public TaskCompletionSource? BlockFirstSelect { get; set; }
+    /// <summary>Completes when the first select begins: the request making it holds the build gate.</summary>
+    public TaskCompletionSource FirstSelectEntered { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
     public IReadOnlyList<RedeliveryEvent> Selection { get; set; } = [];
     /// <summary>Filter by the request's streams, as the real selection does (off for the tests that predate it).</summary>
     public bool HonorStreams { get; set; }
     public Guid LocalServiceId { get; } = TrackedGuid.New().Value;
+    /// <summary>#3052: the streams this origin purged, and each ask of them.</summary>
+    public IReadOnlyList<Guid> Purged { get; set; } = [];
+    public Exception? PurgedFailure { get; set; }
+    public List<Guid[]> PurgedAsks { get; } = [];
     private int _selectCalls;
+
+    public Task<IReadOnlyList<Guid>> IntegrityPurgedStreamsAsync(IReadOnlyList<Guid> streamIds, CancellationToken cancellationToken = default) {
+      PurgedAsks.Add([.. streamIds]);
+      return PurgedFailure is not null
+        ? Task.FromException<IReadOnlyList<Guid>>(PurgedFailure)
+        : Task.FromResult<IReadOnlyList<Guid>>([.. Purged.Where(streamIds.Contains)]);
+    }
 
     public async Task<IReadOnlyList<RedeliveryEvent>> SelectRedeliveryEventsAsync(RedeliveryRequest request, CancellationToken cancellationToken = default) {
       lock (Requests) {
@@ -450,8 +500,11 @@ public partial class RedeliveryRequestReceptorTests {
         Requests.Add(request);
         SelectLog.Add(request.EventTypes is { Count: > 0 } t ? t[0] : "-");
       }
-      if (Interlocked.Increment(ref _selectCalls) == 1 && BlockFirstSelect is { } gate) {
-        await gate.Task;
+      if (Interlocked.Increment(ref _selectCalls) == 1) {
+        FirstSelectEntered.TrySetResult();
+        if (BlockFirstSelect is { } gate) {
+          await gate.Task;
+        }
       }
       IEnumerable<RedeliveryEvent> query = Selection;
       // #2103: the event and stream filters the real selection applies.
@@ -583,7 +636,7 @@ public partial class RedeliveryRequestReceptorTests {
     await using var sp = _buildOwningProvider(coordinator, transport, new CaptureSerializer(), "orders-svc", metrics);
     var receptor = new RedeliveryRequestReceptor(sp.GetRequiredService<IServiceScopeFactory>(), NullLogger<RedeliveryRequestReceptor>.Instance);
 
-    await receptor.HandleAsync(new RequestRedeliveryCommand { RuleFingerprint = IntegrityPairGuard.Fallback.Stamp(null), RequesterService = "Orders-Svc", Topic = "inbox", StateOnly = true });
+    await receptor.HandleAsync(new RequestRedeliveryCommand { RuleFingerprint = RuleFingerprint.From(CatalogRuleFingerprintSource.Empty.RulesFor(null)), RequesterService = "Orders-Svc", Topic = "inbox", StateOnly = true });
     listener.RecordObservableInstruments();
 
     await Assert.That(coordinator.Requests).IsEmpty()
@@ -599,7 +652,7 @@ public partial class RedeliveryRequestReceptorTests {
     await using var sp = _buildOwningProvider(coordinator, transport, new CaptureSerializer(), "orders-svc");
     var receptor = new RedeliveryRequestReceptor(sp.GetRequiredService<IServiceScopeFactory>(), NullLogger<RedeliveryRequestReceptor>.Instance);
 
-    await receptor.HandleAsync(new RequestRedeliveryCommand { RuleFingerprint = IntegrityPairGuard.Fallback.Stamp(null), RequesterService = "orders-svc", Topic = "inbox", StateOnly = true });
+    await receptor.HandleAsync(new RequestRedeliveryCommand { RuleFingerprint = RuleFingerprint.From(CatalogRuleFingerprintSource.Empty.RulesFor(null)), RequesterService = "orders-svc", Topic = "inbox", StateOnly = true });
 
     await Assert.That(coordinator.Requests).IsEmpty();
     await Assert.That(transport.Published).IsEmpty();
@@ -611,7 +664,7 @@ public partial class RedeliveryRequestReceptorTests {
     await using var sp = _buildOwningProvider(coordinator, new CaptureTransport(), new CaptureSerializer(), "orders-svc");
     var receptor = new RedeliveryRequestReceptor(sp.GetRequiredService<IServiceScopeFactory>(), NullLogger<RedeliveryRequestReceptor>.Instance);
 
-    await receptor.HandleAsync(new RequestRedeliveryCommand { RuleFingerprint = IntegrityPairGuard.Fallback.Stamp(null), RequesterService = "damaged-svc", Topic = "inbox" });
+    await receptor.HandleAsync(new RequestRedeliveryCommand { RuleFingerprint = RuleFingerprint.From(CatalogRuleFingerprintSource.Empty.RulesFor(null)), RequesterService = "damaged-svc", Topic = "inbox" });
 
     await Assert.That(coordinator.Requests[0].AuthoredBy).IsEqualTo("orders-svc")
       .Because("the bundle names this service as origin, so it may carry only events this service wrote");
@@ -635,7 +688,7 @@ public partial class RedeliveryRequestReceptorTests {
     await using var sp = _buildOwningProvider(coordinator, transport, serializer, "orders-svc", ownedDomains: "App.Contracts.Orders");
     var receptor = new RedeliveryRequestReceptor(sp.GetRequiredService<IServiceScopeFactory>(), NullLogger<RedeliveryRequestReceptor>.Instance);
 
-    await receptor.HandleAsync(new RequestRedeliveryCommand { RuleFingerprint = IntegrityPairGuard.Fallback.Stamp(null), RequesterService = "damaged-svc", Topic = "inbox" });
+    await receptor.HandleAsync(new RequestRedeliveryCommand { RuleFingerprint = RuleFingerprint.From(CatalogRuleFingerprintSource.Empty.RulesFor(null)), RequesterService = "damaged-svc", Topic = "inbox" });
 
     await Assert.That(serializer.Captured.SelectMany(c => c.Payload.InnerEventIds)).IsEquivalentTo([owned])
       .Because("events of a type this service does not own were authored elsewhere; receivers refuse them (#1844)");
@@ -665,7 +718,7 @@ public partial class RedeliveryRequestReceptorTests {
     var receptor = new RedeliveryRequestReceptor(sp.GetRequiredService<IServiceScopeFactory>(), NullLogger<RedeliveryRequestReceptor>.Instance);
 
     await receptor.HandleAsync(new RequestRedeliveryCommand {
-      RuleFingerprint = IntegrityPairGuard.Fallback.Stamp(null),
+      RuleFingerprint = RuleFingerprint.From(CatalogRuleFingerprintSource.Empty.RulesFor(null)),
       StreamIds = [stream],
       EventIds = [missing],
       FromCommitSequence = 0,
@@ -692,7 +745,7 @@ public partial class RedeliveryRequestReceptorTests {
     var receptor = new RedeliveryRequestReceptor(sp.GetRequiredService<IServiceScopeFactory>(), NullLogger<RedeliveryRequestReceptor>.Instance);
 
     await receptor.HandleAsync(new RequestRedeliveryCommand {
-      RuleFingerprint = IntegrityPairGuard.Fallback.Stamp(null),
+      RuleFingerprint = RuleFingerprint.From(CatalogRuleFingerprintSource.Empty.RulesFor(null)),
       StreamIds = [named, unnamed],
       EventIds = [e1, TrackedGuid.New().Value],
       FromCommitSequence = 0,
@@ -720,7 +773,7 @@ public partial class RedeliveryRequestReceptorTests {
     var receptor = new RedeliveryRequestReceptor(sp.GetRequiredService<IServiceScopeFactory>(), NullLogger<RedeliveryRequestReceptor>.Instance);
 
     await receptor.HandleAsync(new RequestRedeliveryCommand {
-      RuleFingerprint = IntegrityPairGuard.Fallback.Stamp(null),
+      RuleFingerprint = RuleFingerprint.From(CatalogRuleFingerprintSource.Empty.RulesFor(null)),
       StreamIds = [stream],
       EventIds = [e1],
       RequesterService = "damaged-svc",
@@ -741,7 +794,7 @@ public partial class RedeliveryRequestReceptorTests {
     var receptor = new RedeliveryRequestReceptor(sp.GetRequiredService<IServiceScopeFactory>(), NullLogger<RedeliveryRequestReceptor>.Instance);
 
     await receptor.HandleAsync(new RequestRedeliveryCommand {
-      RuleFingerprint = IntegrityPairGuard.Fallback.Stamp(null),
+      RuleFingerprint = RuleFingerprint.From(CatalogRuleFingerprintSource.Empty.RulesFor(null)),
       EventIds = [e1, TrackedGuid.New().Value],
       RequesterService = "damaged-svc",
       Topic = "events-topic",

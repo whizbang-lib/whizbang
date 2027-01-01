@@ -6,9 +6,15 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <EmitCompilerGeneratedFiles>true</EmitCompilerGeneratedFiles>
     <CompilerGeneratedFilesOutputPath>$(MSBuildProjectDirectory)/.whizbang/cache</CompilerGeneratedFilesOutputPath>
+    <!-- Native AOT (#3138). FastEndpoints' serializer contexts are generated into Generated/FastEndpoints and committed,
+         as FastEndpoints asks: regenerate them after changing an endpoint's request or response types with
+         dotnet build -p:GenerateSerializerContexts=true. A native AOT publish runs the app once on the JIT to export the
+         OpenAPI document to wwwroot/openapi and ships it there (ExportOpenApiDocsBeforeNativeAot in
+         Directory.Build.targets). -->
+    <GeneratorCliVersion>9.0.0</GeneratorCliVersion>
+    <ExportOpenApiDocsOnPublish>true</ExportOpenApiDocsOnPublish>
     <!-- Sample code: suppress Guid analyzer warnings (production code should use TrackedGuid) -->
-    <!-- IL2075: Reflection in sample audit hook - acceptable for demo code -->
-    <NoWarn>$(NoWarn);WHIZ055;WHIZ056;IL2075</NoWarn>
+    <NoWarn>$(NoWarn);WHIZ055;WHIZ056</NoWarn>
 
     <!-- Enable AOT-compatible configuration binding source generator -->
     <EnableConfigurationBindingGenerator>true</EnableConfigurationBindingGenerator>
@@ -29,6 +35,9 @@
     <ProjectReference Include="..\..\..\src\Whizbang.Generators\Whizbang.Generators.csproj" OutputItemType="Analyzer" ReferenceOutputAssembly="false" />
     <ProjectReference Include="..\..\..\src\Whizbang.Data.EFCore.Postgres\Whizbang.Data.EFCore.Postgres.csproj" />
     <ProjectReference Include="..\..\..\src\Whizbang.Data.EFCore.Postgres.Generators\Whizbang.Data.EFCore.Postgres.Generators.csproj" OutputItemType="Analyzer" ReferenceOutputAssembly="false" />
+    <!-- The catalog's GraphQL fields are generated lens fields (#3180), so they run on the service's query engine. -->
+    <ProjectReference Include="..\..\..\src\Whizbang.Transports.HotChocolate\Whizbang.Transports.HotChocolate.csproj" />
+    <ProjectReference Include="..\..\..\src\Whizbang.Transports.HotChocolate.Generators\Whizbang.Transports.HotChocolate.Generators.csproj" OutputItemType="Analyzer" ReferenceOutputAssembly="false" />
     <ProjectReference Include="..\..\..\src\Whizbang.Transports.AzureServiceBus\Whizbang.Transports.AzureServiceBus.csproj" />
     <ProjectReference Include="..\..\..\src\Whizbang.Transports.RabbitMQ\Whizbang.Transports.RabbitMQ.csproj" />
     <ProjectReference Include="..\..\..\src\Whizbang.Hosting.Azure.ServiceBus\Whizbang.Hosting.Azure.ServiceBus.csproj" />
@@ -39,12 +48,26 @@
 
   <ItemGroup>
     <PackageReference Include="FastEndpoints" />
-    <PackageReference Include="FastEndpoints.Swagger" />
+    <PackageReference Include="FastEndpoints.Generator" PrivateAssets="all" />
+    <!-- Security pin: Microsoft.Bcl.Cryptography arrives transitively via Aspire.Hosting. 10.0.15 carries
+         GHSA-jhxf-6qff-p2jg (high); pin the patched release. Remove once Aspire.Hosting flows it. -->
+    <PackageReference Include="Microsoft.Bcl.Cryptography" />
+    <!-- Security pin: YamlDotNet arrives transitively via Aspire.Hosting -> KubernetesClient. 18.1.0 carries
+         GHSA-r5w3-c3gf-w53h (high); pin the patched 18.1.2. Remove once Aspire.Hosting/KubernetesClient asks for it. -->
+    <PackageReference Include="YamlDotNet" />
+    <PackageReference Include="FastEndpoints.OpenApi" />
     <PackageReference Include="HotChocolate.AspNetCore" />
     <PackageReference Include="HotChocolate.Data" />
+    <PackageReference Include="HotChocolate.Types.Analyzers" PrivateAssets="all" />
     <PackageReference Include="Microsoft.EntityFrameworkCore.InMemory" />
     <PackageReference Include="Microsoft.EntityFrameworkCore.Tasks" />
     <PackageReference Include="RabbitMQ.Client" />
+  </ItemGroup>
+
+  <!-- HotChocolate 16 under native AOT needs its type interceptors and this service's GraphQL types rooted (#3138,
+       ChilliCream/graphql-platform#10566); see the file. -->
+  <ItemGroup>
+    <TrimmerRootDescriptor Include="HotChocolate.ILLink.xml" />
   </ItemGroup>
 
 </Project>

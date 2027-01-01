@@ -17,7 +17,6 @@ namespace Whizbang.Data.Dapper.Postgres.Tests;
 /// registry row AND a matching catalog entry for the same pinned id; none seeds an orphan.
 /// </summary>
 /// <code-under-test>src/Whizbang.Data.Dapper.Postgres/DapperEventTypeRenameTool.cs</code-under-test>
-[NotInParallel("PostgreSQL")]
 public class DapperEventTypeRenameToolCoverageTests : PostgresTestBase {
 
   // A type can be deleted from the compiled build entirely (not renamed — removed), leaving its

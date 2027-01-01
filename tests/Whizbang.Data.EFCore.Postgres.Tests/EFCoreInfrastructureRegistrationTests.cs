@@ -3,6 +3,7 @@
 
 #pragma warning disable CS0618
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Options;
 using TUnit.Assertions;
@@ -63,8 +64,9 @@ public class EFCoreInfrastructureRegistrationTests {
     // Arrange
     var services = new ServiceCollection();
     _registerScopeDeps(services);
+    // EF Core fails the 21st provider a process builds; ignore it so this result never depends on what shares the shard (#2748).
     services.AddDbContext<InfraTestDbContext>(options =>
-      options.UseInMemoryDatabase(databaseName: Guid.NewGuid().ToString()));
+      options.UseInMemoryDatabase(databaseName: Guid.NewGuid().ToString()).ConfigureWarnings(w => w.Ignore(CoreEventId.ManyServiceProvidersCreatedWarning)));
 
     var upsertStrategy = new InMemoryUpsertStrategy();
 
@@ -87,8 +89,9 @@ public class EFCoreInfrastructureRegistrationTests {
     // Arrange
     var services = new ServiceCollection();
     _registerScopeDeps(services);
+    // EF Core fails the 21st provider a process builds; ignore it so this result never depends on what shares the shard (#2748).
     services.AddDbContext<InfraTestDbContext>(options =>
-      options.UseInMemoryDatabase(databaseName: Guid.NewGuid().ToString()));
+      options.UseInMemoryDatabase(databaseName: Guid.NewGuid().ToString()).ConfigureWarnings(w => w.Ignore(CoreEventId.ManyServiceProvidersCreatedWarning)));
 
     var upsertStrategy = new InMemoryUpsertStrategy();
 
@@ -111,8 +114,9 @@ public class EFCoreInfrastructureRegistrationTests {
     // Arrange
     var services = new ServiceCollection();
     _registerScopeDeps(services);
+    // EF Core fails the 21st provider a process builds; ignore it so this result never depends on what shares the shard (#2748).
     services.AddDbContext<InfraTestDbContext>(options =>
-      options.UseInMemoryDatabase(databaseName: Guid.NewGuid().ToString()));
+      options.UseInMemoryDatabase(databaseName: Guid.NewGuid().ToString()).ConfigureWarnings(w => w.Ignore(CoreEventId.ManyServiceProvidersCreatedWarning)));
 
     var upsertStrategy = new InMemoryUpsertStrategy();
 
@@ -145,8 +149,9 @@ public class EFCoreInfrastructureRegistrationTests {
     // Arrange
     var services = new ServiceCollection();
     _registerScopeDeps(services);
+    // EF Core fails the 21st provider a process builds; ignore it so this result never depends on what shares the shard (#2748).
     services.AddDbContext<InfraTestDbContext>(options =>
-      options.UseInMemoryDatabase(databaseName: Guid.NewGuid().ToString()));
+      options.UseInMemoryDatabase(databaseName: Guid.NewGuid().ToString()).ConfigureWarnings(w => w.Ignore(CoreEventId.ManyServiceProvidersCreatedWarning)));
 
     var upsertStrategy = new InMemoryUpsertStrategy();
 
@@ -170,8 +175,9 @@ public class EFCoreInfrastructureRegistrationTests {
     // Arrange
     var services = new ServiceCollection();
     _registerScopeDeps(services);
+    // EF Core fails the 21st provider a process builds; ignore it so this result never depends on what shares the shard (#2748).
     services.AddDbContext<InfraTestDbContext>(options =>
-      options.UseInMemoryDatabase(databaseName: Guid.NewGuid().ToString()));
+      options.UseInMemoryDatabase(databaseName: Guid.NewGuid().ToString()).ConfigureWarnings(w => w.Ignore(CoreEventId.ManyServiceProvidersCreatedWarning)));
 
     var upsertStrategy = new InMemoryUpsertStrategy();
 
@@ -214,8 +220,9 @@ public class EFCoreInfrastructureRegistrationTests {
     // Arrange
     var services = new ServiceCollection();
     _registerScopeDeps(services);
+    // EF Core fails the 21st provider a process builds; ignore it so this result never depends on what shares the shard (#2748).
     services.AddDbContextFactory<InfraTestDbContext>(options =>
-      options.UseInMemoryDatabase(databaseName: Guid.NewGuid().ToString()));
+      options.UseInMemoryDatabase(databaseName: Guid.NewGuid().ToString()).ConfigureWarnings(w => w.Ignore(CoreEventId.ManyServiceProvidersCreatedWarning)));
 
     var tableNames = new Dictionary<Type, string> {
       { typeof(SamplePerspectiveModel), "sample_perspective" },
@@ -238,8 +245,9 @@ public class EFCoreInfrastructureRegistrationTests {
     // Arrange
     var services = new ServiceCollection();
     _registerScopeDeps(services);
+    // EF Core fails the 21st provider a process builds; ignore it so this result never depends on what shares the shard (#2748).
     services.AddDbContextFactory<InfraTestDbContext>(options =>
-      options.UseInMemoryDatabase(databaseName: Guid.NewGuid().ToString()));
+      options.UseInMemoryDatabase(databaseName: Guid.NewGuid().ToString()).ConfigureWarnings(w => w.Ignore(CoreEventId.ManyServiceProvidersCreatedWarning)));
 
     var tableNames = new Dictionary<Type, string> {
       { typeof(SamplePerspectiveModel), "sample_perspective" },
@@ -265,8 +273,9 @@ public class EFCoreInfrastructureRegistrationTests {
     // Arrange
     var services = new ServiceCollection();
     _registerScopeDeps(services);
+    // EF Core fails the 21st provider a process builds; ignore it so this result never depends on what shares the shard (#2748).
     services.AddDbContextFactory<InfraTestDbContext>(options =>
-      options.UseInMemoryDatabase(databaseName: Guid.NewGuid().ToString()));
+      options.UseInMemoryDatabase(databaseName: Guid.NewGuid().ToString()).ConfigureWarnings(w => w.Ignore(CoreEventId.ManyServiceProvidersCreatedWarning)));
 
     var tableNames = new Dictionary<Type, string> {
       { typeof(SamplePerspectiveModel), "sample_perspective" },
@@ -289,8 +298,9 @@ public class EFCoreInfrastructureRegistrationTests {
     // Arrange
     var services = new ServiceCollection();
     _registerScopeDeps(services);
+    // EF Core fails the 21st provider a process builds; ignore it so this result never depends on what shares the shard (#2748).
     services.AddDbContextFactory<InfraTestDbContext>(options =>
-      options.UseInMemoryDatabase(databaseName: Guid.NewGuid().ToString()));
+      options.UseInMemoryDatabase(databaseName: Guid.NewGuid().ToString()).ConfigureWarnings(w => w.Ignore(CoreEventId.ManyServiceProvidersCreatedWarning)));
 
     var tableNames = new Dictionary<Type, string> {
       { typeof(SamplePerspectiveModel), "sample_perspective" },
@@ -314,8 +324,9 @@ public class EFCoreInfrastructureRegistrationTests {
     // Arrange
     var services = new ServiceCollection();
     _registerScopeDeps(services);
+    // EF Core fails the 21st provider a process builds; ignore it so this result never depends on what shares the shard (#2748).
     services.AddDbContextFactory<InfraTestDbContext>(options =>
-      options.UseInMemoryDatabase(databaseName: Guid.NewGuid().ToString()));
+      options.UseInMemoryDatabase(databaseName: Guid.NewGuid().ToString()).ConfigureWarnings(w => w.Ignore(CoreEventId.ManyServiceProvidersCreatedWarning)));
 
     var tableNames = new Dictionary<Type, string> {
       { typeof(SamplePerspectiveModel), "sample_perspective" },
@@ -342,8 +353,9 @@ public class EFCoreInfrastructureRegistrationTests {
     // Arrange
     var services = new ServiceCollection();
     _registerScopeDeps(services);
+    // EF Core fails the 21st provider a process builds; ignore it so this result never depends on what shares the shard (#2748).
     services.AddDbContextFactory<InfraTestDbContext>(options =>
-      options.UseInMemoryDatabase(databaseName: Guid.NewGuid().ToString()));
+      options.UseInMemoryDatabase(databaseName: Guid.NewGuid().ToString()).ConfigureWarnings(w => w.Ignore(CoreEventId.ManyServiceProvidersCreatedWarning)));
 
     var tableNames = new Dictionary<Type, string> {
       { typeof(SamplePerspectiveModel), "sample_perspective" },
@@ -408,8 +420,9 @@ public class EFCoreInfrastructureRegistrationTests {
     // Arrange
     var services = new ServiceCollection();
     _registerScopeDeps(services);
+    // EF Core fails the 21st provider a process builds; ignore it so this result never depends on what shares the shard (#2748).
     services.AddDbContext<InfraTestDbContext>(options =>
-      options.UseInMemoryDatabase(databaseName: Guid.NewGuid().ToString()));
+      options.UseInMemoryDatabase(databaseName: Guid.NewGuid().ToString()).ConfigureWarnings(w => w.Ignore(CoreEventId.ManyServiceProvidersCreatedWarning)));
 
     var upsertStrategy = new InMemoryUpsertStrategy();
     EFCoreInfrastructureRegistration.RegisterPerspectiveModel(
@@ -430,8 +443,9 @@ public class EFCoreInfrastructureRegistrationTests {
     // Arrange
     var services = new ServiceCollection();
     _registerScopeDeps(services);
+    // EF Core fails the 21st provider a process builds; ignore it so this result never depends on what shares the shard (#2748).
     services.AddDbContext<InfraTestDbContext>(options =>
-      options.UseInMemoryDatabase(databaseName: Guid.NewGuid().ToString()));
+      options.UseInMemoryDatabase(databaseName: Guid.NewGuid().ToString()).ConfigureWarnings(w => w.Ignore(CoreEventId.ManyServiceProvidersCreatedWarning)));
 
     var upsertStrategy = new InMemoryUpsertStrategy();
     EFCoreInfrastructureRegistration.RegisterPerspectiveModel(
@@ -452,8 +466,9 @@ public class EFCoreInfrastructureRegistrationTests {
     // Arrange
     var services = new ServiceCollection();
     _registerScopeDeps(services);
+    // EF Core fails the 21st provider a process builds; ignore it so this result never depends on what shares the shard (#2748).
     services.AddDbContextFactory<InfraTestDbContext>(options =>
-      options.UseInMemoryDatabase(databaseName: Guid.NewGuid().ToString()));
+      options.UseInMemoryDatabase(databaseName: Guid.NewGuid().ToString()).ConfigureWarnings(w => w.Ignore(CoreEventId.ManyServiceProvidersCreatedWarning)));
 
     var tableNames = new Dictionary<Type, string> {
       { typeof(SamplePerspectiveModel), "sample_perspective" },
@@ -478,8 +493,9 @@ public class EFCoreInfrastructureRegistrationTests {
     // Arrange
     var services = new ServiceCollection();
     _registerScopeDeps(services);
+    // EF Core fails the 21st provider a process builds; ignore it so this result never depends on what shares the shard (#2748).
     services.AddDbContextFactory<InfraTestDbContext>(options =>
-      options.UseInMemoryDatabase(databaseName: Guid.NewGuid().ToString()));
+      options.UseInMemoryDatabase(databaseName: Guid.NewGuid().ToString()).ConfigureWarnings(w => w.Ignore(CoreEventId.ManyServiceProvidersCreatedWarning)));
 
     var tableNames = new Dictionary<Type, string> {
       { typeof(SamplePerspectiveModel), "sample_perspective" },
@@ -504,8 +520,9 @@ public class EFCoreInfrastructureRegistrationTests {
     // Arrange
     var services = new ServiceCollection();
     _registerScopeDeps(services);
+    // EF Core fails the 21st provider a process builds; ignore it so this result never depends on what shares the shard (#2748).
     services.AddDbContextFactory<InfraTestDbContext>(options =>
-      options.UseInMemoryDatabase(databaseName: Guid.NewGuid().ToString()));
+      options.UseInMemoryDatabase(databaseName: Guid.NewGuid().ToString()).ConfigureWarnings(w => w.Ignore(CoreEventId.ManyServiceProvidersCreatedWarning)));
 
     var tableNames = new Dictionary<Type, string> {
       { typeof(SamplePerspectiveModel), "sample_perspective" },

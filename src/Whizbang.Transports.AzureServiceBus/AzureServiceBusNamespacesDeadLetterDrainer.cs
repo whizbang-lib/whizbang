@@ -68,7 +68,7 @@ internal sealed class AzureServiceBusNamespacesDeadLetterDrainer : ITransportDea
   /// <param name="transport">The host's resolved transport.</param>
   /// <returns>The Service Bus transports to drain; empty for any other transport.</returns>
   internal static IReadOnlyList<AzureServiceBusTransport> ServiceBusTransportsOf(ITransport transport) =>
-    transport switch {
+    Whizbang.Core.OperatingMode.TransportDecorators.Innermost(transport) switch {
       AzureServiceBusTransport serviceBus => [serviceBus],
       NamespaceRoutingTransport router => [.. router.Transports.OfType<AzureServiceBusTransport>()],
       _ => [],

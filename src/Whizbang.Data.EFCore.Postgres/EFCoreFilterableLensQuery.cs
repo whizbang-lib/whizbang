@@ -79,14 +79,7 @@ public class EFCoreFilterableLensQuery<TModel> : ILensQuery<TModel>, IFilterable
         return DefaultScope.Query;
       }
 
-      IQueryable<PerspectiveRow<TModel>> baseQuery;
-      if (SplitModeChangeTrackerHydrator.HasHydrator(typeof(PerspectiveRow<TModel>))) {
-        SplitModeChangeTrackerHydrator.EnsureHooked(_context);
-        baseQuery = LensExpiryFilter.Apply(_context.Set<PerspectiveRow<TModel>>().AsQueryable());
-      } else {
-        baseQuery = LensExpiryFilter.Apply(_context.Set<PerspectiveRow<TModel>>().AsNoTracking());
-      }
-      return _applyFilterInfo(baseQuery, _filterInfo);
+      return _applyFilterInfo(LensRecords.Of<TModel>(_context, LensRecordSet.Live), _filterInfo);
     }
   }
 
@@ -97,7 +90,7 @@ public class EFCoreFilterableLensQuery<TModel> : ILensQuery<TModel>, IFilterable
     }
 
     var row = await Query.OrderBy(r => r.Id).FirstOrDefaultAsync(r => r.Id == id, cancellationToken);
-    return PerspectiveDataCoalescer.CoalescedData(row); // WORKAROUND(dotnet/efcore#38625)
+    return LensRowReads.DataOf(row);
   }
 
   private IScopedLensAccess<TModel> _createScopedAccess(QueryScope scope, ScopeFilterOverride? overrideValues) {
@@ -166,50 +159,37 @@ public class EFCoreFilterableLensQuery<TModel> : ILensQuery<TModel>, IFilterable
   /// <summary>
   /// Scoped access that returns unfiltered queries (Global scope).
   /// </summary>
-  private sealed class UnfilteredScopedAccess(DbContext context) : IScopedLensAccess<TModel> {
-    private static readonly bool _isSplitMode =
-        SplitModeChangeTrackerHydrator.HasHydrator(typeof(PerspectiveRow<TModel>));
+  private sealed class UnfilteredScopedAccess(DbContext context, LensRecordSet set = LensRecordSet.Live) : IScopedLensAccess<TModel> {
+    public IQueryable<PerspectiveRow<TModel>> Query => LensRecords.Of<TModel>(context, set);
 
-    public IQueryable<PerspectiveRow<TModel>> Query {
-      get {
-        if (_isSplitMode) {
-          SplitModeChangeTrackerHydrator.EnsureHooked(context);
-          return LensExpiryFilter.Apply(context.Set<PerspectiveRow<TModel>>().AsQueryable());
-        }
-        return LensExpiryFilter.Apply(context.Set<PerspectiveRow<TModel>>().AsNoTracking());
-      }
-    }
+    public Task<TModel?> GetByIdAsync(Guid id, CancellationToken cancellationToken = default) =>
+      LensRecords.ByIdAsync(context, Query, set, id, cancellationToken);
 
-    public async Task<TModel?> GetByIdAsync(Guid id, CancellationToken cancellationToken = default) {
-      var row = await Query.OrderBy(r => r.Id).FirstOrDefaultAsync(r => r.Id == id, cancellationToken);
-      return PerspectiveDataCoalescer.CoalescedData(row); // WORKAROUND(dotnet/efcore#38625)
-    }
+    public Task<TModel?> GetByIdAsync(Guid id, Guid deletedId, CancellationToken cancellationToken = default) =>
+      LensRecords.LifeAsync(context, LensRecords.Of<TModel>(context, LensRecordSet.All), id, deletedId, cancellationToken);
+
+    public IScopedLensAccess<TModel> IncludeDeleted() => new UnfilteredScopedAccess(context, LensRecordSet.All);
+
+    public IScopedLensAccess<TModel> OnlyDeleted() => new UnfilteredScopedAccess(context, LensRecordSet.Deleted);
   }
 
   /// <summary>
   /// Scoped access that applies filter info to queries.
   /// </summary>
-  private sealed class FilteredScopedAccess(DbContext context, ScopeFilterInfo filterInfo) : IScopedLensAccess<TModel> {
-    private static readonly bool _isSplitMode =
-        SplitModeChangeTrackerHydrator.HasHydrator(typeof(PerspectiveRow<TModel>));
+  private sealed class FilteredScopedAccess(DbContext context, ScopeFilterInfo filterInfo, LensRecordSet set = LensRecordSet.Live)
+      : IScopedLensAccess<TModel> {
+    public IQueryable<PerspectiveRow<TModel>> Query => _applyFilterInfo(LensRecords.Of<TModel>(context, set), filterInfo);
 
-    public IQueryable<PerspectiveRow<TModel>> Query {
-      get {
-        IQueryable<PerspectiveRow<TModel>> baseQuery;
-        if (_isSplitMode) {
-          SplitModeChangeTrackerHydrator.EnsureHooked(context);
-          baseQuery = LensExpiryFilter.Apply(context.Set<PerspectiveRow<TModel>>().AsQueryable());
-        } else {
-          baseQuery = LensExpiryFilter.Apply(context.Set<PerspectiveRow<TModel>>().AsNoTracking());
-        }
-        return _applyFilterInfo(baseQuery, filterInfo);
-      }
-    }
+    public Task<TModel?> GetByIdAsync(Guid id, CancellationToken cancellationToken = default) =>
+      LensRecords.ByIdAsync(context, Query, set, id, cancellationToken);
 
-    public async Task<TModel?> GetByIdAsync(Guid id, CancellationToken cancellationToken = default) {
-      var row = await Query.OrderBy(r => r.Id).FirstOrDefaultAsync(r => r.Id == id, cancellationToken);
-      return PerspectiveDataCoalescer.CoalescedData(row); // WORKAROUND(dotnet/efcore#38625)
-    }
+    public Task<TModel?> GetByIdAsync(Guid id, Guid deletedId, CancellationToken cancellationToken = default) =>
+      LensRecords.LifeAsync(
+        context, _applyFilterInfo(LensRecords.Of<TModel>(context, LensRecordSet.All), filterInfo), id, deletedId, cancellationToken);
+
+    public IScopedLensAccess<TModel> IncludeDeleted() => new FilteredScopedAccess(context, filterInfo, LensRecordSet.All);
+
+    public IScopedLensAccess<TModel> OnlyDeleted() => new FilteredScopedAccess(context, filterInfo, LensRecordSet.Deleted);
   }
 
   /// <summary>

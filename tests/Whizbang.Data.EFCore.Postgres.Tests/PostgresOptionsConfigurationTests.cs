@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
@@ -45,8 +46,6 @@ public class PostgresOptionsConfigurationTests {
       ("Whizbang:Postgres:orders-db:BackoffMultiplier", "1.5"),
       ("Whizbang:Postgres:orders-db:RetryIndefinitely", "false"),
       ("Whizbang:Postgres:orders-db:MaxInFlightCommands", "12"),
-      ("Whizbang:Postgres:orders-db:CollectiveApplyBatchSize", "250"),
-      ("Whizbang:Postgres:orders-db:CollectiveApplyStatementTimeoutSeconds", "45"),
       ("Whizbang:Postgres:billing-db:MaxInFlightCommands", "3")));
     services.AddWhizbangPostgresOptionsBinding("orders-db");
     services.AddWhizbangPostgresOptionsBinding("billing-db");
@@ -62,8 +61,6 @@ public class PostgresOptionsConfigurationTests {
     await Assert.That(orders.BackoffMultiplier).IsEqualTo(1.5);
     await Assert.That(orders.RetryIndefinitely).IsFalse();
     await Assert.That(orders.MaxInFlightCommands).IsEqualTo(12);
-    await Assert.That(orders.CollectiveApplyBatchSize).IsEqualTo(250);
-    await Assert.That(orders.CollectiveApplyStatementTimeoutSeconds).IsEqualTo(45);
     await Assert.That(billing.MaxInFlightCommands).IsEqualTo(3);
     await Assert.That(billing.InitialRetryAttempts).IsEqualTo(5)
       .Because("a key under another database's name must not leak into this one");
@@ -251,7 +248,8 @@ public class PostgresOptionsConfigurationTests {
     services.AddWhizbang();
     await using var dataSource = new NpgsqlDataSourceBuilder(OFFLINE_CONNECTION_STRING).Build();
     services.AddSingleton(dataSource);
-    services.AddDbContext<DriverSelectorTestDbContext>(o => o.UseNpgsql(dataSource));
+    // EF Core fails the 21st provider a process builds; ignore it so this result never depends on what shares the shard (#2748).
+    services.AddDbContext<DriverSelectorTestDbContext>(o => o.UseNpgsql(dataSource).ConfigureWarnings(w => w.Ignore(CoreEventId.ManyServiceProvidersCreatedWarning)));
     _ = new WhizbangPerspectiveBuilder(services)
       .WithEFCore<DriverSelectorTestDbContext>()
       .WithDriver.Postgres;
@@ -277,7 +275,8 @@ public class PostgresOptionsConfigurationTests {
     services.AddWhizbang();
     await using var dataSource = new NpgsqlDataSourceBuilder(OFFLINE_CONNECTION_STRING).Build();
     services.AddSingleton(dataSource);
-    services.AddDbContext<DriverSelectorTestDbContext>(o => o.UseNpgsql(dataSource));
+    // EF Core fails the 21st provider a process builds; ignore it so this result never depends on what shares the shard (#2748).
+    services.AddDbContext<DriverSelectorTestDbContext>(o => o.UseNpgsql(dataSource).ConfigureWarnings(w => w.Ignore(CoreEventId.ManyServiceProvidersCreatedWarning)));
     _ = new WhizbangPerspectiveBuilder(services)
       .WithEFCore<DriverSelectorTestDbContext>()
       .WithDriver.Postgres;

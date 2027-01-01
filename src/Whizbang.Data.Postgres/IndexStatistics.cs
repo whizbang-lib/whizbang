@@ -74,7 +74,7 @@ public static partial class IndexStatistics {
   public static async Task<IReadOnlyList<string>> ReadRewrittenTablesAsync(
       NpgsqlConnection connection, NpgsqlTransaction transaction, CancellationToken cancellationToken) {
     ArgumentNullException.ThrowIfNull(connection);
-    await using var command = new NpgsqlCommand(
+    await using var command = new WhizbangNpgsqlCommand(
       $"SELECT current_setting('{REWRITTEN_TABLES_SETTING}', true)", connection, transaction);
     var marked = await command.ExecuteScalarAsync(cancellationToken) as string;
     // Distinct keeps each table's first mark, so the order is the order the rewrites marked them in.
@@ -127,7 +127,7 @@ public static partial class IndexStatistics {
       cancellationToken);
     var analyzed = await AnalyzeAsync(connection, candidates, logger, cancellationToken);
     if (analyzed.Count > 0) {
-      await using var forget = new NpgsqlCommand(
+      await using var forget = new WhizbangNpgsqlCommand(
         $"DELETE FROM {quotedSchema}.wh_index_statistics_pending WHERE table_name = ANY($1)", connection);
       string[] names = [.. analyzed];
       forget.Parameters.AddWithValue(names);
@@ -154,12 +154,12 @@ public static partial class IndexStatistics {
       try {
         // The name is resolved by the server before it is used, so only an existing table is ever named
         // in the statement, in the server's own quoting.
-        await using var resolve = new NpgsqlCommand("SELECT to_regclass($1)::text", connection);
+        await using var resolve = new WhizbangNpgsqlCommand("SELECT to_regclass($1)::text", connection);
         resolve.Parameters.AddWithValue(table);
         if (await resolve.ExecuteScalarAsync(cancellationToken) is not string resolved) {
           continue;
         }
-        await using var analyze = new NpgsqlCommand("ANALYZE " + resolved, connection);
+        await using var analyze = new WhizbangNpgsqlCommand("ANALYZE " + resolved, connection);
         await analyze.ExecuteNonQueryAsync(cancellationToken);
         analyzed.Add(table);
         Analyzed(log, table);
@@ -172,7 +172,7 @@ public static partial class IndexStatistics {
 
   private static async Task<List<string>> _readTablesAsync(
       NpgsqlConnection connection, string sql, int? limit, CancellationToken cancellationToken) {
-    await using var command = new NpgsqlCommand(sql, connection);
+    await using var command = new WhizbangNpgsqlCommand(sql, connection);
     if (limit is int bound) {
       command.Parameters.AddWithValue(bound);
     }

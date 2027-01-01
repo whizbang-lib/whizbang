@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.Extensions.DependencyInjection;
 using Npgsql;
 using TUnit.Assertions;
@@ -126,12 +127,16 @@ public class SchemaInitializationBarrierTests {
   /// </summary>
   [Test]
   public async Task AContext_IsBarriered_ByTheHostItWasBuiltFrom_ElseByThePassedProviderAsync() {
+    // Each context is built with options of its own on purpose (one names a host), so each is a provider of its own; the
+    // count EF Core warns at is per process, and which test reaches it depends on what shares the shard.
     await using var host = _host();
     await using var passed = _host();
     await using var built = new MinimalDbContext(new DbContextOptionsBuilder<MinimalDbContext>()
-      .UseNpgsql(_connectionString("orders")).UseApplicationServiceProvider(host).Options);
+      .UseNpgsql(_connectionString("orders")).UseApplicationServiceProvider(host)
+      .ConfigureWarnings(w => w.Ignore(CoreEventId.ManyServiceProvidersCreatedWarning)).Options);
     await using var byHand = new MinimalDbContext(new DbContextOptionsBuilder<MinimalDbContext>()
-      .UseNpgsql(_connectionString("orders")).Options);
+      .UseNpgsql(_connectionString("orders"))
+      .ConfigureWarnings(w => w.Ignore(CoreEventId.ManyServiceProvidersCreatedWarning)).Options);
     var connection = byHand.Database.GetDbConnection();
 
     await using (await SchemaInitializationBarrier.EnterAsync(built, passed, "public", null, CancellationToken.None)) {

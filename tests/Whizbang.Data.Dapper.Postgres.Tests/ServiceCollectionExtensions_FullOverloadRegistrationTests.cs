@@ -163,7 +163,7 @@ public class ServiceCollectionExtensions_FullOverloadValidationTests {
 /// </para>
 /// </summary>
 [Category("Integration")]
-public class ServiceCollectionExtensions_FullOverloadRegistrationTests : IAsyncDisposable {
+public class ServiceCollectionExtensions_FullOverloadRegistrationTests {
   private static readonly KeyValuePair<string, string>[] _emptyEntries = [];
 
   private static readonly KeyValuePair<string, string>[] _perspectiveEntries = [
@@ -178,10 +178,7 @@ public class ServiceCollectionExtensions_FullOverloadRegistrationTests : IAsyncD
   public async Task SetupAsync() {
     await SharedPostgresContainer.InitializeAsync();
 
-    _testDatabaseName = $"test_{Guid.NewGuid():N}";
-    await using var adminConnection = new NpgsqlConnection(SharedPostgresContainer.ConnectionString);
-    await adminConnection.OpenAsync();
-    await adminConnection.ExecuteAsync($"CREATE DATABASE {_testDatabaseName}");
+    _testDatabaseName = (await PerTestDatabaseFactory.CreateAsync("dpsvccoll")).Name;
 
     var builder = new NpgsqlConnectionStringBuilder(SharedPostgresContainer.ConnectionString) {
       Database = _testDatabaseName,
@@ -193,25 +190,13 @@ public class ServiceCollectionExtensions_FullOverloadRegistrationTests : IAsyncD
 
   [After(Test)]
   public async Task TeardownAsync() {
-    if (_testDatabaseName != null) {
-      try {
-        await using var adminConnection = new NpgsqlConnection(SharedPostgresContainer.ConnectionString);
-        await adminConnection.OpenAsync();
-        await adminConnection.ExecuteAsync($@"
-          SELECT pg_terminate_backend(pg_stat_activity.pid)
-          FROM pg_stat_activity
-          WHERE pg_stat_activity.datname = '{_testDatabaseName}'
-          AND pid <> pg_backend_pid()");
-        await adminConnection.ExecuteAsync($"DROP DATABASE IF EXISTS {_testDatabaseName} WITH (FORCE)");
-      } catch { /* ignore cleanup errors */ }
-      _testDatabaseName = null;
-      _connectionString = null;
+    if (_testDatabaseName is null) {
+      return;
     }
-  }
-
-  public async ValueTask DisposeAsync() {
-    await TeardownAsync();
-    GC.SuppressFinalize(this);
+    // Ends the test's sessions and drops its database under the setup guard, never failing the test for tidying up (#3174).
+    await PerTestDatabaseFactory.DropAsync(_testDatabaseName);
+    _testDatabaseName = null;
+    _connectionString = null;
   }
 
   [Test]
@@ -244,8 +229,6 @@ public class ServiceCollectionExtensions_FullOverloadRegistrationTests : IAsyncD
       _connectionString!, jsonOptions, initializeSchema: false, _emptyEntries, configureOptions: null);
 
     await Assert.That(_single(services, typeof(IDbConnectionFactory)).Lifetime).IsEqualTo(ServiceLifetime.Singleton);
-    await Assert.That(_single(services, typeof(IDbExecutor)).Lifetime).IsEqualTo(ServiceLifetime.Singleton);
-    await Assert.That(_single(services, typeof(IDbExecutor)).ImplementationType).IsEqualTo(typeof(DapperDbExecutor));
     await Assert.That(_single(services, typeof(IPolicyEngine)).Lifetime).IsEqualTo(ServiceLifetime.Singleton);
     await Assert.That(_single(services, typeof(IWorkCoordinator)).Lifetime).IsEqualTo(ServiceLifetime.Singleton);
     await Assert.That(_single(services, typeof(IRequestResponseStore)).Lifetime).IsEqualTo(ServiceLifetime.Singleton);
@@ -293,7 +276,6 @@ public class ServiceCollectionExtensions_FullOverloadRegistrationTests : IAsyncD
     await using var provider = services.BuildServiceProvider();
 
     await Assert.That(provider.GetRequiredService<IDbConnectionFactory>()).IsTypeOf<PostgresConnectionFactory>();
-    await Assert.That(provider.GetRequiredService<IDbExecutor>()).IsTypeOf<DapperDbExecutor>();
     await Assert.That(provider.GetRequiredService<IPolicyEngine>()).IsTypeOf<PolicyEngine>();
     await Assert.That(provider.GetRequiredService<IJsonbPersistenceAdapter<IMessageEnvelope>>()).IsTypeOf<EventEnvelopeJsonbAdapter>();
     await Assert.That(provider.GetRequiredService<JsonbSizeValidator>()).IsNotNull();
@@ -307,6 +289,8 @@ public class ServiceCollectionExtensions_FullOverloadRegistrationTests : IAsyncD
     await Assert.That(provider.GetRequiredService<IEventTypeRenameTool>()).IsTypeOf<DapperEventTypeRenameTool>();
     await Assert.That(provider.GetRequiredService<IPerspectiveCheckpointCompleter>()).IsTypeOf<DapperPostgresPerspectiveCheckpointCompleter>();
     await Assert.That(provider.GetRequiredService<IDeadLetterStore>()).IsTypeOf<DapperDeadLetterStore>();
+    await Assert.That(provider.GetRequiredService<IPerspectiveRebuildHolds>()).IsTypeOf<DapperPerspectiveRebuildHolds>()
+      .Because("#2788: a strict perspective's rebuild in place is refused without the driver's holds");
 
     // The exact JsonSerializerOptions and PostgresOptions instances must be registered.
     await Assert.That(provider.GetRequiredService<JsonSerializerOptions>()).IsSameReferenceAs(jsonOptions);
@@ -395,6 +379,8 @@ public class ServiceCollectionExtensions_FullOverloadRegistrationTests : IAsyncD
     await Assert.That(provider.GetRequiredService<IPerspectiveStreamLocker>()).IsTypeOf<DapperPerspectiveStreamLocker>();
     await Assert.That(provider.GetRequiredService<IPerspectiveCheckpointCompleter>()).IsTypeOf<DapperPostgresPerspectiveCheckpointCompleter>();
     await Assert.That(provider.GetRequiredService<IDeadLetterStore>()).IsTypeOf<DapperDeadLetterStore>();
+    await Assert.That(provider.GetRequiredService<IPerspectiveRebuildHolds>()).IsTypeOf<DapperPerspectiveRebuildHolds>()
+      .Because("#2788: a strict perspective's rebuild in place is refused without the driver's holds");
 
     // Lifetimes on the schemaSql overload mirror the entries overload.
     await Assert.That(services.Single(d => d.ServiceType == typeof(IEventStore)).Lifetime).IsEqualTo(ServiceLifetime.Scoped);

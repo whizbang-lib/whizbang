@@ -48,12 +48,16 @@ public class RuleSemanticsGoldenTests {
       Terminal = true,
       EndOfLife = "Archive",
       DigestExempt = true,
+      Retired = true,
     };
     var set = new RuleSet(RuleSemantics.VERSION, RuleSemantics.ELIGIBILITY_SQL_VERSION,
       new Dictionary<string, string>(StringComparer.Ordinal) { [reference.TypeName] = reference.Hash() });
     var text = string.Join('\n',
       $"semantics={RuleSemantics.VERSION}",
       $"sql={RuleSemantics.ELIGIBILITY_SQL_VERSION}",
+      // #2615: the versions this release still compares under. #2865: with the floor at 4, no older form is hashed.
+      $"min_semantics={RuleSemantics.MIN_VERSION}",
+      $"min_sql={RuleSemantics.MIN_ELIGIBILITY_SQL_VERSION}",
       $"digest_eligible={EligibilitySql.DIGEST_ELIGIBLE}",
       $"integrity_counted={EligibilitySql.INTEGRITY_COUNTED}",
       $"exempt_types={EligibilitySql.DIGEST_EXEMPT_TYPES}",

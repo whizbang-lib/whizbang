@@ -25,9 +25,9 @@ namespace Whizbang.Data.Dapper.Postgres.Tests.BranchCoverage.DapperDriver;
 /// null scope on the explicit-scope physical-field overloads, a per-event hook that clears the
 /// <c>updated_at</c> value, and collection values bound to a plain physical column.
 /// </summary>
-[NotInParallel("PostgreSQL")]
+[NotInParallel("PerEventApplyHooks.Registry")] // swaps the process-wide apply-hook registry, and a racing swapper's restore would leave the other's hook installed
 public class DapperPerspectiveStoreBranchCoverageTests : PostgresTestBase {
-  private const string TABLE_NAME = "wh_per_dapper_branch_coverage";
+  private const string TABLE_NAME = "wh_per_dapper_branch_coverage__store";
 
   private static readonly JsonSerializerOptions _storeOptions = new() {
     TypeInfoResolver = JsonTypeInfoResolver.Combine(
@@ -206,7 +206,6 @@ public class DapperPerspectiveStoreBranchCoverageTests : PostgresTestBase {
 /// a non-positive batch size, unserialized applies, an unbounded or disabled lock wait, and an
 /// apply-hook store column set to null.
 /// </summary>
-[NotInParallel("PostgreSQL")]
 public class DapperCollectiveApplierBranchCoverageTests : PostgresTestBase {
   private const string TABLE = "wh_per_collective_dapper_branch";
 
@@ -233,7 +232,7 @@ public class DapperCollectiveApplierBranchCoverageTests : PostgresTestBase {
   public async Task ApplyAsync_ZeroBatchSize_FallsBackToTheDefaultBatchAsync() {
     var job = await _seedAsync("t-batch");
 
-    var affected = await _applyAsync("t-batch", CollectiveApplyOptions.Default with { BatchSize = 0 });
+    var affected = await _applyAsync("t-batch", CollectiveDefaults.BuiltIn() with { BatchSize = 0 });
 
     await Assert.That(affected).IsEqualTo(1);
     await Assert.That(await _statusAsync(job)).IsEqualTo("Archived");
@@ -244,7 +243,7 @@ public class DapperCollectiveApplierBranchCoverageTests : PostgresTestBase {
   public async Task ApplyAsync_SerializationOff_AppliesWithoutTheLockAsync() {
     var job = await _seedAsync("t-unserialized");
 
-    var affected = await _applyAsync("t-unserialized", CollectiveApplyOptions.Default with { SerializeApplies = false });
+    var affected = await _applyAsync("t-unserialized", CollectiveDefaults.BuiltIn() with { SerializeApplies = false });
 
     await Assert.That(affected).IsEqualTo(1);
     await Assert.That(await _statusAsync(job)).IsEqualTo("Archived");
@@ -259,8 +258,8 @@ public class DapperCollectiveApplierBranchCoverageTests : PostgresTestBase {
     var unsetJob = await _seedAsync("t-wait-unset");
     var zeroJob = await _seedAsync("t-wait-zero");
 
-    var unset = await _applyAsync("t-wait-unset", CollectiveApplyOptions.Default with { LockWaitSeconds = null });
-    var zero = await _applyAsync("t-wait-zero", CollectiveApplyOptions.Default with { LockWaitSeconds = 0 });
+    var unset = await _applyAsync("t-wait-unset", CollectiveDefaults.BuiltIn() with { LockWaitSeconds = null });
+    var zero = await _applyAsync("t-wait-zero", CollectiveDefaults.BuiltIn() with { LockWaitSeconds = 0 });
 
     await Assert.That(unset).IsEqualTo(1);
     await Assert.That(zero).IsEqualTo(1);
@@ -277,7 +276,7 @@ public class DapperCollectiveApplierBranchCoverageTests : PostgresTestBase {
 
     var affected = await DapperCollectiveEventApplier<JobModel>.ApplyAsync(
       _entry(), new JobPerspective(), new ArchiveEvent { Scope = new TenantCollectiveScope("t-null-column") },
-      new TenantCollectiveScopeResolver(), ConnectionFactory, TABLE, _noSiblings, CollectiveApplyOptions.Default,
+      new TenantCollectiveScopeResolver(), ConnectionFactory, TABLE, _noSiblings, CollectiveDefaults.BuiltIn(),
       logger: null, hookRegistry: hooks);
 
     await Assert.That(affected).IsEqualTo(1);
@@ -286,7 +285,7 @@ public class DapperCollectiveApplierBranchCoverageTests : PostgresTestBase {
     await Assert.That(note).IsNull();
   }
 
-  private Task<int> _applyAsync(string tenant, CollectiveApplyOptions options) =>
+  private Task<int> _applyAsync(string tenant, CollectiveDefaults options) =>
     DapperCollectiveEventApplier<JobModel>.ApplyAsync(
       _entry(), new JobPerspective(), new ArchiveEvent { Scope = new TenantCollectiveScope(tenant) },
       new TenantCollectiveScopeResolver(), ConnectionFactory, TABLE, _noSiblings, options);

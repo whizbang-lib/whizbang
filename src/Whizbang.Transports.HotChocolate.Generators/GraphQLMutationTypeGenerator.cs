@@ -155,12 +155,15 @@ public sealed class GraphQLMutationTypeGenerator : IIncrementalGenerator {
     // Generate mutation classes
     var mutationClasses = new StringBuilder();
     var mutationInfoProps = new StringBuilder();
+    var registrations = new StringBuilder();
 
     foreach (var mutation in validMutations) {
       // Generate mutation class
       var mutationCode = _generateMutationClass(mutation);
       mutationClasses.AppendLine(mutationCode);
       mutationClasses.AppendLine();
+      mutationClasses.AppendLine(_generateMutationFieldType(mutation));
+      registrations.AppendLine($"    builder.AddTypeExtension(new {mutation.MutationClassName}Type());");
 
       // Generate info property
       var infoCode = _generateMutationInfoProperty(mutation);
@@ -182,6 +185,7 @@ public sealed class GraphQLMutationTypeGenerator : IIncrementalGenerator {
 
     result = TemplateUtilities.ReplaceRegion(result, "MUTATION_CLASSES", mutationClasses.ToString());
     result = TemplateUtilities.ReplaceRegion(result, "MUTATION_INFO_PROPERTIES", mutationInfoProps.ToString());
+    result = TemplateUtilities.ReplaceRegion(result, "MUTATION_TYPE_REGISTRATIONS", registrations.ToString());
 
     // Add source
     context.AddSource("WhizbangGraphQLMutations.g.cs", result);
@@ -206,7 +210,6 @@ public sealed class GraphQLMutationTypeGenerator : IIncrementalGenerator {
     sb.AppendLine($"/// Generated GraphQL mutation for {mutation.CommandTypeNameShort}.");
     sb.AppendLine($"/// GraphQL Field: {mutation.GraphQLMutationName}");
     sb.AppendLine("/// </summary>");
-    sb.AppendLine("[ExtendObjectType(HotChocolate.Language.OperationTypeNames.Mutation)]");
     sb.AppendLine($"public partial class {mutation.MutationClassName}");
     sb.AppendLine($"    : GraphQLMutationBase<{mutation.CommandTypeName}, {mutation.ResultTypeName}> {{");
     sb.AppendLine("  private readonly IDispatcher _dispatcher;");
@@ -224,7 +227,8 @@ public sealed class GraphQLMutationTypeGenerator : IIncrementalGenerator {
     sb.AppendLine($"  protected override async ValueTask<{mutation.ResultTypeName}> DispatchCommandAsync(");
     sb.AppendLine($"      {mutation.CommandTypeName} command,");
     sb.AppendLine("      CancellationToken ct) {");
-    sb.AppendLine($"    return await _dispatcher.LocalInvokeAsync<{mutation.CommandTypeName}, {mutation.ResultTypeName}>(command, ct);");
+    // IDispatcher.LocalInvokeAsync takes no cancellation token; passing ct bound to no overload (#3142).
+    sb.AppendLine($"    return await _dispatcher.LocalInvokeAsync<{mutation.CommandTypeName}, {mutation.ResultTypeName}>(command);");
     sb.AppendLine("  }");
     sb.AppendLine();
 
@@ -244,6 +248,40 @@ public sealed class GraphQLMutationTypeGenerator : IIncrementalGenerator {
     sb.AppendLine("  }");
     sb.AppendLine("}");
 
+    return sb.ToString();
+  }
+
+  /// <summary>
+  /// Generate the mutation's field: an extension of the mutation type that declares it through the descriptor, with
+  /// non-null argument and result types read from the CLR types, and a resolver delegate that gets the mutation class
+  /// from the request's services (or creates it) and runs it. HotChocolate binds nothing by reflection (#3142).
+  /// </summary>
+  private static string _generateMutationFieldType(GraphQLMutationInfo mutation) {
+    var parameterType = mutation.RequestTypeName ?? mutation.CommandTypeName;
+    var parameterName = mutation.RequestTypeName is not null ? "request" : "command";
+    var baseName = char.ToUpperInvariant(mutation.GraphQLMutationName[0]) + mutation.GraphQLMutationName[1..];
+    var fieldName = char.ToLowerInvariant(baseName[0]) + baseName[1..];
+    var methodName = baseName + "Async";
+
+    var sb = new StringBuilder();
+    sb.AppendLine("/// <summary>");
+    sb.AppendLine($"/// The GraphQL mutation field {fieldName}, which runs <see cref=\"{mutation.MutationClassName}\"/>.");
+    sb.AppendLine("/// </summary>");
+    sb.AppendLine($"public sealed class {mutation.MutationClassName}Type : ObjectTypeExtension {{");
+    sb.AppendLine("  /// <inheritdoc />");
+    sb.AppendLine("  protected override void Configure(IObjectTypeDescriptor descriptor) {");
+    sb.AppendLine("    descriptor.Name(OperationTypeNames.Mutation);");
+    sb.AppendLine("    var typeInspector = descriptor.Extend().Context.TypeInspector;");
+    sb.AppendLine($"    var field = descriptor.Field(\"{fieldName}\");");
+    sb.AppendLine($"    field.Extend().Configuration.Type = TypeReference.Create(typeInspector.GetType(typeof({mutation.ResultTypeName}), false), TypeContext.Output);");
+    sb.AppendLine($"    field.Argument(\"{parameterName}\", argument => argument.Extend().Configuration.Type =");
+    sb.AppendLine($"      TypeReference.Create(typeInspector.GetType(typeof({parameterType}), false), TypeContext.Input));");
+    sb.AppendLine("    field.Resolve(async context => {");
+    sb.AppendLine($"      var mutation = ActivatorUtilities.GetServiceOrCreateInstance<{mutation.MutationClassName}>(context.Services);");
+    sb.AppendLine($"      return await mutation.{methodName}(context.ArgumentValue<{parameterType}>(\"{parameterName}\"), context.RequestAborted);");
+    sb.AppendLine("    });");
+    sb.AppendLine("  }");
+    sb.AppendLine("}");
     return sb.ToString();
   }
 

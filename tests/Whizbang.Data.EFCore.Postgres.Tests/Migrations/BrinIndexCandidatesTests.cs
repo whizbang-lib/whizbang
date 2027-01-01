@@ -9,7 +9,9 @@ using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
 using TUnit.Core;
 using Whizbang.Core.ValueObjects;
+using Whizbang.Data.EFCore.Postgres.Tests.Performance;
 using Whizbang.Data.Postgres;
+using Whizbang.Testing.Containers;
 
 namespace Whizbang.Data.EFCore.Postgres.Tests.Migrations;
 
@@ -53,6 +55,12 @@ public class BrinIndexCandidatesTests : EFCoreTestBase {
   private const int EVENTS_PER_STREAM = 10;
   private const int VACUUM_EVERY = 4;
 
+  // Longer than the default test timeout (tests/DefaultTestTimeout.cs) for the tests that seed the event store: they
+  // write its whole history (24,000 events through the emit chain, with vacuums) before they measure, and CI measured
+  // 48 s to 180 s for each across eight merge queue runs. Still shorter than the Postgres suite's 15-minute hang dump
+  // (#2733).
+  private const int SEEDED_STORE_TIMEOUT_MS = 600_000;
+
   // A retention table's history: the table's default retention in days, this many rows a day.
   private const int ROWS_PER_DAY = 1000;
 
@@ -65,10 +73,11 @@ public class BrinIndexCandidatesTests : EFCoreTestBase {
   /// </summary>
   /// <docs>operations/infrastructure/storage-maintenance#brin-event-store-created-at</docs>
   [Test]
-  public async Task TheEventStore_InItsProductionWriteOrder_CorrelatesNearOneAsync() {
+  [Timeout(SEEDED_STORE_TIMEOUT_MS)]
+  public async Task TheEventStore_InItsProductionWriteOrder_CorrelatesNearOneAsync(CancellationToken cancellationToken) {
     await using var dbContext = CreateDbContext();
     var conn = await _openAsync(dbContext);
-    await _seedEventStoreAsync(conn);
+    await _seedEventStoreAsync(conn, cancellationToken);
 
     var createdAt = await _correlationAsync(conn, "wh_event_store", "created_at");
     var commitSequence = await _correlationAsync(conn, "wh_event_store", "commit_sequence");
@@ -101,8 +110,7 @@ public class BrinIndexCandidatesTests : EFCoreTestBase {
     // One day later: the retention delete takes the day that left the window, autovacuum frees its pages, and
     // the new day's rows are written into them.
     await _executeAsync(conn, $"DELETE FROM {table} WHERE {column} < @cutoff", ("cutoff", _start.AddDays(1)));
-    await _awaitNoOlderSnapshotAsync(conn);
-    await _executeAsync(conn, $"VACUUM {table}");
+    _ = await _vacuumTheDeletedRowsAwayAsync(conn, table);
     await _insertRetentionDayAsync(conn, table, retentionDays);
     var afterOnePass = await _correlationAsync(conn, table, column);
 
@@ -110,6 +118,42 @@ public class BrinIndexCandidatesTests : EFCoreTestBase {
       .Because("the harness must see near-1 order on this table before retention, or the drop below proves nothing");
     await Assert.That(afterOnePass).IsLessThan(NEAR_ONE)
       .Because("rows leave from the oldest end and the newest rows refill those pages, so the order rotates");
+  }
+
+  /// <summary>
+  /// #3196: the measurement does not depend on what else the server runs. A vacuum keeps the deleted rows while another
+  /// session of the database holds a snapshot that can still see them, and any session's snapshot can: it reaches back
+  /// to the oldest transaction running in any database. One taken after the check for open snapshots and before the
+  /// vacuum (an autovacuum analyze of another table takes one) left the deleted day in place, the next day's rows went
+  /// to the tail, and the correlation stayed near 1. The vacuum is repeated until no deleted row is left.
+  /// </summary>
+  [Test]
+  public async Task TheRetentionVacuum_BlockedByASnapshotTakenAfterTheCheck_IsRunAgainAsync(CancellationToken cancellationToken) {
+    const string table = "wh_lifecycle_completions";
+    await using var dbContext = CreateDbContext();
+    var conn = await _openAsync(dbContext);
+    await _holdAutovacuumOffAsync(conn, table);
+    await _insertRetentionDayAsync(conn, table, 0);
+    // A transaction of another database that was already running when the rows were deleted, as a full run always has.
+    await using var elsewhere = new NpgsqlConnection(SharedPostgresContainer.ConnectionString);
+    await elsewhere.OpenAsync(cancellationToken);
+    await using var running = await elsewhere.BeginTransactionAsync(cancellationToken);
+    await _executeAsync(elsewhere, "SELECT pg_current_xact_id()");
+    await _executeAsync(conn, $"DELETE FROM {table}");
+
+    await using var late = new NpgsqlConnection(ConnectionString);
+    var keptBehindTheSnapshot = 0L;
+    var vacuums = await _vacuumTheDeletedRowsAwayAsync(conn, table,
+      beforeTheFirstVacuum: () => HeldHorizon.HoldAsync(late, cancellationToken),
+      whenRowsAreKept: async kept => {
+        keptBehindTheSnapshot = kept;
+        await late.CloseAsync();
+      });
+
+    await Assert.That(keptBehindTheSnapshot).IsEqualTo((long)ROWS_PER_DAY)
+      .Because("positive control: the snapshot taken after the check kept every deleted row through a vacuum");
+    await Assert.That(vacuums).IsEqualTo(2).Because("once the snapshot was gone, the next vacuum removed them");
+    await Assert.That(await _deletedRowsKeptAsync(conn, table)).IsEqualTo(0L);
   }
 
   /// <summary>The added index: BRIN over the event store's <c>created_at</c>, at the default 128 pages per range.</summary>
@@ -192,10 +236,11 @@ public class BrinIndexCandidatesTests : EFCoreTestBase {
   /// </summary>
   /// <docs>operations/infrastructure/storage-maintenance#brin-event-store-created-at</docs>
   [Test]
-  public async Task TheOrphanedLifecycleQuery_ReadsTheWindowThroughTheBrinIndexAsync() {
+  [Timeout(SEEDED_STORE_TIMEOUT_MS)]
+  public async Task TheOrphanedLifecycleQuery_ReadsTheWindowThroughTheBrinIndexAsync(CancellationToken cancellationToken) {
     await using var dbContext = CreateDbContext();
     var conn = await _openAsync(dbContext);
-    await _seedEventStoreAsync(conn);
+    await _seedEventStoreAsync(conn, cancellationToken);
 
     var plan = await _orphanedLifecyclePlanAsync(conn);
 
@@ -210,15 +255,16 @@ public class BrinIndexCandidatesTests : EFCoreTestBase {
   /// </summary>
   /// <docs>operations/infrastructure/storage-maintenance#brin-event-store-created-at</docs>
   [Test]
-  public async Task TheOrphanedLifecycleQuery_WithoutTheBrinIndex_ScansTheStoreAsync() {
+  [Timeout(SEEDED_STORE_TIMEOUT_MS)]
+  public async Task TheOrphanedLifecycleQuery_WithoutTheBrinIndex_ScansTheStoreAsync(CancellationToken cancellationToken) {
     await using var dbContext = CreateDbContext();
     var conn = await _openAsync(dbContext);
-    await _seedEventStoreAsync(conn);
+    await _seedEventStoreAsync(conn, cancellationToken);
 
-    await using var tx = await conn.BeginTransactionAsync();
+    await using var tx = await conn.BeginTransactionAsync(cancellationToken);
     await _executeAsync(conn, $"DROP INDEX IF EXISTS {BRIN_INDEX}");
     var plan = await _orphanedLifecyclePlanAsync(conn);
-    await tx.RollbackAsync();
+    await tx.RollbackAsync(cancellationToken);
 
     await Assert.That(plan).DoesNotContain(BRIN_INDEX, StringComparison.Ordinal);
     await Assert.That(plan).Contains("Seq Scan on wh_event_store", StringComparison.Ordinal)
@@ -239,10 +285,12 @@ public class BrinIndexCandidatesTests : EFCoreTestBase {
   /// Writes the store's history through the emit chain, one batch an hour, stamping each batch as the stamper does
   /// and vacuuming every few batches as autovacuum does, then analyzes it.
   /// </summary>
-  private static async Task _seedEventStoreAsync(NpgsqlConnection conn) {
+  private static async Task _seedEventStoreAsync(NpgsqlConnection conn, CancellationToken cancellationToken) {
     await _holdAutovacuumOffAsync(conn, "wh_event_store");
     var instanceId = (Guid)TrackedGuid.New();
     for (var batch = 0; batch < BATCHES; batch++) {
+      // A test that times out stops seeding at the next batch rather than writing on after it has failed.
+      cancellationToken.ThrowIfCancellationRequested();
       var at = _start.AddHours(batch);
       await _emitBatchAsync(conn, instanceId, at);
       await _drainStampAsync(conn);
@@ -372,6 +420,46 @@ public class BrinIndexCandidatesTests : EFCoreTestBase {
       lines.Add(reader.GetString(0));
     }
     return string.Join("\n", lines);
+  }
+
+  /// <summary>
+  /// Vacuums <paramref name="table"/> until none of its deleted rows is left, and returns how many vacuums that took.
+  /// Waiting for open snapshots first is not enough on its own: one taken between that check and the vacuum keeps the
+  /// rows too, so what decides is the table's own state afterwards. The indexes are always cleaned, because a freed row
+  /// slot is reusable only once no index entry points at it.
+  /// </summary>
+  /// <param name="conn">The connection to vacuum on.</param>
+  /// <param name="table">The table.</param>
+  /// <param name="beforeTheFirstVacuum">Runs between the check for open snapshots and the first vacuum.</param>
+  /// <param name="whenRowsAreKept">Runs after each vacuum that left deleted rows behind, with how many.</param>
+  private static async Task<int> _vacuumTheDeletedRowsAwayAsync(
+      NpgsqlConnection conn, string table, Func<Task>? beforeTheFirstVacuum = null, Func<long, Task>? whenRowsAreKept = null) {
+    var vacuums = 0;
+    while (true) {
+      vacuums++;
+      await _awaitNoOlderSnapshotAsync(conn);
+      if (vacuums == 1 && beforeTheFirstVacuum is not null) {
+        await beforeTheFirstVacuum();
+      }
+      await _executeAsync(conn, $"VACUUM (INDEX_CLEANUP ON) {table}");
+      var kept = await _deletedRowsKeptAsync(conn, table);
+      if (kept == 0) {
+        return vacuums;
+      }
+      Console.WriteLine($"[#3196] vacuum {vacuums} of {table} left {kept} deleted rows a snapshot can still see");
+      if (whenRowsAreKept is not null) {
+        await whenRowsAreKept(kept);
+      }
+    }
+  }
+
+  /// <summary>How many deleted rows the table still stores, read from the table itself rather than from statistics.</summary>
+  private static async Task<long> _deletedRowsKeptAsync(NpgsqlConnection conn, string table) {
+    await _executeAsync(conn, "CREATE EXTENSION IF NOT EXISTS pgstattuple");
+    await using var cmd = conn.CreateCommand();
+    cmd.CommandText = "SELECT dead_tuple_count FROM pgstattuple(@p_table::regclass)";
+    cmd.Parameters.AddWithValue("p_table", table);
+    return (long)(await cmd.ExecuteScalarAsync())!;
   }
 
   /// <summary>

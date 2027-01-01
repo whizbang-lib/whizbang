@@ -21,5 +21,9 @@ public class WhizbangSortConvention : SortConvention {
   /// <inheritdoc/>
   protected override void Configure(ISortConventionDescriptor descriptor) {
     descriptor.AddDefaults();
+    // A char member sorts as any scalar (#3166); HotChocolate has no sort type for char.
+    descriptor
+      .BindRuntimeType<char, DefaultSortEnumType>()
+      .BindRuntimeType<char?, DefaultSortEnumType>();
   }
 }

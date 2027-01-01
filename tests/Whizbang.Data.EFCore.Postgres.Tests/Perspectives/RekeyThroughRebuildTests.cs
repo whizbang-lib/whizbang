@@ -64,7 +64,7 @@ public class RekeyThroughRebuildTests : EFCoreTestBase {
     services.AddScoped<IPerspectiveStore<RekeyTestModel>>(sp =>
         new EFCorePostgresPerspectiveStore<RekeyTestModel>(
             sp.GetRequiredService<WorkCoordinationDbContext>(),
-            "wh_per_rekey_test"));
+            "wh_per_rekey_test__store"));
 
     services.AddScoped<RekeyThroughRebuildPerspective>();
 

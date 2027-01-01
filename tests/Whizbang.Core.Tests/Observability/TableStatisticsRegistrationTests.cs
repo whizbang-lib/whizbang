@@ -91,19 +91,23 @@ public class TableStatisticsRegistrationTests {
       ["Whizbang:TableStatistics:EventTypeSampleInterval"] = "00:05:00",
       ["Whizbang:TableStatistics:EventTypeSamplePercent"] = "2.5",
       ["Whizbang:TableStatistics:MaxEventTypes"] = "7",
+      ["Whizbang:TableStatistics:EventTypeSampleMaxRows"] = "900",
     });
 
     await Assert.That(options.EventTypeSampleInterval).IsEqualTo(TimeSpan.FromMinutes(5));
     await Assert.That(options.EventTypeSamplePercent).IsEqualTo(2.5);
+    await Assert.That(options.EventTypeSampleMaxRows).IsEqualTo(900);
     await Assert.That(options.MaxEventTypes).IsEqualTo(7)
       .Because("a documented key that binds to nothing is a setting that silently does nothing (#646)");
   }
 
   [Test]
-  public async Task WithoutConfiguration_OnePercentEveryFifteenMinutes_FiftyTypesAsync() {
+  public async Task WithoutConfiguration_OnePercentEveryHour_FiftyTypes_FiveThousandRowsAsync() {
     var options = _bound([]);
 
-    await Assert.That(options.EventTypeSampleInterval).IsEqualTo(TimeSpan.FromMinutes(15));
+    await Assert.That(options.EventTypeSampleInterval).IsEqualTo(TimeSpan.FromHours(1))
+      .Because("#2912: a census every fifteen minutes in every database of a shared server was a steady load for a gauge");
+    await Assert.That(options.EventTypeSampleMaxRows).IsEqualTo(5_000);
     await Assert.That(options.EventTypeSamplePercent).IsEqualTo(1d);
     await Assert.That(options.MaxEventTypes).IsEqualTo(50);
   }
@@ -118,6 +122,10 @@ public class TableStatisticsRegistrationTests {
   [Arguments("CollectionInterval", "-00:00:01")]
   [Arguments("PendingReclamationSampleInterval", "-00:00:01")]
   [Arguments("PendingReclamationCountCap", "0")]
+  [Arguments("EventTypeSampleMaxRows", "0")]
+  [Arguments("SampleJitter", "-0.1")]
+  [Arguments("SampleJitter", "0.51")]
+  [Arguments("SampleJitter", "NaN")]
   public async Task AValueNoReadingCouldHonor_IsRefusedNamingItsKeyAsync(string setting, string value) {
     var exception = Assert.Throws<OptionsValidationException>(() => _bound(new Dictionary<string, string?> {
       ["Whizbang:TableStatistics:" + setting] = value,
@@ -125,6 +133,20 @@ public class TableStatisticsRegistrationTests {
 
     await Assert.That(exception.Message).Contains("Whizbang:TableStatistics:" + setting)
       .Because("the operator has to be told which key to fix, at start rather than on the first sample");
+  }
+
+  [Test]
+  [Arguments("MaxTrackedTables")]
+  [Arguments("EventTypeSampleMaxRows")]
+  [Arguments("MaxEventTypes")]
+  [Arguments("PendingReclamationCountCap")]
+  public async Task ACountBelowOne_IsRefusedWithTheSameRuleAndItsValueAsync(string setting) {
+    var exception = Assert.Throws<OptionsValidationException>(() => _bound(new Dictionary<string, string?> {
+      ["Whizbang:TableStatistics:" + setting] = "0",
+    }));
+
+    await Assert.That(exception.Message).Contains($"Whizbang:TableStatistics:{setting} must be at least 1; it is 0.")
+      .Because("every count setting states the one rule and the value it was given");
   }
 
   [Test]
@@ -167,10 +189,11 @@ public class TableStatisticsRegistrationTests {
   }
 
   [Test]
-  public async Task WithoutConfiguration_PendingReclamationIsReadEveryFiveMinutes_CountingUpToTenThousandAsync() {
+  public async Task WithoutConfiguration_PendingReclamationIsReadEveryThirtyMinutes_CountingUpToTenThousandAsync() {
     var options = _bound([]);
 
-    await Assert.That(options.PendingReclamationSampleInterval).IsEqualTo(TimeSpan.FromMinutes(5));
+    await Assert.That(options.PendingReclamationSampleInterval).IsEqualTo(TimeSpan.FromMinutes(30))
+      .Because("#2912: a reading every five minutes in every database of a shared server was a steady load for a gauge");
     await Assert.That(options.PendingReclamationCountCap).IsEqualTo(10_000)
       .Because("the cap bounds what one task's count reads, so a reading costs the same however large the backlog is");
   }
@@ -217,6 +240,14 @@ public class TableStatisticsRegistrationTests {
     var options = _bound(new Dictionary<string, string?> { ["Whizbang:TableStatistics:CollectionJitter"] = "0.5" });
 
     await Assert.That(options.CollectionJitter).IsEqualTo(0.5);
+  }
+
+  [Test]
+  public async Task TheSampleJitter_BindsFromTheTableStatisticsSection_AndIsAQuarterByDefaultAsync() {
+    var options = _bound(new Dictionary<string, string?> { ["Whizbang:TableStatistics:SampleJitter"] = "0.5" });
+
+    await Assert.That(options.SampleJitter).IsEqualTo(0.5);
+    await Assert.That(_bound([]).SampleJitter).IsEqualTo(0.25);
   }
 
   private static TableStatisticsOptions _bound(Dictionary<string, string?> settings) {

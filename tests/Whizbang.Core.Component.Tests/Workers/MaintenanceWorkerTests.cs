@@ -56,7 +56,7 @@ public class MaintenanceWorkerTests {
 
     var worker = new MaintenanceWorker(
       sp.GetRequiredService<IServiceScopeFactory>(),
-      Options.Create(new MaintenanceWorkerOptions { IntervalMinutes = 1 }),
+      Options.Create(new MaintenanceWorkerOptions { IntervalMinutes = 1, FirstPassJitter = 0 }),
       NullLogger<MaintenanceWorker>.Instance);
 
     using var cts = new CancellationTokenSource();
@@ -134,7 +134,7 @@ public class MaintenanceWorkerTests {
 
     var worker = new MaintenanceWorker(
       sp.GetRequiredService<IServiceScopeFactory>(),
-      Options.Create(new MaintenanceWorkerOptions { IntervalMinutes = 1, LifecycleCompletionRetentionDays = 7 }),
+      Options.Create(new MaintenanceWorkerOptions { IntervalMinutes = 1, FirstPassJitter = 0, LifecycleCompletionRetentionDays = 7 }),
       NullLogger<MaintenanceWorker>.Instance);
 
     using var cts = new CancellationTokenSource();

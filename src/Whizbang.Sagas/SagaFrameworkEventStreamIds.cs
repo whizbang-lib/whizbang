@@ -50,10 +50,15 @@ public sealed class SagaFrameworkEventStreamIds : IStreamIdExtractor {
   /// <inheritdoc />
   public Guid? ExtractStreamId(object message, Type messageType) => message switch {
     SagaCompletionWatchdogTickEvent tick => tick.StreamId,
-    SagaCompletionAbandonedEvent abandoned => abandoned.StreamId,
+    SagaCompletionStalledEvent stalled => stalled.StreamId,
     SagaContinuationRequestedEvent continuation => continuation.StreamId,
     SagaCommittedEvent committed => committed.StreamId,
     SagaRolledBackEvent rolledBack => rolledBack.StreamId,
+    SagaClosedEvent closed => closed.StreamId,
+    SagaCanceledEvent canceled => canceled.StreamId,
+    SagaAbandonedEvent abandoned => abandoned.StreamId,
+    SagaAbandonDeadlineEvent deadline => deadline.StreamId,
+    SagaReclaimDueEvent reclaim => reclaim.StreamId,
     ISagaStreamEvent sagaEvent => sagaEvent.SagaId,
     _ => null,
   };
@@ -64,8 +69,8 @@ public sealed class SagaFrameworkEventStreamIds : IStreamIdExtractor {
       case SagaCompletionWatchdogTickEvent tick:
         tick.StreamId = streamId;
         return true;
-      case SagaCompletionAbandonedEvent abandoned:
-        abandoned.StreamId = streamId;
+      case SagaCompletionStalledEvent stalled:
+        stalled.StreamId = streamId;
         return true;
       case SagaContinuationRequestedEvent continuation:
         continuation.StreamId = streamId;
@@ -75,6 +80,21 @@ public sealed class SagaFrameworkEventStreamIds : IStreamIdExtractor {
         return true;
       case SagaRolledBackEvent rolledBack:
         rolledBack.StreamId = streamId;
+        return true;
+      case SagaClosedEvent closed:
+        closed.StreamId = streamId;
+        return true;
+      case SagaCanceledEvent canceled:
+        canceled.StreamId = streamId;
+        return true;
+      case SagaAbandonedEvent abandoned:
+        abandoned.StreamId = streamId;
+        return true;
+      case SagaAbandonDeadlineEvent deadline:
+        deadline.StreamId = streamId;
+        return true;
+      case SagaReclaimDueEvent reclaim:
+        reclaim.StreamId = streamId;
         return true;
       case ISagaStreamEvent sagaEvent:
         sagaEvent.SagaId = streamId;

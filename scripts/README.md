@@ -35,6 +35,10 @@ pwsh scripts/Run-Tests.ps1 -TestFilter "ProcessWorkBatchAsync" # Filter to speci
 - `-TestFilter` - Filter to specific tests by name pattern
 - `-Mode` - Test execution mode (default: Ai)
 - `-Verbose` - Show detailed test output
+- `-FullCleanup` - After the run, remove every Whizbang test container (the shared ones included) and every
+  Testcontainers reaper, and prune Docker networks and volumes. Without it a run removes no container, since other
+  runs on the same machine may be using them (#2952). Use it only on a machine no other run is using
+- `-CleanupOnly` - Run that full cleanup without running tests
 
 **Output:**
 - Summary of passed/failed/skipped tests

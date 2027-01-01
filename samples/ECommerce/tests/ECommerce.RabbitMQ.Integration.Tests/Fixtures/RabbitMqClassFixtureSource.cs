@@ -4,7 +4,6 @@
 using Dapper;
 using Npgsql;
 using Testcontainers.RabbitMq;
-using TUnit.Core.Exceptions;
 using Whizbang.Testing.Containers;
 
 namespace ECommerce.RabbitMQ.Integration.Tests.Fixtures;
@@ -15,20 +14,12 @@ namespace ECommerce.RabbitMQ.Integration.Tests.Fixtures;
 /// Enables parallel test execution without interference.
 /// </summary>
 public sealed class RabbitMqClassFixtureSource : IDisposable {
-  private readonly RabbitMqContainer _rabbitMqContainer;
+  private RabbitMqContainer? _rabbitMqContainer;
   private string? _fixtureDatabaseName;  // Unique database name for this fixture instance
   private string? _connectionString;  // Connection string pointing to the fixture's unique database
   private bool _initialized;
 
   public RabbitMqClassFixtureSource() {
-    // Create RabbitMQ container with management plugin enabled
-    _rabbitMqContainer = new RabbitMqBuilder()
-      .WithImage(CiImages.RABBITMQ)  // Testcontainers applies the CI mirror prefix itself
-      .WithUsername("guest")
-      .WithPassword("guest")
-      .WithPortBinding(15672, true)  // Expose Management API port
-      .Build();
-
     Console.WriteLine("[RabbitMqClassFixtureSource] Using SharedPostgresContainer for PostgreSQL");
   }
 
@@ -61,11 +52,25 @@ public sealed class RabbitMqClassFixtureSource : IDisposable {
     // Use InitializeOrSkipAsync to gracefully skip tests when Docker is unavailable
     await SharedPostgresContainer.InitializeOrSkipAsync();
 
-    try {
-      await _rabbitMqContainer.StartAsync();
-    } catch (Exception ex) when (ex is not OperationCanceledException and not SkipTestException) {
-      throw new SkipTestException($"RabbitMQ container failed to start (Docker may not be running): {ex.Message}");
-    }
+    // RabbitMQ with the management plugin, started with no resource reaper and ready once its management API answers
+    // (#3275). A failed start fails the tests with its cause rather than skipping them.
+    _rabbitMqContainer = await ReaperFreeContainers.StartAsync(
+      new RabbitMqBuilder()
+        .WithImage(CiImages.RABBITMQ)  // Testcontainers applies the CI mirror prefix itself
+        .WithUsername("guest")
+        .WithPassword("guest")
+        .WithPortBinding(15672, true),  // Expose Management API port
+      "RabbitMQ",
+      static async (rabbit, ready) => {
+        using var management = new HttpClient {
+          BaseAddress = new Uri($"http://localhost:{rabbit.GetMappedPublicPort(15672)}"),
+        };
+        management.DefaultRequestHeaders.Authorization =
+          new System.Net.Http.Headers.AuthenticationHeaderValue("Basic", Convert.ToBase64String("guest:guest"u8.ToArray()));
+        using var overview = await management.GetAsync(new Uri("/api/overview", UriKind.Relative), ready);
+        _ = overview.EnsureSuccessStatusCode();
+      },
+      CancellationToken.None);
 
     // Create a unique database for this fixture instance
     _fixtureDatabaseName = $"fixture_{Guid.NewGuid():N}";
@@ -110,7 +115,7 @@ public sealed class RabbitMqClassFixtureSource : IDisposable {
   }
 
   public void Dispose() {
-    _rabbitMqContainer.DisposeAsync().AsTask().Wait();
+    _rabbitMqContainer?.DisposeAsync().AsTask().Wait();
 
     // Drop the fixture's unique database from SharedPostgresContainer
     // The container itself is NOT disposed - it's shared across all tests

@@ -24,4 +24,8 @@
     <ProjectReference Include="../Whizbang.Core/Whizbang.Core.csproj" />
   </ItemGroup>
 
+  <ItemGroup>
+    <InternalsVisibleTo Include="Whizbang.Data.Tests" />
+  </ItemGroup>
+
 </Project>

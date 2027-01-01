@@ -8,6 +8,7 @@ using Microsoft.EntityFrameworkCore;
 using Npgsql;
 using Whizbang.Core.Observability;
 using Whizbang.Core.Perspectives;
+using Whizbang.Data.Postgres;
 
 namespace Whizbang.Data.EFCore.Postgres.Perspectives;
 
@@ -26,6 +27,12 @@ namespace Whizbang.Data.EFCore.Postgres.Perspectives;
 /// <strong>What is excluded, and why.</strong> <c>metadata</c> is left out. Every write touches it (the applied
 /// event's id, its commit sequence), so including it would make the digest move whenever a row was rewritten,
 /// which is the question a cursor already answers. Excluding it makes a moved digest mean the row's content moved.
+/// </para>
+/// <para>
+/// <strong>Every record of the stream (#3063).</strong> A stream's records are its lives: the live record and its
+/// deleted ones. Each line carries its <c>deleted_id</c> and <c>deleted_at</c>, read from the row as JSON so a table
+/// without the columns digests as before, and a record moved to a deleted life with its content unchanged reads as a
+/// change.
 /// </para>
 /// <para>
 /// Ordered so the digest does not depend on the order rows come back in, and computed in one statement so it does
@@ -97,7 +104,7 @@ public sealed class EFCorePostgresPerspectiveRowDigest(
   /// </remarks>
   private async Task<string?> _resolveTableNameAsync(string modelType, CancellationToken ct) {
     var connection = (NpgsqlConnection)dbContext.Database.GetDbConnection();
-    await using var command = connection.CreateCommand();
+    await using var command = connection.CreateWhizbangCommand();
     command.CommandText =
         "SELECT table_name FROM wh_perspective_registry WHERE clr_type_name = @model AND service_name = @service";
     command.Parameters.AddWithValue("model", modelType);
@@ -117,13 +124,15 @@ public sealed class EFCorePostgresPerspectiveRowDigest(
   private async Task<string> _digestRowsAsync(
       string tableName, IReadOnlyCollection<Guid> streamIds, CancellationToken ct) {
     var connection = (NpgsqlConnection)dbContext.Database.GetDbConnection();
-    await using var command = connection.CreateCommand();
+    await using var command = connection.CreateWhizbangCommand();
     command.CommandText = string.Format(
         CultureInfo.InvariantCulture,
         """
         SELECT md5(string_agg(line, E'\n' ORDER BY line))
           FROM (SELECT r.id::text || '|' || coalesce(r.version::text, '')
-                       || '|' || coalesce(r.data::text, '') AS line
+                       || '|' || coalesce(r.data::text, '')
+                       || '|' || coalesce(to_jsonb(r) ->> 'deleted_id', '')
+                       || '|' || coalesce(to_jsonb(r) ->> 'deleted_at', '') AS line
                   FROM {0} r
                  WHERE r.id = ANY(@ids)) rows
         """,

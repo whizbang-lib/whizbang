@@ -23,7 +23,6 @@ namespace Whizbang.Data.Dapper.Postgres.Tests;
 /// <code-under-test>src/Whizbang.Data.Dapper.Postgres/PostgresSchemaInitializer.cs</code-under-test>
 /// <code-under-test>src/Whizbang.Data.Dapper.Postgres/ServiceCollectionExtensions.cs</code-under-test>
 /// <code-under-test>src/Whizbang.Core/Perspectives/PerspectiveRegistryPayloads.cs</code-under-test>
-[NotInParallel(nameof(PerspectiveRegistryPayloads))]
 public class DapperPerspectiveRegistryReconcileTests {
   private const string TABLE = "wh_per_registry_probe";
   private const string MODEL = "Probe.Contracts.RegistryProbeModel";
@@ -67,6 +66,7 @@ public class DapperPerspectiveRegistryReconcileTests {
   }
 
   [Test]
+  [NotInParallel] // registers a payload in the process-wide, add-only registry every later host start reconciles; alone and last, no other test's database gets it
   public async Task Host_StartedWithAddWhizbangPostgres_EnrollsADeclaredRetentionWindowAsync() {
     PerspectiveRegistryPayloads.Register("RegistryProbeService", PAYLOAD);
     var services = new ServiceCollection();

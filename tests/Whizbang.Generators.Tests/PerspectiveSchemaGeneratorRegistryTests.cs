@@ -3,6 +3,7 @@
 
 using System.Diagnostics.CodeAnalysis;
 using System.Text.RegularExpressions;
+using Whizbang.Generators.Shared.Utilities;
 
 namespace Whizbang.Generators.Tests;
 
@@ -88,6 +89,35 @@ public partial class PerspectiveSchemaGeneratorRegistryTests {
     await Assert.That(registrations.Count).IsEqualTo(1);
     await Assert.That(registrations[0]).Contains("typeof(global::MyApp.Owner.Model)")
       .Because("the model is named as C# names it, so typeof compiles for a nested type");
+    await Assert.That(result.Diagnostics.Where(d => d.Severity == Microsoft.CodeAnalysis.DiagnosticSeverity.Error)).IsEmpty();
+  }
+
+  /// <summary>
+  /// Issue #2799: the generated schema records each table's two names, the read model's and its store's, at module load.
+  /// A store shortened with a digest cannot be turned back into its read model's name, and the runtime names the
+  /// store's indexes, side tables and schema key after the read model, so it resolves the name from this.
+  /// </summary>
+  [Test]
+  [RequiresAssemblyFiles()]
+  public async Task Generator_RegistersEachTablesReadModelAndStoreNamesAtModuleLoadAsync() {
+    var contract = "wh_per_" + new string('l', 50);
+    var result = GeneratorTestHelper.RunGenerator<PerspectiveSchemaGenerator>(NESTED_MODEL_SOURCE.Replace(
+      "  public record Model {", $"  [PerspectiveTable(\"{contract}\")]\n    public record Model {{", StringComparison.Ordinal) + """
+
+      public class SecondOwnerPerspective : IPerspectiveFor<Owner.Model, OwnedEvent> {
+        public Owner.Model Apply(Owner.Model currentData, OwnedEvent eventData) => currentData;
+      }
+      """);
+
+    var generated = GeneratorTestHelper.GetRequiredGeneratedSource(result, "PerspectiveSchemas.g.sql.cs");
+
+    var registrations = generated.Split('\n')
+      .Where(l => l.Contains("PerspectiveStoreNames.Register(", StringComparison.Ordinal)).Select(l => l.Trim()).ToList();
+    await Assert.That(registrations).IsEquivalentTo([
+      $"global::Whizbang.Core.Perspectives.PerspectiveStoreNames.Register(\"{contract}\", \"{PerspectiveTableNaming.StoreName(contract)}\");"])
+      .Because("once per table: two perspectives of one model share its store");
+    await Assert.That(PerspectiveTableNaming.StoreName(contract)).DoesNotEndWith(PerspectiveTableNaming.STORE_SUFFIX)
+      .Because("precondition: the store's name is shortened with a digest");
     await Assert.That(result.Diagnostics.Where(d => d.Severity == Microsoft.CodeAnalysis.DiagnosticSeverity.Error)).IsEmpty();
   }
 

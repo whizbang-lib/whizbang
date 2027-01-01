@@ -85,6 +85,7 @@ public class ServiceBusConsumerWorkerIntegrationTests(ServiceBusEmulatorFixtureS
       runtimeReceptorRegistry: NullReceptorRegistry.Instance,
       eventMarkerResolver: new EventMarkerResolver(NullMessageTypeCatalog.Instance),
       ephemeralModeResolver: new EphemeralModeResolver(NullMessageTypeCatalog.Instance),
+      routingOptions: Microsoft.Extensions.Options.Options.Create(new Whizbang.Core.Routing.RoutingOptions()),
       options: options);
 
     // Drain existing messages
@@ -147,6 +148,7 @@ public class ServiceBusConsumerWorkerIntegrationTests(ServiceBusEmulatorFixtureS
       runtimeReceptorRegistry: NullReceptorRegistry.Instance,
       eventMarkerResolver: new EventMarkerResolver(NullMessageTypeCatalog.Instance),
       ephemeralModeResolver: new EphemeralModeResolver(NullMessageTypeCatalog.Instance),
+      routingOptions: Microsoft.Extensions.Options.Options.Create(new Whizbang.Core.Routing.RoutingOptions()),
       options: new ServiceBusConsumerOptions { Subscriptions = [new TopicSubscription("topic-00", "sub-00-a")] });
 
     // The pipeline itself is drained (no blocking steps) — readiness now hangs ONLY on the broker.
@@ -219,6 +221,7 @@ public class ServiceBusConsumerWorkerIntegrationTests(ServiceBusEmulatorFixtureS
       runtimeReceptorRegistry: NullReceptorRegistry.Instance,
       eventMarkerResolver: new EventMarkerResolver(NullMessageTypeCatalog.Instance),
       ephemeralModeResolver: new EphemeralModeResolver(NullMessageTypeCatalog.Instance),
+      routingOptions: Microsoft.Extensions.Options.Options.Create(new Whizbang.Core.Routing.RoutingOptions()),
       options: options);
 
     await _drainMessagesAsync("topic-01", "sub-01-a");
@@ -280,6 +283,7 @@ public class ServiceBusConsumerWorkerIntegrationTests(ServiceBusEmulatorFixtureS
       runtimeReceptorRegistry: NullReceptorRegistry.Instance,
       eventMarkerResolver: new EventMarkerResolver(NullMessageTypeCatalog.Instance),
       ephemeralModeResolver: new EphemeralModeResolver(NullMessageTypeCatalog.Instance),
+      routingOptions: Microsoft.Extensions.Options.Options.Create(new Whizbang.Core.Routing.RoutingOptions()),
       options: options);
 
     await _drainMessagesAsync("topic-01", "sub-01-a");
@@ -339,6 +343,7 @@ public class ServiceBusConsumerWorkerIntegrationTests(ServiceBusEmulatorFixtureS
       runtimeReceptorRegistry: NullReceptorRegistry.Instance,
       eventMarkerResolver: new EventMarkerResolver(NullMessageTypeCatalog.Instance),
       ephemeralModeResolver: new EphemeralModeResolver(NullMessageTypeCatalog.Instance),
+      routingOptions: Microsoft.Extensions.Options.Options.Create(new Whizbang.Core.Routing.RoutingOptions()),
       options: options);
 
     // Act: Start creates subscriptions, stop disposes them
@@ -386,6 +391,7 @@ public class ServiceBusConsumerWorkerIntegrationTests(ServiceBusEmulatorFixtureS
       runtimeReceptorRegistry: NullReceptorRegistry.Instance,
       eventMarkerResolver: new EventMarkerResolver(NullMessageTypeCatalog.Instance),
       ephemeralModeResolver: new EphemeralModeResolver(NullMessageTypeCatalog.Instance),
+      routingOptions: Microsoft.Extensions.Options.Options.Create(new Whizbang.Core.Routing.RoutingOptions()),
       options: options);
 
     await worker.StartAsync(CancellationToken.None);
@@ -437,6 +443,7 @@ public class ServiceBusConsumerWorkerIntegrationTests(ServiceBusEmulatorFixtureS
       runtimeReceptorRegistry: NullReceptorRegistry.Instance,
       eventMarkerResolver: new EventMarkerResolver(NullMessageTypeCatalog.Instance),
       ephemeralModeResolver: new EphemeralModeResolver(NullMessageTypeCatalog.Instance),
+      routingOptions: Microsoft.Extensions.Options.Options.Create(new Whizbang.Core.Routing.RoutingOptions()),
       options: options);
 
     // Act: Start should handle filter metadata without errors
@@ -489,6 +496,7 @@ public class ServiceBusConsumerWorkerIntegrationTests(ServiceBusEmulatorFixtureS
       runtimeReceptorRegistry: NullReceptorRegistry.Instance,
       eventMarkerResolver: new EventMarkerResolver(NullMessageTypeCatalog.Instance),
       ephemeralModeResolver: new EphemeralModeResolver(NullMessageTypeCatalog.Instance),
+      routingOptions: Microsoft.Extensions.Options.Options.Create(new Whizbang.Core.Routing.RoutingOptions()),
       options: options);
 
     await _drainMessagesAsync("topic-01", "sub-01-a");
@@ -553,6 +561,7 @@ public class ServiceBusConsumerWorkerIntegrationTests(ServiceBusEmulatorFixtureS
       runtimeReceptorRegistry: NullReceptorRegistry.Instance,
       eventMarkerResolver: new EventMarkerResolver(NullMessageTypeCatalog.Instance),
       ephemeralModeResolver: new EphemeralModeResolver(NullMessageTypeCatalog.Instance),
+      routingOptions: Microsoft.Extensions.Options.Options.Create(new Whizbang.Core.Routing.RoutingOptions()),
       options: options);
 
     await _drainMessagesAsync("topic-00", "sub-00-a");
@@ -672,7 +681,10 @@ public class ServiceBusConsumerWorkerIntegrationTests(ServiceBusEmulatorFixtureS
     private readonly System.Collections.Concurrent.ConcurrentQueue<InboxMessage> _capturedMessages = capturedMessages;
     private readonly Action<IServiceProvider?>? _onFlush = onFlush;
     private readonly System.Collections.Concurrent.ConcurrentDictionary<Guid, TaskCompletionSource<InboxMessage>> _arrivals = new();
-    private InboxMessage? _pendingMessage;
+    // The worker handles deliveries concurrently and every scope gets this one instance. A delivery queues its message
+    // and flushes it in the same async flow, so the pending message is per flow: a shared field let a concurrent
+    // delivery (a stray left on the shared subscription) overwrite this test's message before it was flushed.
+    private readonly AsyncLocal<InboxMessage?> _pending = new();
 
     /// <summary>Completes when the worker hands this strategy the inbox message with <paramref name="messageId"/>.</summary>
     public Task<InboxMessage> WaitForInboxMessageAsync(Guid messageId, TimeSpan timeout) =>
@@ -684,7 +696,7 @@ public class ServiceBusConsumerWorkerIntegrationTests(ServiceBusEmulatorFixtureS
     public void QueueOutboxMessage(OutboxMessage message) { }
 
     public void QueueInboxMessage(InboxMessage message) {
-      _pendingMessage = message;
+      _pending.Value = message;
       _capturedMessages.Enqueue(message);
       _arrival(message.MessageId).TrySetResult(message);
     }
@@ -701,9 +713,8 @@ public class ServiceBusConsumerWorkerIntegrationTests(ServiceBusEmulatorFixtureS
     public Task<WorkBatch> FlushAndGetBatchAsync(WorkBatchOptions flags, CancellationToken ct = default) {
       _onFlush?.Invoke(null);
 
-      if (_pendingMessage != null) {
-        var msg = _pendingMessage;
-        _pendingMessage = null;
+      if (_pending.Value is { } msg) {
+        _pending.Value = null;
 
         // Create InboxWork from captured message
         var inboxWork = new InboxWork {
@@ -735,7 +746,10 @@ public class ServiceBusConsumerWorkerIntegrationTests(ServiceBusEmulatorFixtureS
     // The worker flushes from the processor's threads while the test reads, so both maps are concurrent.
     private readonly System.Collections.Concurrent.ConcurrentDictionary<Guid, int> _processCounts = new();
     private readonly System.Collections.Concurrent.ConcurrentDictionary<Guid, TaskCompletionSource> _firstProcessings = new();
-    private InboxMessage? _pendingMessage;
+    // The worker handles deliveries concurrently and every scope gets this one instance. A delivery queues its message
+    // and flushes it in the same async flow, so the pending message is per flow: a shared field let a concurrent
+    // delivery (a stray left on the shared subscription) overwrite this test's message before it was flushed.
+    private readonly AsyncLocal<InboxMessage?> _pending = new();
 
     /// <summary>Completes when the message with <paramref name="messageId"/> is processed for the first time.</summary>
     public Task WaitForFirstProcessingAsync(Guid messageId, TimeSpan timeout) =>
@@ -750,7 +764,7 @@ public class ServiceBusConsumerWorkerIntegrationTests(ServiceBusEmulatorFixtureS
     public void QueueOutboxMessage(OutboxMessage message) { }
 
     public void QueueInboxMessage(InboxMessage message) {
-      _pendingMessage = message;
+      _pending.Value = message;
     }
 
     public void QueueOutboxCompletion(Guid messageId, MessageProcessingStatus completedStatus) { }
@@ -763,9 +777,8 @@ public class ServiceBusConsumerWorkerIntegrationTests(ServiceBusEmulatorFixtureS
     }
 
     public Task<WorkBatch> FlushAndGetBatchAsync(WorkBatchOptions flags, CancellationToken ct = default) {
-      if (_pendingMessage != null) {
-        var msg = _pendingMessage;
-        _pendingMessage = null;
+      if (_pending.Value is { } msg) {
+        _pending.Value = null;
 
         // Check for duplicate
         if (_processCounts.ContainsKey(msg.MessageId)) {

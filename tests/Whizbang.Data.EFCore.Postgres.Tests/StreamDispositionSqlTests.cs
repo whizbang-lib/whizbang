@@ -3,6 +3,7 @@
 
 using System.Data;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
@@ -36,6 +37,10 @@ public class StreamDispositionSqlTests : EFCoreTestBase {
   private const string OWED = "Whizbang.Tests.OwedEntry";
   private static readonly DateTimeOffset _t0 = new(2026, 11, 1, 9, 0, 0, TimeSpan.Zero);
   private static readonly TimeSpan _grace = TimeSpan.FromDays(2);
+
+  // An instance declares its runs before anything is offered to a policy (#3359); this one has none.
+  [Before(Test)]
+  public Task DeclareNoRunsAsync() => _ledger().DeclareRunStreamsAsync([], [], 500, _t0);
 
   private PostgresStreamDispositionLedger _ledger() =>
     new(new PostgresArchiveConnection(NpgsqlDataSource.Create(ConnectionString).OpenConnectionAsync, Schema: null));
@@ -174,7 +179,8 @@ public class StreamDispositionSqlTests : EFCoreTestBase {
   [Test]
   public async Task ThePostgresDriver_RegistersTheLedgerAndTheStep_AsAMaintenanceStepAsync() {
     var services = new ServiceCollection();
-    services.AddDbContext<PostgresTestDbContext>(o => o.UseInMemoryDatabase("stream-disposition-registration"));
+    // EF Core fails the 21st provider a process builds; ignore it so this result never depends on what shares the shard (#2748).
+    services.AddDbContext<PostgresTestDbContext>(o => o.UseInMemoryDatabase("stream-disposition-registration").ConfigureWarnings(w => w.Ignore(CoreEventId.ManyServiceProvidersCreatedWarning)));
     _ = new Whizbang.Core.Perspectives.WhizbangPerspectiveBuilder(services).WithEFCore<PostgresTestDbContext>().WithDriver.Postgres;
     await using var registered = services.BuildServiceProvider();
     using var scope = registered.CreateScope();

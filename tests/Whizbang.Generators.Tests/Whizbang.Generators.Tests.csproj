@@ -13,6 +13,9 @@
     <TestingPlatformCaptureOutput>false</TestingPlatformCaptureOutput>
     <!-- Suppress CA1707: Test method names use underscores for readability (Given_When_Then pattern) -->
     <NoWarn>$(NoWarn);CA1707</NoWarn>
+    <!-- Drives the generators in process: the net10.0 build a release adds tests their baseline Roslyn build under the
+         baseline Roslyn, and the net11.0 build tests the latest (#2989, Directory.Build.targets). -->
+    <WhizbangRoslynFollowsFramework>true</WhizbangRoslynFollowsFramework>
   </PropertyGroup>
   <ItemGroup>
     <!-- Every compilation shares one reference per assembly file (SharedMetadataReferences, #2159); a fresh
@@ -30,6 +33,15 @@
                       LogicalName="WhizbangBuild/Whizbang.Generators/%(Filename)%(Extension)" />
     <EmbeddedResource Include="..\..\src\Whizbang.Data.EFCore.Postgres.Generators\build\*.props;..\..\src\Whizbang.Data.EFCore.Postgres.Generators\build\*.targets"
                       LogicalName="WhizbangBuild/Whizbang.Data.EFCore.Postgres.Generators/%(Filename)%(Extension)" />
+    <!-- #2469: the runner base every generated runner derives from is Whizbang.Core source, not a template. Embedded
+         so the runner tests read the code a runner runs with no file read at run time. -->
+    <EmbeddedResource Include="..\..\src\Whizbang.Core\Perspectives\PerspectiveRunnerBase.cs"
+                      LogicalName="WhizbangCore/PerspectiveRunnerBase.cs" />
+    <!-- #2652: the banned-API list production projects build with, embedded so the receptor registry test reads it
+         with no file read at run time. -->
+    <EmbeddedResource Include="..\..\BannedSymbols.txt" LogicalName="Repository/BannedSymbols.txt" />
+    <!-- #2382: the registration file the EF Core generator emits, pinned byte for byte. -->
+    <EmbeddedResource Include="Snapshots\*.txt" LogicalName="Whizbang.Generators.Tests.Snapshots.%(Filename)%(Extension)" />
   </ItemGroup>
   <ItemGroup>
     <!-- Reference to the generator projects we're testing -->
@@ -47,8 +59,17 @@
     <ProjectReference Include="../../src/Whizbang.Transports.HotChocolate.Generators/Whizbang.Transports.HotChocolate.Generators.csproj">
       <Aliases>global,hotchocolate_generators</Aliases>
     </ProjectReference>
+    <!-- The sagas generator, driven directly so its diagnostics (WHIZ038) and the code fix for them are tested (#2693) -->
+    <ProjectReference Include="../../src/Whizbang.Sagas.Generators/Whizbang.Sagas.Generators.csproj">
+      <Aliases>global,sagas_generators</Aliases>
+    </ProjectReference>
     <ProjectReference Include="../../src/Whizbang.Transports.FastEndpoints.Generators/Whizbang.Transports.FastEndpoints.Generators.csproj">
       <Aliases>global,fastendpoints_generators</Aliases>
+    </ProjectReference>
+    <!-- The framework-package build of the generators (#3248), under its own alias only: it compiles the same generator
+         sources, so its types would otherwise collide with Whizbang.Generators' -->
+    <ProjectReference Include="../../src/Whizbang.Generators.FrameworkPackage/Whizbang.Generators.FrameworkPackage.csproj">
+      <Aliases>framework_package</Aliases>
     </ProjectReference>
     <!-- The build-cost benchmark: its corpus is shared with the build-cost tests, and its deterministic parts are tested here -->
     <ProjectReference Include="../../benchmarks/Whizbang.BuildCost.Benchmarks/Whizbang.BuildCost.Benchmarks.csproj" />
@@ -72,5 +93,9 @@
     <PackageReference Include="Microsoft.CodeAnalysis.CSharp.Workspaces" />
     <!-- EF Core for DbContext testing -->
     <PackageReference Include="Microsoft.EntityFrameworkCore" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <Compile Include="../GraphQLTestHost.cs" Link="GraphQLTestHost.cs" />
   </ItemGroup>
 </Project>

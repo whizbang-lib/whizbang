@@ -121,7 +121,16 @@ job fails it on every path. The rules are `.github/scripts/Test-CiResult.ps1`, t
 | fast-forward | a queue run over a tree its PR run covered (`ff-validated`) | `ff-validated` succeeded (it already required the PR run green, Quality included) |
 | reused | a develop push (`queue-validated`) | `Build · Verify rebuild matches the tested build` and `Report · Republish the tested run's coverage` green, plus `Build · Compile` unless the change detector found no code (a docs-only merge builds nothing) |
 | docs-only | a push or PR whose change detector found only inert paths | `Plan · Detect changes` succeeded and said so |
-| pr-fast | a pull request into `develop` (#2070) | `Build · Compile`, `Build · Analyzers`, `Test · Unit` and `Test · Component` green; the integration suites, Quality and pack run in the merge queue and may be skipped here |
+| pr-fast | a pull request into `develop` (#2070) | `Build · Compile`, `Build · Analyzers`, `Test · Unit` and `Test · Component` green, and `Test · Native AOT` when the change reaches it (below); the integration suites, Quality and pack run in the merge queue and may be skipped here |
+
+**The native AOT host is required when the change reaches it** (#3121). `Test · Native AOT` publishes
+`tests/Whizbang.NativeAot.Integration.Tests` as a native executable and runs it against PostgreSQL. `Plan · Detect
+changes` answers `native-aot` from `.github/native-aot-paths.txt`: when no changed file is listed there, the job is
+skipped and the gate counts the skip as a pass, so an unrelated change is not held up; when one is (and in the merge
+queue, on a dispatch, on a release-branch push, or when the diff cannot be read), it must be green. A failed run fails
+the gate on every path. The hotfix publish requires it too, and a failed run stops the alpha publish. `Test · Native
+AOT GraphQL` (#3142) follows the same rules with its own answer, `native-aot-graphql`, from
+`.github/native-aot-graphql-paths.txt`.
 
 **A release-branch push always builds and packs** (#1208). Its run is the one the stable publish
 promotes packages from and the release PR takes coverage from, so `Plan · Detect changes` treats every
@@ -130,7 +139,7 @@ promotes packages from and the release PR takes coverage from, so `Plan · Detec
 nothing (a second PR for the same fix) took the docs-only shape: the run reused the tested results,
 built and packed nothing, and left the release PR's Quality with no coverage and the publish with no
 packages.
-| tested here | everything else | build, `Build · Analyzers`, all six suites and Quality green; **a skip fails** (Quality may skip only on a Dependabot PR). In the merge queue, Quality is `Analyze · Quality (queue)`, one leg per pull request in the group |
+| tested here | everything else | build, `Build · Analyzers`, all six suites and Quality green, and `Test · Native AOT` when the change reaches it (below); **a skip fails** (Quality may skip only on a Dependabot PR). In the merge queue, Quality is `Analyze · Quality (queue)`, one leg per pull request in the group |
 
 **Each change is tested once** (#2070). A pull request into `develop` runs the fast gates: formatting,
 `Build · Compile`, `Build · Analyzers`, the unit and component suites, and the review and pull-request
@@ -332,7 +341,8 @@ This is load-bearing and easy to get wrong, so it's worth proving:
 
 - The highest tag is `v0.2450.0`, and it is **not** reachable by ancestry from `develop` (it lives on
   the main-side merge commit, which is never merged back — see [branching](#branching-model-gitflow)).
-- Yet develop computes `0.2451.0-alpha.75` (GitVersion 6.2 with this repo's `GitVersion.yml`).
+- Yet develop computes `0.2451.0-alpha.75` (GitVersion 6.2 with this repo's `GitVersion.yml`; GitVersion 7
+  computes the same versions, #2642).
 
 The only way `0.2451.0` can appear is GitVersion taking `v0.2450.0` (the highest tag anywhere in the
 repo) and applying develop's `increment: Minor` + `label: alpha` + commit height. A prerelease tag
@@ -362,6 +372,38 @@ flowchart LR
   writes*). It is a ruleset of its own because a bypass applies to every rule in a ruleset: in the
   first one, the app could also move or delete tags.
 - A **lower** version (a backport tag `< highest`) will not advance the mainline base — correct.
+
+### The GitVersion tool (GitVersion 7)
+
+The version steps in `reusable-version.yml`, `start-release.yml` and `release.yml` install GitVersion
+7.0.x with `gittools/actions/gitversion/setup` v5 (#2642). Four things move together, and
+`.github/scripts/tests/GitVersionTooling.Tests.ps1` fails when one drifts:
+
+- **The action major and `versionSpec`.** Setup action v5 accepts only GitVersion 7.0.x; v4 installed 6.x.
+- **The `GitVersion.yml` layout.** GitVersion 7 reads settings nested under `calculation` (and
+  `output`), and rejects the flat GitVersion 6 file with `GVCONFIG_LAYOUT`. GitVersion 6 rejects the
+  nested one. Convert with `dotnet-gitversion config migrate`; check with
+  `dotnet-gitversion config validate --config GitVersion.yml`.
+- **The command line.** GitVersion 7 takes POSIX arguments only: `--config`, `--output file`,
+  `--output-file`, `--show-variable`, `--no-cache`. CI also passes `--telemetry-opt-out`, because
+  GitVersion 7 samples CLI usage by default.
+- **The JSON names.** GitVersion 7 renamed `PreReleaseTag` (`alpha.855`) to `PreReleaseLabel`, and
+  the old `PreReleaseLabel` (`alpha`) to `PreReleaseLabelName`. A step that reads a removed name gets
+  `null` from `jq` and no error, so the version would lose its prerelease suffix without failing.
+  The same holds for a step output: a read of `steps.<id>.outputs.<name>` that the step never wrote is
+  an empty string, also without an error. `.github/scripts/Find-UnwrittenStepOutputs.ps1` (and its
+  tests) fails any such read in a workflow or composite action (#2648).
+
+GitVersion 7 computes the same versions as 6.2 did on every branch shape: develop alphas, main,
+`release/v*` branches with and without beta and rc tags, a current-line hotfix branch, `hotfix/*` and
+`fix/*` branches into it, feature branches and a pull request merge ref, both locally and with the
+GitHub Actions environment. To compare two GitVersion versions, put each one's file at
+`GitVersion.yml` in the repository root and pass `--no-cache` (`/nocache` before 7). GitVersion
+6.2 ignores `/config` when the file has any other name and silently computes with its built-in
+defaults, so a comparison against a renamed file compares against the defaults.
+
+A branch cut before the move keeps its own workflows and its flat `GitVersion.yml`, so it keeps
+running GitVersion 6.2 and stays consistent.
 
 ---
 
@@ -585,12 +627,12 @@ runs the full matrix on both frameworks.
   set**. Same commit SHA + same SDK + same assembly set is the safety argument: identical source on
   an identical toolchain behaves like what the suites tested. It builds nothing: until #2068 it
   rebuilt the whole solution at the queue's placeholder version (15 to 26 minutes per develop push)
-  to enforce exactly these two facts. Byte-for-byte hash identity is **not** a gate and is no
-  longer reported: the two builds stamp different versions into every assembly, and source
-  generators emit nondeterministically for an unpredictable subset of assemblies
-  (`[LoggerMessage]` partial-class ordering, ILRepack MVIDs), so a hash comparison flakes and a name
-  allowlist can never be complete. Tamper-evidence for the published bits is the SLSA provenance
-  attestation. A docs-only merge builds nothing, so there is nothing to compare and the job passes.
+  to enforce exactly these two facts. It does not compare hashes: the two builds stamp different
+  versions into every assembly, so every hash differs by construction. Byte-for-byte identity is
+  proven where the version is the same, by the [reproducible-build check](#reproducible-builds) on
+  every release branch and weekly on develop. Tamper-evidence for the published bits is the SLSA
+  provenance attestation. A docs-only merge builds nothing, so there is nothing to compare and the
+  job passes.
 - **Compile uploads no per-suite build slices** on this path: no suite runs, so nothing would read them.
 - **reupload-reports** republishes the tested run's coverage and TRX into the push run, both to
   Codecov and as its own `coverage-republished` artifact, so the Codecov baseline, Test Analytics,
@@ -856,10 +898,13 @@ PR may conflict when the lines have diverged; resolve it like any PR.
 | `Mint the release app token` failed, or a push, PR or tag step after it is refused | the app's private key was rotated or revoked, the `release-app` (or `release-cut`) environment's `RELEASE_APP_ID`/`RELEASE_APP_PRIVATE_KEY` are missing, the run is on a branch the environment does not allow, a cut is waiting for a build admin's approval, the app was uninstalled from the repository, or it lacks a permission that step needs | Fix the app (Settings → Developer settings → GitHub Apps → `whizbang-release-bot`) or the environment secret (repository Settings → Environments), then re-run the failed jobs. Every tag step checks for the tag first, so a re-run after the packages reached NuGet only adds the missing tag. If the app cannot be fixed quickly, a repository admin may push the tag by hand: `git tag -a vX.Y.Z <sha> -m "Release vX.Y.Z" && git push origin vX.Y.Z`. That tag is not signed by the workflow, so it fails SECURITY.md's verification: say so in the release notes |
 | `Create and push the signed tag` failed at `gitsign verify-tag` or before it, with nothing pushed | Sigstore (Fulcio or Rekor) was unavailable, or the job lacks `id-token: write` | Check [status.sigstore.dev](https://status.sigstore.dev); re-run the failed jobs once it is up. The tag is created only after the signature verifies, and the tag step checks for it first, so a re-run after the packages reached NuGet only adds the tag. A missing permission is a workflow bug: fix it by PR |
 | `Verify the package set` failed: "has no SBOM" | the packages artifact was packed by workflows from before #1440 (a release branch cut earlier, or a build re-used across the change), or `Generate the software bill of materials` did not run | Re-run **all** jobs of the run that packed them, so the pack writes the SBOMs; a release branch cut before the change needs `develop`'s `.github` merged into it by PR first. `Generate the software bill of materials` failing on "No project found" means a package in `.github/nuget-packages.txt` has no `src/<name>` or `tools/<name>` project |
+| `Push to NuGet (per package, with retry)` failed: "N of M package(s) not on nuget.org" | nuget.org was slow or refused some packages. Each package is pushed on its own, smallest first, with a 20-minute `--timeout` and up to three attempts inside a 55-minute budget, so one slow package (the CLI is the largest) holds back no other; the step summary lists every package as pushed, skipped or failed (#2839) | Re-run the failed jobs (`gh run rerun <id> --failed`), approving `nuget-publish` again. Before each attempt the push asks nuget.org's flat container whether that version is already there, so a re-run uploads only what is missing. If the same package keeps failing, read its `dotnet nuget push` output in the step log before re-running again |
 | A job in a release run failed for a flaky test | a real flake | Re-run the failed jobs to unblock, **and** fix the flake in a PR (flakes are fixed on sight, never parked) |
 
 `dry_run` on `release.yml` defaults to `true`: a dispatch without `-f dry_run=false` reports success
-and publishes nothing.
+and publishes nothing. Its **Plan · Version (dry run)** job prints the version, informational version,
+branch and commit from GitVersion's own output for the dispatched ref; before #2648 its GitVersion step
+wrote only the SemVer, so an `auto` dry run printed `..` and blank details.
 
 ---
 
@@ -869,25 +914,49 @@ Every library package is compared with the **last stable release** when it is pa
 validation (`EnablePackageValidation`, set in `Directory.Build.targets`) downloads that version from nuget.org
 and fails the pack on any change that breaks binary or source compatibility, such as a removed or changed public
 member or a dropped target framework. Analyzer and generator packages ship no library to compare, and the
-command-line tools are not an API, so they are not checked. The check runs wherever packing does, so a pull
-request that breaks the API fails its `Pack` job.
+command-line tools are not an API, so they are not checked. The check runs wherever packing does (the merge
+queue for a change into `develop`, the pull request for a change into `main` or a release branch), so a break
+fails the `Pack` job once breaks block (see below).
 
 **An intended break is recorded, not avoided.** Pre-1.0 every release is a new minor, so breaking changes are
-allowed, but each one is written down where a reviewer sees it. Regenerate the project's suppression file and
-commit it with the change:
+allowed, but each one is written down where a reviewer sees it. Regenerate the suppression files and commit them
+with the change:
 
 ```bash
-dotnet pack src/<Project>/<Project>.csproj -c Release -p:WhizbangApiCheck=true -p:Version=1.0.0-local \
-  -p:ApiCompatGenerateSuppressionFile=true
+pwsh .github/scripts/Compare-PublicApi.ps1 -UpdateSuppressions
 ```
 
-The check runs on CI by itself; locally `WhizbangApiCheck=true` turns it on, and `Version` must be above the
-baseline, because the placeholder version in `Directory.Build.props` is lower than any release and would be
-reported as an assembly identity change (`CP0003`) in every package.
+That builds and packs the tree with `ApiCompatGenerateSuppressionFile=true`, so the SDK rewrites every
+`src/<Project>/CompatibilitySuppressions.xml` with each break against the baseline (`CP0002` member removed,
+`CP0006` member added to an interface, and so on), the ones already recorded included. It stamps the baseline's
+own version with a `-local` label (`-Version` overrides it), because the placeholder in `Directory.Build.props`
+is lower than any release and would be reported as an assembly identity change (`CP0003`) in every package. It
+deletes the incremental validation markers first (see the end of this section), and it puts back the comments at
+the top of each file, which the SDK replaces with its own. A file it creates says only that: add a comment that
+says why the breaks are intended and where the upgrade note is. The diff of those files is the API review; a
+suppression for a break nobody meant to make is the signal to fix the code instead.
 
-That writes `src/<Project>/CompatibilitySuppressions.xml`, one entry per break (`CP0002` member removed,
-`CP0006` member added to an interface, and so on). The diff of that file is the API review. A suppression for
-a break nobody meant to make is the signal to fix the code instead.
+Run it again whenever several changes that each made a break are assembled into one pull request, so the
+files record all of them; each change's own file only knew about its own breaks.
+
+CI's own pull request and merge queue runs, where GitVersion does not run, stamp the baseline's version with a
+label (`<baseline>-queue.<run>`, `<baseline>-pr<number>.<run>`, the `Placeholder version` step of
+`Plan · Detect changes` in `ci.yml`), so their assembly version equals the baseline's and only real API changes
+are reported.
+
+On CI the comparison is its own step, **Compare the public API with the baseline**
+(`.github/scripts/Compare-PublicApi.ps1`), after a pack with validation off: a pack error fails the pack step on
+its own, and every break is an annotation and a row of the step summary. Before #2605 the pack ended in
+`|| true`, the build artifact left out the reference assemblies the check reads, and the placeholder was
+`0.0.0`, so nothing was ever compared, and breaks reached `develop` unrecorded. Those breaks were accepted and
+recorded, and the step now blocks (`API_BREAKS_BLOCK: 'true'` in `reusable-pack.yml` and `nuget-publish.yml`):
+a break that is not in a suppression file fails the run. To run the same comparison locally on a tree built at
+the baseline's version:
+
+```bash
+dotnet build -c Release -p:Version=<baseline>-local
+API_BREAKS_BLOCK=true pwsh .github/scripts/Compare-PublicApi.ps1 -Version <baseline>-local
+```
 
 **A new package has no baseline yet.** Its project file sets `<WhizbangUnreleasedPackage>true</WhizbangUnreleasedPackage>`,
 which keeps package validation on but skips the comparison with nuget.org, where there is nothing to download
@@ -896,7 +965,7 @@ the baseline is moved.
 
 **After each stable release, move the baseline.** Set `PackageValidationBaselineVersion` in
 `Directory.Build.targets` to the version just released, and delete every `CompatibilitySuppressions.xml`: the
-breaks they recorded are now in the baseline. Do it in one pull request into `develop` right after the
+breaks they recorded are now in the baseline. CI's placeholder version reads the same property, so it moves too. Do it in one pull request into `develop` right after the
 release. Until then, packs still compare with the previous stable and the old suppressions keep applying,
 so nothing fails; the PR only stops them from piling up. From 1.0 a break needs a new major as well as a
 suppression.
@@ -928,9 +997,16 @@ success. CI always starts clean.
   publish then additionally requires `verify-rebuild`'s same-SDK + same-assembly-set check.
   Anything else — a direct push, an expired queue run, SDK drift, a changed assembly set,
   `PUSH_RUN_FULL_MATRIX=true` — falls back to the full matrix or blocks the publish. Never widen
-  the match beyond the exact SHA. Do NOT reintroduce a byte-identity hash gate: generator
-  nondeterminism makes it flake (it blocked a publish once, #691); the SLSA provenance
-  attestation is the tamper-evidence on the published bits.
+  the match beyond the exact SHA. Do not add a hash comparison to verify-rebuild: its two builds
+  stamp different versions, so their hashes always differ. Byte identity is the
+  [reproducible-build check](#reproducible-builds)'s job (same commit, same version, two builds);
+  the SLSA provenance attestation is the tamper-evidence on the published bits.
+- **Two builds of one commit are byte-identical** (#2484). The settings that make them so are in
+  `Directory.Build.props` and locked by `.github/scripts/tests/ReproducibleBuildSettings.Tests.ps1`;
+  a generator that sorts names uses `StringComparer.Ordinal`, one that writes a source path into
+  generated code maps it with `SourcePaths.Map`, and a type declares its `[LoggerMessage]` methods in
+  one partial declaration (`LoggerMessageDeclarationGuardTests` (Whizbang.Generators.Component.Tests)). See
+  [Reproducible builds](#reproducible-builds).
 - **The fast-forward queue skip is tree-keyed and fails safe.** `ff-validated` skips the queue
   suites only for a single-PR group whose merge tree is byte-identical to a fully-green (incl.
   Quality) PR run's tree. Every uncertain path emits `skip=false` (full queue matrix) and the job
@@ -992,6 +1068,55 @@ success. CI always starts clean.
   returns 404 "Branch not protected"; the required checks are at
   `gh api repos/<owner>/<repo>/rules/branches/main`.
 
+## Reproducible builds
+
+**Two builds of the same commit produce byte-identical packages** (#2484): every `.nupkg` and `.snupkg`,
+entry by entry, timestamps included. This is the OpenSSF `build_repeatable` and `build_reproducible`
+evidence: anyone with the commit and the SDK in `global.json` can rebuild the published packages and
+compare their hashes.
+
+**The check.** `reusable-reproducible-build.yml` builds the commit twice, on two runners, from checkouts
+at two different paths, builds exactly what ships (the projects behind `.github/nuget-packages.txt`, and
+any project whose bin output one of them packs, such as the code fixes inside Whizbang.Generators, via
+`.github/scripts/New-PackableSolutionFilter.ps1`) with the release build's frameworks at one version,
+packs that build with `--no-build` as CI packs the tested build, and compares the two package sets with `.github/scripts/Compare-PackageSets.ps1`. Any difference fails
+it, naming each differing entry (`content`, `timestamp`, `entry order`, or present in one build only),
+and both sides of every differing entry are uploaded as `reproducible-differences-<run>` for a byte-level
+look.
+
+| Where | When | Effect of a failure |
+|---|---|---|
+| `ci.yml`, `Build · Reproducible build` | every push to a `release/v*` branch, at the release's version | the run fails, so no beta, rc or stable publishes from it: they require a green release-branch run |
+| `reproducible-build.yml` | weekly on `develop` (Mondays 07:00 UTC), and on demand for any branch | the scheduled run fails, well before the next release branch would refuse to publish |
+
+It does not run on pull requests or develop pushes: it is two more builds of everything that ships,
+about the cost #2068 removed from every develop push, and reproducibility breaks rarely and from a
+small set of causes. The weekly run finds a break within a week; a release branch cannot publish over one.
+
+**What makes the builds identical**, each setting locked by
+`.github/scripts/tests/ReproducibleBuildSettings.Tests.ps1`:
+
+| Cause of a difference | Fix |
+|---|---|
+| Compiler output depending on more than its inputs | `Deterministic` (stated explicitly in `Directory.Build.props`) |
+| The checkout's directory in PDBs, `CallerFilePath` and embedded sources | `ContinuousIntegrationBuild` on every CI build (`CI=true`): the repository root reads `/_/` |
+| A generator writing a source file's absolute path (the message registry embedded in Whizbang.Core, whose change reached every assembly referencing Core) | the generator maps the path through the build's path map (`SourcePaths.Map`), as the compiler does |
+| A generator sorting names with the build machine's culture | `StringComparer.Ordinal` in every generator sort |
+| The .NET 10 logging generator (`net10.0` only) ordering two `[LoggerMessage]` declarations with one namespace and name by a per-process hash set | each type declares its log methods in one partial declaration, and a nested log class has a name unique in its namespace; `LoggerMessageDeclarationGuardTests` (Whizbang.Generators.Component.Tests) fails on a second one. The .NET 11 generator sorts by a unique key, so the guard can go with `net10.0` |
+| ILRepack writing a symbol file's path, under a per-run temp folder, into each generator assembly | every generator that ILRepack merges embeds its symbols (`DebugType` `embedded`), and is merged once, in place, with them. An embedded symbol file is written from memory, so the assembly records only its file name, and its debug entry and module id are the same in two builds. That one assembly is what the tests load, what coverage reads and what the package ships, so the generator packages carry their symbols inside the assembly. A merged generator that does not embed them fails its build (`WhizbangRequireEmbeddedSymbols`, in `Directory.Build.targets`) |
+| Package entries stamped with each file's write time (NuGet's default) | `DeterministicTimestamp` fixed at `2000-01-01T00:00:00Z` |
+
+**Reproducing a release locally.** Check out the tag, install the SDK in `global.json`, write the filter
+(`pwsh .github/scripts/New-PackableSolutionFilter.ps1 -OutputPath packable.slnf`), and run `dotnet build`
+and then `dotnet pack --no-build` over it, each with `-c Release -p:ContinuousIntegrationBuild=true
+-p:WhizbangReleaseBuild=true -p:Version=<the release version>`, then compare with the published
+packages (`pwsh .github/scripts/Compare-PackageSets.ps1 -Left <yours> -Right <downloaded>`). Two inputs
+outside the commit must match: the SDK, and the absence of a documentation checkout beside the
+repository (the message registry generator embeds documentation links when it finds one; CI never has
+one).
+
+---
+
 ## Target frameworks
 
 W! is developed on .NET 11 and released for .NET 10 and .NET 11 (#2134, #2135). Every package, alphas
@@ -1012,6 +1137,15 @@ framework in one job and names them (its `test-frameworks` output), and each tes
 (#2427): on a release build every suite leg, shards included, runs twice in parallel, as `Run suite (net10.0)` and
 `Run suite (net11.0)`, each with `scripts/Run-Tests.ps1 -Framework` and its artifacts (TRX, coverage, hang and crash
 dumps) suffixed `-net10.0` or `-net11.0`. A development build has one leg per suite, named `Run suite` as it always was.
+Coverage is measured on `net11.0` alone, on every branch: `Build · Compile` names that framework (its `coverage-framework`
+output, `WhizbangDevelopmentTargetFramework` in `Directory.Build.props`), and only the leg on it collects and uploads
+coverage (`Run-Tests.ps1 -CoverageFramework`). A release build's `net10.0` legs run every test and upload their TRX, and
+gate on their tests passing; their coverage is not collected, so Quality, Sonar, Codecov and the whole-library gate read
+the one compilation develop reads. Merging both was wrong: `net10.0` compiled the library's async methods to state
+machines and `net11.0` to runtime async (off since #3384), and the merged reports made the whole-library gate report a
+`net11.0` line as never run on a release pull request (#2135). The two are still separate compilations, against
+different framework packages. Quality expects one coverage artifact per suite (per shard), whatever its legs
+(`.github/scripts/expected-coverage.jq`).
 The samples target `net11.0` alone on every branch (`samples/ECommerce/Directory.Build.props`): a `-Framework` leg skips
 a test project that does not target its framework, and a leg that selects only sample tests (InMemory, the Service
 Bus `ecommerce` shard) gets the samples' frameworks (`sample-test-frameworks`), so it runs `net11.0` alone.
@@ -1022,4 +1156,42 @@ also compiles `net10.0` (`Build · Compile net10.0`, no tests), so a .NET 11-onl
 rather than on release day. Projects never name a framework; source generators and analyzers stay
 `netstandard2.0` as Roslyn requires. The libraries build both frameworks even day to day because pack
 does not rebuild: it packs the tested build, so whatever develop builds is what its alpha ships.
+
+## Roslyn builds
+
+The analyzers and source generators are built against two Roslyn versions (#2989), set once in
+`Directory.Packages.props` (`WhizbangRoslynLatestVersion`, `WhizbangRoslynBaselineVersion`):
+
+| Build | Roslyn | Serves | Built |
+|---|---|---|---|
+| Latest | 5.12 (the .NET 11.0.100 SDK) | consumers on the .NET 11 SDK; this repository's own builds and tests | every build |
+| Baseline | 5.0 (the .NET 10.0.100 SDK) | consumers on any .NET 10 SDK | every build |
+
+A compiler cannot load an analyzer built against a newer Roslyn than its own (CS8032, and the generated code is then
+missing), so every package carries both: the baseline in `analyzers/dotnet/roslyn5.0/cs` and the latest in
+`analyzers/dotnet/roslyn5.12/cs`, and the SDK loads the newest folder its compiler can. Each shipped Roslyn project
+`src/<name>/<name>.csproj` has a twin, `<name>.RoslynBaseline.csproj`, that imports it and builds the same source against
+the baseline, to `bin/RoslynBaseline/` with its lock file in `RoslynBaseline/packages.lock.json`; the project references
+its twin, so building the project builds both, and its package carries both (`WhizbangPackRoslynBuilds`,
+`Directory.Build.targets`). A new analyzer or generator project gets a twin the same way; `RoslynBuilds.Tests.ps1`
+(script-tests) fails until it has one.
+
+Both builds are compiled on every build, alphas included, rather than the baseline on releases only: an alpha is packed
+from develop's build and consumed by projects still on the .NET 10 SDK, which could not load a latest-only package. The
+compile costs a few seconds per generator, in parallel with the rest of `Build · Compile`.
+
+The tests follow the target frameworks. The generator test suites and the build-cost benchmark set
+`WhizbangRoslynFollowsFramework`: their `net11.0` build tests the latest build under Roslyn 5.12, and their `net10.0`
+build, which a release build adds, compiles against Roslyn 5.0 and loads the baseline build of every generator. A release
+therefore tests both builds under the compiler each serves, in the `net10.0` and `net11.0` legs it already runs, with no
+extra test job.
+
+`verify-packages` runs `.github/scripts/Test-AnalyzerPackageLayout.ps1` on every pack and publish: each package's
+analyzers must sit in exactly the two versioned folders, with the same files in each, and each assembly must reference the
+Roslyn its folder names. Move the latest with the SDK in `global.json`; move the baseline only when the packages stop
+supporting the SDK it serves.
+
+Each pack step is followed by `.github/scripts/Test-BuildTransitivePackageLayout.ps1` (#3391): every file a project keeps
+in `buildTransitive` must be in its package, with one named `<package id>.targets` or `.props`, the only names NuGet
+imports. It reads `src/`, so it runs where the packages are packed and not in `verify-packages`.
 

@@ -99,14 +99,17 @@ public class ArchiveReadThroughIntegrationTests : EFCoreTestBase {
 
   // ===== Rebuild and rewind =====
 
-  // #1931 flipped #1738's rebuild: reading an archived prefix through the archive is now an opt-in (IncludeWhileLive).
+  // #1931 flipped #1738's rebuild: reading an archived prefix through the archive is now an opt-in, under either choice
+  // that reads archived data (#3028 H16 asked whether IncludeAll reads it too: it does, through the driver's wiring).
   [Test]
-  public async Task Rebuild_IncludeWhileLive_AHotStream_AndOneArchivedThroughAPrefix_FoldToTheSameRowAsync() {
+  [Arguments(RebuildArchivedData.IncludeWhileLive)]
+  [Arguments(RebuildArchivedData.IncludeAll)]
+  public async Task Rebuild_ThatReadsArchivedData_AHotStream_AndOneArchivedThroughAPrefix_FoldToTheSameRowAsync(RebuildArchivedData choice) {
     await using var sp = _services(readThrough: true);
     var (hot, _, prefix) = await _threeCopiesAsync(sp);
 
     var result = await _rebuilder(sp).RebuildStreamsAsync(
-      PERSPECTIVE, [hot, prefix], new RebuildOrigin { ArchivedData = RebuildArchivedData.IncludeWhileLive }, CancellationToken.None);
+      PERSPECTIVE, [hot, prefix], new RebuildOrigin { ArchivedData = choice }, CancellationToken.None);
 
     await Assert.That(result.Error).IsNull();
     await Assert.That(result.Success).IsTrue();
@@ -394,9 +397,9 @@ public class ArchiveReadThroughIntegrationTests : EFCoreTestBase {
     });
     services.AddScoped<IEventStoreQuery>(sp => new EFCoreFilterableEventStoreQuery(sp.GetRequiredService<WorkCoordinationDbContext>()));
     services.AddScoped<IPerspectiveStore<RebuildBalanceModel>>(sp =>
-      new EFCorePostgresPerspectiveStore<RebuildBalanceModel>(sp.GetRequiredService<WorkCoordinationDbContext>(), "wh_per_rebuild_balance"));
+      new EFCorePostgresPerspectiveStore<RebuildBalanceModel>(sp.GetRequiredService<WorkCoordinationDbContext>(), "wh_per_rebuild_balance__store"));
     services.AddScoped<IPerspectiveStore<RebuildInventoryModel>>(sp =>
-      new EFCorePostgresPerspectiveStore<RebuildInventoryModel>(sp.GetRequiredService<WorkCoordinationDbContext>(), "wh_per_rebuild_inventory"));
+      new EFCorePostgresPerspectiveStore<RebuildInventoryModel>(sp.GetRequiredService<WorkCoordinationDbContext>(), "wh_per_rebuild_inventory__store"));
     services.AddScoped<RebuildBalancePerspective>();
     services.AddScoped<RebuildInventoryPerspective>();
     var asm = typeof(ArchiveReadThroughIntegrationTests).Assembly;

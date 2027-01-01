@@ -1,0 +1,53 @@
+# Copyright (c) whizbang-lib contributors.
+# SPDX-License-Identifier: MIT
+
+name: Upstream workaround fixes
+
+# Says when a workaround for a dependency's defect can go. .github/upstream-workarounds.txt lists each one with its
+# upstream issue or pull request, the paths that carry it and what to remove (Test-UpstreamWorkarounds.ps1 keeps the
+# list in step with the code's upstream-workaround markers on every change).
+#
+# Weekly, .github/scripts/Update-UpstreamFixedIssue.ps1 asks the GitHub API about each reference. An issue closed as
+# completed, or a pull request merged, gets one issue here labeled upstream-fixed, naming the paths and what to remove;
+# the issue already open for it is rewritten instead, and one a maintainer closed is left closed, so a reference never
+# gets a second issue. An issue closed as not planned or as a duplicate is not a fix. A failed API call fails the run
+# (and is never read as "still open"), after every other reference has been handled.
+#
+# Only a run on develop (the scheduled one, or a dispatch there) writes issues; a dispatch from a branch reports what
+# it would do and writes nothing.
+
+on:
+  schedule:
+    - cron: '17 11 * * 1'   # Mondays, 07:17 EDT / 06:17 EST
+  workflow_dispatch:
+
+# The repository default is read-only; stated here so no job can silently gain more.
+permissions:
+  contents: read
+
+# One run at a time; a newer one waits rather than cancels, so two runs never race to open the same issue.
+concurrency:
+  group: upstream-workarounds
+  cancel-in-progress: false
+
+jobs:
+  check:
+    name: Report · Upstream fixes
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      issues: write   # the upstream-fixed issues, and their label
+    steps:
+      - name: Checkout the list and the pipeline scripts
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          sparse-checkout: .github
+          persist-credentials: false
+
+      - name: Ask upstream and open or update the issues
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPORT_ONLY: ${{ github.ref != 'refs/heads/develop' }}
+        run: ./.github/scripts/Update-UpstreamFixedIssue.ps1 -ReportOnly:($env:REPORT_ONLY -eq 'true')

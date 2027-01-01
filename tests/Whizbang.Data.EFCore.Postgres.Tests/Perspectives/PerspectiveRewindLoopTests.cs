@@ -598,10 +598,14 @@ public partial class PerspectiveRewindLoopTests : EFCoreTestBase {
     // #2379: the per-item models with the strict event-id ordering a fan-out's per-item rows opt into. Both fold the same
     // event types, so a runner for each is resolved whichever one the test drives.
     EFCoreInfrastructureRegistration.RegisterPerspectiveModel(
-      services, typeof(WorkCoordinationDbContext), typeof(ItemProgress), "wh_per_item_progress",
+      services, typeof(WorkCoordinationDbContext), typeof(ItemProgress), "wh_per_item_progress__store",
       new PostgresUpsertStrategy());
     EFCoreInfrastructureRegistration.RegisterPerspectiveModel(
-      services, typeof(WorkCoordinationDbContext), typeof(ItemTrail), "wh_per_item_trail",
+      services, typeof(WorkCoordinationDbContext), typeof(ItemTrail), "wh_per_item_trail__store",
+      new PostgresUpsertStrategy());
+    // #2788: a model that keeps no row for a stream it has not seen created.
+    EFCoreInfrastructureRegistration.RegisterPerspectiveModel(
+      services, typeof(WorkCoordinationDbContext), typeof(LateCreatedItem), "wh_per_late_created_item",
       new PostgresUpsertStrategy());
     services.AddMetrics();
     if (snapshots) {

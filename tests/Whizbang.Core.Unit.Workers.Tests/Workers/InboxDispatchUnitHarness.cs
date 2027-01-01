@@ -47,7 +47,8 @@ internal sealed class InboxDispatchUnitHarness {
       LeaseHandleOptions? leaseHandleOptions = null,
       FakeTimeProvider? time = null,
       ILifecycleMessageDeserializer? deserializer = null,
-      DeadLetterLoggingOptions? deadLetterLogging = null) {
+      DeadLetterLoggingOptions? deadLetterLogging = null,
+      bool withoutClaimOptions = false) {
     Time = time ?? new FakeTimeProvider(Start);
     Inbox = inbox ?? new FakeInboxChannelWriter();
     var instance = new FakeInstanceProvider();
@@ -69,10 +70,11 @@ internal sealed class InboxDispatchUnitHarness {
       leaseRenewalOptions: Options.Create(new LeaseRenewalWorkerOptions()),
       receptorRegistry: new PermissiveReceptorRegistryQuery(),
       discardPolicy: new MessageDiscardPolicy(new PermissiveReceptorRegistryQuery(), NullLogger<MessageDiscardPolicy>.Instance,
-        new System.Diagnostics.Metrics.Meter("test"), Options.Create(new RoutingOptions()), new EventMarkerResolver(NullMessageTypeCatalog.Instance)),
+        new System.Diagnostics.Metrics.Meter("test"), Options.Create(new RoutingOptions()), new EventMarkerResolver(NullMessageTypeCatalog.Instance), global::Microsoft.Extensions.Options.Options.Create(new global::Whizbang.Core.Messaging.RetiredEventTypesOptions()), global::Whizbang.Core.NullMessageTypeCatalog.Instance),
       runtimeReceptorRegistry: NullReceptorRegistry.Instance,
       deadLetterStore: deadLetters ?? DeadLetters,
       generationProvider: new DefaultGenerationProvider(),
+      claimOptions: withoutClaimOptions ? null! : Options.Create(new ClaimWorkerOptions()),
       leaseRegistry: leaseRegistry,
       timeProvider: Time,
       deserializeCache: cache,

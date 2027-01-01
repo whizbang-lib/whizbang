@@ -595,7 +595,7 @@ public class PerspectiveSchemaGeneratorTests {
     // Check table creation uses correct name with wh_per_ prefix
     // The model orderModel → order (the Model suffix is stripped) → wh_per_order (#1719: named from the model)
     // The test verifies lowercase class names don't get leading underscores
-    await Assert.That(generatedSource).Contains("CREATE TABLE IF NOT EXISTS wh_per_order (");
+    await Assert.That(generatedSource).Contains("CREATE TABLE IF NOT EXISTS wh_per_order__store (");
   }
 
   [Test]
@@ -945,7 +945,7 @@ public class PerspectiveSchemaGeneratorTests {
     // suffix stripped. Sessions.Active.Model → ActiveModel → wh_per_active
     var generatedSource = GeneratorTestHelper.GetGeneratedSource(result, "PerspectiveSchemas.g.sql.cs");
     await Assert.That(generatedSource).IsNotNull();
-    await Assert.That(generatedSource).Contains("CREATE TABLE IF NOT EXISTS wh_per_active (")
+    await Assert.That(generatedSource).Contains("CREATE TABLE IF NOT EXISTS wh_per_active__store (")
       .Because("a nested model is named from its containing type and itself, with the wh_per_ prefix");
   }
 
@@ -982,7 +982,7 @@ public class OrderPurgePerspective : IPerspectiveWithActionsFor<OrderModel, Orde
     await Assert.That(generatedSource).IsNotNull();
     await Assert.That(generatedSource).Contains("CREATE TABLE")
       .Because("IPerspectiveWithActionsFor perspectives must generate DB schema");
-    await Assert.That(generatedSource).Contains("CREATE TABLE IF NOT EXISTS wh_per_order (")
+    await Assert.That(generatedSource).Contains("CREATE TABLE IF NOT EXISTS wh_per_order__store (")
       .Because("the table name derives from the model type, not the perspective class (#1719)");
   }
 
@@ -1032,7 +1032,7 @@ public class OrderPurgePerspective : IPerspectiveWithActionsFor<OrderModel, Orde
     await Assert.That(generatedSource).Contains("(scope->>'c')")
       .Because("Customer filter uses JSON key 'c' per PerspectiveScope.CustomerId — index must match");
 
-    await Assert.That(generatedSource).DoesNotContain("CREATE INDEX IF NOT EXISTS ix_wh_per_order_tenant ON wh_per_order((scope->>'tenant_id'))")
+    await Assert.That(generatedSource).DoesNotContain("CREATE INDEX IF NOT EXISTS ix_wh_per_order_tenant ON wh_per_order__store((scope->>'tenant_id'))")
       .Because("The historical broken tenant index expression must not be present in newly-generated schemas");
   }
 
@@ -1112,17 +1112,17 @@ public class OrderPurgePerspective : IPerspectiveWithActionsFor<OrderModel, Orde
     await Assert.That(generatedSource).IsNotNull();
 
     // OrderPerspective table: all four scope indexes + retrofit DROP
-    await Assert.That(generatedSource).Contains("ix_wh_per_order_tenant ON wh_per_order((scope->>'t'))");
-    await Assert.That(generatedSource).Contains("ix_wh_per_order_user ON wh_per_order((scope->>'u'))");
-    await Assert.That(generatedSource).Contains("ix_wh_per_order_organization ON wh_per_order((scope->>'o'))");
-    await Assert.That(generatedSource).Contains("ix_wh_per_order_customer ON wh_per_order((scope->>'c'))");
+    await Assert.That(generatedSource).Contains("ix_wh_per_order_tenant ON wh_per_order__store((scope->>'t'))");
+    await Assert.That(generatedSource).Contains("ix_wh_per_order_user ON wh_per_order__store((scope->>'u'))");
+    await Assert.That(generatedSource).Contains("ix_wh_per_order_organization ON wh_per_order__store((scope->>'o'))");
+    await Assert.That(generatedSource).Contains("ix_wh_per_order_customer ON wh_per_order__store((scope->>'c'))");
     await Assert.That(generatedSource).Contains("DROP INDEX IF EXISTS ix_wh_per_order_tenant");
 
     // CustomerPerspective table: same four scope indexes + retrofit DROP
-    await Assert.That(generatedSource).Contains("ix_wh_per_customer_tenant ON wh_per_customer((scope->>'t'))");
-    await Assert.That(generatedSource).Contains("ix_wh_per_customer_user ON wh_per_customer((scope->>'u'))");
-    await Assert.That(generatedSource).Contains("ix_wh_per_customer_organization ON wh_per_customer((scope->>'o'))");
-    await Assert.That(generatedSource).Contains("ix_wh_per_customer_customer ON wh_per_customer((scope->>'c'))");
+    await Assert.That(generatedSource).Contains("ix_wh_per_customer_tenant ON wh_per_customer__store((scope->>'t'))");
+    await Assert.That(generatedSource).Contains("ix_wh_per_customer_user ON wh_per_customer__store((scope->>'u'))");
+    await Assert.That(generatedSource).Contains("ix_wh_per_customer_organization ON wh_per_customer__store((scope->>'o'))");
+    await Assert.That(generatedSource).Contains("ix_wh_per_customer_customer ON wh_per_customer__store((scope->>'c'))");
     await Assert.That(generatedSource).Contains("DROP INDEX IF EXISTS ix_wh_per_customer_tenant");
   }
 
@@ -1177,6 +1177,6 @@ public class OrderPurgePerspective : IPerspectiveWithActionsFor<OrderModel, Orde
     var sql = GeneratorTestHelper.GetGeneratedSource(result, "PerspectiveSchemas.g.sql.cs");
 
     await Assert.That(sql).Contains(
-      "CREATE INDEX IF NOT EXISTS ix_wh_per_audit_metadata_gin ON wh_per_audit USING GIN (metadata jsonb_path_ops);");
+      "CREATE INDEX IF NOT EXISTS ix_wh_per_audit_metadata_gin ON wh_per_audit__store USING GIN (metadata jsonb_path_ops);");
   }
 }

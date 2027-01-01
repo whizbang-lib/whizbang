@@ -1,0 +1,21 @@
+M:Npgsql.NpgsqlCommand.#ctor; Every statement runs as the framework's command (#3019): use new WhizbangNpgsqlCommand(...) or connection.CreateWhizbangCommand(), which attribute it and heal a pooled session another client left read-only
+M:Npgsql.NpgsqlCommand.#ctor(System.String); Every statement runs as the framework's command (#3019): use new WhizbangNpgsqlCommand(...) or connection.CreateWhizbangCommand()
+M:Npgsql.NpgsqlCommand.#ctor(System.String,Npgsql.NpgsqlConnection); Every statement runs as the framework's command (#3019): use new WhizbangNpgsqlCommand(sql, connection)
+M:Npgsql.NpgsqlCommand.#ctor(System.String,Npgsql.NpgsqlConnection,Npgsql.NpgsqlTransaction); Every statement runs as the framework's command (#3019): use new WhizbangNpgsqlCommand(sql, connection, transaction)
+M:Npgsql.NpgsqlCommand.ExecuteReader(System.Data.CommandBehavior); Npgsql's reader is not virtual and skips the heal (#3019): read through a WhizbangNpgsqlCommand, or a DbCommand
+M:Npgsql.NpgsqlCommand.ExecuteReaderAsync(System.Threading.CancellationToken); Npgsql's reader is not virtual and skips the heal (#3019): read through a WhizbangNpgsqlCommand, or a DbCommand
+M:Npgsql.NpgsqlCommand.ExecuteReaderAsync(System.Data.CommandBehavior,System.Threading.CancellationToken); Npgsql's reader is not virtual and skips the heal (#3019): read through a WhizbangNpgsqlCommand, or a DbCommand
+M:Npgsql.NpgsqlConnection.CreateCommand; Every statement runs as the framework's command (#3019): use connection.CreateWhizbangCommand()
+M:Npgsql.NpgsqlConnection.CreateBatch; A batch skips the framework's command (#3019): send its statements as WhizbangNpgsqlCommands, or as one command of several statements
+M:Npgsql.NpgsqlDataSource.CreateCommand(System.String); Every statement runs as the framework's command (#3019): use dataSource.CreateWhizbangCommand(sql)
+M:Npgsql.NpgsqlDataSource.CreateBatch; A batch skips the framework's command (#3019): send its statements as WhizbangNpgsqlCommands
+M:Npgsql.NpgsqlBatch.#ctor(Npgsql.NpgsqlConnection,Npgsql.NpgsqlTransaction); A batch skips the framework's command (#3019): send its statements as WhizbangNpgsqlCommands
+M:System.Data.Common.DbConnection.CreateCommand; Every statement runs as the framework's command (#3019): use connection.CreateWhizbangCommand()
+M:System.Data.Common.DbDataSource.CreateCommand(System.String); Every statement runs as the framework's command (#3019): use dataSource.CreateWhizbangCommand(sql)
+M:System.Data.IDbConnection.CreateCommand; Every statement runs as the framework's command (#3019): use connection.CreateWhizbangCommand()
+M:Npgsql.NpgsqlConnection.BeginBinaryImport(System.String); A copy skips the framework's command (#3019): a copy is allowed only where its failure falls back to statements, with a suppression that says so
+M:Npgsql.NpgsqlConnection.BeginBinaryImportAsync(System.String,System.Threading.CancellationToken); A copy skips the framework's command (#3019): a copy is allowed only where its failure falls back to statements, with a suppression that says so
+M:Npgsql.NpgsqlConnection.BeginTextImport(System.String); A copy skips the framework's command (#3019): write the rows with WhizbangNpgsqlCommands
+M:Npgsql.NpgsqlConnection.BeginTextImportAsync(System.String,System.Threading.CancellationToken); A copy skips the framework's command (#3019): write the rows with WhizbangNpgsqlCommands
+M:Npgsql.NpgsqlConnection.BeginRawBinaryCopy(System.String); A copy skips the framework's command (#3019): write the rows with WhizbangNpgsqlCommands
+M:Npgsql.NpgsqlConnection.BeginRawBinaryCopyAsync(System.String,System.Threading.CancellationToken); A copy skips the framework's command (#3019): write the rows with WhizbangNpgsqlCommands

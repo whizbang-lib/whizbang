@@ -31,6 +31,7 @@ using Whizbang.Core.Transports;
 using Whizbang.Core.Workers;
 using Whizbang.Data.EFCore.Postgres;
 using Whizbang.Hosting.RabbitMQ;
+using Whizbang.Testing.Containers;
 using Whizbang.Testing.Lifecycle;
 using Whizbang.Testing.Workers;
 using Whizbang.Transports.RabbitMQ;
@@ -43,6 +44,7 @@ namespace ECommerce.RabbitMQ.Integration.Tests.Fixtures;
 /// </summary>
 public sealed class RabbitMqIntegrationFixture : IAsyncDisposable {
   private readonly string _rabbitMqConnection;
+  private readonly string _virtualHost;
   private readonly string _inventoryPostgresConnection;
   private readonly string _bffPostgresConnection;
   private readonly Uri _managementApiUri;
@@ -148,7 +150,14 @@ public sealed class RabbitMqIntegrationFixture : IAsyncDisposable {
     Uri managementApiUri,
     string testId
   ) {
-    _rabbitMqConnection = rabbitMqConnection;
+    // A virtual host of this fixture's own on the shared broker: the shared container outlives every test process, and
+    // its default virtual host carries whatever other suites left on it. A control-plane broadcast another suite sent
+    // there (an operating-mode fleet request, say) lands in the durable queues an earlier run of this fixture bound, and
+    // the next run's hosts read it at start: a fleet "Isolated" request held their relay, the warm-up dispatch never
+    // reached the broker, and the fixture timed out. Nothing outside this fixture reaches its virtual host, and nothing
+    // it leaves outlives it.
+    _virtualHost = $"ecom-{testId}";
+    _rabbitMqConnection = new UriBuilder(rabbitMqConnection) { Path = "/" + Uri.EscapeDataString(_virtualHost) }.Uri.ToString();
     _inventoryPostgresConnection = inventoryPostgresConnection;
     _bffPostgresConnection = bffPostgresConnection;
     _managementApiUri = managementApiUri;
@@ -166,6 +175,9 @@ public sealed class RabbitMqIntegrationFixture : IAsyncDisposable {
   /// </summary>
   public async Task InitializeAsync(CancellationToken ct = default) {
     Console.WriteLine($"[RabbitMqFixture] InitializeAsync START (testId={_testId})");
+
+    Console.WriteLine($"[RabbitMqFixture] Creating virtual host {_virtualHost}...");
+    await _createVirtualHostAsync(ct);
 
     // Create hosts
     Console.WriteLine("[RabbitMqFixture] Creating InventoryWorker host...");
@@ -334,8 +346,7 @@ public sealed class RabbitMqIntegrationFixture : IAsyncDisposable {
           DELETE FROM inventory.wh_message_deduplication;
           DELETE FROM inventory.wh_event_store;
           DELETE FROM inventory.wh_active_streams;
-          DELETE FROM inventory.wh_per_inventory_level;
-          DELETE FROM inventory.wh_per_product;
+          SELECT inventory.wh_clear_read_models();
           DELETE FROM inventory.wh_perspective_snapshots;";
         await cmd.ExecuteNonQueryAsync(cancellationToken);
         break;
@@ -360,8 +371,7 @@ public sealed class RabbitMqIntegrationFixture : IAsyncDisposable {
           DELETE FROM bff.wh_message_deduplication;
           DELETE FROM bff.wh_event_store;
           DELETE FROM bff.wh_active_streams;
-          DELETE FROM bff.wh_per_product;
-          DELETE FROM bff.wh_per_inventory_level;
+          SELECT bff.wh_clear_read_models();
           DELETE FROM bff.wh_perspective_snapshots;";
         await cmd.ExecuteNonQueryAsync(cancellationToken);
         break;
@@ -382,7 +392,7 @@ public sealed class RabbitMqIntegrationFixture : IAsyncDisposable {
 
   private async Task _purgeQueueAsync(string queueName, CancellationToken ct = default) {
     try {
-      var response = await _managementClient.DeleteAsync($"/api/queues/%2F/{queueName}/contents", ct);
+      var response = await _managementClient.DeleteAsync($"/api/queues/{_virtualHostPath}/{queueName}/contents", ct);
       // 204 = purged, 404 = queue doesn't exist — both are fine
     } catch {
       // Queue might not exist, ignore
@@ -445,9 +455,8 @@ public sealed class RabbitMqIntegrationFixture : IAsyncDisposable {
     // from ReceptorInvoker.OnReceptorFiredAsync after every receptor invocation completes.
     // Replaces the prior receptor-TCS pattern (fragile under shared-fixture state +
     // parallel CI scheduling). See LifecycleStageFiringObserver for rationale.
-    builder.Services.AddSingleton<ECommerce.Integration.TestUtilities.Fixtures.LifecycleStageFiringObserver>();
-    builder.Services.AddSingleton<Whizbang.Core.Messaging.IReceptorFiringObserver>(sp =>
-      sp.GetRequiredService<ECommerce.Integration.TestUtilities.Fixtures.LifecycleStageFiringObserver>());
+    ECommerce.Integration.TestUtilities.Fixtures.LifecycleStageFiringObserverServiceCollectionExtensions
+      .AddLifecycleStageFiringObserver(builder.Services);
 
     // Configure security to allow anonymous messages for testing
     // This is required because lifecycle receptors in PerspectiveWorker need security context
@@ -514,6 +523,9 @@ public sealed class RabbitMqIntegrationFixture : IAsyncDisposable {
       }
     ));
     builder.Services.AddSingleton(consumerOptions);
+    // WHIZ502: this fixture hosts the consumer with test doubles (a permissive receptor query, default routing,
+    // its own channel writer) in place of the registered ones, which AddTransportConsumer builds the worker from.
+#pragma warning disable WHIZ502
     builder.Services.AddWhizbangWorker(StartupStage.AcceptingCommands, sp =>
       new TransportConsumerWorker(
         transport: sp.GetRequiredService<ITransport>(),
@@ -534,6 +546,7 @@ public sealed class RabbitMqIntegrationFixture : IAsyncDisposable {
         eventMarkerResolver: new EventMarkerResolver(NullMessageTypeCatalog.Instance),
         controlClass: Options.Create(new ControlClassOptions()))
     );
+#pragma warning restore WHIZ502
 
     // Logging
     builder.Services.AddLogging(logging => {
@@ -602,9 +615,8 @@ public sealed class RabbitMqIntegrationFixture : IAsyncDisposable {
     builder.Services.AddSingleton<Whizbang.Core.Messaging.IEventTypeProvider, ECommerce.Contracts.ECommerceEventTypeProvider>();
 
     // Lifecycle stage firing observer — see InventoryHost rationale.
-    builder.Services.AddSingleton<ECommerce.Integration.TestUtilities.Fixtures.LifecycleStageFiringObserver>();
-    builder.Services.AddSingleton<Whizbang.Core.Messaging.IReceptorFiringObserver>(sp =>
-      sp.GetRequiredService<ECommerce.Integration.TestUtilities.Fixtures.LifecycleStageFiringObserver>());
+    ECommerce.Integration.TestUtilities.Fixtures.LifecycleStageFiringObserverServiceCollectionExtensions
+      .AddLifecycleStageFiringObserver(builder.Services);
 
     // Configure security to allow anonymous messages for testing
     // This is required because lifecycle receptors in PerspectiveWorker need security context
@@ -680,6 +692,9 @@ public sealed class RabbitMqIntegrationFixture : IAsyncDisposable {
       }
     ));
     builder.Services.AddSingleton(consumerOptions);
+    // WHIZ502: this fixture hosts the consumer with test doubles (a permissive receptor query, default routing,
+    // its own channel writer) in place of the registered ones, which AddTransportConsumer builds the worker from.
+#pragma warning disable WHIZ502
     builder.Services.AddWhizbangWorker(StartupStage.AcceptingCommands, sp =>
       new TransportConsumerWorker(
         transport: sp.GetRequiredService<ITransport>(),
@@ -700,6 +715,7 @@ public sealed class RabbitMqIntegrationFixture : IAsyncDisposable {
         eventMarkerResolver: new EventMarkerResolver(NullMessageTypeCatalog.Instance),
         controlClass: Options.Create(new ControlClassOptions()))
     );
+#pragma warning restore WHIZ502
 
     // Logging
     builder.Services.AddLogging(logging => {
@@ -890,9 +906,23 @@ public sealed class RabbitMqIntegrationFixture : IAsyncDisposable {
     await _waitForWorkersReadyAsync(default);
   }
 
+  /// <summary>The fixture's virtual host as the management API's paths name it.</summary>
+  private string _virtualHostPath => Uri.EscapeDataString(_virtualHost);
+
+  /// <summary>Creates the fixture's virtual host and grants the fixture's user everything in it. A failure is fatal: a
+  /// fixture that fell back to the shared default virtual host would inherit what other suites left there.</summary>
+  private async Task _createVirtualHostAsync(CancellationToken ct) {
+    using (var created = await _managementClient.PutAsync($"/api/vhosts/{_virtualHostPath}", content: null, ct)) {
+      created.EnsureSuccessStatusCode();
+    }
+    using var permissions = new StringContent("""{"configure":".*","write":".*","read":".*"}""", Encoding.UTF8, "application/json");
+    using var granted = await _managementClient.PutAsync($"/api/permissions/{_virtualHostPath}/guest", permissions, ct);
+    granted.EnsureSuccessStatusCode();
+  }
+
   private async Task _deleteQueueAsync(string queueName, CancellationToken ct = default) {
     try {
-      var response = await _managementClient.DeleteAsync($"/api/queues/%2F/{queueName}", ct);
+      var response = await _managementClient.DeleteAsync($"/api/queues/{_virtualHostPath}/{queueName}", ct);
       response.EnsureSuccessStatusCode();
     } catch {
       // Queue might not exist, ignore
@@ -901,7 +931,7 @@ public sealed class RabbitMqIntegrationFixture : IAsyncDisposable {
 
   private async Task _deleteExchangeAsync(string exchangeName, CancellationToken ct = default) {
     try {
-      var response = await _managementClient.DeleteAsync($"/api/exchanges/%2F/{exchangeName}", ct);
+      var response = await _managementClient.DeleteAsync($"/api/exchanges/{_virtualHostPath}/{exchangeName}", ct);
       response.EnsureSuccessStatusCode();
     } catch {
       // Exchange might not exist, ignore
@@ -918,7 +948,7 @@ public sealed class RabbitMqIntegrationFixture : IAsyncDisposable {
 
     // Connect to postgres database (the template) to create our test database
     builder.Database = "postgres";
-    var adminConnectionString = builder.ConnectionString;
+    var adminConnectionString = PerTestDatabaseFactory.ForSetup(builder.ConnectionString);
 
     await using var connection = new Npgsql.NpgsqlConnection(adminConnectionString);
     await connection.OpenAsync(ct);
@@ -1244,13 +1274,10 @@ public sealed class RabbitMqIntegrationFixture : IAsyncDisposable {
       _bffHost.Dispose();
     }
 
-    // Clean up RabbitMQ resources for this test to prevent stale messages bleeding into subsequent tests
-    Console.WriteLine($"[RabbitMqFixture] Cleaning up RabbitMQ resources for testId={_testId}...");
-    await _deleteQueueAsync($"bff-products-queue-{_testId}");
-    await _deleteQueueAsync($"inventory-products-queue-{_testId}");
-    await _deleteQueueAsync($"bff-inventory-queue-{_testId}");
-    await _deleteExchangeAsync($"products-{_testId}");
-    await _deleteExchangeAsync($"inventory-{_testId}");
+    // Clean up RabbitMQ resources for this test to prevent stale messages bleeding into subsequent tests: the fixture's
+    // virtual host goes, with every queue and exchange its hosts declared in it.
+    Console.WriteLine($"[RabbitMqFixture] Deleting virtual host {_virtualHost}...");
+    await VirtualHostCleanup.DeleteAsync(_managementClient, _virtualHost, "RabbitMqFixture");
     Console.WriteLine("[RabbitMqFixture] RabbitMQ resources cleaned up.");
 
     // Clear connection pools to ensure all DB connections are closed
@@ -1298,7 +1325,7 @@ public sealed class RabbitMqIntegrationFixture : IAsyncDisposable {
 
       // Connect to postgres database (the template) to drop our test database
       builder.Database = "postgres";
-      var adminConnectionString = builder.ConnectionString;
+      var adminConnectionString = PerTestDatabaseFactory.ForSetup(builder.ConnectionString);
 
       await using var connection = new Npgsql.NpgsqlConnection(adminConnectionString);
       await connection.OpenAsync();

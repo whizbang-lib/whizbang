@@ -3,6 +3,7 @@
 
 using System.Text.Json;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.Extensions.DependencyInjection;
 using Npgsql;
 using NpgsqlTypes;
@@ -36,7 +37,7 @@ namespace Whizbang.Data.EFCore.Postgres.Tests.Operations;
 public class StreamPurgeTests : EFCoreTestBase {
   private const string EVENT_TYPE = "Purge.Tests.SomethingHappened";
   private const string PERSPECTIVE = "Purge.Tests.SomethingPerspective";
-  private const string PERSPECTIVE_TABLE = "wh_per_action_test";
+  private const string PERSPECTIVE_TABLE = "wh_per_action_test__store";
 
   /// <summary>
   /// Every table a stream owns rows in that the purge removes, as it reports it. <c>wh_stream_digests</c> is not among
@@ -283,7 +284,8 @@ public class StreamPurgeTests : EFCoreTestBase {
     services.TryAddWhizbangDefaults();
     // The driver reads the model's default schema to qualify the purge tables, so the context's model must
     // build: an empty model with a schema does, and nothing connects.
-    services.AddDbContext<PurgeRegistrationDbContext>(options => options.UseNpgsql("Host=localhost;Database=unused"));
+    // EF Core fails the 21st provider a process builds; ignore it so this result never depends on what shares the shard (#2748).
+    services.AddDbContext<PurgeRegistrationDbContext>(options => options.UseNpgsql("Host=localhost;Database=unused").ConfigureWarnings(w => w.Ignore(CoreEventId.ManyServiceProvidersCreatedWarning)));
     services.AddSingleton(NpgsqlDataSource.Create("Host=localhost;Database=unused"));
     var selector = new WhizbangPerspectiveBuilder(services).WithEFCore<PurgeRegistrationDbContext>();
     _ = selector.WithDriver.Postgres;
@@ -294,6 +296,15 @@ public class StreamPurgeTests : EFCoreTestBase {
     await Assert.That(sp.GetRequiredService<IStreamPurger>()).IsTypeOf<PostgresStreamPurger>();
     await Assert.That(sp.GetRequiredService<IFanoutChildRefiler>()).IsTypeOf<PostgresFanoutChildRefiler>()
       .Because("the driver registers the composite-child repair (#1798) over the same data source");
+    await Assert.That(sp.GetRequiredService<IReceivedStreamResequencer>()).IsTypeOf<PostgresReceivedStreamResequencer>()
+      .Because("the driver registers the received-stream re-sequence (#1629) over the same data source");
+    var erasure = sp.GetRequiredService<Whizbang.Data.Postgres.DataProtection.PostgresSubjectErasureStore>();
+    await Assert.That(sp.GetRequiredService<Whizbang.Core.DataProtection.ISubjectStreamLocator>()).IsSameReferenceAs(erasure)
+      .Because("the driver registers the erasure cascade's work in this database (#2980)");
+    await Assert.That(sp.GetRequiredService<Whizbang.Core.DataProtection.ISubjectErasureLedger>()).IsSameReferenceAs(erasure);
+    await Assert.That(sp.GetRequiredService<Whizbang.Core.DataProtection.ISubjectErasureRows>()).IsSameReferenceAs(erasure);
+    await Assert.That(sp.GetServices<Whizbang.Core.Workers.IMaintenanceStep>().OfType<Whizbang.Core.Workers.ReceivedStreamResequenceStep>().Count())
+      .IsEqualTo(1).Because("the driver runs the re-sequence on a schedule by default (#1627)");
     await Assert.That(sp.GetService<IPerspectiveTableSwapper>()).IsTypeOf<Whizbang.Data.Postgres.Perspectives.PostgresPerspectiveTableSwapper>()
       .Because("the driver registers the blue-green rebuild's swapper over an independent connection");
   }

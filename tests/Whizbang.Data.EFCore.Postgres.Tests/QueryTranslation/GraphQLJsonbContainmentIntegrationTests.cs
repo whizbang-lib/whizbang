@@ -25,7 +25,7 @@ namespace Whizbang.Data.EFCore.Postgres.Tests.QueryTranslation;
 [Category("Integration")]
 [Category("Shard1")]
 public class GraphQLJsonbContainmentIntegrationTests {
-  private const string TABLE = "wh_per_jsonb_graph_item";
+  private const string TABLE = "wh_per_jsonb_graph_item__store";
 
   private string _databaseName = null!;
   private string _connectionString = null!;
@@ -72,7 +72,7 @@ public class GraphQLJsonbContainmentIntegrationTests {
     var capture = new PhysicalJsonbContainmentIntegrationTests.CommandCapture();
     var services = new ServiceCollection();
     services.AddScoped(_ => PhysicalJsonbContainmentIntegrationTests.Context(_connectionString, capture));
-    services.AddGraphQLServer().AddWhizbangLenses().AddQueryType<GraphQuery>();
+    services.AddGraphQLServer().WithoutRequestTimeLimit().AddWhizbangLenses().AddQueryType<GraphQuery>();
     await using var provider = services.BuildServiceProvider();
     var executor = await provider.GetRequestExecutorAsync();
 
@@ -99,7 +99,7 @@ public class GraphQLJsonbContainmentIntegrationTests {
     var capture = new PhysicalJsonbContainmentIntegrationTests.CommandCapture();
     var services = new ServiceCollection();
     services.AddScoped(_ => PhysicalJsonbContainmentIntegrationTests.Context(_connectionString, capture));
-    services.AddGraphQLServer().AddWhizbangLenses().AddQueryType<GraphQuery>();
+    services.AddGraphQLServer().WithoutRequestTimeLimit().AddWhizbangLenses().AddQueryType<GraphQuery>();
     await using var provider = services.BuildServiceProvider();
     var executor = await provider.GetRequestExecutorAsync();
 

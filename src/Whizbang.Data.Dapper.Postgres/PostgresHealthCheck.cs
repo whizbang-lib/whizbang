@@ -25,11 +25,10 @@ public class PostgresHealthCheck(IDbConnectionFactory connectionFactory) : IHeal
       // Connection is already opened by PostgresConnectionFactory
 
       // Execute simple query to verify database is accessible.
-      // CommandDefinition rather than the string overload: the string overload takes no
-      // token, so a probe issued during shutdown would run to completion against a server
-      // that may already be unreachable, holding the health pipeline open behind it.
-      _ = await connection.ExecuteScalarAsync(
-        new CommandDefinition("SELECT 1", cancellationToken: cancellationToken));
+      // The token rides in the arguments, where Dapper.AOT's generated call site reads it (#3136): a probe issued
+      // during shutdown must not run to completion against a server that may already be unreachable, holding the
+      // health pipeline open behind it.
+      _ = await connection.ExecuteScalarAsync("SELECT 1", new { cancellationToken });
 
       return HealthCheckResult.Healthy("PostgreSQL database is accessible");
     } catch (Exception ex) {

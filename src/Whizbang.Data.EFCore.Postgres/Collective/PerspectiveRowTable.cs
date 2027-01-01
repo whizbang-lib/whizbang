@@ -31,7 +31,7 @@ internal static class PerspectiveRowTable {
     var entityType = model.FindEntityType(rowType)
       ?? throw new InvalidOperationException(
         $"No EF Core entity is mapped for PerspectiveRow<{modelName}>: {notMappedHint}");
-    var table = entityType.GetTableName()
+    var table = PerspectiveRowTables.TableOf(entityType)
       ?? throw new InvalidOperationException($"PerspectiveRow<{modelName}> has no table name.");
     return (table, entityType.GetSchema());
   }

@@ -33,7 +33,7 @@ public static class PhysicalColumnSql {
 
   /// <summary>Adds the column when the table predates it; a no-op otherwise.</summary>
   public static string AddColumn(string qualifiedTable, string columnName, string columnType) =>
-    $"ALTER TABLE {qualifiedTable} ADD COLUMN IF NOT EXISTS {columnName} {columnType};";
+    $"ALTER TABLE {qualifiedTable} ADD COLUMN IF NOT EXISTS {Utilities.PostgresIdentifiers.QuoteFolded(columnName)} {columnType};";
 
   /// <summary>The suffix a retired text column is renamed with when its field became a jsonb column.</summary>
   public const string TEXT_LEGACY_SUFFIX = "_text_legacy";
@@ -74,7 +74,7 @@ public static class PhysicalColumnSql {
     return "DO $$ BEGIN\n"
       + $"  IF EXISTS ({attribute}'{column}' AND atttypid = 'text'::regtype)\n"
       + $"    AND NOT EXISTS ({attribute}'{legacy}') THEN\n"
-      + $"    ALTER TABLE {qualifiedTable} RENAME COLUMN {column} TO {legacy};\n"
+      + $"    ALTER TABLE {qualifiedTable} RENAME COLUMN {Utilities.PostgresIdentifiers.QuoteFolded(column)} TO {Utilities.PostgresIdentifiers.QuoteFolded(legacy)};\n"
       + $"    RAISE WARNING 'Whizbang: {qualifiedTable.Replace("'", "''")}.{column} was text and is now jsonb. The text column is kept as {legacy} (drop it when no longer needed); {then}.';\n"
       + "  END IF;\n"
       + "END $$;";
@@ -91,7 +91,7 @@ public static class PhysicalColumnSql {
   /// <returns>The statement.</returns>
   /// <docs>fundamentals/perspectives/physical-fields#jsonb-columns</docs>
   public static string ContainmentIndex(string indexName, string qualifiedTable, string columnName) =>
-    $"CREATE INDEX IF NOT EXISTS {indexName} ON {qualifiedTable} USING gin ({columnName} jsonb_path_ops);";
+    $"CREATE INDEX IF NOT EXISTS {indexName} ON {qualifiedTable} USING gin ({Utilities.PostgresIdentifiers.QuoteFolded(columnName)} jsonb_path_ops);";
 
   /// <summary>
   /// Fills the column from the document for rows that have the value there but not in the column, or
@@ -108,10 +108,12 @@ public static class PhysicalColumnSql {
   /// </remarks>
   public static string? Backfill(string qualifiedTable, PhysicalFieldInfo field) {
     var extraction = Extraction(field);
-    return extraction is null
-      ? null
-      : $"UPDATE {qualifiedTable} SET {field.ColumnName} = {extraction} " +
-        $"WHERE {field.ColumnName} IS NULL AND jsonb_typeof(data -> '{field.PropertyName}') <> 'null';";
+    if (extraction is null) {
+      return null;
+    }
+    var column = Utilities.PostgresIdentifiers.QuoteFolded(field.ColumnName);
+    return $"UPDATE {qualifiedTable} SET {column} = {extraction} " +
+      $"WHERE {column} IS NULL AND jsonb_typeof(data -> '{field.PropertyName}') <> 'null';";
   }
 
   /// <summary>The table the schema arms a moving column in, defined by migration 179 and extended by 182.</summary>

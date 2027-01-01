@@ -79,6 +79,22 @@ public interface IIdentityPreservingComposite : ICompositeEvent {
   IReadOnlyList<long?>? InnerCommitSequences => null;
 
   /// <summary>
+  /// #2800: original origin stream versions, parallel to <see cref="InnerEventIds"/> (same order and count when non-null;
+  /// a null entry is an event with no version). Null list = not carried: the children then carry no version, and their
+  /// commit sequence or id places them as before.
+  /// </summary>
+  /// <docs>fundamentals/event-store/version-ordering#the-precedence</docs>
+  IReadOnlyList<long?>? InnerStreamVersions => null;
+
+  /// <summary>
+  /// #2832: each child's derivation fingerprint, parallel to <see cref="InnerEventIds"/> (same order and count when
+  /// non-null; a null entry is an event whose id was minted). Null list = not carried: the children then carry none, and
+  /// a receiver deduplicates them as before.
+  /// </summary>
+  /// <docs>fundamentals/dispatcher/message-cascade#a-collision-is-refused</docs>
+  IReadOnlyList<int?>? InnerDerivationFingerprints => null;
+
+  /// <summary>
   /// The window of origin commit sequences the bundle answers (#2143), echoed from the request; null when the origin did
   /// not say (an origin that predates the field), in which case a bundle that changed nothing marks its buckets as before.
   /// </summary>
@@ -125,8 +141,36 @@ public sealed class RedeliveryComposite
   /// <summary>The origin service the bundled events were emitted by (Guid.Empty = unknown).</summary>
   public Guid OriginServiceId { get; init; }
 
+  /// <summary>
+  /// #2867: true when the answering service selected only events it wrote (every answer since #2032), so it is each
+  /// child's writer: a receiver keeps it as the children's origin whatever service owns their namespace, and stores each
+  /// child marked <see cref="Whizbang.Core.Messaging.EventFlags.AnsweredByWriter"/>. False from an origin that predates
+  /// the field: its answer may be a relay's, and the children follow ownership.
+  /// </summary>
+  /// <docs>resilience/stream-integrity#the-first-hop-names-the-origin</docs>
+  public bool AnsweredByWriter { get; init; }
+
   /// <summary>Original origin commit sequences, parallel to <see cref="InnerEventIds"/> (null = not carried).</summary>
   public List<long?>? InnerCommitSequences { get; init; }
+
+  /// <summary>
+  /// #2932: the version the origin appended each child at in its stream, parallel to <see cref="InnerEventIds"/>, so a
+  /// repaired event is stored with its origin stream version as a live one is (#2800). Null from an origin that predates
+  /// the field: its children then carry no version, and their commit sequence or id places them as before. A consumer
+  /// that predates the field ignores it.
+  /// </summary>
+  /// <docs>fundamentals/event-store/version-ordering#the-precedence</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/TwoServiceRedeliveredEventOriginStreamVersionTests.cs:ARepairedEvent_IsStoredWithTheVersionTheOriginAppendedItAt_AsALiveOneIsAsync</tests>
+  /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/RedeliveryPumpAnswerBundlingTests.cs:InnerStreamVersions_RoundTripOnTheWire_AndAreAbsentFromAnOlderOriginsBundleAsync</tests>
+  public List<long?>? InnerStreamVersions { get; init; }
+
+  /// <summary>
+  /// #2832: each child's derivation fingerprint as the origin stored it, parallel to <see cref="InnerEventIds"/>, so a
+  /// repaired event is told apart from another emission under its id. Null from an origin that predates the field.
+  /// </summary>
+  /// <docs>fundamentals/dispatcher/message-cascade#a-collision-is-refused</docs>
+  /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/RedeliveryPumpAnswerBundlingTests.cs:PublishAnswer_EachChildCarriesTheDerivationFingerprintItsOriginStoredAsync</tests>
+  public List<int?>? InnerDerivationFingerprints { get; init; }
 
   /// <summary>
   /// The stream the origin stored each child on, parallel to <see cref="InnerPayloads"/> (#1798). Null on a bundle
@@ -170,6 +214,15 @@ public sealed class RedeliveryComposite
   /// <docs>resilience/stream-integrity#a-whole-type-answer-is-judged-as-a-whole</docs>
   public bool AnswerContinues { get; init; }
 
+  /// <summary>
+  /// #2977: on an answer's last bundle, that the answer left something it was asked for behind: it stopped at the origin's
+  /// event cap or archive read budget, or an event could not be read or sent. The receiver then never marks a type lane
+  /// from it. False on every other bundle, and from an origin that predates the field.
+  /// </summary>
+  /// <docs>resilience/stream-integrity#an-answer-that-left-something-out</docs>
+  /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/RedeliveryPumpWindowTests.MoreRemains.cs:AnswerMoreRemains_RoundTripsOnTheWire_AndIsFalseFromAnOlderOriginAsync</tests>
+  public bool AnswerMoreRemains { get; init; }
+
   /// <summary>#2365: the id of the request this answers, echoed from it; null when the request named none.</summary>
   /// <docs>resilience/stream-integrity#integrity-traces</docs>
   public Guid? RequestId { get; init; }
@@ -206,17 +259,42 @@ public sealed class RedeliveryComposite
   /// <docs>resilience/stream-integrity#only-a-whole-type-answer-marks-the-type-lane</docs>
   public bool AnswersWholeType { get; init; }
 
+  /// <summary>
+  /// The requested event types this origin does not serve (#2703): types outside its owned domains, whose events it never
+  /// ships however many it holds (#2008). Named on the answer's last bundle only, which is an empty bundle when the answer
+  /// carried nothing. The receiver forgets its repair-ledger rows of these types under this origin, since no answer from
+  /// it will ever bring them. Null when the request named no such type, and from an origin that predates the field.
+  /// </summary>
+  /// <docs>resilience/stream-integrity#an-origin-answers-every-request</docs>
+  /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/RedeliveryReconcilerNotServedTests.cs:NotServedEventTypes_RoundTripsOnTheWire_AndIsAbsentFromAnOlderOriginsBundleAsync</tests>
+  public List<string>? NotServedEventTypes { get; init; }
+
+  /// <summary>
+  /// The requested streams this origin purged (#3052): streams the request named whose events the answer carried none of,
+  /// and of which the origin keeps a purge record, so no answer from it will ever bring them. Named on the answer's last
+  /// bundle only. The receiver marks its repair-ledger deficit rows of these streams under this origin as ones repair cannot
+  /// change, reported once. Null when the answer names none, and from an origin that predates the field.
+  /// </summary>
+  /// <docs>resilience/stream-integrity#an-event-the-origin-purged-is-a-recorded-loss</docs>
+  /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/RedeliveryReconcilerPurgedTests.cs:PurgedStreamIds_RoundTripsOnTheWire_AndIsAbsentFromAnOlderOriginsBundleAsync</tests>
+  public List<Guid>? PurgedStreamIds { get; init; }
+
   IReadOnlyList<Guid> IIdentityPreservingComposite.InnerEventIds => InnerEventIds;
 
   Guid IIdentityPreservingComposite.OriginServiceId => OriginServiceId;
 
   IReadOnlyList<long?>? IIdentityPreservingComposite.InnerCommitSequences => InnerCommitSequences;
 
+  IReadOnlyList<long?>? IIdentityPreservingComposite.InnerStreamVersions => InnerStreamVersions;
+
+  IReadOnlyList<int?>? IIdentityPreservingComposite.InnerDerivationFingerprints => InnerDerivationFingerprints;
+
   RedeliveryAnswerWindow? IIdentityPreservingComposite.AnsweredWindow =>
     AnswersWindow
       ? new RedeliveryAnswerWindow(AnsweredFromCommitSequence, AnsweredToCommitSequence) {
         PartialStreamIds = AnsweredPartialStreamIds,
         Continues = AnswerContinues,
+        MoreRemains = AnswerMoreRemains,
         // #2340, #2341: the bundle's place in its answer; none from an origin that predates it.
         Part = _answerPart(),
       }

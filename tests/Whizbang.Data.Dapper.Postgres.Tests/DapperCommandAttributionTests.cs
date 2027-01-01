@@ -23,6 +23,7 @@ namespace Whizbang.Data.Dapper.Postgres.Tests;
 /// </summary>
 /// <code-under-test>src/Whizbang.Data.Postgres/AttributedDbConnection.cs</code-under-test>
 /// <code-under-test>src/Whizbang.Data.Postgres/CoordinatorConnectionScope.cs</code-under-test>
+/// <code-under-test>src/Whizbang.Data.Postgres/WhizbangNpgsqlCommand.cs</code-under-test>
 /// <code-under-test>src/Whizbang.Data.Dapper.Postgres/DapperWorkCoordinator.cs</code-under-test>
 /// <docs>operations/observability/database-attribution</docs>
 public class DapperCommandAttributionTests : PostgresTestBase {
@@ -90,6 +91,24 @@ public class DapperCommandAttributionTests : PostgresTestBase {
     await Assert.That(inner.State).IsEqualTo(ConnectionState.Open).Because("the connection belongs to whoever acquired it");
   }
 #pragma warning restore S6966
+
+  [Test]
+  public async Task TheFrameworksCommand_GivenTheAttributedConnection_RunsOnItsConnectionAsync() {
+    // #3136: Dapper.AOT assigns the connection a call was made on (the attributed wrapper) to the command it created
+    // from it. Npgsql's command takes only an NpgsqlConnection, so the framework's command takes the wrapper's own.
+    await using var inner = new NpgsqlConnection(ConnectionString);
+    await inner.OpenAsync();
+    await using var other = new NpgsqlConnection(ConnectionString);
+    await using System.Data.Common.DbCommand command = inner.CreateWhizbangCommand();
+
+    command.Connection = new AttributedDbConnection(inner);
+    await Assert.That(command.Connection).IsSameReferenceAs(inner);
+    command.CommandText = "SELECT 1";
+    await Assert.That(await command.ExecuteScalarAsync()).IsEqualTo(1);
+
+    command.Connection = other;
+    await Assert.That(command.Connection).IsSameReferenceAs(other).Because("any other connection is taken as it is");
+  }
 
   /// <summary>Collects the statement measurements recorded on the flow that created it.</summary>
   private sealed class StatementRecorder : IDisposable {

@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using TUnit.Assertions;
@@ -226,8 +227,9 @@ public class EFCoreWorkCoordinatorSchemaTests {
     public const string PROBE_SCHEMA = "inventory";
 
     // Building the model needs a provider, not a server: nothing here opens a connection.
+    // EF Core fails the 21st provider a process builds; ignore it so this result never depends on what shares the shard (#2748).
     public static SchemaProbeDbContext Create() => new(new DbContextOptionsBuilder<SchemaProbeDbContext>()
-      .UseNpgsql("Host=localhost;Database=probe;Username=u;Password=p").Options);
+      .UseNpgsql("Host=localhost;Database=probe;Username=u;Password=p").ConfigureWarnings(w => w.Ignore(CoreEventId.ManyServiceProvidersCreatedWarning)).Options);
 
     protected override void OnModelCreating(ModelBuilder modelBuilder) =>
       modelBuilder.Entity<SchemaProbeRow>().ToTable("schema_probe", PROBE_SCHEMA);

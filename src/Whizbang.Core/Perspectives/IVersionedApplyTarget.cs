@@ -25,23 +25,25 @@ namespace Whizbang.Core.Perspectives;
 /// </para>
 /// <para>
 /// Models that implement this marker get a stricter UPSERT <c>WHERE</c> clause: the row is
-/// updated only when the incoming <c>metadata.EventId</c> sorts at or after the stored
-/// <c>EventId</c>. UUIDv7 from <see cref="ValueObjects.TrackedGuid.New"/> orders
-/// lexicographically by emission time, so "newer event wins" holds with no extra column.
-/// Older-EventId writes are dropped.
+/// updated only when the incoming event sits at or after the row's own event in the stream (#3153):
+/// by the version the event store holds each at, when both are events of one stream, which is the
+/// order the stream was written in and the order its live apply folds it in. Writes of an event the
+/// stream holds before the row's are dropped. Where the two are not events of one stream, the commit
+/// sequence orders them, and an absent one on either side is no opinion. The event id is never read
+/// as a position: an id is minted by whoever produced the event, and an event derived from an older
+/// cause carries an id that sorts before events stored ahead of it.
 /// </para>
 /// <para>
-/// A write AT the stored <c>EventId</c> lands (#1608). A rewind or a rebuild re-folds the stream and records its
-/// frontier, which is the event the row already holds whenever a late event sits below the newest one; refusing
+/// A write AT the stored position lands (#1608). A rewind or a rebuild re-folds the stream and records its
+/// last event, which is the event the row already holds whenever a late event sits below the newest one; refusing
 /// that write refused the correction, and the late event was reported applied while the row never received it. A
 /// redelivery of the row's own event never reaches the store (the runner's idempotency filter drops it), and a
 /// live fold of a late event that the guard refuses is re-folded by a rewind instead of being reported applied.
 /// </para>
 /// <para>
-/// A rebuild's write is not ordered on the <c>EventId</c> (#1819). A rebuild re-derives the row from every event,
-/// folded in stream-version order, so its write carries the id of the stream's last event by version, which sorts
-/// below the stored one whenever events were appended out of event-id order. It takes the commit-sequence guard
-/// instead, as every other model's rebuild does, and a stale read is still refused on the row version.
+/// A rebuild's write takes the commit-sequence guard instead (#1819), as every other model's rebuild does: it
+/// re-derived the row from every event, so whether the row moved past its last event is no question for it. A stale
+/// read is still refused on the row version.
 /// </para>
 /// <para>
 /// This is opt-in because the strict comparison is more restrictive than the legacy contract.
@@ -54,6 +56,8 @@ namespace Whizbang.Core.Perspectives;
 /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/Perspectives/VersionedApplyTargetTests.cs:StaleEventWrite_OnVersionedTarget_DoesNotRegressTerminalRowAsync</tests>
 /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/Perspectives/VersionedApplyTargetTests.cs:NewerEventWrite_OnVersionedTarget_AdvancesRowAsync</tests>
 /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/Perspectives/VersionedApplyTargetTests.cs:WriteAtTheStoredEventId_OnVersionedTarget_LandsAsync</tests>
+/// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/Perspectives/VersionedApplyTargetTests.cs:LiveWriteOfALaterStreamEventWithAnOlderId_OnVersionedTarget_LandsAsync</tests>
+/// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/Perspectives/VersionedApplyTargetTests.cs:LiveWriteOfAnEarlierStreamEvent_OnVersionedTarget_IsRefusedAsync</tests>
 /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/Perspectives/PerspectiveLateEventApplyTests.cs:TheLaterEventCommitsFirst_EveryRowStillHoldsBothEventsAsync</tests>
 /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/Perspectives/VersionedRebuildOrderingTests.cs:RebuildStreamsAsync_VersionedModelWithEventsAppendedOutOfIdOrder_WritesTheFoldedRowAsync</tests>
 public interface IVersionedApplyTarget;

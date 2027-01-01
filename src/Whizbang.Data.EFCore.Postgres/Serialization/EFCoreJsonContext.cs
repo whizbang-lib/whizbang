@@ -39,7 +39,7 @@ public partial class EFCoreJsonContext : JsonSerializerContext {
   /// Includes all registered contexts: Core (MessageHop, MessageId), EFCore, and application types.
   /// </summary>
   /// <tests>tests/Whizbang.Core.Tests/JsonContextRegistryTests.cs:CreateCombinedOptions_WithRegisteredConverters_IncludesConvertersInOptionsAsync</tests>
-  /// <tests>tests/Whizbang.Core.Tests/JsonContextRegistryTests.cs:CreateCombinedOptions_IsAOTCompatible_NoReflectionAsync</tests>
+  /// <tests>tests/Whizbang.Core.Tests/JsonContextRegistryTests.cs:CreateCombinedOptions_HasATypeInfoResolverAsync</tests>
   public static JsonSerializerOptions CreateCombinedOptions() {
     return JsonContextRegistry.CreateCombinedOptions();
   }

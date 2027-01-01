@@ -22,7 +22,7 @@ namespace Whizbang.Sagas.Tests.Generators;
 /// project loads BOTH generators — exactly as a consumer's project does — so these tests fail if the
 /// synthesis ever regresses.</para>
 /// </summary>
-/// <docs>fundamentals/sagas/saga-events</docs>
+/// <docs>fundamentals/sagas/whizbang-sagas</docs>
 [Category("Unit")]
 [Category("Saga")]
 [Category("Generator")]

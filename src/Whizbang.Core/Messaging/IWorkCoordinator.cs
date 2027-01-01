@@ -378,6 +378,22 @@ public interface IWorkCoordinator {
     => Task.CompletedTask;
 
   /// <summary>
+  /// The safety sweep (#2958): releases every lease that ran out more than <paramref name="grace"/> ago on a partition its
+  /// holder does not own, which a release (the reap, a deregistration, a handover) missed, and records that it ran, so a
+  /// claim may leave other holders' lapsed leases to it. The maintenance worker calls this on every tick of the
+  /// maintainer, before the sweep's idle gate, with the maintenance interval as the grace: a lapsed lease matters most
+  /// while the service is busy, which is when the gated sweep waits.
+  /// </summary>
+  /// <param name="grace">How long a lease must have been over before it is released.</param>
+  /// <param name="cancellationToken">Cancellation.</param>
+  /// <returns>How many work rows were released. The default releases nothing and records nothing: an engine without
+  /// leases has none to recover, and a claim on it never relies on the sweep.</returns>
+  /// <docs>fundamentals/work-coordinator/claim-loop#the-safety-sweep</docs>
+  /// <tests>tests/Whizbang.Core.Unit.Workers.Tests/Workers/MaintenanceWorkerLapsedLeaseSweepTests.cs</tests>
+  Task<int> ReleaseLapsedLeasesAsync(TimeSpan grace, CancellationToken cancellationToken = default)
+    => Task.FromResult(0);
+
+  /// <summary>
   /// Records a heartbeat for this instance. Fired on its own cadence by the C# HeartbeatWorker can fire on its own cadence (5 s default) independent of polling.
   /// Sub-millisecond UPSERT against <c>wh_service_instances</c>. Default impl throws so existing
   /// non-Postgres backends (test fakes, in-memory) only opt in when ready.
@@ -433,7 +449,7 @@ public interface IWorkCoordinator {
   /// <param name="cancellationToken">Cancellation token.</param>
   /// <returns>Total number of distinct streams woken across outbox + inbox. Zero when no
   /// scheduled retries are due.</returns>
-  /// <docs>fundamentals/work-coordinator/scheduled-retries</docs>
+  /// <docs>fundamentals/work-coordinator/failure-and-recovery#scheduled-retries</docs>
   Task<int> NotifyScheduledRetryDueAsync(CancellationToken cancellationToken = default)
     => throw new NotImplementedException(
       $"{TypeNameFormatter.ForLog(GetType())} does not implement NotifyScheduledRetryDueAsync. Override in your IWorkCoordinator implementation.");
@@ -469,6 +485,49 @@ public interface IWorkCoordinator {
       $"{TypeNameFormatter.ForLog(GetType())} does not implement CompleteOutboxPublishedAsync.");
 
   /// <summary>
+  /// Marks outbox rows complete after a successful publish, each under the partition epoch it was claimed under (#2556).
+  /// In map mode an id whose epoch is no longer its partition's is not marked: it is reported fenced and stays for the
+  /// current owner. A store that does not fence ignores <paramref name="epochs"/>.
+  /// </summary>
+  /// <param name="ids">Outbox message ids whose transport publish succeeded.</param>
+  /// <param name="epochs">The epoch each id was claimed under, by position; null (or a null entry) names none.</param>
+  /// <param name="debugMode">From <see cref="IWorkCoordinatorStrategy.DebugMode"/> at the call site.</param>
+  /// <param name="cancellationToken">Cancellation token.</param>
+  /// <returns>Number of rows actually affected.</returns>
+  /// <docs>fundamentals/work-coordinator/partition-assignment#fencing</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/CoordinatorOwnershipNoticesTests.cs:AFencedWrite_IsCountedByKind_AndLoggedAsync</tests>
+  Task<int> CompleteOutboxPublishedAsync(
+    IReadOnlyList<Guid> ids,
+    IReadOnlyList<long?>? epochs,
+    bool debugMode,
+    CancellationToken cancellationToken = default)
+    => CompleteOutboxPublishedAsync(ids, debugMode, cancellationToken);
+
+  /// <summary>
+  /// Marks outbox rows complete after a successful publish, as the epoch overload does, and records on each event in
+  /// <paramref name="sentWithoutPosition"/> that it was published without its commit sequence (#2825). The commit-order
+  /// stamper marks an event "published with its sequence" when its outbox row is still waiting, but the drain read the
+  /// sequence when it fetched the row; a stamp landing in between would otherwise leave the mark on an event no consumer
+  /// received a position for. Recorded even for an id the completion does not mark (fenced, or completed earlier): the
+  /// message left all the same. A store that keeps no such record completes the rows alone.
+  /// </summary>
+  /// <param name="ids">Outbox message ids whose transport publish succeeded.</param>
+  /// <param name="epochs">The epoch each id was claimed under, by position; null (or a null entry) names none.</param>
+  /// <param name="sentWithoutPosition">The published events whose envelope carried no commit sequence; null or empty names none.</param>
+  /// <param name="debugMode">From <see cref="IWorkCoordinatorStrategy.DebugMode"/> at the call site.</param>
+  /// <param name="cancellationToken">Cancellation token.</param>
+  /// <returns>Number of rows actually affected.</returns>
+  /// <docs>fundamentals/messaging/sequence-integrity#released-by-the-stamp</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/PublishedWithSequenceRecordsWhatWasSentSqlTests.cs</tests>
+  Task<int> CompleteOutboxPublishedAsync(
+    IReadOnlyList<Guid> ids,
+    IReadOnlyList<long?>? epochs,
+    IReadOnlyList<Guid>? sentWithoutPosition,
+    bool debugMode,
+    CancellationToken cancellationToken = default)
+    => CompleteOutboxPublishedAsync(ids, epochs, debugMode, cancellationToken);
+
+  /// <summary>
   /// Advances perspective cursors and deletes processed perspective_event rows in one round-trip.
   /// Coalesced flush from the C# PerspectiveCompletionFlushWorker.
   /// Phase B of work-pump decomposition.
@@ -500,6 +559,67 @@ public interface IWorkCoordinator {
     CancellationToken cancellationToken = default)
     => throw new NotImplementedException(
       $"{TypeNameFormatter.ForLog(GetType())} does not implement CompletePerspectiveAsync.");
+
+  /// <summary>
+  /// Advances cursors and retires perspective work, each work id under the partition epoch it was claimed under and each
+  /// cursor under the epoch it names (#2556). In map mode one whose epoch is no longer its partition's lands nowhere and
+  /// is reported fenced. A store that does not fence ignores the epochs.
+  /// </summary>
+  /// <param name="cursors">Cursor advancement specs, each naming its partition and epoch.</param>
+  /// <param name="eventWorkIds">Event-work ids to mark processed.</param>
+  /// <param name="eventWorkEpochs">The epoch each work id was claimed under, by position; null names none.</param>
+  /// <param name="debugMode">From <see cref="IWorkCoordinatorStrategy.DebugMode"/> at the call site.</param>
+  /// <param name="cancellationToken">Cancellation token.</param>
+  /// <docs>fundamentals/work-coordinator/partition-assignment#fencing</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/CoordinatorOwnershipNoticesTests.cs:AFencedPerspectiveCompletion_IsCountedAsync</tests>
+  Task CompletePerspectiveAsync(
+    IReadOnlyList<PerspectiveCursorCompletion> cursors,
+    IReadOnlyList<Guid> eventWorkIds,
+    IReadOnlyList<long?>? eventWorkEpochs,
+    bool debugMode,
+    CancellationToken cancellationToken = default)
+    => CompletePerspectiveAsync(cursors, eventWorkIds, debugMode, cancellationToken);
+
+  /// <summary>
+  /// The partitions <paramref name="instanceId"/> owns and is handing over (#2557), with the epoch each is handed over at.
+  /// Empty for a store that does not own partitions by map.
+  /// </summary>
+  /// <param name="instanceId">The old owner.</param>
+  /// <param name="cancellationToken">Cancellation token.</param>
+  /// <returns>The partitions it hands over.</returns>
+  /// <docs>fundamentals/work-coordinator/partition-assignment#handover</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/CoordinatorNamesTheClaimedEpochTests.cs:TheCoordinator_ListsWhatThisInstanceHandsOver_AndAcknowledgesItAsync</tests>
+  Task<IReadOnlyList<PartitionHandover>> GetPartitionsHandingOverAsync(Guid instanceId, CancellationToken cancellationToken = default)
+    => Task.FromResult<IReadOnlyList<PartitionHandover>>([]);
+
+  /// <summary>
+  /// The old owner acknowledges the handovers it has finished (#2557): what it has not started there is released, and
+  /// each partition flips to its next owner at a raised epoch, fenced on the epoch named. A partition a write holds at
+  /// that moment is skipped rather than waited for, so the call may flip part of what it names (#2577); the rest stays
+  /// handing over, and the caller asks again later. Nothing for a store that does not own partitions by map.
+  /// </summary>
+  /// <param name="instanceId">The old owner.</param>
+  /// <param name="handovers">The handovers it has finished.</param>
+  /// <param name="cancellationToken">Cancellation token.</param>
+  /// <returns>The partitions flipped, which can be fewer than were named.</returns>
+  /// <docs>fundamentals/work-coordinator/partition-assignment#handover</docs>
+  /// <docs>fundamentals/work-coordinator/partition-assignment#write-order</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/CoordinatorNamesTheClaimedEpochTests.cs:TheCoordinator_ListsWhatThisInstanceHandsOver_AndAcknowledgesItAsync</tests>
+  Task<IReadOnlyList<int>> AcknowledgeHandoverAsync(
+    Guid instanceId, IReadOnlyList<PartitionHandover> handovers, CancellationToken cancellationToken = default)
+    => Task.FromResult<IReadOnlyList<int>>([]);
+
+  /// <summary>
+  /// What a leaving instance still owns, and whether another live instance could take it (#2557, graceful leave).
+  /// Nothing owned for a store that does not own partitions by map.
+  /// </summary>
+  /// <param name="instanceId">The leaving instance.</param>
+  /// <param name="cancellationToken">Cancellation token.</param>
+  /// <returns>Its partitions owned and the other live candidates.</returns>
+  /// <docs>fundamentals/work-coordinator/partition-assignment#graceful-leave</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/CoordinatorNamesTheClaimedEpochTests.cs:TheLeaveStatus_CountsWhatThisInstanceOwns_AndWhoElseCouldTakeItAsync</tests>
+  Task<PartitionLeaveStatus> GetLeaveStatusAsync(Guid instanceId, CancellationToken cancellationToken = default)
+    => Task.FromResult(default(PartitionLeaveStatus));
 
   /// <summary>
   /// Extends <c>lease_expiry</c> for the supplied ids in the chosen category that <paramref name="instanceId"/> still
@@ -759,6 +879,42 @@ public interface IWorkCoordinator {
   }
 
   /// <summary>
+  /// Stores inbox messages exactly as <see cref="StoreInboxMessagesAsync"/> does, reads the redelivery observations
+  /// when <paramref name="readObservations"/> asks for them (as <see cref="StoreInboxMessagesWithObservationsAsync"/>
+  /// does), and reports how many of the stored messages became work <paramref name="instanceId"/> could claim now
+  /// (#2958).
+  /// </summary>
+  /// <remarks>
+  /// The transport consumer wakes its claim loop after a delivery only when the delivery made such work. A delivery
+  /// settled on receive (no local consumer), made of duplicates, or, with ownership by map, stored in another
+  /// instance's partitions makes none: the store rings the partition's owner for a new stream itself, and a claim on
+  /// the receiver finds nothing to take. Default implementation: stores as before and reports that it cannot say
+  /// (<see cref="InboxStoreReport.WorkForInstance"/> null), which the caller treats as work, so a coordinator that does
+  /// not count wakes the claim loop as before.
+  /// </remarks>
+  /// <param name="messages">Inbox messages to store.</param>
+  /// <param name="partitionCount">Partition count; see <see cref="StoreInboxMessagesAsync"/>.</param>
+  /// <param name="instanceId">The receiving instance, whose claimable work is counted.</param>
+  /// <param name="readObservations">Whether to read the redelivery observations (a poison detector is wired).</param>
+  /// <param name="cancellationToken">Cancellation token.</param>
+  /// <returns>The observations, when read, and the work the receiving instance could claim, when known.</returns>
+  /// <docs>fundamentals/work-coordinator/claim-loop#what-wakes-the-claim-loop</docs>
+  /// <tests>tests/Whizbang.Core.Component.Tests/Workers/TransportConsumerWorkerWakeTests.cs</tests>
+  async Task<InboxStoreReport> StoreInboxMessagesForInstanceAsync(
+      InboxMessage[] messages,
+      int partitionCount,
+      Guid instanceId,
+      bool readObservations,
+      CancellationToken cancellationToken = default) {
+    if (readObservations) {
+      return new InboxStoreReport(
+        await StoreInboxMessagesWithObservationsAsync(messages, partitionCount, cancellationToken).ConfigureAwait(false), null);
+    }
+    await StoreInboxMessagesAsync(messages, partitionCount, cancellationToken).ConfigureAwait(false);
+    return new InboxStoreReport([], null);
+  }
+
+  /// <summary>
   /// Stores new outbox messages directly via the <c>store_outbox_messages</c> SQL function,
   /// which also copies event rows into the event store (<c>_emit_event_store_chain</c>). Used by Dispatcher's
   /// <see cref="IWorkCoordinatorStrategy"/> implementations to insert queued outbox messages
@@ -795,6 +951,24 @@ public interface IWorkCoordinator {
     OutboxDeadLetterRequest request,
     CancellationToken cancellationToken = default)
     => Task.FromResult(false);
+
+  /// <summary>
+  /// The arrival time of the oldest outbox event <paramref name="instanceId"/> holds for its commit-order stamp
+  /// (sequence integrity, #2542), read through <c>wh_oldest_sequence_held_outbox</c> from at most
+  /// <paramref name="maxRows"/> of the instance's oldest pending rows. Null when it holds none there, and from a
+  /// coordinator with no outbox (the default).
+  /// </summary>
+  /// <param name="instanceId">The instance whose holdings are read.</param>
+  /// <param name="maxRows">The most pending rows the reading walks.</param>
+  /// <param name="cancellationToken">Cancellation token.</param>
+  /// <docs>fundamentals/messaging/sequence-integrity#watching-held-messages</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/SequenceIntegritySqlTests.cs:Coordinator_ReadsTheOldestHeldThroughTheFunctionAsync</tests>
+  /// <tests>tests/Whizbang.Data.Dapper.Postgres.Tests/DapperSequenceHoldTests.cs</tests>
+  Task<DateTimeOffset?> GetOldestSequenceHeldOutboxAsync(
+    Guid instanceId,
+    int maxRows,
+    CancellationToken cancellationToken = default)
+    => Task.FromResult<DateTimeOffset?>(null);
 
   /// <summary>
   /// Writes inbox messages the inbox batcher accepted and never stored to the dead-letter table, through the
@@ -850,7 +1024,7 @@ public interface IWorkCoordinator {
   /// <remarks>
   /// Has a default no-op implementation so test fakes/in-memory coordinators that don't
   /// own a real database don't need to override it. Production Postgres implementations
-  /// override with the real <c>recompute_partition_numbers</c> SQL call.
+  /// override with the real recompute, a bounded batch of rows a transaction (<c>wh_recompute_partition_batch</c>).
   /// </remarks>
   Task<PartitionRecomputeResult> RecomputePartitionNumbersAsync(
     int partitionCount,
@@ -922,7 +1096,7 @@ public interface IWorkCoordinator {
   /// <param name="streamIds">Stream IDs to fetch cursors for</param>
   /// <param name="cancellationToken">Cancellation token</param>
   /// <returns>List of cursor info for all streams that have checkpoints</returns>
-  /// <docs>fundamentals/perspectives/drain-mode#batch-cursor-fetch</docs>
+  /// <docs>fundamentals/perspectives/write-modes#batch-formation</docs>
   Task<List<PerspectiveCursorInfo>> GetPerspectiveCursorsBatchAsync(
     Guid[] streamIds,
     CancellationToken cancellationToken = default) => Task.FromResult(new List<PerspectiveCursorInfo>());
@@ -944,7 +1118,7 @@ public interface IWorkCoordinator {
   /// </summary>
   /// <param name="eventId">The event ID that completed PostLifecycle.</param>
   /// <param name="cancellationToken">Cancellation token.</param>
-  /// <docs>fundamentals/lifecycle/lifecycle-reconciliation</docs>
+  /// <docs>fundamentals/lifecycle/lifecycle-coordinator#lifecycle-reconciliation</docs>
   Task RecordLifecycleCompletionAsync(
     Guid eventId,
     CancellationToken cancellationToken = default) => Task.CompletedTask;
@@ -961,7 +1135,7 @@ public interface IWorkCoordinator {
   /// past its liveness budget on a large store.</param>
   /// <param name="cancellationToken">Cancellation token.</param>
   /// <returns>Orphaned events with their envelopes for PostLifecycle replay.</returns>
-  /// <docs>fundamentals/lifecycle/lifecycle-reconciliation</docs>
+  /// <docs>fundamentals/lifecycle/lifecycle-coordinator#lifecycle-reconciliation</docs>
   Task<IReadOnlyList<OrphanedLifecycleEvent>> GetOrphanedLifecycleEventsAsync(
     Dictionary<string, IReadOnlyList<string>> perspectivesPerEventType,
     TimeSpan lookbackWindow,
@@ -975,7 +1149,7 @@ public interface IWorkCoordinator {
   /// <param name="retentionPeriod">How long to keep completion markers.</param>
   /// <param name="cancellationToken">Cancellation token.</param>
   /// <returns>Number of entries deleted.</returns>
-  /// <docs>fundamentals/lifecycle/lifecycle-reconciliation</docs>
+  /// <docs>fundamentals/lifecycle/lifecycle-coordinator#lifecycle-reconciliation</docs>
   Task<int> CleanupLifecycleCompletionsAsync(
     TimeSpan retentionPeriod,
     CancellationToken cancellationToken = default) => Task.FromResult(0);
@@ -989,6 +1163,25 @@ public interface IWorkCoordinator {
   /// <docs>fundamentals/perspectives/rewind#startup-scan</docs>
   Task<IReadOnlyList<RewindCursorInfo>> GetCursorsRequiringRewindAsync(
     CancellationToken cancellationToken = default) => Task.FromResult<IReadOnlyList<RewindCursorInfo>>([]);
+
+  /// <summary>
+  /// Queues the work that carries a rewind flag no queued work carries (#2811). A rewind runs from a drain pair, and a pair
+  /// forms only from a queued row, so a cursor flagged RewindRequired on a settled stream (an operator's or a maintenance
+  /// declaration) was never rewound. For at most <paramref name="maxCursors"/> flagged cursors with no pending row, not
+  /// carried within <paramref name="retryAfter"/>, the rewind is declared again from the cursor's own trigger the way
+  /// every writer declares one: the trigger floored to an event that can be replayed, the snapshots from it dropped, the
+  /// replay frontier cleared and the trigger queued. A flag with nothing replayable is cleared. Cursors another
+  /// transaction holds are skipped, so two instances never carry the same one.
+  /// </summary>
+  /// <param name="maxCursors">The most cursors one call carries; zero or less carries none.</param>
+  /// <param name="retryAfter">How long a carried flag waits before it is carried again, should its row go without a rewind.</param>
+  /// <param name="cancellationToken">Cancellation token.</param>
+  /// <returns>How many flags were carried and how many were cleared.</returns>
+  /// <docs>fundamentals/perspectives/rewind#a-flag-with-no-queued-work</docs>
+  /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/WorkCoordinatorDefaultInterfaceTests.cs:CarryFlaggedRewindsAsync_DefaultImplementation_CarriesNothingAsync</tests>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/FlaggedRewindCarrySqlTests.cs</tests>
+  Task<FlaggedRewindCarry> CarryFlaggedRewindsAsync(
+    int maxCursors, TimeSpan retryAfter, CancellationToken cancellationToken = default) => Task.FromResult(default(FlaggedRewindCarry));
 
   /// <summary>
   /// Reclassifies a formerly-Sourced event type to Ephemeral across its stored history: stamps
@@ -1335,8 +1528,9 @@ public interface IWorkCoordinator {
     CancellationToken cancellationToken = default) => Task.CompletedTask;
 
   /// <summary>
-  /// #2092: the highest stamped commit sequence among this store's events of <paramref name="eventTypes"/>, which a
-  /// windowed backfill answer carries so the requester can estimate what remains. Default: null (unknown).
+  /// #2092: the highest stamped commit sequence among this store's events of <paramref name="eventTypes"/>, live or
+  /// archived (#2977), which a windowed backfill answer carries so the requester can estimate what remains. Default: null
+  /// (unknown).
   /// </summary>
   /// <param name="eventTypes">Stored event type names.</param>
   /// <param name="cancellationToken">Cancellation token.</param>
@@ -1417,6 +1611,72 @@ public interface IWorkCoordinator {
     CancellationToken cancellationToken = default) => Task.FromResult<IReadOnlyList<PerspectiveCoverageGap>>([]);
 
   /// <summary>
+  /// <see cref="GetPerspectiveCoverageGapsAsync(TimeSpan, int, CancellationToken)"/> resumed after a gap an earlier call
+  /// returned (#2719): the walk starts at the first (stream, perspective) pair ordered after <paramref name="after"/>, so
+  /// an audit whose report cap fills on the same leading gaps every cycle moves on through the store instead of naming
+  /// them forever. Null starts from the beginning. The default ignores <paramref name="after"/> and asks from the start.
+  /// </summary>
+  /// <param name="settleWindow">Only events older than this count (in-flight work is not a gap).</param>
+  /// <param name="maxGaps">Hard bound on returned gaps.</param>
+  /// <param name="after">The last gap of the previous page (its stream and perspective), or null to start over.</param>
+  /// <param name="cancellationToken">Cancellation token.</param>
+  /// <returns>Distinct (stream, perspective) gaps after <paramref name="after"/>, ordered by stream then perspective, at
+  /// most <paramref name="maxGaps"/> rows.</returns>
+  /// <docs>resilience/stream-integrity#phase-l-local-perspective-coverage-audit</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/StreamDigestTests.cs:CoverageGaps_ResumeAfterTheLastGapOfThePreviousPage_AndCoverEveryGapOnceAsync</tests>
+  /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/WorkCoordinatorDefaultsTests.cs:GetPerspectiveCoverageGapsAsync_ResumedWithoutProviderSupport_AsksFromTheStartAsync</tests>
+  Task<IReadOnlyList<PerspectiveCoverageGap>> GetPerspectiveCoverageGapsAsync(
+    TimeSpan settleWindow,
+    int maxGaps,
+    PerspectiveCoverageGap? after,
+    CancellationToken cancellationToken = default) => GetPerspectiveCoverageGapsAsync(settleWindow, maxGaps, cancellationToken);
+
+  /// <summary>
+  /// <see cref="GetPerspectiveCoverageGapsAsync(TimeSpan, int, PerspectiveCoverageGap?, CancellationToken)"/> with the
+  /// streams one query of the walk may visit (#3087). The walk still covers the store up to the report cap, but in queries
+  /// of at most <paramref name="maxStreamsPerQuery"/> streams each, the next starting after the last stream the previous one
+  /// visited, so no single statement's work grows with the store. The default ignores the bound and asks the unbounded
+  /// overload.
+  /// </summary>
+  /// <param name="settleWindow">Only events older than this count (in-flight work is not a gap).</param>
+  /// <param name="maxGaps">Hard bound on returned gaps.</param>
+  /// <param name="after">The last gap of the previous page (its stream and perspective), or null to start over.</param>
+  /// <param name="maxStreamsPerQuery">The streams one query of the walk visits; values below one are read as one.</param>
+  /// <param name="cancellationToken">Cancellation token.</param>
+  /// <returns>Distinct (stream, perspective) gaps after <paramref name="after"/>, ordered by stream then perspective, at
+  /// most <paramref name="maxGaps"/> rows.</returns>
+  /// <docs>resilience/stream-integrity#phase-l-local-perspective-coverage-audit</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/PerspectiveCoverageGapWalkPageTests.cs</tests>
+  /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/WorkCoordinatorDefaultsTests.cs:GetPerspectiveCoverageGapsAsync_PagedWithoutProviderSupport_AsksTheResumedQueryAsync</tests>
+  Task<IReadOnlyList<PerspectiveCoverageGap>> GetPerspectiveCoverageGapsAsync(
+    TimeSpan settleWindow,
+    int maxGaps,
+    PerspectiveCoverageGap? after,
+    int maxStreamsPerQuery,
+    CancellationToken cancellationToken = default) => GetPerspectiveCoverageGapsAsync(settleWindow, maxGaps, after, cancellationToken);
+
+  /// <summary>
+  /// Runs one statement of the coverage walk (#3349): the gaps of the streams it read to their end, and where the next
+  /// statement starts. It reads at most <see cref="CoverageWalkLimits.EventsPerQuery"/> events of at most
+  /// <see cref="CoverageWalkLimits.StreamsPerQuery"/> streams, and answers "refused" without reading any when the service
+  /// already runs <see cref="CoverageWalkLimits.MaxConcurrent"/> of them. Walk through <see cref="Workers.PerspectiveCoverageWalk"/>,
+  /// which runs the statements in turn and waits when one is refused. The default has no statements of its own: it asks the
+  /// whole walk from <see cref="GetPerspectiveCoverageGapsAsync(TimeSpan, int, PerspectiveCoverageGap?, int, CancellationToken)"/>
+  /// and answers it as the last page.
+  /// </summary>
+  /// <param name="query">The statement to run.</param>
+  /// <param name="cancellationToken">Cancellation token.</param>
+  /// <returns>What the statement found and where the next one starts.</returns>
+  /// <docs>resilience/stream-integrity#the-walk-is-bounded-by-events-and-runs-one-at-a-time</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/PerspectiveCoverageWalkBoundedWorkTests.cs</tests>
+  /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/WorkCoordinatorDefaultsTests.cs:ReadCoverageWalkPageAsync_WithoutProviderSupport_AnswersTheWholeWalkAsItsLastPageAsync</tests>
+  async Task<CoverageWalkPage> ReadCoverageWalkPageAsync(CoverageWalkQuery query, CancellationToken cancellationToken = default) {
+    ArgumentNullException.ThrowIfNull(query);
+    return new CoverageWalkPage(await GetPerspectiveCoverageGapsAsync(query.SettleWindow, query.MaxGaps, query.After,
+      query.Limits.StreamsPerQuery, cancellationToken).ConfigureAwait(false), Next: null);
+  }
+
+  /// <summary>
   /// Claims the current integrity-audit cycle for the calling instance — the same
   /// first-instance-wins discipline the schema initializer (advisory lock) and the deep-prune
   /// watermark (settings CAS) already apply to their one-per-service work. True: this instance
@@ -1466,7 +1726,7 @@ public interface IWorkCoordinator {
   /// <param name="storageKey">The provider-minted storage key from the upload's claim ticket.</param>
   /// <param name="providerName">The keyed <c>IMessageBodyStore</c> registration that holds the blob.</param>
   /// <param name="cancellationToken">Cancellation token.</param>
-  /// <docs>fundamentals/messaging/body-offload</docs>
+  /// <docs>fundamentals/offloads/message-body-store</docs>
   /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/OffloadClaimLedgerSqlTests.cs</tests>
   Task RecordOffloadClaimAsync(
     string storageKey,
@@ -1966,6 +2226,20 @@ public interface IWorkCoordinator {
     Task.FromResult<double?>(null);
 
   /// <summary>
+  /// Rewrites a table as <see cref="RewriteTableAsync"/> does, and says as well how many dead rows the rewrite could not
+  /// remove yet because an older transaction was still open (#3368).
+  /// </summary>
+  /// <remarks>Default: <see cref="RewriteTableAsync"/>, reporting no such rows.</remarks>
+  /// <param name="tableName">A framework table offered by <see cref="GetTablesNeedingRewriteAsync"/>.</param>
+  /// <param name="cancellationToken">Cancellation token.</param>
+  /// <returns>The re-measured ratio, null when nothing was rewritten, and the dead rows left in the table.</returns>
+  /// <docs>operations/infrastructure/storage-maintenance#rewrite-held-by-an-older-transaction</docs>
+  /// <tests>tests/Whizbang.Data.Dapper.Postgres.Tests/DapperTableMaintenanceTests.cs:RewriteTable_ReportsTheDeadRowsAnOlderTransactionHoldsAsync</tests>
+  /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/WorkCoordinatorDefaultsTests.cs:RewriteTableWithResultAsync_WithoutProviderSupport_WrapsTheRatioAsync</tests>
+  async Task<TableRewriteResult> RewriteTableWithResultAsync(string tableName, CancellationToken cancellationToken = default) =>
+    new(await RewriteTableAsync(tableName, cancellationToken).ConfigureAwait(false), 0);
+
+  /// <summary>
   /// Rewrites a table with a program outside the process (the pg_repack client), returning the ratio afterwards so the
   /// caller can confirm it worked. The coordinator checks the table name, chooses the connection (the
   /// schema-initialization one, which owns the table, when configured; otherwise the application's, and only for a
@@ -2051,7 +2325,9 @@ public interface IWorkCoordinator {
   /// <summary>
   /// Clears a table's recorded rewrite request, as <see cref="ClearTableRewriteRequestAsync"/> does, and records in the
   /// rewrite history which strategy carried it out, why the table was owed it, and its ratio before and after (#2301).
-  /// Call only after verifying success.
+  /// Call only once the rewrite ran and the table was measured again: a rewrite that brought no gain ends its request too,
+  /// and the ratio recorded here is the floor that holds the table back until it regrows (#3368). Not for a rewrite that an
+  /// older open transaction kept from removing dead rows (<see cref="TableRewriteResult.UnremovableDeadRows"/>).
   /// </summary>
   /// <param name="outcome">The rewrite that carried out the request.</param>
   /// <param name="cancellationToken">Cancellation token.</param>
@@ -2065,7 +2341,7 @@ public interface IWorkCoordinator {
     return ClearTableRewriteRequestAsync(outcome.TableName, cancellationToken);
   }
 
-  /// <summary>Clears a table's recorded rewrite request. Call only after verifying success.</summary>
+  /// <summary>Clears a table's recorded rewrite request. Call only once the rewrite ran.</summary>
   Task ClearTableRewriteRequestAsync(string tableName, CancellationToken cancellationToken = default) =>
     Task.CompletedTask;
 
@@ -2135,6 +2411,20 @@ public interface IWorkCoordinator {
     Task.FromResult(false);
 
   /// <summary>
+  /// Drops an invalid index on a queue table as <see cref="DropInvalidQueueIndexAsync(string, CancellationToken)"/> does,
+  /// waiting at most <paramref name="lockTimeout"/> for each lock the drop needs (#2611). A drop that times out throws, and
+  /// the leftover is dropped on a later cycle. Default: the drop without a bound.
+  /// </summary>
+  /// <param name="indexName">An index <see cref="GetQueueIndexBloatAsync"/> reported as a leftover.</param>
+  /// <param name="lockTimeout">The longest the drop waits for any one lock (<c>lock_timeout</c>).</param>
+  /// <param name="cancellationToken">Cancellation token.</param>
+  /// <returns>True when it was dropped; false when it was not (the coordinator logs why), or by default.</returns>
+  /// <docs>operations/infrastructure/storage-maintenance#a-rebuild-never-waits-for-hours</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/QueueIndexReindexSqlTests.cs</tests>
+  Task<bool> DropInvalidQueueIndexAsync(string indexName, TimeSpan lockTimeout, CancellationToken cancellationToken = default) =>
+    DropInvalidQueueIndexAsync(indexName, cancellationToken);
+
+  /// <summary>
   /// Rebuilds a valid index on a queue table with <c>REINDEX INDEX CONCURRENTLY</c>, which cannot run inside a
   /// transaction and so runs on a connection of its own, and returns the index's size afterwards.
   /// </summary>
@@ -2145,6 +2435,22 @@ public interface IWorkCoordinator {
   /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/QueueIndexReindexSqlTests.cs</tests>
   Task<long?> ReindexQueueIndexAsync(string indexName, CancellationToken cancellationToken = default) =>
     Task.FromResult<long?>(null);
+
+  /// <summary>
+  /// Rebuilds a valid index on a queue table as <see cref="ReindexQueueIndexAsync(string, CancellationToken)"/> does,
+  /// waiting at most <paramref name="lockTimeout"/> for each lock the rebuild needs, the waits for older transactions
+  /// included (#2611). A rebuild that times out gives up and names the sessions it waited on, rather than holding its
+  /// lock on the table while an old transaction stays open.
+  /// </summary>
+  /// <param name="indexName">An index <see cref="GetQueueIndexBloatAsync"/> reported.</param>
+  /// <param name="lockTimeout">The longest the rebuild waits for any one lock (<c>lock_timeout</c>).</param>
+  /// <param name="cancellationToken">Cancellation token.</param>
+  /// <returns>What the rebuild did. Default: the unbounded rebuild's size, never given up.</returns>
+  /// <docs>operations/infrastructure/storage-maintenance#a-rebuild-never-waits-for-hours</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/QueueIndexReindexSqlTests.cs</tests>
+  async Task<QueueIndexRebuild> RebuildQueueIndexAsync(
+      string indexName, TimeSpan lockTimeout, CancellationToken cancellationToken = default) =>
+    new(await ReindexQueueIndexAsync(indexName, cancellationToken).ConfigureAwait(false));
 
   /// <summary>
   /// Records one transition on this instance's own row (#1636): the stage, what it is doing, the lifecycle phase and
@@ -2261,6 +2567,61 @@ public interface IWorkCoordinator {
     Task.FromResult<IReadOnlyList<bool>?>(null);
 
   /// <summary>
+  /// #2377: the pair guard's open halts (one per peer and side, not yet resumed), read once by a new process so a halt
+  /// that began before a restart keeps its halted-at time and its alert. Null = unsupported: the guard keeps its state in
+  /// memory, as before.
+  /// </summary>
+  /// <param name="cancellationToken">Cancellation token.</param>
+  /// <returns>The open halts, or null.</returns>
+  /// <docs>resilience/stream-integrity#the-pair-guard</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/IntegrityPairHaltSqlTests.cs</tests>
+  /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/WorkCoordinatorDefaultsTests.cs:IntegrityPairHalts_WithoutProviderSupport_KeepNothingAsync</tests>
+  Task<IReadOnlyList<IntegrityPairHaltRecord>?> IntegrityLoadPairHaltsAsync(CancellationToken cancellationToken = default) =>
+    Task.FromResult<IReadOnlyList<IntegrityPairHaltRecord>?>(null);
+
+  /// <summary>
+  /// #2377: keeps a pair's halt as it is now (a new halt, or the same pair halted for another reason). One open halt is
+  /// kept per peer and side: recording it again updates what it says and keeps the earliest halted-at, so a second
+  /// instance of the service, or a restart, runs the alert clock from when the pair first halted. Null = unsupported.
+  /// </summary>
+  /// <param name="halt">The halt.</param>
+  /// <param name="cancellationToken">Cancellation token.</param>
+  /// <returns>The open halt as kept (its halted-at and alerted-at may be earlier than this call's), or null.</returns>
+  /// <docs>resilience/stream-integrity#the-pair-guard</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/IntegrityPairHaltSqlTests.cs</tests>
+  /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/WorkCoordinatorDefaultsTests.cs:IntegrityPairHalts_WithoutProviderSupport_KeepNothingAsync</tests>
+  Task<IntegrityPairHaltRecord?> IntegrityRecordPairHaltAsync(IntegrityPairHaltRecord halt, CancellationToken cancellationToken = default) =>
+    Task.FromResult<IntegrityPairHaltRecord?>(null);
+
+  /// <summary>
+  /// #2377: stamps the open halt of a pair with the time it was alerted, once; a later call keeps the first time. A no-op
+  /// for engines that keep no halts.
+  /// </summary>
+  /// <param name="peer">The other service's name.</param>
+  /// <param name="side">Which end this service is.</param>
+  /// <param name="at">When the alert went out.</param>
+  /// <param name="cancellationToken">Cancellation token.</param>
+  /// <returns>A task.</returns>
+  /// <docs>resilience/stream-integrity#the-pair-guard</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/IntegrityPairHaltSqlTests.cs</tests>
+  Task IntegrityRecordPairHaltAlertAsync(string peer, IntegrityPairSide side, DateTimeOffset at, CancellationToken cancellationToken = default) =>
+    Task.CompletedTask;
+
+  /// <summary>
+  /// #2377: closes the open halt of a pair with the time it resumed. The closed halt stays as history for the
+  /// <c>PairHistory</c> retention. A no-op for engines that keep no halts.
+  /// </summary>
+  /// <param name="peer">The other service's name.</param>
+  /// <param name="side">Which end this service is.</param>
+  /// <param name="at">When the pair resumed.</param>
+  /// <param name="cancellationToken">Cancellation token.</param>
+  /// <returns>A task.</returns>
+  /// <docs>resilience/stream-integrity#the-pair-guard</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/IntegrityPairHaltSqlTests.cs</tests>
+  Task IntegrityRecordPairResumedAsync(string peer, IntegrityPairSide side, DateTimeOffset at, CancellationToken cancellationToken = default) =>
+    Task.CompletedTask;
+
+  /// <summary>
   /// #2104: what the store keeps of the integrity gap tracker (known origins, pending gaps), read once by a new process.
   /// Null = unsupported: the tracker starts empty, as before, and learns from the next checkpoints.
   /// </summary>
@@ -2319,6 +2680,26 @@ public interface IWorkCoordinator {
     Task.FromResult<Guid?>(null);
 
   /// <summary>
+  /// #2966: takes (reads and forgets) the cursors kept for the given event types of one audit window of an origin, and
+  /// answers where a walk of exactly those types resumes: after the smallest of them, or null (from the window's first
+  /// stream) when one of the types has none. The types a drill-down walks rotate across audits, so a cursor kept for the
+  /// window alone would hand one set of types the point another set stopped at, past streams it never compared. The
+  /// default reads the window's cursor (<see cref="IntegrityTakeDrillCursorAsync(Guid, long, CancellationToken)"/>), as
+  /// an engine without per-type cursors did.
+  /// </summary>
+  /// <param name="originServiceId">The origin whose window is drilled.</param>
+  /// <param name="windowSince">The window's first commit sequence.</param>
+  /// <param name="eventTypes">The types the walk compares.</param>
+  /// <param name="cancellationToken">Cancellation token.</param>
+  /// <returns>The stream to resume after, or null.</returns>
+  /// <docs>resilience/stream-integrity#each-types-walk-resumes-where-its-own-stopped</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/IntegrityDrillTypeCursorSqlTests.cs</tests>
+  /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/WorkCoordinatorDefaultsTests.cs:IntegrityTakeDrillCursorAsync_ForTypes_WithoutProviderSupport_ReadsTheWindowsCursorAsync</tests>
+  Task<Guid?> IntegrityTakeDrillCursorAsync(
+    Guid originServiceId, long windowSince, IReadOnlyList<string> eventTypes, CancellationToken cancellationToken = default) =>
+    IntegrityTakeDrillCursorAsync(originServiceId, windowSince, cancellationToken);
+
+  /// <summary>
   /// #2211: keeps where a stream-level walk of one audit window of an origin stopped at the consumer's page budget
   /// (<see cref="StreamIntegrityOptions.MaxManifestPagesPerAudit"/>), replacing any cursor kept for that window, so the
   /// next drill-down resumes after it (<see cref="IntegrityTakeDrillCursorAsync"/>). No-op = unsupported.
@@ -2335,6 +2716,27 @@ public interface IWorkCoordinator {
     Guid originServiceId, long windowSince, Guid resumeAfterStreamId, DateTimeOffset now,
     CancellationToken cancellationToken = default) =>
     Task.CompletedTask;
+
+  /// <summary>
+  /// #2966: keeps where a stream-level walk of the given event types over one audit window of an origin stopped at the
+  /// consumer's page budget, once per type, replacing the cursor kept for each, so the next walk of those types resumes
+  /// after it (<see cref="IntegrityTakeDrillCursorAsync(Guid, long, IReadOnlyList{string}, CancellationToken)"/>). The
+  /// default keeps the window's cursor, as an engine without per-type cursors did.
+  /// </summary>
+  /// <param name="originServiceId">The origin whose window was walked.</param>
+  /// <param name="windowSince">The window's first commit sequence.</param>
+  /// <param name="eventTypes">The types the walk compared.</param>
+  /// <param name="resumeAfterStreamId">The last stream the walk compared.</param>
+  /// <param name="now">The caller's clock.</param>
+  /// <param name="cancellationToken">Cancellation token.</param>
+  /// <returns>A task that completes when the cursors are kept.</returns>
+  /// <docs>resilience/stream-integrity#each-types-walk-resumes-where-its-own-stopped</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/IntegrityDrillTypeCursorSqlTests.cs</tests>
+  /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/WorkCoordinatorDefaultsTests.cs:IntegritySaveDrillCursorAsync_ForTypes_WithoutProviderSupport_KeepsTheWindowsCursorAsync</tests>
+  Task IntegritySaveDrillCursorAsync(
+    Guid originServiceId, long windowSince, IReadOnlyList<string> eventTypes, Guid resumeAfterStreamId, DateTimeOffset now,
+    CancellationToken cancellationToken = default) =>
+    IntegritySaveDrillCursorAsync(originServiceId, windowSince, resumeAfterStreamId, now, cancellationToken);
 
   /// <summary>
   /// #2103: records, per keyed ledger row, the one event its bucket is missing (or null when the comparison could not
@@ -2370,17 +2772,37 @@ public interface IWorkCoordinator {
 
   /// <summary>
   /// #2365: records a stream whose cut the seal gate holds (<paramref name="task"/> names the cut: <c>truncate</c> or
-  /// <c>archive</c>), or forgets it (null) once its cut answers otherwise, for <c>eligible_not_yet_deleted</c>. No-op =
-  /// unsupported.
+  /// <c>archive</c>), or forgets it (null) once its cut answers otherwise, for <c>eligible_not_yet_deleted</c>. Called by
+  /// the prefix truncator and, since #2529, by the end-of-life step for a whole-stream archive. No-op = unsupported.
+  /// </summary>
+  /// <param name="streamId">The stream.</param>
+  /// <param name="task">The cut the seal holds, or null to forget the stream.</param>
+  /// <param name="throughVersion">The last version the cut would remove; null for a whole-stream cut.</param>
+  /// <param name="now">When the cut was held.</param>
+  /// <param name="cancellationToken">Cancellation token.</param>
+  /// <returns>
+  /// #2666: the cut's refusals in a row, counting this one (the end-of-life step backs the stream off by them); 0 when the
+  /// stream was forgotten, or unsupported.
+  /// </returns>
+  /// <docs>resilience/stream-integrity#a-held-stream-backs-off</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/CutsAwaitingSealSqlTests.cs</tests>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/HeldStreamBackoffSqlTests.cs:Record_CountsEachRefusalInARow_NamesTheOriginWhoseSealHoldsIt_AndForgetsOnAnyOtherAnswerAsync</tests>
+  /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Lifecycle/StreamDispositionStepTests.cs:AWholeStreamArchiveTheSealHolds_IsRecordedAsAwaitingIt_ForEligibleNotYetDeletedAsync</tests>
+  Task<int> RecordCutAwaitingSealAsync(Guid streamId, string? task, long? throughVersion, DateTimeOffset now, CancellationToken cancellationToken = default) =>
+    Task.FromResult(0);
+
+  /// <summary>
+  /// The record call published before #2666, kept so a consumer compiled against it still binds: it records a whole-stream
+  /// cut (no version) through the counting overload above, which is the one an implementation overrides.
   /// </summary>
   /// <param name="streamId">The stream.</param>
   /// <param name="task">The cut the seal holds, or null to forget the stream.</param>
   /// <param name="now">When the cut was held.</param>
   /// <param name="cancellationToken">Cancellation token.</param>
-  /// <docs>resilience/stream-integrity#integrity-instruments</docs>
-  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/CutsAwaitingSealSqlTests.cs</tests>
+  /// <docs>resilience/stream-integrity#a-held-stream-backs-off</docs>
+  /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Lifecycle/PublishedSealHoldShapeTests.cs:ThePublishedFourValueRecord_StillBinds_AndRecordsAsAWholeStreamCutAsync</tests>
   Task RecordCutAwaitingSealAsync(Guid streamId, string? task, DateTimeOffset now, CancellationToken cancellationToken = default) =>
-    Task.CompletedTask;
+    RecordCutAwaitingSealAsync(streamId, task, throughVersion: null, now, cancellationToken);
 
   /// <summary>
   /// #2365: the streams the seal gate holds, per task, each counted up to <paramref name="cap"/>. Read by the maintainer
@@ -2438,6 +2860,51 @@ public interface IWorkCoordinator {
     Task.CompletedTask;
 
   /// <summary>
+  /// #2861: <see cref="IntegrityStampRepairWindowsAsync"/> for the observations a comparison recorded, with each key's
+  /// origin digest of the compared window. A durable ledger keeps, on each row, a window covering every window its bucket
+  /// diverged in, and records the digest when the compared window is the row's whole window, so a gap that has since
+  /// closed can be proven over that window before repair gives up on it. The default stamps the keys alone.
+  /// </summary>
+  /// <param name="originServiceId">The origin the observations belong to.</param>
+  /// <param name="observations">The deficit observations the comparison recorded, with the origin's digest of the window.</param>
+  /// <param name="windowFrom">The compared window's first origin commit sequence (inclusive).</param>
+  /// <param name="windowUntil">The compared window's end (exclusive).</param>
+  /// <param name="reportedAt">The instant the comparison reported the observations at (the report batch's now), so a
+  /// row this comparison recorded takes the window while a row a whole-history comparison recorded earlier keeps its
+  /// whole history; null when the caller does not say, and every row with no window takes it.</param>
+  /// <param name="cancellationToken">Cancellation token.</param>
+  /// <docs>resilience/stream-integrity#a-row-covers-every-window-it-diverged-in</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/IntegrityLedgerWindowUnionSqlTests.Heal.cs:RecordBundleAnswer_AWindowedRowWhoseGapAlreadyClosed_IsHealedNotMarkedAsync</tests>
+  /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/WorkCoordinatorDefaultsTests.cs:IntegrityStampRepairWindowDigestsAsync_WithoutProviderSupport_StampsTheKeysAsync</tests>
+  Task IntegrityStampRepairWindowDigestsAsync(
+    Guid originServiceId, IReadOnlyList<IntegrityReportObservation> observations,
+    long windowFrom, long windowUntil, DateTimeOffset? reportedAt = null, CancellationToken cancellationToken = default) {
+    ArgumentNullException.ThrowIfNull(observations);
+    return IntegrityStampRepairWindowsAsync(
+      originServiceId, [.. observations.Select(o => o.Key)], windowFrom, windowUntil, cancellationToken);
+  }
+
+  /// <summary>
+  /// #2861: forgets the ledger rows of <paramref name="keys"/> that a windowed comparison could not decide (the window
+  /// cannot confirm a deficit), but only a row whose whole window lies inside [<paramref name="since"/>,
+  /// <paramref name="through"/>): a row with a gap in another window, or one recorded over the whole history, is about
+  /// more than this window says. Answers each forgotten row's age in seconds. Null = unsupported or failed; the caller
+  /// then forgets the keys as before.
+  /// </summary>
+  /// <param name="originServiceId">The origin the keys belong to.</param>
+  /// <param name="since">The window's first origin commit sequence (inclusive).</param>
+  /// <param name="through">The window's end (exclusive).</param>
+  /// <param name="keys">The buckets the window could not decide.</param>
+  /// <param name="cancellationToken">Cancellation token.</param>
+  /// <docs>resilience/stream-integrity#a-row-covers-every-window-it-diverged-in</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/IntegrityLedgerWindowUnionSqlTests.FollowUps.cs:ForgetUndecided_RemovesOnlyARowRecordedInsideTheWindow_AndCountsItAsync</tests>
+  /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/WorkCoordinatorDefaultsTests.cs:IntegrityForgetUndecidedWithinWindowAsync_WithoutProviderSupport_AnswersUnsupportedAsync</tests>
+  Task<IReadOnlyList<double>?> IntegrityForgetUndecidedWithinWindowAsync(
+    Guid originServiceId, long since, long through, IReadOnlyList<IntegrityRepairLedger.DivergenceKey> keys,
+    CancellationToken cancellationToken = default) =>
+    Task.FromResult<IReadOnlyList<double>?>(null);
+
+  /// <summary>
   /// Reads what the paced repair drain's admission check needs in one round trip: the drain's
   /// backlog (per-stream deficit rows, every origin, counted up to <paramref name="backlogCap"/> so
   /// the read stays bounded) and, for each of <paramref name="keys"/>, whether the ledger already
@@ -2481,13 +2948,45 @@ public interface IWorkCoordinator {
   /// <param name="reportedBefore">Only rows last reported before this instant (the re-check threshold).</param>
   /// <param name="now">The instant the claim marks the rows looked at.</param>
   /// <param name="limit">The most rows to claim.</param>
+  /// <param name="rearm">#2742: when a claimed row repair gave up on is given a fresh repair ladder. A given-up row whose
+  /// back-off has passed is re-armed by the claim itself, so the origin is asked again; a given-up row on a stream
+  /// archived here whose stored whole-stream digest equals the origin digest it recorded is removed as healed instead,
+  /// and is not returned. A row still being repaired, or still in its back-off, keeps its ladder.</param>
   /// <param name="cancellationToken">Cancellation token.</param>
   /// <docs>resilience/stream-integrity#idle-ledger-recheck</docs>
+  /// <docs>resilience/stream-integrity#a-repair-given-up-on-is-asked-again-on-a-back-off</docs>
   /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/IntegrityLedgerRecheckSqlTests.cs</tests>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/IntegrityGivenUpRearmSqlTests.cs</tests>
   Task<IReadOnlyList<IntegrityRepairDrainItem>> IntegrityClaimLedgerRecheckAsync(
-    IReadOnlyList<Guid> originIds, DateTimeOffset reportedBefore, DateTimeOffset now, int limit,
+    IReadOnlyList<Guid> originIds, DateTimeOffset reportedBefore, DateTimeOffset now, int limit, IntegrityGivenUpRearm rearm,
     CancellationToken cancellationToken = default) =>
     Task.FromResult<IReadOnlyList<IntegrityRepairDrainItem>>([]);
+
+  /// <summary>
+  /// #2903: claims ledger rows to re-check as
+  /// <see cref="IntegrityClaimLedgerRecheckAsync(IReadOnlyList{Guid}, DateTimeOffset, DateTimeOffset, int, IntegrityGivenUpRearm, CancellationToken)"/>
+  /// does, and also an answered row already asked about since its answer whose last ask was at or before
+  /// <paramref name="answerWaitBefore"/> while its answer is younger than <paramref name="reportedBefore"/>. The claim
+  /// stamps a row when the ask is sent, and a compared answer removes the row, moves its window or clears the answer, so a
+  /// row still answered after an ask is one whose answer was never compared (refused by the compare gate or the pair
+  /// guard, dropped by the generation guard, never sent, lost to a restart); it is asked again instead of waiting out the
+  /// threshold. A driver that does not support it claims as the older overload does.
+  /// </summary>
+  /// <param name="originIds">The origins a re-check can be asked of.</param>
+  /// <param name="reportedBefore">Only rows last reported before this instant (the re-check threshold).</param>
+  /// <param name="answerWaitBefore">An answered row last asked at or before this instant is asked again (the answer wait).</param>
+  /// <param name="now">The instant the claim marks the rows looked at.</param>
+  /// <param name="limit">The most rows to claim.</param>
+  /// <param name="rearm">#2742: when a claimed row repair gave up on is given a fresh repair ladder.</param>
+  /// <param name="cancellationToken">Cancellation token.</param>
+  /// <returns>The claimed rows.</returns>
+  /// <docs>resilience/stream-integrity#an-answer-never-compared-is-asked-again</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/IntegrityAnsweredRecheckSqlTests.cs:Claim_AnAnsweredRowAskedSinceItsAnswer_WaitsTheAnswerWait_ThenIsAskedAgainWithNoComparisonInBetweenAsync</tests>
+  /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/WorkCoordinatorDefaultsTests.cs:IntegrityClaimLedgerRecheckAsync_WithAnAnswerWait_WithoutProviderSupport_ClaimsAsTheOlderOverloadDoesAsync</tests>
+  Task<IReadOnlyList<IntegrityRepairDrainItem>> IntegrityClaimLedgerRecheckAsync(
+    IReadOnlyList<Guid> originIds, DateTimeOffset reportedBefore, DateTimeOffset answerWaitBefore, DateTimeOffset now, int limit,
+    IntegrityGivenUpRearm rearm, CancellationToken cancellationToken = default) =>
+    IntegrityClaimLedgerRecheckAsync(originIds, reportedBefore, now, limit, rearm, cancellationToken);
 
   /// <summary>
   /// Records that repair requests for <paramref name="keys"/> left, so neither the paced drain nor the burst grant
@@ -2515,6 +3014,53 @@ public interface IWorkCoordinator {
     Task.FromResult(0);
 
   /// <summary>
+  /// #2664: <see cref="IntegrityMarkAnswerPendingAsync(Guid, IReadOnlyList{IntegrityRepairLedger.DivergenceKey}, long?, long?, DateTimeOffset, TimeSpan, CancellationToken)"/>
+  /// for a request that may be one step of a whole-history walk: a type-lane key's own row also records
+  /// <paramref name="walkRequestId"/> as the walk step awaiting its window answer, which
+  /// <see cref="IntegrityRecordTypeLaneWalkAsync"/> applies by that id. Null records that no walk step is awaited, so a
+  /// late answer to an earlier step moves nothing. The paced drain marks every request through this overload. Default:
+  /// the overload without it.
+  /// </summary>
+  /// <param name="originServiceId">The origin the requests went to.</param>
+  /// <param name="keys">The requested buckets.</param>
+  /// <param name="windowFrom">The type-lane request's first origin commit sequence, in the ledger's window units.</param>
+  /// <param name="windowUntil">The type-lane request's last origin commit sequence, in the ledger's window units.</param>
+  /// <param name="walkRequestId">The walk step's request id (its window's backfill id); null when the request is none.</param>
+  /// <param name="now">The caller's clock.</param>
+  /// <param name="timeout">How long the answer may take before the bucket may be asked for again.</param>
+  /// <param name="cancellationToken">Cancellation.</param>
+  /// <returns>The ledger rows marked.</returns>
+  /// <docs>resilience/stream-integrity#a-whole-history-ask-walks-the-history</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/IntegrityTypeLaneWalkSqlTests.cs:Walk_AnAnswerThatStoppedAtTheOriginsCap_IsWhereTheNextAskStartsAsync</tests>
+  /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/WorkCoordinatorDefaultsTests.cs:IntegrityMarkAnswerPendingAsync_WithAWalkRequest_WithoutProviderSupport_MarksAsTheOverloadWithoutItAsync</tests>
+  [System.Diagnostics.CodeAnalysis.SuppressMessage("Major Code Smell", "S107:Methods should not have too many parameters", Justification = "The keys, the type-lane window's two bounds, the walk step, the clock and the timeout are one record of a request that left.")]
+  Task<int> IntegrityMarkAnswerPendingAsync(
+    Guid originServiceId, IReadOnlyList<IntegrityRepairLedger.DivergenceKey> keys, long? windowFrom, long? windowUntil,
+    Guid? walkRequestId, DateTimeOffset now, TimeSpan timeout, CancellationToken cancellationToken = default) =>
+    IntegrityMarkAnswerPendingAsync(originServiceId, keys, windowFrom, windowUntil, now, timeout, cancellationToken);
+
+  /// <summary>
+  /// #2664: applies an origin's window answer to the whole-history walk step awaiting it: the type-lane row whose
+  /// recorded walk request is <see cref="BackfillWindowAnswer.BackfillId"/> continues after
+  /// <see cref="BackfillWindowAnswer.StoppedAtCommitSequence"/> when the answer stopped at the origin's cap with more left,
+  /// and starts again from the beginning when the answer reached the origin's head. Either way the step stops being
+  /// awaited. An answer to anything else (a subscription backfill, a later step, a row since asked another way) moves
+  /// nothing. Default: false.
+  /// </summary>
+  /// <param name="answer">The origin's window answer.</param>
+  /// <param name="now">The caller's clock.</param>
+  /// <param name="cancellationToken">Cancellation.</param>
+  /// <returns>True when a walk step was awaiting the answer and took it.</returns>
+  /// <docs>resilience/stream-integrity#a-whole-history-ask-walks-the-history</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/IntegrityTypeLaneWalkSqlTests.cs:Walk_AnAnswerThatStoppedAtTheOriginsCap_IsWhereTheNextAskStartsAsync</tests>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/IntegrityTypeLaneWalkSqlTests.cs:Walk_AnAnswerThatReachedTheHead_StartsTheNextWalkFromTheBeginningAsync</tests>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/IntegrityTypeLaneWalkSqlTests.cs:Walk_AnAnswerToAStepNoLongerAwaited_MovesNothingAsync</tests>
+  /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/WorkCoordinatorDefaultsTests.cs:IntegrityRecordTypeLaneWalkAsync_WithoutProviderSupport_TakesNothingAsync</tests>
+  Task<bool> IntegrityRecordTypeLaneWalkAsync(
+    BackfillWindowAnswer answer, DateTimeOffset now, CancellationToken cancellationToken = default) =>
+    Task.FromResult(false);
+
+  /// <summary>
   /// #2223: takes back the answer-pending record of repair requests whose send failed. The paced drain records a request's
   /// buckets as awaiting their answer before it sends the request, so an origin that answers before the send returns
   /// finds them awaiting it; when the send then fails, the request never left, and this clears the wait and returns the
@@ -2535,6 +3081,149 @@ public interface IWorkCoordinator {
   Task<int> IntegrityWithdrawAnswerPendingAsync(
     Guid originServiceId, IReadOnlyList<IntegrityRepairLedger.DivergenceKey> keys, DateTimeOffset now, TimeSpan timeout,
     CancellationToken cancellationToken = default) =>
+    Task.FromResult(0);
+
+  /// <summary>
+  /// #2657: the events this store holds under <paramref name="originServiceId"/> in the given buckets whose repair-ledger
+  /// row against that origin is a surplus (this side counts more than the origin reported), at most
+  /// <paramref name="limit"/>: the events this service may have written itself that came back to it under that origin.
+  /// The idle re-check names them to the origin, which answers which of them it holds as received from this service.
+  /// Default: none.
+  /// </summary>
+  /// <param name="originServiceId">The origin the buckets are compared against.</param>
+  /// <param name="keys">The buckets (tenant, type and stream; the key's origin is ignored).</param>
+  /// <param name="limit">The most event ids to return.</param>
+  /// <param name="cancellationToken">Cancellation.</param>
+  /// <returns>The event ids, by id.</returns>
+  /// <docs>resilience/stream-integrity#an-origin-proves-what-was-written-here</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/WrittenHereProofSqlTests.cs:SurplusCandidates_AreTheEventsUnderTheOrigin_InItsSurplusBucketsOnly_BoundedAsync</tests>
+  /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/WorkCoordinatorDefaultsTests.cs:IntegritySurplusCandidatesAsync_WithoutProviderSupport_NamesNoneAsync</tests>
+  Task<IReadOnlyList<Guid>> IntegritySurplusCandidatesAsync(
+    Guid originServiceId, IReadOnlyList<IntegrityRepairLedger.DivergenceKey> keys, int limit,
+    CancellationToken cancellationToken = default) =>
+    Task.FromResult<IReadOnlyList<Guid>>([]);
+
+  /// <summary>
+  /// #2657: which of <paramref name="eventIds"/> this store holds as received from <paramref name="requesterServiceId"/>
+  /// (stored with that service as their origin): the proof that service wrote them, which its own store may lack.
+  /// Default: none.
+  /// </summary>
+  /// <param name="requesterServiceId">The service that asked.</param>
+  /// <param name="eventIds">The events it asked about.</param>
+  /// <param name="cancellationToken">Cancellation.</param>
+  /// <returns>The event ids held so, by id.</returns>
+  /// <docs>resilience/stream-integrity#an-origin-proves-what-was-written-here</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/WrittenHereProofSqlTests.cs:HeldAsReceivedFrom_NamesOnlyTheEventsReceivedFromTheAsker_AmongThoseItAskedAboutAsync</tests>
+  /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/WorkCoordinatorDefaultsTests.cs:IntegrityHeldAsReceivedFromAsync_WithoutProviderSupport_NamesNoneAsync</tests>
+  Task<IReadOnlyList<Guid>> IntegrityHeldAsReceivedFromAsync(
+    Guid requesterServiceId, IReadOnlyList<Guid> eventIds, CancellationToken cancellationToken = default) =>
+    Task.FromResult<IReadOnlyList<Guid>>([]);
+
+  /// <summary>
+  /// #2946: <see cref="ComputeStreamDigestsAsync"/>, folded against a settle cutoff read once, at the moment of the fold,
+  /// from this store's clock, and that cutoff with the result: an asker compares the answer against a fold that leaves out
+  /// exactly the events created after the same instant, however much later it compares. Default: the recompute with no
+  /// cutoff to report (null), so the asker compares as before.
+  /// </summary>
+  /// <param name="originServiceId">Null for this service's own lane; otherwise the origin whose received lane is folded.</param>
+  /// <param name="eventTypes">The types, or null for every type.</param>
+  /// <param name="settleWindow">Only events created before the fold's moment less this count.</param>
+  /// <param name="cancellationToken">Cancellation token.</param>
+  /// <returns>The digests and the cutoff they were folded against, when the engine reads one.</returns>
+  /// <docs>resilience/stream-integrity#both-sides-leave-out-the-same-unsettled-events</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/TwoServiceSettleCutoffTests.cs</tests>
+  /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/WorkCoordinatorDefaultsTests.cs:ComputeStreamDigestsSettledAsync_WithoutProviderSupport_ReportsNoCutoffAsync</tests>
+  async Task<SettledStreamDigests> ComputeStreamDigestsSettledAsync(
+    Guid? originServiceId, IReadOnlyList<string>? eventTypes, TimeSpan settleWindow, CancellationToken cancellationToken = default) =>
+    new(await ComputeStreamDigestsAsync(originServiceId, eventTypes, settleWindow, cancellationToken).ConfigureAwait(false), null);
+
+  /// <summary>
+  /// #2946: <see cref="ComputeStreamDigestsForChunkAsync"/> over the whole history of <paramref name="streamIds"/>, counting
+  /// only events created before <paramref name="settledBefore"/>, the cutoff the origin's answer was folded against, so both
+  /// sides leave out the same unsettled events. Null when unsupported (the default): the asker then folds with its own
+  /// settle window, as before.
+  /// </summary>
+  /// <param name="originServiceId">The origin whose received lane is compared.</param>
+  /// <param name="streamIds">The manifest chunk's stream set.</param>
+  /// <param name="settledBefore">The origin's settle cutoff.</param>
+  /// <param name="cancellationToken">Cancellation token.</param>
+  /// <returns>The fold, or null when unsupported.</returns>
+  /// <docs>resilience/stream-integrity#both-sides-leave-out-the-same-unsettled-events</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/TwoServiceSettleCutoffTests.cs</tests>
+  /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/WorkCoordinatorDefaultsTests.cs:ComputeStreamDigestsForChunkSettledBeforeAsync_WithoutProviderSupport_IsUnsupportedAsync</tests>
+  Task<IReadOnlyList<StreamDigest>?> ComputeStreamDigestsForChunkSettledBeforeAsync(
+    Guid originServiceId, IReadOnlyList<Guid> streamIds, DateTimeOffset settledBefore, CancellationToken cancellationToken = default) =>
+    Task.FromResult<IReadOnlyList<StreamDigest>?>(null);
+
+  /// <summary>
+  /// #2943: the digest buckets this store keeps under <paramref name="requesterServiceId"/>'s lane (the events it holds as
+  /// received from that service) for <paramref name="streamIds"/> and <paramref name="eventTypes"/> (null: every type), each
+  /// holding something. A cut keeps its bucket, so this is exact for a stream archived here too, where no event is stored
+  /// any more. Default: none.
+  /// </summary>
+  /// <param name="requesterServiceId">The service whose lane is read.</param>
+  /// <param name="eventTypes">The types, or null for every type.</param>
+  /// <param name="streamIds">The streams.</param>
+  /// <param name="cancellationToken">Cancellation.</param>
+  /// <returns>The buckets, as stream digests.</returns>
+  /// <docs>resilience/stream-integrity#an-origin-proves-what-was-written-here</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/LaneSplitProofSqlTests.cs:RequesterLaneDigests_AreTheBucketsUnderTheAskersLane_ForTheNamedStreamsAsync</tests>
+  /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/WorkCoordinatorDefaultsTests.cs:IntegrityRequesterLaneDigestsAsync_WithoutProviderSupport_NamesNoneAsync</tests>
+  Task<IReadOnlyList<StreamDigest>> IntegrityRequesterLaneDigestsAsync(
+    Guid requesterServiceId, IReadOnlyList<string>? eventTypes, IReadOnlyList<Guid> streamIds,
+    CancellationToken cancellationToken = default) =>
+    Task.FromResult<IReadOnlyList<StreamDigest>>([]);
+
+  /// <summary>
+  /// #2943: per bucket of <paramref name="buckets"/> (tenant, type, stream), the ids of this service's own events in it:
+  /// stored with no origin, in its database archive, or in its object-store position index (events written here). An
+  /// asker leaves these out when it proposes which of its events this service holds under its lane. Default: none.
+  /// </summary>
+  /// <param name="buckets">The buckets.</param>
+  /// <param name="cancellationToken">Cancellation.</param>
+  /// <returns>The own events, by bucket.</returns>
+  /// <docs>resilience/stream-integrity#an-origin-proves-what-was-written-here</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/LaneSplitProofSqlTests.cs:OwnEventIds_AreTheOriginsOwnEventsOfTheBuckets_StoredOrArchivedAsync</tests>
+  /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/WorkCoordinatorDefaultsTests.cs:IntegrityOwnEventIdsAsync_WithoutProviderSupport_NamesNoneAsync</tests>
+  Task<IReadOnlyList<IntegrityOwnEvent>> IntegrityOwnEventIdsAsync(
+    IReadOnlyList<StreamDigest> buckets, CancellationToken cancellationToken = default) =>
+    Task.FromResult<IReadOnlyList<IntegrityOwnEvent>>([]);
+
+  /// <summary>
+  /// #2943: per bucket <paramref name="originServiceId"/> reports it holds under this service's lane, returns to the local
+  /// lane the events held here under that origin in the bucket that are not among <paramref name="originOwn"/> (the
+  /// origin's own events), only when they fold to exactly that bucket (both digest lanes, both id lanes and the count),
+  /// with the bookkeeping <see cref="IntegrityRestoreProvenWrittenHereAsync"/> uses. Nothing moves otherwise. Default:
+  /// nothing moves.
+  /// </summary>
+  /// <param name="originServiceId">The origin that reported the buckets.</param>
+  /// <param name="originOwn">The origin's own events in those buckets, which the proposal leaves out.</param>
+  /// <param name="buckets">The buckets the origin holds under this service's lane.</param>
+  /// <param name="cancellationToken">Cancellation.</param>
+  /// <returns>The events moved.</returns>
+  /// <docs>resilience/stream-integrity#an-origin-proves-what-was-written-here</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/LaneSplitProofSqlTests.cs:RestoreByLane_ReturnsTheEventsThatFoldToTheOriginsBucket_AndNoneWhenTheyDoNotAsync</tests>
+  /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/WorkCoordinatorDefaultsTests.cs:IntegrityRestoreWrittenHereByLaneAsync_WithoutProviderSupport_MovesNothingAsync</tests>
+  Task<int> IntegrityRestoreWrittenHereByLaneAsync(
+    Guid originServiceId, IReadOnlyList<Guid> originOwn, IReadOnlyList<StreamDigest> buckets,
+    CancellationToken cancellationToken = default) =>
+    Task.FromResult(0);
+
+  /// <summary>
+  /// #2657: returns to the local lane exactly the <paramref name="eventIds"/> still stored under
+  /// <paramref name="originServiceId"/>, the origin that answered it holds them as received from this service, with the
+  /// bookkeeping the written-here restoration uses (digests, sealed epochs, the held set, the repair ledger re-armed).
+  /// Nothing else moves. Default: nothing moves.
+  /// </summary>
+  /// <param name="originServiceId">The origin that named the events.</param>
+  /// <param name="eventIds">The events it named.</param>
+  /// <param name="cancellationToken">Cancellation.</param>
+  /// <returns>The events moved.</returns>
+  /// <docs>resilience/stream-integrity#an-origin-proves-what-was-written-here</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/WrittenHereProofSqlTests.cs:RestoreProven_ReturnsTheNamedRows_WithTheirBookkeeping_AndNoOtherAsync</tests>
+  /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/WorkCoordinatorDefaultsTests.cs:IntegrityRestoreProvenWrittenHereAsync_WithoutProviderSupport_MovesNothingAsync</tests>
+  Task<int> IntegrityRestoreProvenWrittenHereAsync(
+    Guid originServiceId, IReadOnlyList<Guid> eventIds, CancellationToken cancellationToken = default) =>
     Task.FromResult(0);
 
   /// <summary>
@@ -2747,6 +3436,18 @@ public interface IWorkCoordinator {
     Task.FromResult<IReadOnlyList<IntegrityDomainClaim>>([]);
 
   /// <summary>
+  /// Of <paramref name="eventIds"/>, each event this store holds whose stored first hop names a known origin, with that
+  /// origin (#2867): the evidence the redelivery receive path weighs before the owner of a child's namespace.
+  /// </summary>
+  /// <param name="eventIds">The events to look up.</param>
+  /// <param name="cancellationToken">Cancellation.</param>
+  /// <returns>Each held event's first-hop origin; empty when none, or when the store keeps no origins.</returns>
+  /// <docs>resilience/stream-integrity#the-first-hop-names-the-origin</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/OriginFirstHopCorrectionSqlTests.cs:FirstHopOrigins_ThroughTheCoordinator_AnswerTheHeldEventsAsync</tests>
+  Task<IReadOnlyDictionary<Guid, Guid>> GetFirstHopOriginsAsync(IReadOnlyList<Guid> eventIds, CancellationToken cancellationToken = default) =>
+    Task.FromResult<IReadOnlyDictionary<Guid, Guid>>(new Dictionary<Guid, Guid>());
+
+  /// <summary>
   /// Which of <paramref name="eventIds"/> the handled ledger records as handled here, and when the ledger's coverage
   /// starts (#2273). A repaired event inside the coverage that the ledger does not hold was never handled here.
   /// </summary>
@@ -2904,17 +3605,19 @@ public interface IWorkCoordinator {
   /// as its own. Run by the integrity audit each cycle: every distinct (origin, type) pair the ledger holds is judged
   /// once by <paramref name="isNotAuthoritative"/> (the audit passes
   /// <see cref="IntegrityDomainOwnership.IsNotAuthoritative"/>), and every row of a judged pair is forgotten. The judge
-  /// also receives the origin's last report (the later of its last checkpoint and the pair's last report on the ledger),
-  /// so the audit forgets the rows of a type no service owns once their origin has been silent past
-  /// <c>UnownedTypeOriginSilenceDays</c> (#2185): no owner can repair them and their origin no longer answers. Defaults
+  /// also receives the pair's own last report (the latest report across its rows, never the origin's checkpoint, #2703),
+  /// so the audit forgets the rows of a type no service owns once their origin has been silent about it past
+  /// <c>UnownedTypeOriginSilenceDays</c> (#2185): no owner can repair them and their origin no longer answers. A repair
+  /// answer that names types its origin does not serve forgets that origin's rows of them the same way (#2703). Defaults
   /// to nothing forgotten for engines with no ledger.
   /// </summary>
-  /// <param name="isNotAuthoritative">The judge, given the origin, the type and the origin's last report: true when no
+  /// <param name="isNotAuthoritative">The judge, given the origin, the type and the pair's last report: true when no
   /// owner will ever answer the pair's rows.</param>
   /// <param name="cancellationToken">Cancellation.</param>
   /// <returns>The ledger rows forgotten.</returns>
   /// <docs>resilience/stream-integrity#an-origin-that-does-not-own-the-type</docs>
   /// <docs>resilience/stream-integrity#a-type-no-service-owns</docs>
+  /// <docs>resilience/stream-integrity#an-origin-answers-every-request</docs>
   /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/IntegrityLedgerForgetNonOwnerSqlTests.cs</tests>
   /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/IntegrityLedgerUnownedAgeOutSqlTests.cs</tests>
   /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/WorkCoordinatorDefaultsTests.cs:IntegrityForgetNonOwnerLedgerRowsAsync_WithoutProviderSupport_ForgetsNothingAsync</tests>
@@ -2990,7 +3693,7 @@ public interface IWorkCoordinator {
 
   /// <summary>
   /// Reads the service's ledger buckets opened and closed since <paramref name="since"/> from the shared tally (#2261),
-  /// for <c>repair_progress_percent</c> and <c>backlog_eta_seconds</c>. Defaults to null (no reading) for engines with no
+  /// for <c>repair_close_ratio_percent</c> and <c>backlog_eta_seconds</c>. Defaults to null (no reading) for engines with no
   /// ledger: the gauges then report no series, never a zero.
   /// </summary>
   /// <param name="since">The window's start.</param>
@@ -3022,7 +3725,8 @@ public interface IWorkCoordinator {
   /// Advances the digest-epoch closure frontier (migration 092): folds every closable epoch —
   /// settled max beyond it AND no unsettled event inside its range — into immutable
   /// <c>wh_digest_epochs</c> bucket rows, up to <paramref name="maxEpochs"/> across all lanes.
-  /// Called from the maintenance cycle; the epoch substrate is inert without this.
+  /// Called from the maintenance cycle (<see cref="DigestEpochClosureCycle"/>, #3087: one epoch per call, up to the
+  /// cycle's cap); the epoch substrate is inert without this.
   /// </summary>
   /// <param name="settleSeconds">The settle window — MUST equal the audit's
   /// (<see cref="StreamIntegrityOptions.AuditSettleWindowMinutes"/> in seconds), or a seal could
@@ -3057,6 +3761,66 @@ public interface IWorkCoordinator {
   Task<int> CloseDigestEpochsAsync(
     int settleSeconds, int maxEpochs, long epochWidth, CancellationToken cancellationToken = default) =>
     CloseDigestEpochsAsync(settleSeconds, maxEpochs, cancellationToken);
+
+  /// <summary>
+  /// #3087: one closure statement of a maintenance cycle (<see cref="DigestEpochClosureCycle"/>): closes up to
+  /// <paramref name="maxEpochs"/> epochs, where an epoch found blocked by an unsettled event counts against the budget as
+  /// the read it is, never visits a lane in <paramref name="skipLanes"/>, and reports the lanes it found blocked so the
+  /// cycle's later statements skip them. With a width, the width is written first, as
+  /// <see cref="CloseDigestEpochsAsync(int, int, long, CancellationToken)"/> writes it. Default: the call without the skip
+  /// list, reporting no blocked lane, for engines without the substrate.
+  /// </summary>
+  /// <param name="settleSeconds">The settle window, which must equal the audit's.</param>
+  /// <param name="maxEpochs">Cap on epochs read this call, closed or found blocked.</param>
+  /// <param name="epochWidth">The width a lane met for the first time is pinned at; null writes none.</param>
+  /// <param name="skipLanes">Lanes the cycle's earlier statements found blocked.</param>
+  /// <param name="cancellationToken">Cancellation token.</param>
+  /// <returns>The epochs closed and the lanes found blocked.</returns>
+  /// <docs>resilience/stream-integrity#sealing</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/DigestEpochSqlTests.cs:Coordinator_ACycle_ReadsABlockedLaneOnce_ClosesTheOthers_AndTheNextCycleReadsItAgainAsync</tests>
+  /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/WorkCoordinatorDefaultsTests.cs:DigestEpochClosureCycle_WithoutProviderSupport_ClosesNothingAsync</tests>
+  async Task<DigestEpochClosure> CloseDigestEpochsAsync(
+      int settleSeconds, int maxEpochs, long? epochWidth, IReadOnlyCollection<Guid> skipLanes,
+      CancellationToken cancellationToken = default) {
+    var closed = epochWidth is { } width
+      ? await CloseDigestEpochsAsync(settleSeconds, maxEpochs, width, cancellationToken).ConfigureAwait(false)
+      : await CloseDigestEpochsAsync(settleSeconds, maxEpochs, cancellationToken).ConfigureAwait(false);
+    return new DigestEpochClosure(closed, []);
+  }
+
+  /// <summary>
+  /// #3087: re-checks the next batch of queued sealed received epochs (migration 593's heal queue), refolding those that
+  /// drifted, with the store's <c>integrity_epoch_heal_per_cycle</c> budget (default 8). Its own statement, run once per
+  /// maintenance cycle beside the cycle's closures (<see cref="DigestEpochClosureCycle"/>), so the closures, one epoch per
+  /// statement, never carry the heal's refolds. Default: nothing to heal, for engines without the substrate.
+  /// </summary>
+  /// <param name="cancellationToken">Cancellation token.</param>
+  /// <returns>Epochs refolded, or <c>-1</c> for engines without the substrate.</returns>
+  /// <docs>resilience/stream-integrity#healing-epochs-that-drifted</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/SealedEpochLateWriteSqlTests.cs:Closing_HealsTheQueue_WithTheConfiguredBudget_BesideTheEpochsItClosesAsync</tests>
+  /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/WorkCoordinatorDefaultsTests.cs:DigestEpochClosureCycle_WithoutProviderSupport_ClosesNothingAsync</tests>
+  Task<int> HealQueuedDigestEpochsAsync(CancellationToken cancellationToken = default) =>
+    Task.FromResult(-1);
+
+  /// <summary>
+  /// #3219: drains the sealed-epoch refold queue (#3205): up to <paramref name="maxEpochs"/> distinct queued epochs, oldest
+  /// first, each under a lock it only tries (an epoch another transaction is refolding stays queued), refolding the ones
+  /// whose fold drifted and advancing the origin generation once when a local sealed epoch was rewritten. It reports what
+  /// it drained and what still waits, and records the epochs that waited longer than <paramref name="staleAfter"/> as the
+  /// service's health fact <see cref="Observability.IntegrityHealthFacts.SEALED_EPOCH_REFOLDS_UNDRAINED"/>. Called by
+  /// every running instance on every maintenance tick, whatever the integrity options and however busy the service is,
+  /// because a commit queues wherever a sealed epoch exists. Default: no reading, for engines without the queue.
+  /// </summary>
+  /// <param name="maxEpochs">The most distinct epochs this call drains.</param>
+  /// <param name="staleAfter">How long an epoch may wait before it counts as not draining.</param>
+  /// <param name="cancellationToken">Cancellation token.</param>
+  /// <returns>The drain's reading, or <see cref="SealedEpochRefoldDrain.NotReported"/>.</returns>
+  /// <docs>resilience/stream-integrity#what-keeps-a-seal-true</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/SealedEpochLateWriteSqlTests.Drain.cs:TheDrain_RefoldsAQueuedReceivedEpoch_AndReportsWhatItDrainedAsync</tests>
+  /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/WorkCoordinatorDefaultsTests.cs:DrainSealedEpochRefoldsAsync_WithoutProviderSupport_ReportsNothingAsync</tests>
+  Task<SealedEpochRefoldDrain> DrainSealedEpochRefoldsAsync(
+      int maxEpochs, TimeSpan staleAfter, CancellationToken cancellationToken = default) =>
+    Task.FromResult(SealedEpochRefoldDrain.NotReported);
 
   /// <summary>
   /// #2363: whether a cut (a truncate, close the books, an archive, an end-of-life cut) waits until the history it removes
@@ -3164,13 +3928,260 @@ public interface IWorkCoordinator {
     Task.FromResult<WindowedDigestResult?>(null);
 
   /// <summary>
+  /// #3034: whether this store counts its archived history in a stream-level window
+  /// (<see cref="ComputeStreamDigestsWindowedCountingArchivedAsync"/> as an origin,
+  /// <see cref="ComputeStreamDigestsForChunkCountingArchivedAsync"/> as a consumer). A consumer asks an origin to count its
+  /// archived history (<see cref="RequestIntegrityManifest.CountsArchivedHistory"/>) only when it counts its own. The
+  /// default is false: such a store asks and answers live history only, as before.
+  /// </summary>
+  /// <docs>resilience/stream-integrity#a-window-counts-archived-history-at-stream-level</docs>
+  /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/WorkCoordinatorDefaultsTests.cs:ArchivedHistoryInWindows_WithoutProviderSupport_IsNeitherCountedNorAskedForAsync</tests>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/ArchivedHistoryStreamWindowSqlTests.cs:Origin_TheCoordinator_FoldsThroughTheArchivedWindow_AndSaysItCountsArchivedHistoryAsync</tests>
+  bool CountsArchivedHistoryInWindows => false;
+
+  /// <summary>
+  /// #3052: of <paramref name="streamIds"/>, the streams this service purged (a purge marker or a kept position): no
+  /// answer from this service can bring their purged events back. An origin names them on its answer's last bundle
+  /// (<see cref="Whizbang.Core.Minting.RedeliveryComposite.PurgedStreamIds"/>) when the answer carried none of their
+  /// events. The default names none, as an engine that keeps no purge record.
+  /// </summary>
+  /// <param name="streamIds">The streams a redelivery request named that its answer did not reach.</param>
+  /// <param name="cancellationToken">Cancellation token.</param>
+  /// <returns>The purged streams among them.</returns>
+  /// <docs>resilience/stream-integrity#an-event-the-origin-purged-is-a-recorded-loss</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/PurgedStreamRecordedLossSqlTests.cs</tests>
+  Task<IReadOnlyList<Guid>> IntegrityPurgedStreamsAsync(IReadOnlyList<Guid> streamIds, CancellationToken cancellationToken = default) =>
+    Task.FromResult<IReadOnlyList<Guid>>([]);
+
+  /// <summary>
+  /// #3052: marks this service's repair-ledger deficit rows of <paramref name="streamIds"/> under
+  /// <paramref name="originServiceId"/> as ones repair cannot change, because the origin answered that it purged those
+  /// streams: no answer will bring their missing events. Returns the rows this call marked (a row already marked is not
+  /// returned), so each is reported once. A marked row stops being requested and is reported again only if either side's
+  /// digest changes. The default marks none.
+  /// </summary>
+  /// <param name="originServiceId">The origin that answered.</param>
+  /// <param name="streamIds">The streams it said it purged.</param>
+  /// <param name="now">The mark's instant.</param>
+  /// <param name="cancellationToken">Cancellation token.</param>
+  /// <returns>The rows marked.</returns>
+  /// <docs>resilience/stream-integrity#an-event-the-origin-purged-is-a-recorded-loss</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/PurgedStreamRecordedLossSqlTests.cs</tests>
+  Task<IReadOnlyList<IntegrityRepairLedger.DivergenceKey>> IntegrityMarkPurgedStreamsUnhealableAsync(
+    Guid originServiceId, IReadOnlyList<Guid> streamIds, DateTimeOffset now, CancellationToken cancellationToken = default) =>
+    Task.FromResult<IReadOnlyList<IntegrityRepairLedger.DivergenceKey>>([]);
+
+  /// <summary>
+  /// #3052: whether a window's type-level mismatch is exactly what this service has recorded as lost: the per-stream
+  /// ledger rows of the (tenant, type) under <paramref name="originServiceId"/> that repair cannot change, over their
+  /// windows inside <c>[sinceSequence, untilSequence)</c>, account for the whole difference (both hash lanes and the
+  /// count). Such a window is not drilled down again: every stream it would name is already recorded. Any other
+  /// difference beside them (a new gap, a changed digest) and the answer is false. The default is false.
+  /// </summary>
+  /// <param name="originServiceId">The origin compared.</param>
+  /// <param name="tenantScope">The tenant; null for none.</param>
+  /// <param name="eventType">The type.</param>
+  /// <param name="sinceSequence">Inclusive window start.</param>
+  /// <param name="untilSequence">Exclusive window end.</param>
+  /// <param name="differenceLo">The origin's lane 0 XOR this service's.</param>
+  /// <param name="differenceHi">The origin's lane 1 XOR this service's.</param>
+  /// <param name="differenceCount">The origin's count minus this service's.</param>
+  /// <param name="cancellationToken">Cancellation token.</param>
+  /// <returns>True when the recorded losses account for the whole difference.</returns>
+  /// <docs>resilience/stream-integrity#an-event-the-origin-purged-is-a-recorded-loss</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/PurgedStreamRecordedLossSqlTests.cs</tests>
+  [System.Diagnostics.CodeAnalysis.SuppressMessage("Major Code Smell", "S107:Methods should not have too many parameters", Justification = "The window's key (origin, tenant, type), its range, and the difference to account for (two lanes and a count).")]
+  Task<bool> IntegrityWindowMismatchIsRecordedLossAsync(
+    Guid originServiceId, string? tenantScope, string eventType, long sinceSequence, long untilSequence,
+    long differenceLo, long differenceHi, long differenceCount, CancellationToken cancellationToken = default) =>
+    Task.FromResult(false);
+
+  /// <summary>
+  /// #3054: of <paramref name="streamIds"/>, the streams whose archived history this service cannot place in a window: its
+  /// archive holds a row of the stream with neither an origin nor a commit sequence (a prefix truncate's archive before it
+  /// kept each event's place). A stream-level answer names them (<see cref="IntegrityManifest.UncomparableStreamIds"/>).
+  /// The default names none, as an engine whose archive keeps every event's place.
+  /// </summary>
+  /// <param name="streamIds">The streams an answer names.</param>
+  /// <param name="cancellationToken">Cancellation token.</param>
+  /// <returns>The streams among them that cannot be compared.</returns>
+  /// <docs>resilience/stream-integrity#a-stream-the-origin-cannot-compare</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/UncomparableStreamSqlTests.cs</tests>
+  /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/WorkCoordinatorDefaultsTests.cs:UncomparableStreams_WithoutProviderSupport_NameRecordAndExplainNothingAsync</tests>
+  Task<IReadOnlyList<Guid>> IntegrityUnplaceableArchivedStreamsAsync(IReadOnlyList<Guid> streamIds, CancellationToken cancellationToken = default) =>
+    Task.FromResult<IReadOnlyList<Guid>>([]);
+
+  /// <summary>
+  /// #3054: records, under <paramref name="originServiceId"/>, each stream its stream-level answer named as one it cannot
+  /// compare: a repair-ledger row each, never a deficit, marked as a loss no repair changes, so no repair asks for it and the
+  /// ledger re-check leaves it alone. Pairs by position: <paramref name="originDigests"/> are the answer's digests of those
+  /// streams, <paramref name="localDigests"/> this service's (null where it holds none). Returns the rows this call recorded
+  /// (a row recorded so already is not returned), so each is reported once. The default records none.
+  /// </summary>
+  /// <param name="originServiceId">The origin that answered.</param>
+  /// <param name="originDigests">The answer's digests of the streams it cannot compare.</param>
+  /// <param name="localDigests">This service's digests of the same buckets, or null.</param>
+  /// <param name="windowSince">The answer's window start.</param>
+  /// <param name="windowUntil">The answer's window end (exclusive).</param>
+  /// <param name="now">The record's instant.</param>
+  /// <param name="cancellationToken">Cancellation token.</param>
+  /// <returns>The rows recorded.</returns>
+  /// <docs>resilience/stream-integrity#a-stream-the-origin-cannot-compare</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/UncomparableStreamSqlTests.cs</tests>
+  /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/WorkCoordinatorDefaultsTests.cs:UncomparableStreams_WithoutProviderSupport_NameRecordAndExplainNothingAsync</tests>
+  Task<IReadOnlyList<IntegrityRepairLedger.DivergenceKey>> IntegrityRecordUncomparableStreamsAsync(
+    Guid originServiceId, IReadOnlyList<StreamDigest> originDigests, IReadOnlyList<StreamDigest?> localDigests,
+    long windowSince, long windowUntil, DateTimeOffset now, CancellationToken cancellationToken = default) =>
+    Task.FromResult<IReadOnlyList<IntegrityRepairLedger.DivergenceKey>>([]);
+
+  /// <summary>
+  /// #3010: records, under <paramref name="originServiceId"/>, each equal-count, different-fold stream bucket of a windowed
+  /// stream-level answer that an earlier audit already reported with exactly the same digests (paired by position, as
+  /// <see cref="IntegrityRecordUncomparableStreamsAsync"/>): a difference no redelivery changes and nothing else changed
+  /// either, recorded as a stream that cannot be compared, so its window is not drilled into every audit. A difference seen
+  /// once, or one whose digests moved since, is not recorded: the engine may still be resolving it. Returns the rows this
+  /// call recorded, and those an earlier call recorded with the same digests (so each is left out of every report, and
+  /// warned about once). The default records none.
+  /// </summary>
+  /// <param name="originServiceId">The origin that answered.</param>
+  /// <param name="originDigests">The answer's digests of the equal-count, different-fold buckets.</param>
+  /// <param name="localDigests">This service's digests of the same buckets.</param>
+  /// <param name="windowSince">The answer's window start.</param>
+  /// <param name="windowUntil">The answer's window end (exclusive).</param>
+  /// <param name="now">The record's instant.</param>
+  /// <param name="cancellationToken">Cancellation token.</param>
+  /// <returns>The rows recorded now or before, each saying which.</returns>
+  /// <docs>resilience/stream-integrity#a-stream-the-origin-cannot-compare</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/SettledIdentityDifferenceSqlTests.cs</tests>
+  /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/WorkCoordinatorDefaultsTests.cs:SettledIdentityDifferences_WithoutProviderSupport_RecordNothingAsync</tests>
+  Task<IReadOnlyList<SettledIdentityDifference>> IntegrityRecordSettledIdentityDifferencesAsync(
+    Guid originServiceId, IReadOnlyList<StreamDigest> originDigests, IReadOnlyList<StreamDigest?> localDigests,
+    long windowSince, long windowUntil, DateTimeOffset now, CancellationToken cancellationToken = default) =>
+    Task.FromResult<IReadOnlyList<SettledIdentityDifference>>([]);
+
+  /// <summary>
+  /// #3054: whether a window's type-level mismatch is the difference the streams the origin cannot compare were learned to
+  /// explain. With such a stream recorded in the window, the difference is learned once the window's drill-down is done (no
+  /// stream row of the type still open in it, no drill-down cursor of it kept); a learned difference that no longer
+  /// matches is forgotten, so the window is drilled again and anything new in it is named. Such a window is not drilled down
+  /// again and stays unsealed. The default is false.
+  /// </summary>
+  /// <param name="originServiceId">The origin compared.</param>
+  /// <param name="tenantScope">The tenant; null for none.</param>
+  /// <param name="eventType">The type.</param>
+  /// <param name="sinceSequence">Inclusive window start.</param>
+  /// <param name="untilSequence">Exclusive window end.</param>
+  /// <param name="differenceLo">The origin's lane 0 XOR this service's.</param>
+  /// <param name="differenceHi">The origin's lane 1 XOR this service's.</param>
+  /// <param name="differenceCount">The origin's count minus this service's.</param>
+  /// <param name="cancellationToken">Cancellation token.</param>
+  /// <returns>True when the streams the origin cannot compare explain the whole difference.</returns>
+  /// <docs>resilience/stream-integrity#a-stream-the-origin-cannot-compare</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/UncomparableStreamSqlTests.cs</tests>
+  /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/WorkCoordinatorDefaultsTests.cs:UncomparableStreams_WithoutProviderSupport_NameRecordAndExplainNothingAsync</tests>
+  [System.Diagnostics.CodeAnalysis.SuppressMessage("Major Code Smell", "S107:Methods should not have too many parameters", Justification = "The window's key (origin, tenant, type), its range, and the difference to explain (two lanes and a count).")]
+  Task<bool> IntegrityWindowMismatchIsUncomparableAsync(
+    Guid originServiceId, string? tenantScope, string eventType, long sinceSequence, long untilSequence,
+    long differenceLo, long differenceHi, long differenceCount, CancellationToken cancellationToken = default) =>
+    Task.FromResult(false);
+
+  /// <summary>
+  /// #3034: <see cref="ComputeStreamDigestsWindowedAsync"/> over this service's own lane, counting in each stream's digest
+  /// the stream's history held only in the archive: events archived to the archive table, and events archived to an object
+  /// store whose positions are indexed, where the index accounts for every event the stream's cut carried (so an event the
+  /// digests leave out is never counted). A stream with a superseding event in its archive is counted live only, as before.
+  /// Null when this engine cannot; the origin then answers live history only and does not echo the ask.
+  /// </summary>
+  /// <param name="eventTypes">Types to fold (null = all).</param>
+  /// <param name="sinceSequence">Inclusive window start.</param>
+  /// <param name="untilSequence">Exclusive window end; null = through the settled max.</param>
+  /// <param name="resumeAfterStreamId">Page start: only streams above this id (null = from the first).</param>
+  /// <param name="maxDigests">The asker's page bound: whole streams are paged, never split.</param>
+  /// <param name="settleWindow">Only events older than this count.</param>
+  /// <param name="cancellationToken">Cancellation token.</param>
+  /// <returns>The page, or null when unsupported.</returns>
+  /// <docs>resilience/stream-integrity#a-window-counts-archived-history-at-stream-level</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/ArchivedHistoryStreamWindowSqlTests.cs</tests>
+  Task<WindowedDigestResult?> ComputeStreamDigestsWindowedCountingArchivedAsync(
+    IReadOnlyList<string>? eventTypes, long sinceSequence, long? untilSequence, Guid? resumeAfterStreamId, int maxDigests,
+    TimeSpan settleWindow, CancellationToken cancellationToken = default) =>
+    Task.FromResult<WindowedDigestResult?>(null);
+
+  /// <summary>
+  /// #3052: <see cref="ComputeStreamDigestsWindowedForStreamsAsync"/> counting the named streams' archived history as
+  /// <see cref="ComputeStreamDigestsWindowedCountingArchivedAsync"/> counts it (the archive table, an object store's
+  /// position index, and the positions a purge kept), for an asker that names its streams (a ledger re-check) and asks for
+  /// archived history. Null when this engine cannot; the origin then answers live history only and does not echo the ask.
+  /// </summary>
+  /// <param name="eventTypes">The types asked for; null = all.</param>
+  /// <param name="sinceSequence">Inclusive window start.</param>
+  /// <param name="untilSequence">Exclusive window end; null = through the settled head.</param>
+  /// <param name="streamIds">The streams named.</param>
+  /// <param name="settleWindow">Only events older than this count.</param>
+  /// <param name="cancellationToken">Cancellation token.</param>
+  /// <returns>The named streams' digests, or null when unsupported.</returns>
+  /// <docs>resilience/stream-integrity#a-window-counts-archived-history-at-stream-level</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/ArchivedHistoryStreamWindowSqlTests.cs:Origin_ANamedAskCountingArchivedHistory_CountsTheNamedStreamsAloneAsync</tests>
+  Task<WindowedDigestResult?> ComputeStreamDigestsWindowedForStreamsCountingArchivedAsync(
+    IReadOnlyList<string>? eventTypes, long sinceSequence, long? untilSequence, IReadOnlyList<Guid> streamIds,
+    TimeSpan settleWindow, CancellationToken cancellationToken = default) =>
+    Task.FromResult<WindowedDigestResult?>(null);
+
+  /// <summary>
+  /// #3034: <see cref="ComputeStreamDigestsForChunkAsync"/> over the window <c>[sinceSequence, untilSequence)</c>,
+  /// counting the events this store holds from the origin in its archive table at their origin positions, as the origin
+  /// counts its archived history when it echoes <see cref="IntegrityManifest.CountsArchivedHistory"/>. A stream this store
+  /// archived to an object store (whose received events keep no position index), whose archive holds a superseding event, or
+  /// whose archive holds an event with neither an origin nor a position (#3054: a prefix truncate's archive before it kept
+  /// each event's place) cannot be folded by window, and is returned as <see cref="ArchivedChunkFold.Unfoldable"/>: neither
+  /// side compares it.
+  /// Null when this engine cannot.
+  /// </summary>
+  /// <param name="originServiceId">The origin whose received lane is compared.</param>
+  /// <param name="streamIds">The manifest chunk's streams.</param>
+  /// <param name="sinceSequence">Inclusive window start on the origin's sequence.</param>
+  /// <param name="untilSequence">Exclusive window end.</param>
+  /// <param name="settleWindow">Only events older than this count.</param>
+  /// <param name="cancellationToken">Cancellation token.</param>
+  /// <returns>The fold and the streams it cannot fold, or null when unsupported.</returns>
+  /// <docs>resilience/stream-integrity#a-window-counts-archived-history-at-stream-level</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/ArchivedHistoryStreamWindowSqlTests.cs</tests>
+  Task<ArchivedChunkFold?> ComputeStreamDigestsForChunkCountingArchivedAsync(
+    Guid originServiceId, IReadOnlyList<Guid> streamIds, long sinceSequence, long untilSequence, TimeSpan settleWindow,
+    CancellationToken cancellationToken = default) =>
+    Task.FromResult<ArchivedChunkFold?>(null);
+
+  /// <summary>
+  /// #2815: the origin's answer to a re-check that names its streams: the digests of exactly <paramref name="streamIds"/>
+  /// on this service's own lane over the window <c>[sinceSequence, untilSequence)</c>, clamped at the settled head as
+  /// <see cref="ComputeStreamDigestsWindowedAsync"/> clamps it, folded by the same rule, unpaged (the asker bounds the
+  /// streams it names). A stream with nothing in the window has no row. Null when this engine cannot fold a window by
+  /// stream; the origin then answers every stream of the types, paged.
+  /// </summary>
+  /// <param name="eventTypes">The types asked for; null = all.</param>
+  /// <param name="sinceSequence">Inclusive window start.</param>
+  /// <param name="untilSequence">Exclusive window end; null = through the settled head.</param>
+  /// <param name="streamIds">The streams to fold.</param>
+  /// <param name="settleWindow">Only events older than this count.</param>
+  /// <param name="cancellationToken">Cancellation token.</param>
+  /// <returns>The window's digests of those streams and the watermark, or null when unsupported.</returns>
+  /// <docs>resilience/stream-integrity#a-recheck-walks-a-wide-window</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/IntegrityRecheckWindowSqlTests.cs</tests>
+  Task<WindowedDigestResult?> ComputeStreamDigestsWindowedForStreamsAsync(
+    IReadOnlyList<string>? eventTypes, long sinceSequence, long? untilSequence, IReadOnlyList<Guid> streamIds,
+    TimeSpan settleWindow, CancellationToken cancellationToken = default) =>
+    Task.FromResult<WindowedDigestResult?>(null);
+
+  /// <summary>
   /// The CHUNK-BOUNDED local fold for stream-level manifest COMPARISON: digests for exactly
   /// <paramref name="streamIds"/> on the origin's received lane, optionally limited to the
   /// half-open window <c>[sinceSequence, untilSequence)</c> (both null = full history). The local
-  /// side of a chunk comparison only ever needs the streams the chunk names — observed live,
+  /// side of a chunk comparison only ever needs the streams the chunk names: observed live,
   /// folding the whole lane (or the whole window) to check one 500-stream chunk OOM-crashlooped
   /// an entire fleet within seconds of each audit. Memory is bounded by the chunk size no matter
-  /// how large the lane is. Null return = unsupported (callers fall back to the legacy paths).
+  /// how large the lane is. Null return = unsupported (callers fall back to the legacy paths). #2978: a window also counts
+  /// the events of a stream archived here that its cut carried without a position and the position fill then placed
+  /// inside the window, at their placed positions; the full history counts what the cut carried instead.
   /// </summary>
   /// <param name="originServiceId">The origin whose received lane is compared.</param>
   /// <param name="streamIds">The manifest chunk's stream set (bounded by the origin's chunk size).</param>
@@ -3179,11 +4190,125 @@ public interface IWorkCoordinator {
   /// <param name="settleWindow">Only events older than this count — matching the answer side.</param>
   /// <param name="cancellationToken">Cancellation token.</param>
   /// <docs>resilience/stream-integrity</docs>
+  /// <docs>resilience/stream-integrity#a-window-counts-the-carried-events-placed-in-it</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/ArchivedCarriedWindowFoldSqlTests.cs</tests>
   Task<IReadOnlyList<StreamDigest>?> ComputeStreamDigestsForChunkAsync(
     Guid originServiceId, IReadOnlyList<Guid> streamIds,
     long? sinceSequence, long? untilSequence, TimeSpan settleWindow,
     CancellationToken cancellationToken = default) =>
     Task.FromResult<IReadOnlyList<StreamDigest>?>(null);
+
+  /// <summary>
+  /// #2927: the digests of this service's own events from <paramref name="originServiceId"/> at or below the floors that
+  /// origin announced (each stream's events whose origin stream version, or stream version when the origin's is not
+  /// recorded, is at or below its floor), per (tenant, type, stream), folded by the rule every comparison fold uses and
+  /// split as the comparison counts them: what the placed fold of <c>[sinceSequence, untilSequence)</c> counts, and what
+  /// is held without the origin's sequence. Both null: the whole history, everything placed. A comparison with that
+  /// origin leaves these out of its own folds, so both sides compare what both still hold. Null when this engine cannot
+  /// fold them: nothing is left out, and the surplus stays visible.
+  /// </summary>
+  /// <param name="originServiceId">The origin that announced the floors.</param>
+  /// <param name="floors">The announced floors.</param>
+  /// <param name="sinceSequence">The compared window's inclusive start; null with <paramref name="untilSequence"/> for the whole history.</param>
+  /// <param name="untilSequence">The compared window's exclusive end.</param>
+  /// <param name="settleWindow">Only events older than this count, as in the folds compared.</param>
+  /// <param name="cancellationToken">Cancellation token.</param>
+  /// <returns>The prefix to leave out, or null when unsupported or failed.</returns>
+  /// <docs>resilience/stream-integrity#a-cut-that-carried-nothing-is-announced</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/IntegrityUncarriedCutSqlTests.cs:CutPrefix_FoldsOnlyThisServicesEventsAtOrBelowTheFloor_SplitAsTheComparisonCountsThemAsync</tests>
+  /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/WorkCoordinatorDefaultsTests.cs:ComputeCutPrefixDigestsAsync_WithoutProviderSupport_LeavesNothingOutAsync</tests>
+  Task<IntegrityCutPrefix?> ComputeCutPrefixDigestsAsync(
+    Guid originServiceId, IReadOnlyList<StreamCutFloor> floors, long? sinceSequence, long? untilSequence,
+    TimeSpan settleWindow, CancellationToken cancellationToken = default) =>
+    Task.FromResult<IntegrityCutPrefix?>(null);
+
+  /// <summary>
+  /// #2927: the epoch grid of this service's own lane: the width its epochs fold by and the end of the history sealed into
+  /// them. An integrity answer aligns a type-level window to it, so a window over sealed history folds whole epochs, which
+  /// keep what cuts removed. Null when this engine keeps no epochs, none is sealed yet, or on failure: the answer is then
+  /// over the exact window asked, as before.
+  /// </summary>
+  /// <param name="cancellationToken">Cancellation token.</param>
+  /// <returns>The grid, or null.</returns>
+  /// <docs>resilience/stream-integrity#a-window-over-cut-history-follows-the-epochs</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/TwoServiceCutHistoryRealShapeTests.cs</tests>
+  /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/WorkCoordinatorDefaultsTests.cs:GetIntegrityEpochGridAsync_WithoutProviderSupport_IsNullAsync</tests>
+  Task<IntegrityEpochGrid?> GetIntegrityEpochGridAsync(CancellationToken cancellationToken = default) =>
+    Task.FromResult<IntegrityEpochGrid?>(null);
+
+  /// <summary>
+  /// #2927: the streams this service cut before cuts carried their digest, with the version each cut reached, for an
+  /// integrity answer to announce: of <paramref name="streamIds"/> (null: every stream), at most <paramref name="limit"/>,
+  /// each only while the cut still stands. Recorded once, by the migration that introduced them. Empty when this engine
+  /// keeps none, or on failure: the answer then announces nothing, and its consumers see the surplus as before.
+  /// </summary>
+  /// <param name="streamIds">The streams an answer names, or null for a type-level answer.</param>
+  /// <param name="limit">The most floors one answer announces.</param>
+  /// <param name="cancellationToken">Cancellation token.</param>
+  /// <returns>The floors to announce.</returns>
+  /// <docs>resilience/stream-integrity#a-cut-that-carried-nothing-is-announced</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/IntegrityUncarriedCutSqlTests.cs:Floors_AreAnnouncedOnlyWhileTheCutStands_ForTheStreamsAskedAsync</tests>
+  /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/WorkCoordinatorDefaultsTests.cs:IntegrityUncarriedCutFloorsAsync_WithoutProviderSupport_AnnouncesNoneAsync</tests>
+  Task<IReadOnlyList<StreamCutFloor>> IntegrityUncarriedCutFloorsAsync(
+    IReadOnlyList<Guid>? streamIds, int limit, CancellationToken cancellationToken = default) =>
+    Task.FromResult<IReadOnlyList<StreamCutFloor>>([]);
+
+  /// <summary>
+  /// #3044: claims up to <paramref name="limit"/> streams of <paramref name="originServiceId"/> whose start this service
+  /// could not settle alone (held from above version 1, no recorded cut) and that are due an ask (never asked, or asked
+  /// <paramref name="reaskAfter"/> before <paramref name="now"/>), stamping them with <paramref name="requestId"/>, the
+  /// audit ask that carries the question. Empty when this engine keeps no start records, or on failure: nothing is asked.
+  /// </summary>
+  /// <param name="originServiceId">The origin the audit asks.</param>
+  /// <param name="requestId">The ask's id, which its answer echoes.</param>
+  /// <param name="now">The audit's clock.</param>
+  /// <param name="reaskAfter">How long an open start waits between asks.</param>
+  /// <param name="limit">The most streams one ask names.</param>
+  /// <param name="cancellationToken">Cancellation token.</param>
+  /// <returns>The streams to ask about.</returns>
+  /// <docs>resilience/stream-integrity#a-lost-first-event-is-told-from-a-cut</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/Convergence/ConvergenceStreamStartTests.cs:ALostFirstEvent_TheOriginHolds_IsSettledNotTruncated_AndRepairedAsync</tests>
+  /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/WorkCoordinatorDefaultsTests.cs:StreamStartMethods_WithoutProviderSupport_AskAnswerAndSettleNothingAsync</tests>
+  Task<IReadOnlyList<Guid>> IntegrityClaimStreamStartQuestionsAsync(
+    Guid originServiceId, Guid requestId, DateTimeOffset now, TimeSpan reaskAfter, int limit,
+    CancellationToken cancellationToken = default) =>
+    Task.FromResult<IReadOnlyList<Guid>>([]);
+
+  /// <summary>
+  /// #3044: the origin's side of a stream start question: for each of <paramref name="streamIds"/>, the lowest version this
+  /// service holds, live or archived, and the floor of a cut it recorded. Empty when this engine cannot tell, or on failure:
+  /// the asker then reads every start it asked about as one its origin cannot answer, and never guesses.
+  /// </summary>
+  /// <param name="streamIds">The streams asked about.</param>
+  /// <param name="cancellationToken">Cancellation token.</param>
+  /// <returns>One answer per stream asked about.</returns>
+  /// <docs>resilience/stream-integrity#a-lost-first-event-is-told-from-a-cut</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/Convergence/ConvergenceStreamStartTests.cs:ACutTheOriginMadeToo_IsSettledByTheOriginsFloorAsync</tests>
+  /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/WorkCoordinatorDefaultsTests.cs:StreamStartMethods_WithoutProviderSupport_AskAnswerAndSettleNothingAsync</tests>
+  Task<IReadOnlyList<StreamStartAnswer>> IntegrityStreamStartsAsync(
+    IReadOnlyList<Guid> streamIds, CancellationToken cancellationToken = default) =>
+    Task.FromResult<IReadOnlyList<StreamStartAnswer>>([]);
+
+  /// <summary>
+  /// #3044: records an origin's answer to the stream start questions the ask <paramref name="requestId"/> carried: a start
+  /// the origin holds from version 1 is settled not truncated (repair resends what was lost), one it cut too is settled
+  /// truncated at its floor, and one it can settle neither way stays open. <paramref name="answers"/> null is an answer
+  /// from an origin that predates the question: every start asked stays open. Returns what was settled, and each start
+  /// left open the first time it is (to report it once). Empty when this engine keeps no start records, or on failure.
+  /// </summary>
+  /// <param name="originServiceId">The origin that answered.</param>
+  /// <param name="requestId">The ask the answer echoes.</param>
+  /// <param name="answers">The answer's <see cref="IntegrityManifest.StreamStarts"/>.</param>
+  /// <param name="now">The receiving clock.</param>
+  /// <param name="cancellationToken">Cancellation token.</param>
+  /// <returns>The starts settled, and those newly left open.</returns>
+  /// <docs>resilience/stream-integrity#a-lost-first-event-is-told-from-a-cut</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/Convergence/ConvergenceStreamStartTests.cs:ACutNeitherSideRecorded_IsReportedOnce_AndSettledByTheOperatorAsync</tests>
+  /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/WorkCoordinatorDefaultsTests.cs:StreamStartMethods_WithoutProviderSupport_AskAnswerAndSettleNothingAsync</tests>
+  Task<IReadOnlyList<StreamStartSettlement>> IntegritySettleStreamStartsAsync(
+    Guid originServiceId, Guid requestId, IReadOnlyList<StreamStartAnswer>? answers, DateTimeOffset now,
+    CancellationToken cancellationToken = default) =>
+    Task.FromResult<IReadOnlyList<StreamStartSettlement>>([]);
 
   /// <summary>
   /// #2102: the digests of the events this store holds from <paramref name="originServiceId"/> WITHOUT the origin's
@@ -3209,6 +4334,123 @@ public interface IWorkCoordinator {
     Task.FromResult<IReadOnlyList<StreamDigest>>([]);
 
   /// <summary>
+  /// #3265: the digests of the events this store received from <paramref name="originServiceId"/> without the origin's
+  /// position and then cut before the position was known: carried, unplaced, their removal parked outside every epoch. No
+  /// window counts them, and the store no longer holds them, so a windowed comparison asks whether they could be what a
+  /// short bucket lacks, and sends that bucket to the held-subset search, which places them by verification. One row per
+  /// (tenant, type) with <see cref="StreamDigest.StreamId"/> = <see cref="Guid.Empty"/>; only events received before the
+  /// settle window count, as in every digest fold. The default returns nothing: a store that cannot tell carries no such
+  /// events as far as a comparison knows, and compares as before.
+  /// </summary>
+  /// <param name="originServiceId">The origin the events were received from.</param>
+  /// <param name="eventTypes">The event types to fold.</param>
+  /// <param name="settleWindow">Only events received before this window count, matching the windowed folds.</param>
+  /// <param name="cancellationToken">Cancellation token.</param>
+  /// <returns>The folds; empty when there are none, or the store cannot tell.</returns>
+  /// <docs>resilience/stream-integrity#a-carried-event-the-origin-cannot-position-is-placed-by-its-digest</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/VerifiedPlacementSqlTests.Carried.cs:CarriedUnplacedTypeDigests_FoldEachTenantAndTypesSettledUnplacedCarriedEvents_AndNothingElseAsync</tests>
+  /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/WorkCoordinatorDefaultsTests.cs:ComputeCarriedUnplacedDigestsAsync_WithoutProviderSupport_ReturnsNothingAsync</tests>
+  Task<IReadOnlyList<StreamDigest>> ComputeCarriedUnplacedDigestsAsync(
+    Guid originServiceId, IReadOnlyList<string> eventTypes, TimeSpan settleWindow, CancellationToken cancellationToken = default) =>
+    Task.FromResult<IReadOnlyList<StreamDigest>>([]);
+
+  /// <summary>
+  /// #3321: which of <paramref name="buckets"/> hold an event an operator excluded that <paramref name="originServiceId"/>
+  /// answered unknown. The origin may still count it: it answers unknown for an event it purged before it kept per-event
+  /// positions, which its sealed epoch keeps counting. A windowed comparison sends such a bucket to the held-subset search
+  /// when it is short, and the search tells by digest which of the excluded events the origin counts there. The default
+  /// returns none: a store that cannot tell compares as before.
+  /// </summary>
+  /// <param name="originServiceId">The origin the events were received from.</param>
+  /// <param name="buckets">The (tenant, type) buckets to look in.</param>
+  /// <param name="cancellationToken">Cancellation token.</param>
+  /// <returns>The tenant ('' when none) and type of each bucket that holds one.</returns>
+  /// <docs>resilience/integrity-exclusions#an-excluded-event-the-origin-still-counts</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/VerifiedPlacementSqlTests.Excluded.cs:UnknownBuckets_NamesOnlyTheAskedBucketsHoldingAnUnknownMarkAsync</tests>
+  /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/WorkCoordinatorDefaultsTests.cs:IntegrityBucketsWithUnknownExclusionsAsync_WithoutProviderSupport_NamesNoneAsync</tests>
+  Task<IReadOnlyList<(string TenantScope, string EventType)>> IntegrityBucketsWithUnknownExclusionsAsync(
+    Guid originServiceId, IReadOnlyList<StreamDigest> buckets, CancellationToken cancellationToken = default) =>
+    Task.FromResult<IReadOnlyList<(string TenantScope, string EventType)>>([]);
+
+  /// <summary>
+  /// #3014: places, by verification, the events this store holds from <paramref name="originServiceId"/> without the
+  /// origin's commit sequence in the one epoch the window <c>[sinceSequence, untilSequence)</c> is, when that window's fold
+  /// here with them placed equals the origin's digest of each bucket in <paramref name="originBuckets"/> exactly. Only
+  /// events the origin answered unknown at least <paramref name="unknownAnswersBeforeResolution"/> times are placed: one
+  /// it can still position is left to the origin-position fill. All or nothing: a window that is not one epoch of this
+  /// store's lane for the origin, a bucket that does not verify, or a held event the origin may still position places
+  /// nothing. A seal never passes an event nobody positioned, placed or excluded, so a window that matches only with held
+  /// events seals only once they are placed. The default places nothing, and such a window stays unsealed.
+  /// </summary>
+  /// <param name="originServiceId">The origin the events were received from.</param>
+  /// <param name="sinceSequence">The window's inclusive start.</param>
+  /// <param name="untilSequence">The window's exclusive end.</param>
+  /// <param name="originBuckets">The origin's (tenant, type) digests of the window that the held events completed.</param>
+  /// <param name="unknownAnswersBeforeResolution">The unknown answers after which the origin can no longer position an
+  /// event (<see cref="OriginPositionFillOptions.UnknownAnswersBeforeResolution"/>).</param>
+  /// <param name="settleWindow">Only events older than this count, matching the windowed folds.</param>
+  /// <param name="cancellationToken">Cancellation token.</param>
+  /// <returns>The events placed; 0 when nothing was.</returns>
+  /// <docs>resilience/stream-integrity#a-seal-never-passes-an-event-nobody-settled</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/VerifiedPlacementSqlTests.Window.cs</tests>
+  [System.Diagnostics.CodeAnalysis.SuppressMessage("Major Code Smell", "S107:Methods should not have too many parameters", Justification = "The window being placed in, the origin's digests that verify it, the unknown-answer bound and the settle horizon: a request object would become public API in Core and would have to be versioned alongside the method.")]
+  Task<int> IntegrityPlaceHeldInWindowAsync(
+    Guid originServiceId, long sinceSequence, long untilSequence, IReadOnlyList<StreamDigest> originBuckets,
+    int unknownAnswersBeforeResolution, TimeSpan settleWindow, CancellationToken cancellationToken = default) =>
+    Task.FromResult(0);
+
+  /// <summary>
+  /// #3071, #3075: for each bucket of a one-epoch window whose held events cover the deficit without all belonging there,
+  /// places the one subset of them whose size is the deficit and whose digest is the difference, by verification: the
+  /// epoch's fold here with it placed equals the origin's. Within <paramref name="maxCandidates"/> candidates and
+  /// <paramref name="maxCombinations"/> combinations the subset is tried in combinations; past either, the bucket's whole
+  /// held set is searched by digest, reading at most <paramref name="maxPairs"/> pairs (#3243). No match, more than one,
+  /// or a search past its bound places nothing, and the outcome says why. The default places nothing.
+  /// </summary>
+  /// <param name="originServiceId">The origin the events were received from.</param>
+  /// <param name="sinceSequence">The window's inclusive start.</param>
+  /// <param name="untilSequence">The window's exclusive end.</param>
+  /// <param name="originBuckets">The origin's (tenant, type) digests of the window for the buckets to search.</param>
+  /// <param name="unknownAnswersBeforeResolution">The unknown answers after which the origin can no longer position an event.</param>
+  /// <param name="settleWindow">Only events older than this count, matching the windowed folds.</param>
+  /// <param name="maxCandidates">The most held events of a bucket searched (<see cref="OriginPositionFillOptions.HeldSubsetMaxCandidates"/>).</param>
+  /// <param name="maxCombinations">The most combinations evaluated for a bucket (<see cref="OriginPositionFillOptions.HeldSubsetMaxCombinations"/>).</param>
+  /// <param name="maxPairs">The most pairs a search by digest reads for a bucket (<see cref="OriginPositionFillOptions.HeldSubsetMaxPairs"/>).</param>
+  /// <param name="cancellationToken">Cancellation token.</param>
+  /// <returns>One outcome per bucket searched; empty when nothing was.</returns>
+  /// <docs>resilience/stream-integrity#a-seal-never-passes-an-event-nobody-settled</docs>
+  /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/WorkCoordinatorDefaultsTests.cs:IntegrityPlaceHeldSubsetsInWindowAsync_WithoutProviderSupport_PlacesNothingAsync</tests>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/VerifiedPlacementSqlTests.Subset.cs</tests>
+  [System.Diagnostics.CodeAnalysis.SuppressMessage("Major Code Smell", "S107:Methods should not have too many parameters", Justification = "The window, the origin's digests, the unknown-answer bound, the settle horizon and the three search bounds: a request object would become public API in Core and would have to be versioned alongside the method.")]
+  Task<IReadOnlyList<HeldSubsetOutcome>> IntegrityPlaceHeldSubsetsInWindowAsync(
+    Guid originServiceId, long sinceSequence, long untilSequence, IReadOnlyList<StreamDigest> originBuckets,
+    int unknownAnswersBeforeResolution, TimeSpan settleWindow, int maxCandidates, int maxCombinations, int maxPairs,
+    CancellationToken cancellationToken = default) =>
+    Task.FromResult<IReadOnlyList<HeldSubsetOutcome>>([]);
+
+  /// <summary>
+  /// #3266: for a window that is one sealed epoch, records the positioned events of each bucket this service holds more of
+  /// than the origin folded, so the position fill asks the origin about them by id: an origin can lose events it delivered
+  /// with positions, with no purge or position record, and the seal then stays at the epoch. A bucket recorded before at the
+  /// same counts is not read again; one holding more than <paramref name="maxEventsPerBucket"/> events in the epoch records
+  /// none, and its outcome says so. Nothing is excluded: an event the origin answers it does not hold is reported to an
+  /// operator. The default records nothing.
+  /// </summary>
+  /// <param name="originServiceId">The origin.</param>
+  /// <param name="sinceSequence">The window's inclusive start.</param>
+  /// <param name="untilSequence">The window's exclusive end.</param>
+  /// <param name="buckets">The buckets of the window this service holds more of than the origin.</param>
+  /// <param name="maxEventsPerBucket">The most events of one bucket recorded (<see cref="OriginPositionFillOptions.SurplusAskMaxEventsPerBucket"/>).</param>
+  /// <param name="cancellationToken">Cancellation token.</param>
+  /// <returns>One outcome per bucket; empty when nothing was recorded.</returns>
+  /// <docs>resilience/stream-integrity#an-event-the-origin-lost</docs>
+  /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/WorkCoordinatorDefaultsTests.cs:IntegrityRecordSurplusAsync_WithoutProviderSupport_RecordsNothingAsync</tests>
+  Task<IReadOnlyList<SurplusAskOutcome>> IntegrityRecordSurplusAsync(
+    Guid originServiceId, long sinceSequence, long untilSequence, IReadOnlyList<SurplusBucket> buckets, int maxEventsPerBucket,
+    CancellationToken cancellationToken = default) =>
+    Task.FromResult<IReadOnlyList<SurplusAskOutcome>>([]);
+
+  /// <summary>
   /// The consumer's verified watermark for an origin (#80-C): every sequence below it proved
   /// clean in a past complete-window audit, so steady-state audits start here instead of zero —
   /// what stops verified history from being re-shipped and re-verified forever. Default 0 =
@@ -3221,15 +4463,80 @@ public interface IWorkCoordinator {
     Task.FromResult(0L);
 
   /// <summary>
+  /// #2961: the highest commit sequence an origin's checkpoints announced to this service (the greatest kept,
+  /// <c>wh_integrity_known_origins.last_commit_sequence</c>), or null when none was recorded. An answer that says nothing
+  /// is settled at or above a window's start is no evidence the window matches while the origin announced history there.
+  /// Default null: a store that records no checkpoints knows of no announced history.
+  /// </summary>
+  /// <param name="originServiceId">The origin.</param>
+  /// <param name="cancellationToken">Cancellation token.</param>
+  /// <returns>The announced head, or null.</returns>
+  /// <docs>resilience/stream-integrity#unchanged-origins-are-not-asked</docs>
+  /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/WorkCoordinatorDefaultsTests.cs:GetIntegrityAnnouncedHeadAsync_WithoutProviderSupport_KnowsNoHeadAsync</tests>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/ThreeServiceArchivedHistoryTests.cs:AnEmptyAnswerBelowAnAnnouncedHead_IsNotRememberedAsAFullMatchAsync</tests>
+  Task<long?> GetIntegrityAnnouncedHeadAsync(Guid originServiceId, CancellationToken cancellationToken = default) =>
+    Task.FromResult<long?>(null);
+
+  /// <summary>
   /// Advances the seal after a window proved clean AND complete (every bucket matched, one chunk,
   /// no resume cursor). Monotonic — a late or replayed advance can only move it forward. Default
   /// no-op for engines without the seal store.
   /// </summary>
+  /// <remarks>#3024: the seal then takes every range of verified history kept above it (by the generation guard, when a
+  /// rewrite reached below it) that it now reaches, so it can end past <c>through</c>.</remarks>
   /// <param name="originServiceId">The origin the seal is against.</param>
   /// <param name="through">The verified window's exclusive end — the next audit's start.</param>
   /// <param name="cancellationToken">Cancellation token.</param>
   /// <docs>resilience/stream-integrity</docs>
   Task AdvanceIntegritySealAsync(Guid originServiceId, long through, CancellationToken cancellationToken = default) =>
+    Task.CompletedTask;
+
+  /// <summary>
+  /// #3051: keeps a window that verified on its own above the seal, <c>[from, until)</c>, beside the seal, so the seal takes
+  /// it once it reaches it and no later walk asks for it again. Nothing is kept against a generation other than the one
+  /// recorded beside the seal; a window starting at or below the seal advances it instead. Default no-op: an engine without
+  /// the seal store keeps nothing, and its walks ask from the seal as before.
+  /// </summary>
+  /// <param name="originServiceId">The origin the seal is against.</param>
+  /// <param name="generation">The origin generation the window was verified against (the answer's).</param>
+  /// <param name="from">The window's first position.</param>
+  /// <param name="until">The window's end, exclusive.</param>
+  /// <param name="cancellationToken">Cancellation token.</param>
+  /// <docs>resilience/stream-integrity#an-audit-walks-past-a-window-it-cannot-seal</docs>
+  /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/WorkCoordinatorDefaultsTests.cs:IntegrityKeepVerifiedRangeAsync_WithoutProviderSupport_KeepsNothingAsync</tests>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/AuditWalkPastStuckSealSqlTests.cs</tests>
+  Task IntegrityKeepVerifiedRangeAsync(
+      Guid originServiceId, long generation, long from, long until, CancellationToken cancellationToken = default) =>
+    Task.CompletedTask;
+
+  /// <summary>
+  /// #3051: where an audit's walk goes on after a window ending at <paramref name="from"/>: from the seal when the window
+  /// sealed; past a window that did not seal, from where the last audit's walk stopped when that lies further up (so each
+  /// audit spends its budget on history the last one did not reach); in either case past every range kept beside the seal.
+  /// Default: the later of <paramref name="from"/> and the seal, as every walk went on before.
+  /// </summary>
+  /// <param name="originServiceId">The origin the seal is against.</param>
+  /// <param name="from">The end of the window the walk compared.</param>
+  /// <param name="cancellationToken">Cancellation token.</param>
+  /// <returns>The first position of the walk's next window.</returns>
+  /// <docs>resilience/stream-integrity#an-audit-walks-past-a-window-it-cannot-seal</docs>
+  /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/WorkCoordinatorDefaultsTests.cs:IntegrityWalkFromAsync_WithoutProviderSupport_GoesOnFromTheLaterOfTheWindowsEndAndTheSealAsync</tests>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/AuditWalkPastStuckSealSqlTests.cs</tests>
+  async Task<long> IntegrityWalkFromAsync(Guid originServiceId, long from, CancellationToken cancellationToken = default) =>
+    Math.Max(from, await GetIntegritySealAsync(originServiceId, cancellationToken).ConfigureAwait(false));
+
+  /// <summary>
+  /// #3051: records where an audit's walk stopped: <paramref name="resumeFrom"/>, the next window's start, when the walk
+  /// spent its budget (kept only above the seal); null when the walk reached the origin's settled head, so the next walk
+  /// past a window that does not seal starts over above the seal. Default no-op: nothing is recorded.
+  /// </summary>
+  /// <param name="originServiceId">The origin the seal is against.</param>
+  /// <param name="resumeFrom">Where the next walk goes on, or null to start over.</param>
+  /// <param name="cancellationToken">Cancellation token.</param>
+  /// <docs>resilience/stream-integrity#an-audit-walks-past-a-window-it-cannot-seal</docs>
+  /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/WorkCoordinatorDefaultsTests.cs:IntegrityRecordWalkStoppedAsync_WithoutProviderSupport_RecordsNothingAsync</tests>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/AuditWalkPastStuckSealSqlTests.cs</tests>
+  Task IntegrityRecordWalkStoppedAsync(Guid originServiceId, long? resumeFrom, CancellationToken cancellationToken = default) =>
     Task.CompletedTask;
 
   /// <summary>
@@ -3246,6 +4553,352 @@ public interface IWorkCoordinator {
   /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/IntegrityAskMemoSqlTests.cs</tests>
   Task IntegrityRecordCompareOutcomeAsync(Guid originServiceId, bool fullMatch, CancellationToken cancellationToken = default) =>
     Task.CompletedTask;
+
+  /// <summary>
+  /// #2668: where the lowest discrepancy repair gave up on against an origin begins. Among the origin's repair-ledger
+  /// rows that are unhealable, exhausted or at <paramref name="maxRepairAttempts"/>, and that reach the seal (their window
+  /// ends at or above it, or they have no window), the lowest window floor; a row compared over the whole history counts
+  /// as 0. Null when no such row exists. The seal may advance up to this position, never past it: when a window starting
+  /// at the seal does not match and this floor lies above the seal and inside the window, the consumer asks the origin
+  /// for the window from the seal to the floor, and a match there advances the seal to it. Default null (no ledger): the
+  /// seal stays where a window that did not match left it, as before.
+  /// </summary>
+  /// <param name="originServiceId">The origin the seal is against.</param>
+  /// <param name="maxRepairAttempts">A ledger row at this many repair attempts counts as exhausted.</param>
+  /// <param name="cancellationToken">Cancellation token.</param>
+  /// <returns>The floor of the lowest unresolved discrepancy, or null when none pins the seal.</returns>
+  /// <docs>resilience/stream-integrity#a-seal-advances-below-a-gap</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/SealAdvancesBelowGapSqlTests.cs</tests>
+  Task<long?> IntegrityLowestUnresolvedDiscrepancyAsync(
+    Guid originServiceId, int maxRepairAttempts, CancellationToken cancellationToken = default) =>
+    Task.FromResult<long?>(null);
+
+  /// <summary>
+  /// #2865: the pin narrowing last left for the origin (<see cref="IntegritySealPin"/>), or null when none is kept. Default
+  /// null (no store): every audit narrows a window that did not match from the seal again.
+  /// </summary>
+  /// <param name="originServiceId">The origin the seal is against.</param>
+  /// <param name="cancellationToken">Cancellation token.</param>
+  /// <returns>The pin, or null.</returns>
+  /// <docs>resilience/stream-integrity#a-seal-advances-through-the-proven-prefix</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/SealPinSqlTests.cs</tests>
+  Task<IntegritySealPin?> IntegrityGetSealPinAsync(Guid originServiceId, CancellationToken cancellationToken = default) =>
+    Task.FromResult<IntegritySealPin?>(null);
+
+  /// <summary>
+  /// #2865: keeps the pin narrowing left for the origin, one per origin, the later replacing the earlier. Default: keeps
+  /// nothing.
+  /// </summary>
+  /// <param name="originServiceId">The origin the seal is against.</param>
+  /// <param name="pin">The pin.</param>
+  /// <param name="cancellationToken">Cancellation token.</param>
+  /// <docs>resilience/stream-integrity#a-seal-advances-through-the-proven-prefix</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/SealPinSqlTests.cs</tests>
+  Task IntegrityRecordSealPinAsync(Guid originServiceId, IntegritySealPin pin, CancellationToken cancellationToken = default) =>
+    Task.CompletedTask;
+
+  /// <summary>
+  /// #3164: reads the integrity health findings of every audited origin pair and of the service for the health report and
+  /// its gauges: the discrepancies repair gave up on at or above each seal, why each seal stops when the audit recorded a
+  /// reason, and the health facts recorded. Only the instance holding the maintainer duty asks. Defaults to
+  /// <see cref="Observability.IntegrityHealthReading.NotReported"/> for engines with no ledger.
+  /// </summary>
+  /// <param name="maxRepairAttempts">The repair budget, so a discrepancy that has spent it reads as exhausted.</param>
+  /// <param name="cancellationToken">Cancellation token.</param>
+  /// <returns>The reading, or the not-reported reading.</returns>
+  /// <docs>resilience/stream-integrity#integrity-health-report</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/IntegrityHealthReportSqlTests.cs</tests>
+  /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/WorkCoordinatorDefaultsTests.cs:GetIntegrityHealthAsync_WithoutProviderSupport_ReportsNothingAsync</tests>
+  Task<Observability.IntegrityHealthReading> GetIntegrityHealthAsync(
+    int maxRepairAttempts, CancellationToken cancellationToken = default) =>
+    Task.FromResult(Observability.IntegrityHealthReading.NotReported);
+
+  /// <summary>
+  /// #3164: records why the origin's seal stops, one of <see cref="Observability.IntegritySealStops"/>, at the range
+  /// [<paramref name="from"/>, <paramref name="until"/>), one per origin, the later replacing the earlier. The health
+  /// report states it while the seal has not passed <paramref name="from"/>. Default: records nothing.
+  /// </summary>
+  /// <param name="originServiceId">The origin the seal is against.</param>
+  /// <param name="reason">One of <see cref="Observability.IntegritySealStops"/>.</param>
+  /// <param name="from">The first position the seal cannot pass.</param>
+  /// <param name="until">The exclusive end of the range the audit could not decide.</param>
+  /// <param name="at">When it was recorded.</param>
+  /// <param name="cancellationToken">Cancellation token.</param>
+  /// <docs>resilience/stream-integrity#integrity-health-report</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/IntegrityHealthReportSqlTests.cs</tests>
+  /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/WorkCoordinatorDefaultsTests.cs:IntegrityRecordSealStopAsync_WithoutProviderSupport_IsANoOpAsync</tests>
+  Task IntegrityRecordSealStopAsync(
+    Guid originServiceId, string reason, long from, long until, DateTimeOffset at, CancellationToken cancellationToken = default) =>
+    Task.CompletedTask;
+
+  /// <summary>
+  /// #3293: records that one chunk of an origin's answer in several chunks matched: chunk <paramref name="chunkIndex"/> of
+  /// the <paramref name="chunkCount"/> chunks of answer <paramref name="answerId"/>, over the window
+  /// [<paramref name="from"/>, <paramref name="until"/>). Returns <see cref="IntegrityAnswerChunkRecorded.Completed"/> true
+  /// to exactly one call per answer, the one whose chunk was the last of them to match, so the window is certified once,
+  /// whatever order the chunks arrive in and whichever instance compares each. A chunk recorded twice counts once; a chunk
+  /// whose count or window differs from the answer's first is not counted; an answer whose first chunk was recorded more
+  /// than a day before <paramref name="at"/> is forgotten and never completes. Default: records nothing and never completes,
+  /// so a window answered in several chunks is not certified, as before.
+  /// </summary>
+  /// <param name="originServiceId">The origin that answered.</param>
+  /// <param name="answerId">The answer's id (<see cref="IntegrityManifest.AnswerId"/>).</param>
+  /// <param name="chunkIndex">The chunk's place in the answer, from 0.</param>
+  /// <param name="chunkCount">How many chunks the answer has; at least 2.</param>
+  /// <param name="from">The window's start.</param>
+  /// <param name="until">The window's exclusive end.</param>
+  /// <param name="at">When the chunk was compared.</param>
+  /// <param name="cancellationToken">Cancellation token.</param>
+  /// <returns>Whether this chunk completed the answer, and whether an earlier answer for the window is still incomplete.</returns>
+  /// <docs>resilience/stream-integrity#an-answer-in-several-chunks-is-assembled</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/IntegrityAnswerChunkSqlTests.cs</tests>
+  /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/WorkCoordinatorDefaultsTests.cs:IntegrityRecordAnswerChunkAsync_WithoutProviderSupport_NeverCompletesAsync</tests>
+  [System.Diagnostics.CodeAnalysis.SuppressMessage("Major Code Smell", "S107:Methods should not have too many parameters",
+    Justification = "One chunk of one answer: the origin, the answer and the chunk's place in it, the window it covers, the clock and cancellation.")]
+  Task<IntegrityAnswerChunkRecorded> IntegrityRecordAnswerChunkAsync(
+    Guid originServiceId, Guid answerId, int chunkIndex, int chunkCount, long from, long until, DateTimeOffset at,
+    CancellationToken cancellationToken = default) =>
+    Task.FromResult(default(IntegrityAnswerChunkRecorded));
+
+  /// <summary>
+  /// #3164: records a health fact, a named count of something that needs an operator's attention, for the origin
+  /// (<see cref="Guid.Empty"/>: the whole service), the later replacing the earlier. The health report, its gauges and the
+  /// SQL report state every fact recorded; a count above zero makes its pair (or the service) unhealthy. This is the
+  /// extension point for additional health facts (<see cref="Observability.IntegrityHealthFacts"/>). Default: records
+  /// nothing.
+  /// </summary>
+  /// <param name="originServiceId">The origin, or <see cref="Guid.Empty"/> for the whole service.</param>
+  /// <param name="fact">The fact's name.</param>
+  /// <param name="value">The count; zero records that nothing needs attention.</param>
+  /// <param name="at">When it was recorded.</param>
+  /// <param name="cancellationToken">Cancellation token.</param>
+  /// <docs>resilience/stream-integrity#health-facts</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/IntegrityHealthReportSqlTests.cs</tests>
+  /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/WorkCoordinatorDefaultsTests.cs:IntegrityRecordHealthFactAsync_WithoutProviderSupport_IsANoOpAsync</tests>
+  Task IntegrityRecordHealthFactAsync(
+    Guid originServiceId, string fact, long value, DateTimeOffset at, CancellationToken cancellationToken = default) =>
+    Task.CompletedTask;
+
+  /// <summary>
+  /// #2865: a stream bucket of the origin's lane counts one event more than the origin's and differs from it by exactly
+  /// <paramref name="slotLo"/> and <paramref name="slotHi"/>: when the bucket carries something and a copy this service
+  /// counts in it is exactly that slot, the key was counted twice (its carried copy and a newer one stored before carried
+  /// keys were recorded); it is recorded carried and counted once. Default false (no store): nothing changes.
+  /// </summary>
+  /// <param name="originServiceId">The origin, which is the bucket's lane.</param>
+  /// <param name="tenantScope">The bucket's tenant scope.</param>
+  /// <param name="eventType">The bucket's type.</param>
+  /// <param name="streamId">The bucket's stream.</param>
+  /// <param name="slotLo">The origin's lane 0 XOR this service's.</param>
+  /// <param name="slotHi">The origin's lane 1 XOR this service's.</param>
+  /// <param name="now">The clock.</param>
+  /// <param name="cancellationToken">Cancellation token.</param>
+  /// <returns>Whether the key was recognized and counted once.</returns>
+  /// <docs>fundamentals/events/superseding-events#each-lane-counts-its-own-copy</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/DoubleCountedSlotSqlTests.cs</tests>
+  [System.Diagnostics.CodeAnalysis.SuppressMessage("Major Code Smell", "S107:Methods should not have too many parameters",
+    Justification = "One bucket's key (origin, tenant, type, stream), the difference's two lanes, the clock and cancellation.")]
+  Task<bool> IntegrityResolveDoubleCountedSlotAsync(
+    Guid originServiceId, string? tenantScope, string eventType, Guid streamId, long slotLo, long slotHi, DateTimeOffset now,
+    CancellationToken cancellationToken = default) =>
+    Task.FromResult(false);
+
+  /// <summary>
+  /// #2699: forgets every type-lane ledger row (the empty stream) of the origin that a type-level comparison proved
+  /// healed: a row whose recorded window ends at or below <paramref name="through"/>, or that has no window. Called only
+  /// when the comparison proved the whole consumed surface through <paramref name="through"/>: a window that started at
+  /// or below the seal (everything beneath it was verified), was not cut short by the origin's cap, came in one chunk
+  /// and matched in every bucket, or an origin that had nothing settled above such a window's start. A type whose whole
+  /// history sits below the seal is in no such answer, so the per-type heal never reached its type lane. Returns each
+  /// forgotten row's age in seconds (first sighting to heal). Default null (no ledger): nothing is forgotten.
+  /// </summary>
+  /// <param name="originServiceId">The origin the surface was proven against.</param>
+  /// <param name="through">The exclusive end of the proven history (the answer's watermark).</param>
+  /// <param name="cancellationToken">Cancellation token.</param>
+  /// <returns>The ages of the rows forgotten, or null when unsupported or failed.</returns>
+  /// <docs>resilience/stream-integrity#a-proven-surface-heals-every-type-lane</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/IntegrityHealPathsSqlTests.cs</tests>
+  Task<IReadOnlyList<double>?> IntegrityHealTypeLanesThroughAsync(
+    Guid originServiceId, long through, CancellationToken cancellationToken = default) =>
+    Task.FromResult<IReadOnlyList<double>?>(null);
+
+  /// <summary>
+  /// #2930: forgets every per-stream ledger row of the origin whose recorded window ends at or below
+  /// <paramref name="through"/>. Called after every seal advance, through the position the advance proved: the seal moves
+  /// only past history a comparison found equal in every bucket, so a per-stream row whose window lies wholly below it is a
+  /// gap already closed (on the census, rows a repair had answered and one given up on, whose counts agreed on both
+  /// sides). A row with no window (a whole-history comparison recorded it) and a row whose window reaches past
+  /// <paramref name="through"/> are kept, as are the type lanes, which <see cref="IntegrityHealTypeLanesThroughAsync"/>
+  /// heals. Returns each forgotten row's age in seconds (first sighting to heal). Default null (no ledger): nothing is
+  /// forgotten.
+  /// </summary>
+  /// <param name="originServiceId">The origin whose seal advanced.</param>
+  /// <param name="through">The exclusive end of the proven history (the seal's new position).</param>
+  /// <param name="cancellationToken">Cancellation token.</param>
+  /// <returns>The ages of the rows forgotten, or null when unsupported or failed.</returns>
+  /// <docs>resilience/stream-integrity#a-seal-advance-heals-the-stream-rows-below-it</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/IntegrityHealPathsSqlTests.cs:HealStreamRowsThrough_ForgetsTheOriginsStreamRowsBelowTheSeal_AndNothingElseAsync</tests>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/TwoServicePerStreamRowBelowSealTests.cs:APerStreamRowWhoseCountsAgree_IsHealedOnceTheSealPassesItsWindowAsync</tests>
+  /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/WorkCoordinatorDefaultsTests.cs:IntegrityHealStreamRowsThroughAsync_WithoutProviderSupport_HealsNothingAsync</tests>
+  Task<IReadOnlyList<double>?> IntegrityHealStreamRowsThroughAsync(
+    Guid originServiceId, long through, CancellationToken cancellationToken = default) =>
+    Task.FromResult<IReadOnlyList<double>?>(null);
+
+  /// <summary>
+  /// #2928: forgets the ledger rows of <paramref name="eventTypes"/> after a complete whole-history type-level re-check
+  /// answer named no digest of those types (the origin holds nothing digest-eligible of them), when this service holds no
+  /// stored digest of them either: a type lane when no stream of its (tenant, type) has one, a per-stream row when its
+  /// stream has none. Both sides fold by the same rule, so a type neither holds anything of agrees; on the census these
+  /// were checkpoint gaps on ephemeral types, which checkpoints count and digests leave out, and nothing else could ever
+  /// close them. Returns each forgotten row's age in seconds (first sighting to heal). Default null (no ledger): nothing is
+  /// forgotten.
+  /// </summary>
+  /// <param name="originServiceId">The origin whose answer named no digest of the types.</param>
+  /// <param name="eventTypes">The stored type names the re-check asked about and the answer named no digest of.</param>
+  /// <param name="cancellationToken">Cancellation token.</param>
+  /// <returns>The ages of the rows forgotten, or null when unsupported or failed.</returns>
+  /// <docs>resilience/stream-integrity#a-type-neither-side-holds-heals-its-lanes</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/IntegrityHealPathsSqlTests.cs:HealTypesAbsentOnBothSides_ForgetsOnlyTheRowsOfTypesThisServiceHoldsNothingOfAsync</tests>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/TwoServiceEphemeralTypeLaneTests.cs:Recheck_ATypeLaneOverEventsBothSidesHoldAlike_HealsWhateverTheTypesFlagsAsync</tests>
+  /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/WorkCoordinatorDefaultsTests.cs:IntegrityHealTypesAbsentOnBothSidesAsync_WithoutProviderSupport_HealsNothingAsync</tests>
+  Task<IReadOnlyList<double>?> IntegrityHealTypesAbsentOnBothSidesAsync(
+    Guid originServiceId, IReadOnlyList<string> eventTypes, CancellationToken cancellationToken = default) =>
+    Task.FromResult<IReadOnlyList<double>?>(null);
+
+  /// <summary>
+  /// #2702: forgets the per-stream ledger rows of <paramref name="eventTypes"/> whose bucket a complete re-check answer
+  /// shows absent on both sides: the origin's answer named none of its stream (<paramref name="presentStreams"/> lists
+  /// every stream the answer named) and this service holds no digest of it. Only rows the answer covered: with a window
+  /// (<paramref name="through"/> set), a row whose recorded window lies inside [<paramref name="since"/>,
+  /// <paramref name="through"/>); without one, a row with no window (compared over the whole history). A stream holding
+  /// only ephemeral events on both sides is such a bucket: no digest counts them, so no comparison ever matched it.
+  /// Returns each forgotten row's age in seconds. Default null (no ledger): nothing is forgotten.
+  /// </summary>
+  /// <param name="originServiceId">The origin that answered.</param>
+  /// <param name="eventTypes">The types the re-check asked for and this service compares.</param>
+  /// <param name="since">The answer's window start; null for an unwindowed answer.</param>
+  /// <param name="through">The answer's exclusive watermark; null for an unwindowed answer.</param>
+  /// <param name="presentStreams">Every stream the answer named a digest for.</param>
+  /// <param name="cancellationToken">Cancellation token.</param>
+  /// <returns>The ages of the rows forgotten, or null when unsupported or failed.</returns>
+  /// <docs>resilience/stream-integrity#a-bucket-absent-on-both-sides-is-healed</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/IntegrityHealPathsSqlTests.cs</tests>
+  Task<IReadOnlyList<double>?> IntegrityHealBucketsAbsentOnBothSidesAsync(
+    Guid originServiceId, IReadOnlyList<string> eventTypes, long? since, long? through, IReadOnlyList<Guid> presentStreams,
+    CancellationToken cancellationToken = default) =>
+    Task.FromResult<IReadOnlyList<double>?>(null);
+
+  /// <summary>
+  /// #2722: whether this service's STORED digest of each stream bucket, over the stream's whole history, equals the origin
+  /// digest given: one flag per element of <paramref name="originDigests"/>, in order. The stored digest keeps what an
+  /// archive or a cut carried, so a stream whose events this service archived still folds whole here, though a fold of a
+  /// window over its stored events reads short. A stored digest equal to the origin's digest of a window means this service
+  /// holds exactly that window's events, so the window has nothing missing, whatever window the comparison asked for. An
+  /// origin digest of zero matches nothing. Reads only. Default null (no stored digests): nothing is proven.
+  /// </summary>
+  /// <param name="originServiceId">The origin whose lane the buckets are in.</param>
+  /// <param name="originDigests">The origin's digests, one per stream bucket.</param>
+  /// <param name="cancellationToken">Cancellation token.</param>
+  /// <returns>One flag per bucket, or null when unsupported or failed.</returns>
+  /// <docs>resilience/stream-integrity#an-archived-stream-is-healed-by-its-stored-digest</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/IntegrityArchivedStreamRepairSqlTests.cs</tests>
+  /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/WorkCoordinatorDefaultsTests.cs:IntegrityStoredDigestsMatchAsync_WithoutProviderSupport_ProvesNothingAsync</tests>
+  Task<IReadOnlyList<bool>?> IntegrityStoredDigestsMatchAsync(
+    Guid originServiceId, IReadOnlyList<StreamDigest> originDigests, CancellationToken cancellationToken = default) =>
+    Task.FromResult<IReadOnlyList<bool>?>(null);
+
+  /// <summary>
+  /// #2815: what a stream-level re-check answer proves of the per-stream ledger rows of its origin, given that it covered
+  /// only [<see cref="IntegrityRecheckWindowProof.Since"/>, <see cref="IntegrityRecheckWindowProof.Through"/>). A row is
+  /// proven over that slice when its bucket matched there, or (on a page whose stream bounds the answer stated) when it
+  /// is a deficit row, or a row of a stream this service holds nothing of, of an asked type whose stream lies inside the
+  /// page and that the page did not name. Of the rows whose window starts inside the slice, a proven row whose window
+  /// ends inside it is forgotten as healed, and one whose window runs past the slice's end has its window start moved to
+  /// that end: the next re-check asks only what is left, so a row wider than the origin's audit window cap is walked to
+  /// its end over successive re-checks instead of being asked for its first slice forever. Default null (no ledger):
+  /// nothing is proven, and the caller heals as it did before.
+  /// </summary>
+  /// <param name="proof">The answer's slice, the matched buckets and the page's bounds.</param>
+  /// <param name="cancellationToken">Cancellation token.</param>
+  /// <returns>The forgotten rows' ages and the number of rows moved on, or null when unsupported or failed.</returns>
+  /// <docs>resilience/stream-integrity#a-recheck-walks-a-wide-window</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/IntegrityRecheckWindowSqlTests.cs</tests>
+  /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/WorkCoordinatorDefaultsTests.cs:IntegrityProveRecheckWindowAsync_WithoutProviderSupport_ProvesNothingAsync</tests>
+  Task<IntegrityRecheckWindowOutcome?> IntegrityProveRecheckWindowAsync(
+    IntegrityRecheckWindowProof proof, CancellationToken cancellationToken = default) =>
+    Task.FromResult<IntegrityRecheckWindowOutcome?>(null);
+
+  /// <summary>
+  /// #2723: re-arms each type-lane row (the empty stream) of <paramref name="typeKeys"/> that repair gave up on (marked
+  /// unhealable, exhausted, or at <paramref name="maxRepairAttempts"/>) when a comparison now reports its type short in
+  /// a different window than the one the row holds: the row takes the reported window and a fresh attempt budget, so a
+  /// real gap elsewhere in the type's history is asked for, though it is smaller than the deficit the row recorded. A row
+  /// whose window is the reported one, a row still being repaired and a per-stream row are left as they are. A lifted
+  /// unhealable mark counts as a reopened bucket. Returns the rows re-armed. Default 0 (no ledger).
+  /// </summary>
+  /// <param name="originServiceId">The origin the comparison was against.</param>
+  /// <param name="typeKeys">The type lanes the comparison found short (stream ids are ignored).</param>
+  /// <param name="windowFrom">The reported window's start (null: from the start, 0).</param>
+  /// <param name="windowUntil">The reported window's end.</param>
+  /// <param name="maxRepairAttempts">A row at this many repair attempts counts as exhausted.</param>
+  /// <param name="now">The comparison's clock.</param>
+  /// <param name="cancellationToken">Cancellation token.</param>
+  /// <returns>The rows re-armed.</returns>
+  /// <docs>resilience/stream-integrity#a-type-lane-is-asked-for-the-window-it-is-short-in</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/IntegrityTypeLaneRearmSqlTests.cs</tests>
+  Task<int> IntegrityRearmTypeLanesForWindowAsync(
+    Guid originServiceId, IReadOnlyList<IntegrityRepairLedger.DivergenceKey> typeKeys, long? windowFrom, long windowUntil,
+    int maxRepairAttempts, DateTimeOffset now, CancellationToken cancellationToken = default) =>
+    Task.FromResult(0);
+
+  /// <summary>
+  /// #3223: decides again each type-lane row (the empty stream) recorded as a deficit over exactly the compared window when
+  /// the comparison finds its type no longer short there (an observation whose <see cref="IntegrityReportObservation.DeficitEvents"/>,
+  /// the origin's count less this service's, is zero or less): the row records the observation's digests and difference,
+  /// is no longer a deficit, and its repair ladder is cleared, so a deficit repair could never close no longer pins the
+  /// seal. A row over another window, a per-stream row, a row still short and a row that is no deficit are left as they
+  /// are; an unhealable mark, the given-up re-arms and a recorded loss stay. Returns the rows decided again. Default 0 (no
+  /// ledger).
+  /// </summary>
+  /// <param name="originServiceId">The origin the comparison was against.</param>
+  /// <param name="observations">The type lanes the comparison found not short, with its digests and difference (stream ids are ignored).</param>
+  /// <param name="windowFrom">The compared window's start (null: from the start, 0).</param>
+  /// <param name="windowUntil">The compared window's end.</param>
+  /// <param name="now">The comparison's clock.</param>
+  /// <param name="cancellationToken">Cancellation token.</param>
+  /// <returns>The rows decided again.</returns>
+  /// <docs>resilience/stream-integrity#a-type-lane-is-asked-for-the-window-it-is-short-in</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/IntegrityTypeLaneRedecideSqlTests.cs</tests>
+  /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/WorkCoordinatorDefaultsTests.cs:IntegrityRedecideTypeLanesAsync_WithoutProviderSupport_DecidesNothingAsync</tests>
+  Task<int> IntegrityRedecideTypeLanesAsync(
+    Guid originServiceId, IReadOnlyList<IntegrityReportObservation> observations, long? windowFrom, long windowUntil,
+    DateTimeOffset now, CancellationToken cancellationToken = default) =>
+    Task.FromResult(0);
+
+  /// <summary>
+  /// #2723: claims up to <paramref name="limit"/> type-lane rows (the empty stream) of <paramref name="originIds"/> that
+  /// repair gave up on (marked unhealable, exhausted, or at the attempt budget <paramref name="rearm"/> names) and that were not
+  /// re-checked since <paramref name="recheckedBefore"/>, least recently re-checked first, stamping each as re-checked at
+  /// <paramref name="now"/>. The idle re-check asks each one's origin for its type's roll-up over the whole history; a
+  /// roll-up that matches heals the row, whatever the seal and the other types. Default none (no ledger).
+  /// </summary>
+  /// <param name="originIds">The origins whose request topic is known.</param>
+  /// <param name="recheckedBefore">A row re-checked at or after this is not claimed.</param>
+  /// <param name="rearm">The attempt budget (a row at this many repair attempts counts as exhausted) and, #2742, the
+  /// back-off after which the claim gives a claimed row a fresh repair ladder, so its origin is asked again.</param>
+  /// <param name="now">The tick's clock, stamped on each claimed row.</param>
+  /// <param name="limit">The most rows claimed.</param>
+  /// <param name="cancellationToken">Cancellation token.</param>
+  /// <returns>The claimed type lanes, each keyed with the empty stream.</returns>
+  /// <docs>resilience/stream-integrity#a-type-lane-repair-gave-up-on-is-rechecked-over-the-whole-history</docs>
+  /// <docs>resilience/stream-integrity#a-repair-given-up-on-is-asked-again-on-a-back-off</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/IntegrityTypeLaneRearmSqlTests.cs</tests>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/IntegrityGivenUpRearmSqlTests.cs</tests>
+  /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/WorkCoordinatorDefaultsTests.cs:IntegrityClaimTypeLaneRecheckAsync_WithoutProviderSupport_ClaimsNothingAsync</tests>
+  Task<IReadOnlyList<IntegrityRepairLedger.DivergenceKey>> IntegrityClaimTypeLaneRecheckAsync(
+    IReadOnlyList<Guid> originIds, DateTimeOffset recheckedBefore, IntegrityGivenUpRearm rearm, DateTimeOffset now, int limit,
+    CancellationToken cancellationToken = default) =>
+    Task.FromResult<IReadOnlyList<IntegrityRepairLedger.DivergenceKey>>([]);
 
   /// <summary>
   /// #2349: whether the audit asks an origin this cycle. <see cref="IntegrityAskDecision.Skip"/> when a full match is
@@ -3328,12 +4981,19 @@ public interface IWorkCoordinator {
   /// from a later generation, a generation that went back) the seal resets to zero as before (false). Default: the
   /// generation-only guard.
   /// </summary>
+  /// <remarks>
+  /// #3024: with <see cref="IntegrityHistoryRewrite.Ranges"/> set, the rewritten ranges are subtracted from what this
+  /// consumer verified instead: the seal falls to the first position they reached below it (false), and the verified
+  /// history above that point they did not reach is kept, for <see cref="AdvanceIntegritySealAsync"/> to take back. Without
+  /// ranges a floor is one range with no end, so nothing above it is kept.
+  /// </remarks>
   /// <param name="originServiceId">The origin whose generation the manifest carried.</param>
   /// <param name="generation">The carried generation.</param>
   /// <param name="rewrite">How far the origin's history was rewritten since a generation; null when it cannot say.</param>
   /// <param name="cancellationToken">Cancellation token.</param>
   /// <docs>resilience/stream-integrity</docs>
   /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/OriginRewriteFloorSqlTests.cs</tests>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/SealKeptRangesSqlTests.cs</tests>
   Task<bool> EnsureIntegritySealGenerationAsync(
     Guid originServiceId, long generation, IntegrityHistoryRewrite? rewrite, CancellationToken cancellationToken = default) =>
     EnsureIntegritySealGenerationAsync(originServiceId, generation, cancellationToken);
@@ -3515,7 +5175,7 @@ public interface IWorkCoordinator {
   /// <param name="workItemIds">Array of event_work_id values to delete</param>
   /// <param name="cancellationToken">Cancellation token</param>
   /// <returns>Number of rows deleted</returns>
-  /// <docs>fundamentals/perspectives/drain-mode</docs>
+  /// <docs>operations/workers/perspective-worker#completion-flush-path</docs>
   Task<int> CompletePerspectiveEventsAsync(
     Guid[] workItemIds,
     CancellationToken cancellationToken = default) => CompletePerspectiveEventsAsync(workItemIds, debugMode: false, cancellationToken);
@@ -3544,7 +5204,7 @@ public interface IWorkCoordinator {
   /// <param name="streamIds">Stream IDs to fetch events for</param>
   /// <param name="cancellationToken">Cancellation token</param>
   /// <returns>List of stream event data for processing</returns>
-  /// <docs>fundamentals/perspectives/drain-mode</docs>
+  /// <docs>operations/workers/perspective-worker#the-perspective-work-pipeline</docs>
   Task<List<StreamEventData>> GetStreamEventsAsync(
     Guid instanceId,
     Guid[] streamIds,
@@ -3559,7 +5219,7 @@ public interface IWorkCoordinator {
   /// unambiguously an orphan, so attempts (not age) are the safety. Returns the count reaped.
   /// Default is a no-op for coordinators that do not back a relational event store.
   /// </summary>
-  /// <docs>fundamentals/perspectives/drain-mode</docs>
+  /// <docs>operations/workers/perspective-worker#error-tracking-retry</docs>
   Task<int> ReapExhaustedOrphanedPerspectiveRowsAsync(
     Guid instanceId,
     IReadOnlyList<Guid> streamIds,
@@ -3708,6 +5368,32 @@ public interface IWorkCoordinator {
     => FetchInboxBatchAsync(streamIds, instanceId, maxPerStream, cancellationToken);
 
   /// <summary>
+  /// The inbox drain's fetch (#2958): stores the held, not yet stored received events of <paramref name="streamIds"/>
+  /// first (the store pass that also runs in the claim), then returns what
+  /// <see cref="FetchInboxBatchAsync(IReadOnlyList{Guid}, Guid, int, long?, CancellationToken)"/> returns for them. The
+  /// drain fetches only streams a committed claim leased, so the claim's lease and stream ledger are in place, the order
+  /// the store pass needs (#1256). Idempotent with the claim's own pass.
+  /// </summary>
+  /// <param name="streamIds">Streams to drain.</param>
+  /// <param name="instanceId">The claiming instance.</param>
+  /// <param name="maxPerStream">Row cap per stream.</param>
+  /// <param name="maxBytes">Payload-byte cap per stream; null disables it.</param>
+  /// <param name="partitionCount">The partition count the claim stores under (<c>ClaimWorkerOptions.PartitionCount</c>).</param>
+  /// <param name="cancellationToken">Cancellation.</param>
+  /// <returns>The fetched rows. The default stores nothing and fetches as the byte-budgeted overload does: an engine
+  /// whose claim stores everything it leases has nothing left to store.</returns>
+  /// <docs>fundamentals/work-coordinator/per-stream-drain#the-drain-stores-what-it-fetches</docs>
+  /// <tests>tests/Whizbang.Core.Component.Tests/Workers/InboxDrainStoresWhatItFetchesTests.cs</tests>
+  Task<IReadOnlyList<InboxBatchRow>> FetchInboxBatchStoredAsync(
+    IReadOnlyList<Guid> streamIds,
+    Guid instanceId,
+    int maxPerStream,
+    long? maxBytes,
+    int partitionCount,
+    CancellationToken cancellationToken = default)
+    => FetchInboxBatchAsync(streamIds, instanceId, maxPerStream, maxBytes, cancellationToken);
+
+  /// <summary>
   /// Cheap ID-only prefetch for the perspective drainer (Phase H step 7 slice 2). Returns
   /// (event_work_id, event_id) tuples for unprocessed <c>wh_perspective_events</c> rows leased
   /// to the caller, scoped to a single (stream_id, perspective_name), ordered by event_id ASC.
@@ -3845,7 +5531,7 @@ public interface IWorkCoordinator {
   /// </summary>
   /// <param name="cancellationToken">Cancellation token.</param>
   /// <returns>Results for each maintenance task with row counts and durations.</returns>
-  /// <docs>operations/maintenance</docs>
+  /// <docs>operations/infrastructure/maintenance</docs>
   Task<IReadOnlyList<MaintenanceResult>> PerformMaintenanceAsync(
     CancellationToken cancellationToken = default)
     => Task.FromResult<IReadOnlyList<MaintenanceResult>>([]);
@@ -4119,7 +5805,7 @@ public sealed record PurgedOrphanInboxRow(Guid MessageId, string MessageType, st
 /// <param name="RowsAffected">Number of rows affected by the task.</param>
 /// <param name="DurationMs">Duration of the task in milliseconds.</param>
 /// <param name="Status">Status of the task (e.g., "ok").</param>
-/// <docs>operations/maintenance</docs>
+/// <docs>operations/infrastructure/maintenance</docs>
 public sealed record MaintenanceResult(string TaskName, long RowsAffected, double DurationMs, string Status);
 
 /// <summary>
@@ -4137,6 +5823,13 @@ public sealed record MaintenanceResult(string TaskName, long RowsAffected, doubl
 /// <tests>tests/Whizbang.Core.Component.Tests/Workers/PerspectiveWorkerStartupAndMaintenanceTests.cs:Startup_RewindScanBlockingMode_StartsConsumersAndHoldsOnlyTheBarrierAsync</tests>
 public record RewindCursorInfo(Guid StreamId, string PerspectiveName, Guid? LastEventId, Guid? RewindTriggerEventId);
 
+/// <summary>What one carry of rewind flags no queued work carries did (#2811).</summary>
+/// <param name="Carried">Flags whose trigger (or its floor) was queued.</param>
+/// <param name="Cleared">Flags cleared because nothing at or after the trigger can be replayed.</param>
+/// <docs>fundamentals/perspectives/rewind#a-flag-with-no-queued-work</docs>
+/// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/FlaggedRewindCarrySqlTests.cs</tests>
+public readonly record struct FlaggedRewindCarry(int Carried, int Cleared);
+
 /// <summary>
 /// An event where all perspectives completed but PostLifecycle was never fired.
 /// Returned by <see cref="IWorkCoordinator.GetOrphanedLifecycleEventsAsync"/> for replay.
@@ -4144,7 +5837,7 @@ public record RewindCursorInfo(Guid StreamId, string PerspectiveName, Guid? Last
 /// <param name="EventId">The event's unique identifier.</param>
 /// <param name="StreamId">The stream the event belongs to.</param>
 /// <param name="Envelope">The deserialized message envelope for receptor invocation.</param>
-/// <docs>fundamentals/lifecycle/lifecycle-reconciliation</docs>
+/// <docs>fundamentals/lifecycle/lifecycle-coordinator#lifecycle-reconciliation</docs>
 public sealed record OrphanedLifecycleEvent(Guid EventId, Guid StreamId, IMessageEnvelope Envelope);
 
 /// <summary>
@@ -4191,7 +5884,7 @@ public sealed record PerspectiveRetentionDeclaration(
 /// store that holds it. The passive sweep resolves the provider per claim, deletes the blob, and
 /// removes the row only on success.
 /// </summary>
-/// <docs>fundamentals/messaging/body-offload</docs>
+/// <docs>fundamentals/offloads/message-body-store</docs>
 public sealed record OffloadClaimRecord(string StorageKey, string ProviderName);
 
 /// <summary>Outcome of one perspective-row retention sweep invocation.</summary>
@@ -4220,20 +5913,34 @@ public sealed record PerspectiveTableName(string ClrTypeName, string TableName);
 
 /// <summary>
 /// A <c>(stream, perspective)</c> pair that must be snapshotted before the reaper deletes its consumed,
-/// aged ephemeral bodies — carrying the perspective cursor's last processed event id to snapshot at (the
-/// current authoritative model through that point becomes the rewind floor).
+/// aged ephemeral bodies, carrying the perspective cursor's last processed event id and the reap boundary, the last
+/// body (by version) the cycle is about to reap (#2296). The snapshot is taken through the boundary, so a late event
+/// below the cursor but above the boundary still finds a rewind floor.
 /// </summary>
-/// <docs>fundamentals/events/ephemeral-events</docs>
-public sealed record EphemeralSnapshotTarget(Guid StreamId, string PerspectiveName, Guid LastEventId);
+/// <param name="StreamId">The stream.</param>
+/// <param name="PerspectiveName">The perspective whose rewind floor the snapshot is.</param>
+/// <param name="LastEventId">The cursor's last processed event.</param>
+/// <param name="BoundaryEventId">The last body the cycle is about to reap, or null when the reader does not say; the
+/// bootstrap is then taken at the cursor.</param>
+/// <docs>fundamentals/events/ephemeral-events#the-reap-boundary-snapshot</docs>
+public sealed record EphemeralSnapshotTarget(Guid StreamId, string PerspectiveName, Guid LastEventId, Guid? BoundaryEventId = null);
 
 /// <summary>
 /// Result of the tier-2 ancient-ephemeral-pointer prune
 /// (<see cref="IWorkCoordinator.PruneAncientEphemeralPointersAsync"/>): how many pointers were deleted and
-/// why/why-not (<c>disabled</c> | <c>skipped (debug_mode=true)</c> | <c>not due</c> | <c>ok</c> |
-/// <c>unsupported</c>).
+/// why/why-not (<c>disabled</c> | <c>skipped (debug_mode=true)</c> | <c>not due</c> | <c>running on another instance</c> |
+/// <c>ok</c> | <c>ok (more due, next cycle)</c> | <c>unsupported</c>).
 /// </summary>
 /// <docs>fundamentals/events/ephemeral-events</docs>
-public sealed record EphemeralPointerPruneResult(long RowsPruned, string Status);
+public sealed record EphemeralPointerPruneResult(long RowsPruned, string Status) {
+  /// <summary>The status of a call that left pointers to read: the next call is due at once.</summary>
+  public const string MORE_DUE = "ok (more due, next cycle)";
+
+  /// <summary>Whether the prune's drain is under way, so calling it again now goes on with it (#3354).</summary>
+  /// <docs>fundamentals/events/ephemeral-events#a-drain-is-many-short-calls</docs>
+  /// <tests>tests/Whizbang.Core.Unit.Workers.Tests/Workers/EphemeralPointerPruneDrainTests.cs</tests>
+  public bool MoreDue => Status == MORE_DUE;
+}
 
 /// <summary>
 /// Result of an A1 gated prefix truncate (<see cref="IWorkCoordinator.TruncateStreamPrefixAsync"/>): the
@@ -4242,10 +5949,19 @@ public sealed record EphemeralPointerPruneResult(long RowsPruned, string Status)
 /// active destruction hold covers an event in the range | <c>cursor_behind</c> = a perspective whose cursor is in
 /// the range has not yet consumed the first surviving event, so its cursor cannot move onto it | <c>debug_skipped</c>
 /// | <c>unsupported</c>) and how many events were truncated (0 unless <c>truncated</c>). Named
-/// <c>StreamCloseResult</c> until #1731.
+/// <c>StreamCloseResult</c> until #1731. <c>HeldRefusals</c> (#2666) is, for an <c>awaiting_seal</c> answer, the cut's
+/// refusals in a row the seal gate's record counted; 0 otherwise.
 /// </summary>
 /// <docs>fundamentals/events/event-streams#truncating-a-stream-prefix</docs>
-public sealed record StreamTruncateResult(string Status, long EventsTruncated);
+/// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Lifecycle/PublishedSealHoldShapeTests.cs:ThePublishedTwoValueTruncateResult_StillConstructsAndDeconstructs_AndRefusalsAreSetByNameAsync</tests>
+public sealed record StreamTruncateResult(string Status, long EventsTruncated) {
+  /// <summary>
+  /// #2666: for an <c>awaiting_seal</c> answer, the cut's refusals in a row the seal gate's record counted; 0 otherwise.
+  /// A named member rather than a third positional value, so the published constructor and deconstruction keep their shape.
+  /// </summary>
+  /// <docs>resilience/stream-integrity#a-held-stream-backs-off</docs>
+  public int HeldRefusals { get; init; }
+}
 
 /// <summary>
 /// The <see cref="StreamTruncateResult.Status"/> values the prefix truncator adds to the coordinator's when it runs a
@@ -4257,9 +5973,29 @@ public static class StreamTruncateStatus {
   /// <summary><see cref="Lifecycle.Disposition.Compact"/> with no <see cref="Lifecycle.ICompactionHandler"/> registered.</summary>
   public const string COMPACTION_UNAVAILABLE = "compaction_unavailable";
 
-  /// <summary><see cref="Lifecycle.Disposition.CryptoShred"/>, whose phase has not shipped.</summary>
+  /// <summary>
+  /// <see cref="Lifecycle.Disposition.CryptoShred"/> before it shipped. The prefix truncate no longer returns it (#2980); it
+  /// is kept so a caller that compares with it still compiles.
+  /// </summary>
   public const string CRYPTO_SHRED_UNAVAILABLE = "crypto_shred_unavailable";
+
+  /// <summary>
+  /// <see cref="Lifecycle.Disposition.CryptoShred"/> while a key a protected event of the range is sealed under is still
+  /// held, or cannot be checked (#2980): the detail is kept, since discarding it would discard data nobody erased. The
+  /// truncate discards it once every such key is destroyed.
+  /// </summary>
+  public const string CRYPTO_SHRED_KEYS_LIVE = "crypto_shred_keys_live";
 }
+
+/// <summary>
+/// #3034: a consumer's fold of a stream-level window counting its archived history
+/// (<see cref="IWorkCoordinator.ComputeStreamDigestsForChunkCountingArchivedAsync"/>).
+/// </summary>
+/// <param name="Digests">The window's digest of each stream that has one, live and archived history together.</param>
+/// <param name="Unfoldable">The streams whose archived history cannot be folded by window here: neither side compares
+/// them.</param>
+/// <docs>resilience/stream-integrity#a-window-counts-archived-history-at-stream-level</docs>
+public sealed record ArchivedChunkFold(IReadOnlyList<StreamDigest> Digests, IReadOnlyList<Guid> Unfoldable);
 
 /// <summary>
 /// An event read back from the A1 cold-storage archive (<c>wh_event_archive</c>) via
@@ -4294,6 +6030,13 @@ public sealed record ArchivedEvent(
 
   /// <summary>The event's commit sequence in its origin service, for a received event.</summary>
   public long? OriginCommitSequence { get; init; }
+
+  /// <summary>
+  /// #2800: the version the event's origin appended it at in its stream, for a received event; null for a local one, an
+  /// event archived before the archive kept it, or one received from an origin that sent none.
+  /// </summary>
+  /// <docs>fundamentals/event-store/version-ordering#the-precedence</docs>
+  public long? OriginStreamVersion { get; init; }
 }
 
 /// <summary>
@@ -4390,6 +6133,23 @@ public record PerspectiveCursorInfo {
   /// </summary>
   /// <docs>fundamentals/perspectives/rewind#one-order-for-a-stream</docs>
   public long? ReplayedThroughCommitSequence { get; init; }
+
+  /// <summary>
+  /// The cursor's generation (#2788): raised each time a writer asks for a rewind on it (sets the flag, names a trigger,
+  /// restamps the flag times or clears the replay frontier), never by a completion that settles one. Null for a driver or
+  /// revision that does not read it.
+  /// </summary>
+  /// <docs>fundamentals/perspectives/rewind#cursor-generation</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/CursorGenerationSqlTests.cs</tests>
+  public long? Generation { get; init; }
+
+  /// <summary>
+  /// Whether a rebuild of a strict perspective holds the cursor now (#2788, <see cref="Perspectives.IPerspectiveRebuildHolds"/>):
+  /// the rebuild is rewriting the stream's row, and a worker leaves the stream until the hold is released or lapses.
+  /// </summary>
+  /// <docs>fundamentals/perspectives/rewind#order-guarantee</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/StrictOrderRebuildHoldSqlTests.cs</tests>
+  public bool HeldByRebuild { get; init; }
 }
 
 /// <summary>
@@ -4476,6 +6236,15 @@ public record WorkBatch {
   public bool OutboxAcquisitionFull { get; init; }
 
   /// <summary>
+  /// How many inbox rows this claim's acquisition leased (#2958), as the store says it; null when it does not say (a
+  /// store, or a schema, that does not report it). A claim returns the streams it acquired and the streams it re-offers
+  /// in one set, so only this count says whether the claim took new rows at all.
+  /// </summary>
+  /// <docs>fundamentals/work-coordinator/claim-loop#stealing</docs>
+  /// <tests>tests/Whizbang.Core.Component.Tests/Workers/ClaimWorkerStealLogTests.cs</tests>
+  public int? InboxRowsAcquired { get; init; }
+
+  /// <summary>
   /// True when the claim found the calling instance's registration row missing or stale. The claim
   /// never writes that row (#1226): a write inside the claim's transaction held the row until the
   /// claim committed, and a heartbeat for the same instance waited for the whole claim. The caller
@@ -4494,6 +6263,34 @@ public record WorkBatch {
   /// <docs>fundamentals/work-coordinator/partition-assignment</docs>
   /// <tests>tests/Whizbang.Core.Component.Tests/ClaimWorkerPartitionAssignmentTests.cs:AClaimThatReportsTheAssignmentStale_MarksTheCacheStaleAsync</tests>
   public bool PartitionAssignmentStale { get; init; }
+
+  /// <summary>
+  /// The partition epoch this instance held each claimed stream's partition at when it claimed it, keyed by stream id
+  /// (#2556). Present only when the service owns partitions by map. A write that commits a result for the stream names
+  /// it, and lands only while it is still the partition's epoch. A value of -1 means the claim was made without owning
+  /// the partition, so nothing written under it lands. Empty when the service does not own by map, or the store does
+  /// not report epochs.
+  /// </summary>
+  /// <docs>fundamentals/work-coordinator/partition-assignment#fencing</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/CoordinatorOwnershipNoticesTests.cs:AClaimInMapMode_CarriesTheEpochOfEachStreamsPartitionAsync</tests>
+  public IReadOnlyDictionary<Guid, long> StreamEpochs { get; init; } = new Dictionary<Guid, long>();
+
+  /// <summary>
+  /// The partition number of each claimed stream, keyed by stream id, as the claim reported it; read with
+  /// <see cref="StreamEpochs"/> to name a write's tenure. Empty when the store does not report it.
+  /// </summary>
+  /// <docs>fundamentals/work-coordinator/partition-assignment#fencing</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/CoordinatorOwnershipNoticesTests.cs:AClaimInMapMode_CarriesTheEpochOfEachStreamsPartitionAsync</tests>
+  public IReadOnlyDictionary<Guid, int> StreamPartitions { get; init; } = new Dictionary<Guid, int>();
+
+  /// <summary>
+  /// True when the service owns partitions by map and the claim found no valid partition map, so it claimed nothing and
+  /// the instance waits for the assigner to publish one (#2554). The coordinator counts and warns about it; the caller
+  /// may back off. False when the store does not report it.
+  /// </summary>
+  /// <docs>fundamentals/work-coordinator/partition-assignment#ownership-by-map</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/CoordinatorOwnershipNoticesTests.cs:AClaimWithNoValidMap_IsCounted_AndWarnedOncePerStreakAsync</tests>
+  public bool PartitionMapUnavailable { get; init; }
 
   /// <summary>
   /// This instance's untruncated outstanding-work counts, taken in the SAME round trip and snapshot
@@ -4576,6 +6373,15 @@ public record OutboxMessage : Whizbang.Core.Priority.IPrioritized {
   public int Priority { get; init; }
 
   /// <summary>
+  /// How long the outbox holds this event for its commit-order stamp before publishing it: zero for no hold,
+  /// <see cref="SequenceHold.UNTIL_STAMPED_MILLISECONDS"/> to hold until stamped, otherwise the most it is held, in
+  /// milliseconds. Decided by the dispatcher (<see cref="SequenceIntegrityPolicy"/>) and stored by
+  /// <c>store_outbox_messages</c> as the row's <c>sequence_hold_until</c>. Ignored on a message that is not an event.
+  /// </summary>
+  /// <docs>fundamentals/messaging/sequence-integrity</docs>
+  public int SequenceHoldMilliseconds { get; init; }
+
+  /// <summary>
   /// Whether this message is a composite event (implements
   /// <see cref="Whizbang.Core.Minting.ICompositeEvent"/>) that the
   /// receiver fans out into N inner events. Set at producer-side dispatch
@@ -4653,6 +6459,33 @@ public record OutboxMessage : Whizbang.Core.Priority.IPrioritized {
   public string? CoalesceGroup { get; init; }
 
   /// <summary>
+  /// The position this message's stored event holds in this service's commit lane, the
+  /// <c>SourceCommitSequence</c> a direct delivery of it carries under this service's id (#1628). Read
+  /// by <see cref="IWorkCoordinator.FetchPendingCoalesceAsync"/> so a fold can hand each child of its
+  /// composite the sequence the child would have carried on its own. Null when the message is not
+  /// stored as an event here, when the commit stamper has not reached it yet, when it was forwarded
+  /// from another origin (its direct delivery carries that origin's identity, which one composite
+  /// cannot carry per child), and on every message not read back by that fetch.
+  /// </summary>
+  /// <remarks>Never written: storing a message ignores it, and the store stamps the sequence itself.</remarks>
+  /// <docs>fundamentals/messages/message-tags#coalescing</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/CoalesceFoldCoordinatorSqlTests.cs:FetchPendingCoalesce_ReadsEachSinglesPositionInThisServicesCommitLaneAsync</tests>
+  [JsonIgnore]
+  public long? SourceCommitSequence { get; init; }
+
+  /// <summary>
+  /// #2800: the version this service's store appended the message at in its stream, read by the coalesce fetch beside
+  /// <see cref="SourceCommitSequence"/>: the version a direct delivery of the message carries (<c>sver</c>), present
+  /// whether or not the stamper has reached it. Null when the message is not stored as an event here, when it was
+  /// forwarded from another origin, and on every message not read back by that fetch.
+  /// </summary>
+  /// <remarks>Never written: storing a message ignores it.</remarks>
+  /// <docs>fundamentals/messages/message-tags#coalescing</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/CoalesceFoldCoordinatorSqlTests.cs:FetchPendingCoalesce_ReadsEachSinglesStreamVersionAsync</tests>
+  [JsonIgnore]
+  public long? SourceStreamVersion { get; init; }
+
+  /// <summary>
   /// Set on a collective with an ordering key (#1003): the type it is named by when it becomes a predecessor
   /// (<see cref="CollectivePredecessorLink.TypeFor"/>). The store links it to the collective stored before it on its
   /// key, writing that one's id and type into its payload, and makes it the key's head, in the storing transaction.
@@ -4675,6 +6508,22 @@ public record OutboxMessage : Whizbang.Core.Priority.IPrioritized {
   /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/MixedStreamGuardSqlTests.cs:Store_DirectCommitOfASourcedEventOnAnEphemeralStream_ThrowsMixedStreamEventExceptionAsync</tests>
   /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/StreamSealingSqlTests.cs:StoreOutboxMessages_AnAwaitedWriteToASealedStream_ThrowsStreamSealedException_AndStoresNothingAsync</tests>
   public bool RaiseOnMixedStream { get; init; }
+
+  /// <summary>
+  /// The version of this event's stream its unit of work read, when the event is the unit's first on that stream (#2659):
+  /// the store appends it only if the stream is still at that version, and otherwise refuses the write with
+  /// <see cref="StreamVersionConflictException"/>. Stamped by the unit of work when it reads the stream through
+  /// <see cref="Perspectives.IStreamModel{TModel}"/> (or names a version through <see cref="StreamVersionExpectation"/>),
+  /// never set by hand. Null (the default) appends as before.
+  /// </summary>
+  /// <remarks>
+  /// Checked only on a write its caller awaits (<see cref="RaiseOnMixedStream"/>): a background write carries many
+  /// callers' messages, and one caller's conflict must not roll back the others. Never stored: it rides the call that
+  /// stores the batch.
+  /// </remarks>
+  /// <docs>fundamentals/event-store/optimistic-concurrency</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/StreamVersionCheckSqlTests.cs:Store_AnAwaitedEventNamingAnOlderVersion_RaisesAndStoresNothingAsync</tests>
+  public long? ExpectedStreamVersion { get; init; }
 }
 /// <summary>
 /// Per-group view over coalesce-pending outbox rows, returned by
@@ -4798,6 +6647,34 @@ public record InboxMessage : Whizbang.Core.Priority.IPrioritized {
   public long SourceCommitSequence { get; init; }
 
   /// <summary>
+  /// #2800: the version the origin appended the event at in its stream, copied from the envelope's
+  /// <see cref="MessageEnvelope{T}.SourceStreamVersion"/>; null from an older producer or for a message that is not an
+  /// event. Persisted into <c>wh_inbox.source_stream_version</c>; it places an event received without a commit sequence
+  /// among its origin's events.
+  /// </summary>
+  /// <docs>fundamentals/event-store/version-ordering#the-precedence</docs>
+  /// <tests>tests/Whizbang.Core.Unit.Workers.Tests/Workers/ReceivedInboxMessageBuilderOriginVersionTests.cs</tests>
+  public long? SourceStreamVersion { get; init; }
+
+  /// <summary>
+  /// #1627: for a received order-critical event whose producer named its stream's previous published event, of a type
+  /// this service consumes, that event's commit sequence at <see cref="SourceServiceId"/>; null otherwise. The copy into
+  /// the event store holds the row until an event of that origin at that position is stored, or
+  /// <see cref="PredecessorWaitMilliseconds"/> passes. Persisted into <c>wh_inbox.source_predecessor_sequence</c>.
+  /// </summary>
+  /// <docs>fundamentals/messaging/sequence-integrity#ordered-delivery</docs>
+  /// <tests>tests/Whizbang.Core.Unit.Workers.Tests/Workers/ReceivedInboxMessageBuilderGapWaitTests.cs</tests>
+  public long? PredecessorCommitSequence { get; init; }
+
+  /// <summary>
+  /// #1627: the longest the event waits for <see cref="PredecessorCommitSequence"/>, in milliseconds from its arrival;
+  /// null when it waits for nothing. Persisted into <c>wh_inbox.predecessor_wait_ms</c>.
+  /// </summary>
+  /// <docs>fundamentals/messaging/sequence-integrity#ordered-delivery</docs>
+  /// <tests>tests/Whizbang.Core.Unit.Workers.Tests/Workers/ReceivedInboxMessageBuilderGapWaitTests.cs</tests>
+  public int? PredecessorWaitMilliseconds { get; init; }
+
+  /// <summary>
   /// The dead letter this message re-enters the inbox from, set only by dead-letter recovery. A message that
   /// names its dead letter claims it as it is stored, is stored even though its id was already seen (the
   /// observation is still counted), and settles the dead letter when it completes: Recovered once processed, held
@@ -4857,6 +6734,21 @@ public record MessageCompletion {
 /// Indicates which stages succeeded before the failure occurred.
 /// </summary>
 public record MessageFailure {
+  /// <summary>Creates a failure; its <see cref="Reason"/> is <see cref="MessageFailureReason.Unknown"/> until set.</summary>
+  public MessageFailure() { }
+
+  /// <summary>
+  /// The constructor JSON is read with. The .NET 10 System.Text.Json source generator assigns every init-only member
+  /// whether or not the JSON names it, and takes the value of an absent one from the constructor parameter it matches, so
+  /// the parameter is what keeps <see cref="Reason"/>'s default there (#3277). A zero is a reason a writer can mean, so
+  /// the accessor cannot tell it from an absent one.
+  /// </summary>
+  /// <tests>tests/Whizbang.Packages.Component.Tests/JsonAbsentMemberDefaultTests.cs:EveryInitOnlyMemberOfASerializedType_KeepsItsDefault_WhenTheJsonLeavesItOutAsync</tests>
+#pragma warning disable S3427 // The default is read by the JSON source generator; code calls the parameterless constructor.
+  [JsonConstructor]
+  internal MessageFailure(MessageFailureReason reason = MessageFailureReason.Unknown) => Reason = reason;
+#pragma warning restore S3427
+
   /// <summary>
   /// Message ID that failed.
   /// </summary>
@@ -4891,6 +6783,18 @@ public record MessageFailure {
   /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/MessageFailureTests.cs:MessageFailure_WithoutReason_DefaultsToUnknownAsync</tests>
   /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/MessageFailureTests.cs:MessageFailure_AllReasonTypes_CanBeAssignedAsync</tests>
   public MessageFailureReason Reason { get; init; } = MessageFailureReason.Unknown;
+
+  /// <summary>
+  /// The partition this work belongs to and the epoch it was claimed under (<see cref="WorkBatch.StreamEpochs"/>), when
+  /// the service owns partitions by map. The write lands only while that epoch is still the partition's; otherwise it is
+  /// reported fenced and the work stays for the current owner (#2556). Null names none, and the write is not fenced.
+  /// </summary>
+  /// <docs>fundamentals/work-coordinator/partition-assignment#fencing</docs>
+  public int? PartitionNumber { get; init; }
+
+  /// <inheritdoc cref="PartitionNumber"/>
+  /// <docs>fundamentals/work-coordinator/partition-assignment#fencing</docs>
+  public long? PartitionEpoch { get; init; }
 }
 
 /// <summary>
@@ -5065,6 +6969,14 @@ public record InboxWork : IHasMessageIdAndStatus, Whizbang.Core.Priority.IPriori
   public string? HandlerName { get; init; }
 
   /// <summary>
+  /// The scheme the row records (#2633): the one it first ran under, so a receptor its handling invokes locally derives
+  /// the first run's ids on a retry. Rides on the typed envelope's dispatch context, as <see cref="HandlerName"/> does.
+  /// Null when the row came from a store that does not record one, and the handling then runs under this build's scheme.
+  /// </summary>
+  /// <docs>fundamentals/identity/whizbang-ids#a-receptor-invoked-locally</docs>
+  public HandlingDerivationScheme? DerivationScheme { get; init; }
+
+  /// <summary>
   /// Current processing status flags.
   /// Indicates which stages have been completed (e.g., Stored, EventStored).
   /// </summary>
@@ -5148,6 +7060,19 @@ public record PerspectiveCursorCompletion {
   public long? LastCommitSequence { get; init; }
 
   /// <summary>
+  /// The partition this work belongs to and the epoch it was claimed under (<see cref="WorkBatch.StreamEpochs"/>), when
+  /// the service owns partitions by map. The write lands only while that epoch is still the partition's; otherwise it is
+  /// reported fenced and the work stays for the current owner (#2556). Null names none, and the write is not fenced.
+  /// </summary>
+  /// <docs>fundamentals/work-coordinator/partition-assignment#fencing</docs>
+  public int? PartitionNumber { get; init; }
+
+  /// <inheritdoc cref="PartitionNumber"/>
+  /// <docs>fundamentals/work-coordinator/partition-assignment#fencing</docs>
+  public long? PartitionEpoch { get; init; }
+
+
+  /// <summary>
   /// The commit-sequence frontier a completed replay (a rewind or a rebuild) read through: every event of the stream
   /// stamped at or below it was folded into the row. Null for a live apply, which reads only the events it was given.
   /// </summary>
@@ -5159,6 +7084,16 @@ public record PerspectiveCursorCompletion {
   /// <docs>fundamentals/perspectives/rewind#one-order-for-a-stream</docs>
   /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/Perspectives/PerspectiveRewindLoopTests.cs:AStuckCursorOnTheHighestIdAtTheLowestVersion_ConvergesAfterOneRewind_AndARequeuedCopyIsNotRewoundAsync</tests>
   public long? ReplayedThroughCommitSequence { get; init; }
+
+  /// <summary>
+  /// The cursor generation the worker read before it applied what this completion reports (#2788); null when the caller
+  /// does not track one (a rebuild, an older instance), and then the completion is written as before. When the stored
+  /// generation has moved on, a writer asked for a rewind in the meantime: the cursor is left as it is, flag and position
+  /// included, and the stream is redone through the rewind.
+  /// </summary>
+  /// <docs>fundamentals/perspectives/rewind#cursor-generation</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/CursorGenerationSqlTests.cs</tests>
+  public long? Generation { get; init; }
 
   /// <summary>
   /// Whether this batch actually changed the row: it was written, or it was purged.
@@ -5224,7 +7159,8 @@ public record PerspectiveCursorCompletion {
   /// as processed, preventing concurrent late-arriving events from being
   /// incorrectly marked as processed via range-based cursor advancement.
   /// </summary>
-  public Guid[] ProcessedEventIds { get; init; } = [];
+  /// <tests>tests/Whizbang.Packages.Component.Tests/JsonAbsentMemberDefaultTests.cs:EveryInitOnlyMemberOfASerializedType_KeepsItsDefault_WhenTheJsonLeavesItOutAsync</tests>
+  public Guid[] ProcessedEventIds { get; init => field = value ?? []; } = [];
 
   /// <summary>
   /// The late events this run dropped, without applying them, instead of rewinding for them. Empty when it dropped none.
@@ -5281,7 +7217,8 @@ public record PerspectiveCursorFailure {
   /// as processed, preventing concurrent late-arriving events from being
   /// incorrectly marked as processed via range-based cursor advancement.
   /// </summary>
-  public Guid[] ProcessedEventIds { get; init; } = [];
+  /// <tests>tests/Whizbang.Packages.Component.Tests/JsonAbsentMemberDefaultTests.cs:EveryInitOnlyMemberOfASerializedType_KeepsItsDefault_WhenTheJsonLeavesItOutAsync</tests>
+  public Guid[] ProcessedEventIds { get; init => field = value ?? []; } = [];
 }
 
 /// <summary>
@@ -5422,6 +7359,63 @@ public record StreamEventData {
   /// <docs>fundamentals/perspectives/perspectives-with-actions#no-row-contract</docs>
   /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/FirstEventInStreamReadTests.cs:GetStreamEvents_ReturnsWhetherEachEventIsTheFirstInItsStreamAsync</tests>
   public bool IsFirstInStream { get; init; }
+
+  /// <summary>
+  /// The event's stream version (<c>get_stream_events_in_stream_order.out_version</c>, #2551), its position in its stream. The drain
+  /// carries it onto the envelope (<see cref="Observability.MessageEnvelope{T}.LocalStreamVersion"/>) and applies a
+  /// stream in this order, never by id. Null for a driver or function revision that does not return it, and then the
+  /// events keep the order the read returned them in.
+  /// </summary>
+  /// <docs>fundamentals/event-store/version-ordering#dispatch-order</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/FetchInboxBatchStreamOrderSqlTests.cs</tests>
+  public long? Version { get; init; }
+
+  /// <summary>
+  /// The generation of the stream's cursor for this row's perspective when the row was fetched
+  /// (<c>get_stream_events_in_stream_order.out_cursor_generation</c>, #2788); null when the pair has no cursor yet, or for a
+  /// driver or function revision that does not return it. A writer that asks for a rewind raises it, so a worker whose
+  /// cached cursor names a lower generation reads the cursor again before it applies anything.
+  /// </summary>
+  /// <docs>fundamentals/perspectives/rewind#cursor-generation</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/CursorGenerationSqlTests.cs</tests>
+  public long? CursorGeneration { get; init; }
+
+  /// <summary>
+  /// The commit sequence of the cursor's event when this row's event is below it by commit sequence yet follows it in the
+  /// stream's order (<c>get_stream_events_with_origin_order.out_follows_cursor_at</c>, #2933): the cursor's event is of the
+  /// row's origin, and the row follows every applied event of that origin by the cursor's origin marks, so a replay deals it
+  /// into a place after them. Null when it does not, when the fetch could not judge it, or for a driver that does not.
+  /// The drain trusts it only when it is the commit sequence its own cursor holds, and carries it onto the envelope
+  /// (<see cref="Observability.MessageEnvelope{T}.FollowsCursorAt"/>) for the perspective runner.
+  /// </summary>
+  /// <docs>fundamentals/perspectives/rewind#after-the-cursor-in-its-origins-order</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/CursorOriginMarksSqlTests.FollowsOriginOrder.cs:TheDrainFetch_NamesTheCursorsSequence_ForARowBelowItThatFollowsItInItsOriginsOrder_AndNoneOtherwiseAsync</tests>
+  public long? FollowsCursorAt { get; init; }
+
+  /// <summary>
+  /// What a driver says, in <see cref="UnreadableReason"/>, about an ephemeral event whose body is gone: the reap deleted
+  /// it past its retention, so it never comes back.
+  /// </summary>
+  /// <docs>operations/workers/perspective-worker#unreadable-stored-events</docs>
+  public const string BODY_REAPED = "the event is ephemeral and its body was reaped past its retention";
+
+  /// <summary>
+  /// What a driver says, in <see cref="UnreadableReason"/>, about an event that is not ephemeral and has no stored body.
+  /// A Sourced body is never reaped, so its absence means something else deleted it.
+  /// </summary>
+  /// <docs>operations/workers/perspective-worker#unreadable-stored-events</docs>
+  public const string BODY_MISSING = "the event is not ephemeral and has no stored body; nothing in the framework deletes it";
+
+  /// <summary>
+  /// Why the row's event cannot be read, when the read could tell (#2591): <see cref="BODY_REAPED"/> for an ephemeral event
+  /// whose body the reap deleted, <see cref="BODY_MISSING"/> for any other event without a body. Null for a readable row.
+  /// Such a row carries its identity (stream, event, work id, perspective, counts) and an empty <see cref="EventData"/>.
+  /// The perspective worker dead-letters a reaped one on first sight, fails a missing one for the bounded retry, and
+  /// applies the other rows of the batch.
+  /// </summary>
+  /// <docs>operations/workers/perspective-worker#unreadable-stored-events</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/ReapedBodyStreamReadTests.cs</tests>
+  public string? UnreadableReason { get; init; }
 }
 
 /// <summary>
@@ -5429,6 +7423,19 @@ public record StreamEventData {
 /// Property names match the SQL function's expected JSONB format (EventWorkId, StatusFlags).
 /// </summary>
 public record PerspectiveEventCompletion {
+  /// <summary>Creates a completion; its <see cref="StatusFlags"/> say completed until set.</summary>
+  public PerspectiveEventCompletion() { }
+
+  /// <summary>
+  /// The constructor JSON is read with: its parameter keeps the default of <see cref="StatusFlags"/> when the JSON leaves
+  /// them out, on .NET 10 too (#3277; see <see cref="MessageFailure"/>).
+  /// </summary>
+  /// <tests>tests/Whizbang.Packages.Component.Tests/JsonAbsentMemberDefaultTests.cs:EveryInitOnlyMemberOfASerializedType_KeepsItsDefault_WhenTheJsonLeavesItOutAsync</tests>
+#pragma warning disable S3427 // The default is read by the JSON source generator; code calls the parameterless constructor.
+  [JsonConstructor]
+  internal PerspectiveEventCompletion(int statusFlags = (int)PerspectiveProcessingStatus.Completed) => StatusFlags = statusFlags;
+#pragma warning restore S3427
+
   /// <summary>
   /// Work ID from wh_perspective_events (event_work_id).
   /// </summary>
@@ -5465,7 +7472,15 @@ public sealed record PendingPerspectiveEvent(Guid EventWorkId, Guid EventId, lon
 /// <param name="StreamId">The outbox stream.</param>
 /// <param name="LastPublishedMessageId">The last message the drain published on the stream.</param>
 /// <docs>fundamentals/work-coordinator/per-stream-drain</docs>
-public sealed record OutboxStreamCursor(Guid StreamId, Guid LastPublishedMessageId);
+public sealed record OutboxStreamCursor(Guid StreamId, Guid LastPublishedMessageId) {
+  /// <summary>
+  /// The stream position of the last row the drain published (<see cref="OutboxBatchRow.StreamPosition"/>, #2551): the
+  /// continuation returns the rows after it in emission order. 0 when nothing carries one.
+  /// </summary>
+  /// <docs>fundamentals/event-store/version-ordering#dispatch-order</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/OutboxEmissionOrderTests.cs:TheContinuation_ResumesAfterTheLastPositionPublished_NotTheLargestIdAsync</tests>
+  public long LastPublishedPosition { get; init; }
+}
 
 /// <summary>
 /// One leased outbox row returned from <see cref="IWorkCoordinator.FetchOutboxBatchAsync"/>.
@@ -5473,6 +7488,14 @@ public sealed record OutboxStreamCursor(Guid StreamId, Guid LastPublishedMessage
 /// </summary>
 /// <docs>fundamentals/work-coordinator/per-stream-drain</docs>
 public sealed record OutboxBatchRow : Whizbang.Core.Priority.IPrioritized {
+  /// <summary>
+  /// The row's position in its stream (#2551): its emission position, the order store_outbox_messages was handed the
+  /// stream's messages in. The drain publishes a stream in this order and never by id; 0 when the fetch predates it.
+  /// </summary>
+  /// <docs>fundamentals/event-store/version-ordering#dispatch-order</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/OutboxEmissionOrderTests.cs:AStreamsRows_AreFetchedInEmissionOrder_WithTheirPositions_ThoughTheirIdsSortOtherwiseAsync</tests>
+  public long StreamPosition { get; init; }
+
   /// <summary>Priority step 1: the number the producer declared, stored on the row (0 when the fetch predates the column).</summary>
   /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/MessagePrioritySqlTests.cs:FetchOutboxBatch_ReturnsTheRowsPriorityAsync</tests>
   public int Priority { get; init; }
@@ -5526,6 +7549,29 @@ public sealed record OutboxBatchRow : Whizbang.Core.Priority.IPrioritized {
   public long? OriginCommitSequence { get; init; }
 
   /// <summary>
+  /// #1627: for an order-critical event (held until stamped) written here, the commit sequence of its stream's previous
+  /// published event, as the stamper recorded it; null for every other row. The drain puts it on the envelope.
+  /// </summary>
+  /// <docs>fundamentals/messaging/sequence-integrity#ordered-delivery</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/OutboxPredecessorWireSqlTests.cs:Fetch_AnEventHeldUntilStamped_CarriesItsRecordedPredecessorAsync</tests>
+  public long? PredecessorCommitSequence { get; init; }
+
+  /// <summary>#1627: the type of the event <see cref="PredecessorCommitSequence"/> names; null when it names none.</summary>
+  /// <docs>fundamentals/messaging/sequence-integrity#ordered-delivery</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/OutboxPredecessorWireSqlTests.cs:Fetch_AnEventHeldUntilStamped_CarriesItsRecordedPredecessorAsync</tests>
+  public string? PredecessorEventType { get; init; }
+
+  /// <summary>
+  /// #2800: the version the event's origin appended it at in its stream, read from the event-store row the fetch joins:
+  /// this store's version for an event written here, the stored origin version for a received event forwarded from here.
+  /// Present whether or not the event is stamped, so the drain puts a position on the wire for an event it publishes
+  /// before its stamp. Null for a command, or a forwarded event whose origin sent none.
+  /// </summary>
+  /// <docs>fundamentals/event-store/version-ordering#the-precedence</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/OutboxOriginVersionSqlTests.cs:Fetch_AnEventWrittenHere_ReturnsItsStreamVersion_StampedOrNotAsync</tests>
+  public long? OriginStreamVersion { get; init; }
+
+  /// <summary>
   /// Slice 1 of release/v0.648.0-alpha.1 — the row's existing <c>wh_outbox.error</c>
   /// column value from the last <c>process_outbox_failures</c> cycle. Used by the
   /// pre-publish DLQ gate so the DLQ row's <c>error_text</c> + fingerprint reflect
@@ -5569,6 +7615,16 @@ public sealed record InboxBatchRow : Whizbang.Core.Priority.IPrioritized {
   /// <summary>True if this inbox message is also written to the event store.</summary>
   public bool IsEvent { get; init; }
 
+  /// <summary>
+  /// The row's position in its stream, as <c>fetch_inbox_batch_in_stream_order</c> ranked it (#2551): a received event by its stored
+  /// version (the receive order), a command by its arrival, each kind in the arrival slots it holds. The drain
+  /// dispatches a stream in this order and never by id. 0 when the fetch predates the column, and then the rows keep the
+  /// order the fetch returned them in.
+  /// </summary>
+  /// <docs>fundamentals/event-store/version-ordering#dispatch-order</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/FetchInboxBatchStreamOrderSqlTests.cs</tests>
+  public long StreamPosition { get; init; }
+
   /// <summary>The row's effective priority (<see cref="Whizbang.Core.Priority.WorkPriority"/>).</summary>
   /// <docs>fundamentals/messaging/message-priority#declaration</docs>
   public int Priority { get; init; }
@@ -5579,6 +7635,13 @@ public sealed record InboxBatchRow : Whizbang.Core.Priority.IPrioritized {
   /// inbox forensic-preservation slice.
   /// </summary>
   public string? Error { get; init; }
+  /// <summary>
+  /// The scheme the row records (<c>wh_inbox_state.derivation_scheme</c>, #2633): the scheme it first ran under, which the
+  /// claim stamps on a row's first claim and the fetch returns, <see cref="HandlingDerivationScheme.SharedWithCaller"/>
+  /// for a row a build before the column claimed first. Null from a store that does not record one.
+  /// </summary>
+  /// <docs>fundamentals/identity/whizbang-ids#a-receptor-invoked-locally</docs>
+  public HandlingDerivationScheme? DerivationScheme { get; init; }
 }
 
 
@@ -5718,6 +7781,45 @@ public readonly record struct QueueIndexBloat(string IndexName, string TableName
   /// </summary>
   public bool IsReindexLeftover => !Valid && QueueIndexNames.IsReindexLeftoverName(IndexName);
 }
+
+/// <summary>
+/// What one bounded rebuild of a queue index did (#2611): rebuilt, with its size after; not run; or given up after a lock
+/// wait passed its bound, with the sessions it was waiting on.
+/// </summary>
+/// <param name="SizeAfterBytes">The index's size after the rebuild; null when it was not rebuilt.</param>
+/// <docs>operations/infrastructure/storage-maintenance#a-rebuild-never-waits-for-hours</docs>
+/// <tests>tests/Whizbang.Core.Unit.Workers.Tests/Workers/QueueIndexReindexStepTests.cs</tests>
+/// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/QueueIndexReindexSqlTests.cs</tests>
+public sealed record QueueIndexRebuild(long? SizeAfterBytes) {
+  /// <summary>
+  /// How long a rebuild or a leftover's drop waits for any one lock unless configured otherwise: one minute. A concurrent
+  /// rebuild waits for every transaction older than it, so an idle transaction could otherwise hold it, and the table lock
+  /// it holds meanwhile, for as long as that transaction stays open.
+  /// </summary>
+  public static readonly TimeSpan DefaultLockTimeout = TimeSpan.FromMinutes(1);
+
+  /// <summary>True when the rebuild gave up because a lock wait passed its bound; it is tried again on a later cycle.</summary>
+  public bool GaveUp { get; init; }
+
+  /// <summary>
+  /// The sessions the rebuild was waiting on when it gave up, oldest transaction first: those whose transaction is older
+  /// than the rebuild and still open, and those holding a lock on the table. Empty when it did not give up, or when
+  /// none was still there by the time it looked.
+  /// </summary>
+  public IReadOnlyList<QueueIndexBlocker> Blockers { get; init; } = [];
+
+  /// <summary>
+  /// Sessions in the database whose activity this role may not read (it needs <c>pg_read_all_stats</c>, which
+  /// <c>pg_monitor</c> grants), so whether they were among the blockers is not known. Zero when every session is visible.
+  /// </summary>
+  public int HiddenSessions { get; init; }
+}
+
+/// <summary>A session a queue-index rebuild was waiting on when it gave up (#2611).</summary>
+/// <param name="Pid">The session's backend process id (<c>pg_stat_activity.pid</c>).</param>
+/// <param name="TransactionAge">How long its transaction has been open; null when this role may not read it.</param>
+/// <docs>operations/infrastructure/storage-maintenance#a-rebuild-never-waits-for-hours</docs>
+public readonly record struct QueueIndexBlocker(int Pid, TimeSpan? TransactionAge);
 
 /// <summary>The names <c>REINDEX CONCURRENTLY</c> gives the indexes it builds and retires (#1746).</summary>
 /// <docs>operations/infrastructure/storage-maintenance#queue-index-leftovers</docs>

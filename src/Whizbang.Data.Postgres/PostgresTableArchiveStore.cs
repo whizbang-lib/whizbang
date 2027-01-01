@@ -55,7 +55,7 @@ public sealed partial class PostgresTableArchiveStore(
   public async Task<ArchiveWriteResult> WriteAsync(ArchiveBatch batch, CancellationToken cancellationToken = default) {
     ArgumentNullException.ThrowIfNull(batch);
     await using var connection = await openConnection(cancellationToken).ConfigureAwait(false);
-    await using var command = new NpgsqlCommand(
+    await using var command = new WhizbangNpgsqlCommand(
       $"SELECT archive_status, events_archived, last_version, origin_generation FROM {_prefix}wh_archive_stream($1, $2, $3)",
       connection);
     command.Parameters.AddWithValue(batch.StreamId);
@@ -80,9 +80,10 @@ public sealed partial class PostgresTableArchiveStore(
   public async IAsyncEnumerable<ArchivedEvent> ReadAsync(
       Guid streamId, long fromVersion = 0, [EnumeratorCancellation] CancellationToken cancellationToken = default) {
     await using var connection = await openConnection(cancellationToken).ConfigureAwait(false);
-    await using var command = new NpgsqlCommand(
+    await using var command = new WhizbangNpgsqlCommand(
       "SELECT event_id, stream_id, version, event_type, event_data::text, metadata::text, scope::text, " +
-      "aggregate_id, aggregate_type, created_at, flags, commit_sequence, origin_service_id, origin_commit_sequence " +
+      "aggregate_id, aggregate_type, created_at, flags, commit_sequence, origin_service_id, origin_commit_sequence, " +
+      "origin_stream_version " +
       $"FROM {_prefix}{ARCHIVE_TABLE} WHERE stream_id = $1 AND version >= $2 ORDER BY version",
       connection);
     command.Parameters.AddWithValue(streamId);
@@ -105,6 +106,8 @@ public sealed partial class PostgresTableArchiveStore(
         CommitSequence = reader.IsDBNull(11) ? null : reader.GetInt64(11),
         OriginServiceId = reader.IsDBNull(12) ? null : reader.GetGuid(12),
         OriginCommitSequence = reader.IsDBNull(13) ? null : reader.GetInt64(13),
+        // #2800: and its origin stream version, which places a received event published before its stamp.
+        OriginStreamVersion = reader.IsDBNull(14) ? null : reader.GetInt64(14),
       };
     }
   }
@@ -113,12 +116,17 @@ public sealed partial class PostgresTableArchiveStore(
   /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/ArchiveStoreSqlTests.cs:Restore_PutsTheStreamBackExactly_CursorsDigestsAndPositionsIncludedAsync</tests>
   public async Task<ArchiveRestoreResult> RestoreAsync(Guid streamId, CancellationToken cancellationToken = default) {
     await using var connection = await openConnection(cancellationToken).ConfigureAwait(false);
-    await using var command = new NpgsqlCommand(
+    await using var command = new WhizbangNpgsqlCommand(
       $"SELECT restore_status, events_restored, origin_generation FROM {_prefix}wh_restore_archived_stream($1)", connection);
     command.Parameters.AddWithValue(streamId);
     await using var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
     await reader.ReadAsync(cancellationToken).ConfigureAwait(false);
     var result = new ArchiveRestoreResult(reader.GetString(0), reader.GetInt64(1), reader.GetInt64(2));
+    await reader.DisposeAsync().ConfigureAwait(false);
+    if (string.Equals(result.Status, ArchiveStatus.RESTORED, StringComparison.Ordinal)) {
+      // #2980: the restored events name their subjects again, so the erasure cascade reaches the stream.
+      await DataProtection.RestoredSubjectIds.FillAsync(connection, null, _prefix, streamId, cancellationToken).ConfigureAwait(false);
+    }
     LogRestore(_logger, streamId, result.Status, result.EventsRestored, result.OriginGeneration);
     return result;
   }
@@ -127,9 +135,18 @@ public sealed partial class PostgresTableArchiveStore(
   /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/ArchiveStoreSqlTests.cs:Delete_RemovesTheArchivedCopy_TheTombstoneStillBlocksReuseAsync</tests>
   public async Task<long> DeleteAsync(Guid streamId, CancellationToken cancellationToken = default) {
     await using var connection = await openConnection(cancellationToken).ConfigureAwait(false);
-    await using var command = new NpgsqlCommand($"SELECT {_prefix}wh_delete_stream_archive($1)", connection);
+    await using var command = new WhizbangNpgsqlCommand($"SELECT {_prefix}wh_delete_stream_archive($1)", connection);
     command.Parameters.AddWithValue(streamId);
     var deleted = (long)(await command.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false))!;
+    // #3028 D8: wh_delete_stream_archive refuses (0) while an apply of a collective on the stream still needs it; say which.
+    if (deleted == 0) {
+      var dependents = await Collective.CollectiveStreamRetention.DependentsAsync(
+        connection, transaction: null, _prefix, [streamId], cancellationToken).ConfigureAwait(false);
+      if (dependents.Count > 0) {
+        LogDeleteRefused(_logger, streamId, dependents.Count, Collective.CollectiveStreamRetention.Describe(dependents));
+        return 0;
+      }
+    }
     LogDelete(_logger, streamId, deleted);
     return deleted;
   }
@@ -143,6 +160,10 @@ public sealed partial class PostgresTableArchiveStore(
   [LoggerMessage(Level = LogLevel.Information,
     Message = "Restore of stream {StreamId}: {Status}, {EventsRestored} event(s) back in the hot store, origin generation {OriginGeneration}")]
   static partial void LogRestore(ILogger logger, Guid streamId, string status, long eventsRestored, long originGeneration);
+
+  [LoggerMessage(Level = LogLevel.Warning,
+    Message = "Deleting the archived copy of stream {StreamId} was refused: {Count} apply(ies) of collectives stored on it still need it (#3028 D8): {Dependents}. Purge the stream with ForceCollectiveLoss to remove it anyway and record a loss report")]
+  static partial void LogDeleteRefused(ILogger logger, Guid streamId, int count, string dependents);
 
   [LoggerMessage(Level = LogLevel.Information,
     Message = "Archived copy of stream {StreamId} deleted: {EventsDeleted} event(s); its tombstone stays")]

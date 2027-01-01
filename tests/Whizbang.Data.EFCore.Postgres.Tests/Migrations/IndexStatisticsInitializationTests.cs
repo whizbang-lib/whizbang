@@ -32,7 +32,7 @@ namespace Whizbang.Data.EFCore.Postgres.Tests.Migrations;
 [Category("Integration")]
 [Category("Shard1")]
 public class IndexStatisticsInitializationTests {
-  private const string TABLE = "wh_per_document_index_opted_out";
+  private const string TABLE = "wh_per_document_index_opted_out__store";
   private const string INDEX = "idx_document_index_opted_out_status_json";
 
   private string _databaseName = null!;

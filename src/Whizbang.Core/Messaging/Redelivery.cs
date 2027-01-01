@@ -115,6 +115,13 @@ public sealed record RedeliveryEvent {
 
   /// <summary>Persisted <see cref="EventFlags"/> bits.</summary>
   public int Flags { get; init; }
+
+  /// <summary>
+  /// #2832: the fingerprint of the inputs the event's id was derived from, as stored (null for a minted id and for history
+  /// stored before #2832), carried to the receiver beside the id.
+  /// </summary>
+  /// <docs>fundamentals/dispatcher/message-cascade#a-collision-is-refused</docs>
+  public int? DerivationFingerprint { get; init; }
 }
 
 /// <summary>

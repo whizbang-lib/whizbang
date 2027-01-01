@@ -4,7 +4,6 @@
 using System.Diagnostics.CodeAnalysis;
 using System.Linq.Expressions;
 using System.Reflection;
-using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Query.SqlExpressions;
 using Microsoft.EntityFrameworkCore.Storage;
 using Npgsql.EntityFrameworkCore.PostgreSQL.Query.Expressions.Internal;
@@ -28,8 +27,8 @@ namespace Whizbang.Data.EFCore.Postgres.QueryTranslation;
 /// <para>
 /// The methods are never called. Each returns <see cref="string"/> as a stand-in for jsonb, which is
 /// a type Entity Framework can map for a function's result; the translations produce jsonb. They are
-/// registered by <see cref="JsonbContainmentModelExtensions.UseWhizbangJsonbContainment"/>, which every
-/// generated context already calls.
+/// translated by <see cref="JsonbContainmentTranslatorPlugin"/>, which the Whizbang options switches add to every
+/// generated context.
 /// </para>
 /// <para>
 /// <strong>Trimming and native AOT.</strong> Every <see cref="MethodInfo"/> is captured from a
@@ -121,6 +120,9 @@ public static class JsonbDocument {
     _stringValue, _guidValue, _boolValue, _byteValue, _shortValue, _intValue, _longValue, _decimalValue,
   ];
 
+  /// <summary>Every <see cref="Value(string)"/> overload, each translated by <see cref="EmitValue"/>.</summary>
+  internal static IReadOnlyList<MethodInfo> ValueOverloads => _values;
+
   /// <summary>
   /// The <see cref="Value(string)"/> overload for a value of this type, or null when the type's stored
   /// form and PostgreSQL's <c>to_jsonb</c> rendering of it are not guaranteed to agree.
@@ -187,23 +189,16 @@ public static class JsonbDocument {
       "jsonb_build_array", [args[0]], nullable: true, argumentsPropagateNullability: _one, typeof(string), _jsonb);
 
   /// <summary><c>left || right</c>.</summary>
+  /// <remarks>
+  /// Not built through the provider's public factory, unlike the containment operator (#3317): the Npgsql 10 provider has
+  /// no public form of <c>||</c> (its <c>ArrayConcat</c> operator type is new in 11, and is typed for arrays), and building
+  /// it one way on each EF Core line would split the SQL the two lines send.
+  /// </remarks>
   [SuppressMessage("Usage", "EF1001:Internal EF Core API usage",
-    Justification = "PgUnknownBinaryExpression is the provider's only seam for an arbitrary operator, the same one " +
-      "the containment translation already relies on; jsonb concatenation has no public expression type.")]
+    Justification = "jsonb concatenation has no public expression type on the Npgsql 10 provider (#3317); " +
+      "ProviderCapabilities pins the provider versions this was validated against.")]
   internal static SqlExpression EmitMerge(IReadOnlyList<SqlExpression> args) =>
     new PgUnknownBinaryExpression(args[0], args[1], "||", typeof(string), _jsonb);
-
-  /// <summary>Registers every marker's translation.</summary>
-  /// <param name="modelBuilder">The model being built.</param>
-  internal static void Register(ModelBuilder modelBuilder) {
-    foreach (var overload in _values) {
-      modelBuilder.HasDbFunction(overload).HasTranslation(EmitValue);
-    }
-
-    modelBuilder.HasDbFunction(MemberMethod).HasTranslation(EmitMember);
-    modelBuilder.HasDbFunction(ArrayMethod).HasTranslation(EmitArray);
-    modelBuilder.HasDbFunction(MergeMethod).HasTranslation(EmitMerge);
-  }
 
   private static readonly bool[] _one = [false];
   private static readonly bool[] _two = [false, false];

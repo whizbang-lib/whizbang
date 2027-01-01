@@ -15,12 +15,12 @@ namespace Whizbang.Core.Generated;
 #endregion
 
 /// <summary>
-/// Module initializer that registers this assembly's StreamIdExtractor with the global registry.
-/// Runs automatically when assembly loads - before Main().
+/// Module initializer that registers one stream-id entry per message type this assembly compiles with the global
+/// per-type table. Runs automatically when assembly loads - before Main().
 /// </summary>
 /// <remarks>
-/// Uses <see cref="global::Whizbang.Core.Registry.StreamIdExtractorRegistry"/> for multi-assembly support.
-/// Priority 100 is used for contracts assemblies (tried first), 1000 for services.
+/// <see cref="global::Whizbang.Core.Registry.StreamIdTypeRegistry"/> resolves a message by its exact runtime type, so a
+/// derived type's own entry wins wherever its base types are compiled (#1905, #1908).
 /// </remarks>
 [ExcludeFromCodeCoverage]
 [DebuggerNonUserCode]
@@ -30,8 +30,8 @@ internal static class StreamIdExtractorInitializer {
 #pragma warning restore CA2255
   internal static void Initialize() {
     #region MODULE_INITIALIZER_REGISTRATION
-    // Conditional registration - only if this assembly has extractors
-    // Generated code: StreamIdExtractorRegistry.Register(new GeneratedStreamIdExtractor(), priority: 100);
+    // Conditional registration - only if this assembly has message types with a stream id
+    // Generated code: StreamIdTypeRegistry.Register(StreamIdExtractors.TypeEntries());
     #endregion
   }
 }
@@ -40,6 +40,12 @@ internal static class StreamIdExtractorInitializer {
 /// Generated stream ID extractors for zero-reflection AOT compatibility.
 /// Handles [StreamId] attribute on events, commands, and perspective models.
 /// </summary>
+/// <remarks>
+/// The extractors, writers and table entries of each message type live in nested classes of at most a fixed number of
+/// message types, and each public method asks those classes in turn, most derived types first. A .NET type holds at most
+/// 65,535 methods and an assembly with a type past that fails to load, so no class here grows with the number of message
+/// types the assembly carries (#2859).
+/// </remarks>
 public static partial class StreamIdExtractors {
 
   /// <summary>
@@ -50,7 +56,7 @@ public static partial class StreamIdExtractors {
     global::System.ArgumentNullException.ThrowIfNull(@event);
 
     #region RESOLVE_EVENT_DISPATCH
-    // Type-based dispatch to correct extractor for events
+    // Each event class, in order
     #endregion
 
     throw new global::System.InvalidOperationException(
@@ -66,7 +72,7 @@ public static partial class StreamIdExtractors {
     global::System.ArgumentNullException.ThrowIfNull(command);
 
     #region RESOLVE_COMMAND_DISPATCH
-    // Type-based dispatch to correct extractor for commands
+    // Each command class, in order
     #endregion
 
     throw new global::System.InvalidOperationException(
@@ -85,7 +91,7 @@ public static partial class StreamIdExtractors {
     if (@event == null) return null;
 
     #region TRY_RESOLVE_EVENT_DISPATCH
-    // Type-based dispatch returning Guid? for events
+    // Each event class, in order
     #endregion
 
     return null;
@@ -102,7 +108,7 @@ public static partial class StreamIdExtractors {
     if (command == null) return null;
 
     #region TRY_RESOLVE_COMMAND_DISPATCH
-    // Type-based dispatch returning Guid? for commands
+    // Each command class, in order
     #endregion
 
     return null;
@@ -128,7 +134,7 @@ public static partial class StreamIdExtractors {
     }
 
     #region TRY_RESOLVE_OTHER_DISPATCH
-    // Type-based dispatch for perspective DTOs and other types
+    // Each composite class, in order
     #endregion
 
     return null;
@@ -142,7 +148,7 @@ public static partial class StreamIdExtractors {
   /// <returns>A tuple of (ShouldGenerate, OnlyIfEmpty) indicating the generation policy</returns>
   public static (bool ShouldGenerate, bool OnlyIfEmpty) GetGenerationPolicy(object message) {
     #region GENERATION_POLICY_DISPATCH
-    // Type-based dispatch to determine generation policy
+    // Each event class, then each command class
     #endregion
 
     return (false, false);
@@ -170,7 +176,7 @@ public static partial class StreamIdExtractors {
   /// <returns>True if the StreamId was set; false if the message type is not recognized or the value is refused</returns>
   public static bool SetStreamId(object message, global::System.Guid streamId, global::System.Type? sourceStreamIdType) {
     #region SET_STREAM_ID_DISPATCH
-    // Type-based dispatch to set StreamId on the message
+    // Each event class, then each command class
     #endregion
 
     return false;
@@ -184,31 +190,32 @@ public static partial class StreamIdExtractors {
   /// <returns>The strong-id type, Guid, or null</returns>
   public static global::System.Type? GetStreamIdType(global::System.Type messageType) {
     #region GET_STREAM_ID_TYPE_DISPATCH
-    // Type-based dispatch to the stream-id type
+    // Each event class, then each command class, then each composite class
     #endregion
 
     return null;
   }
 
-  #region EVENT_EXTRACTORS
-  // Individual extractor methods for each event type
-  #endregion
+  /// <summary>
+  /// One entry per message type this assembly compiles, including types that only inherit their [StreamId], for the
+  /// per-type table (#1905, #1908). A type that is both an event and a command gets the event's entry.
+  /// </summary>
+  /// <returns>The entries.</returns>
+  internal static global::Whizbang.Core.Registry.StreamIdTypeEntry[] TypeEntries() => [
+    #region TYPE_ENTRIES
+    // The entries of each class
+    #endregion
+  ];
 
-  #region COMMAND_EXTRACTORS
-  // Individual extractor methods for each command type
-  #endregion
-
-  #region OTHER_EXTRACTORS
-  // Individual extractor methods for perspective DTOs and other types
-  #endregion
-
-  #region TRY_EXTRACT_METHODS
-  // Individual TryExtractAsGuid methods for all types
+  #region EXTRACTOR_CLASSES
+  // One nested class per slice of the events, commands and composites
   #endregion
 }
 
 /// <summary>
-/// Generated IStreamIdExtractor implementation that delegates to the generated StreamIdExtractors class.
+/// Generated IStreamIdExtractor implementation that delegates to the generated StreamIdExtractors class. No longer
+/// registered by the module initializer, which registers the per-type table instead (#1905); kept so code that
+/// constructs it directly keeps compiling.
 /// </summary>
 [ExcludeFromCodeCoverage]
 [DebuggerNonUserCode]
@@ -265,18 +272,13 @@ public static class StreamIdExtractorRegistrations {
   /// </summary>
   /// <remarks>
   /// <para>
-  /// <strong>Multi-assembly projects</strong>: When message types (events/commands) are defined
-  /// in a shared contracts assembly, the [ModuleInitializer] pattern ensures the contracts'
-  /// extractors are automatically registered with higher priority (100) than service extractors (1000).
+  /// <strong>Multi-assembly projects</strong>: every assembly's [ModuleInitializer] registers one entry per message
+  /// type it compiles with the per-type table, which resolves a message by its exact runtime type, so a derived type's
+  /// own [StreamId] and [GenerateStreamId] hold wherever its base types are compiled (#1905, #1908).
   /// </para>
   /// <para>
-  /// <strong>How it works</strong>:
-  /// <list type="number">
-  /// <item>Contracts assembly loads → [ModuleInitializer] registers extractors (priority 100)</item>
-  /// <item>Service assembly loads → [ModuleInitializer] registers extractors (priority 1000) or skips if empty</item>
-  /// <item>AddWhizbangDispatcher() → AddWhizbangStreamIdExtractor() → registers composite</item>
-  /// <item>Composite tries all registered extractors in priority order</item>
-  /// </list>
+  /// <strong>How it works</strong>: the composite asks hand-written extractors registered below priority 100 first,
+  /// then the per-type table, then the remaining hand-written extractors.
   /// </para>
   /// </remarks>
   /// <param name="services">The service collection.</param>

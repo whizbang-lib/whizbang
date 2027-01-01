@@ -58,4 +58,40 @@ public class DatabaseAvailabilityMiddlewareModeTests {
   public async Task Ready_PassesThroughRegardlessOfMethodAsync()
     => await Assert.That(await _statusAsync(AvailabilityGateMode.MutationsOnly, "POST", "/api/jobs", ready: true))
       .IsEqualTo(StatusCodes.Status200OK);
+
+  // #2712: the operating state refuses mutations while new commands are not accepted.
+
+  private static async Task<DefaultHttpContext> _withStateAsync(string mode, string method, string path) {
+    var configuration = new Microsoft.Extensions.Configuration.ConfigurationManager { ["Whizbang:OperatingMode"] = mode };
+    var services = new Microsoft.Extensions.DependencyInjection.ServiceCollection();
+    Microsoft.Extensions.DependencyInjection.ServiceCollectionServiceExtensions.AddSingleton<Microsoft.Extensions.Configuration.IConfiguration>(services, configuration);
+    Whizbang.Core.OperatingMode.OperatingModeServiceCollectionExtensions.AddWhizbangOperatingState(services);
+    var provider = Microsoft.Extensions.DependencyInjection.ServiceCollectionContainerBuilderExtensions.BuildServiceProvider(services);
+    var state = Microsoft.Extensions.DependencyInjection.ServiceProviderServiceExtensions.GetRequiredService<Whizbang.Core.OperatingMode.IOperatingState>(provider);
+    var middleware = new DatabaseAvailabilityMiddleware(
+      next: ctx => { ctx.Response.StatusCode = StatusCodes.Status200OK; return Task.CompletedTask; },
+      schemaReadyGate: new FakeGate(true), exemptPaths: null, mode: AvailabilityGateMode.AllNonExempt, dynamicExemptions: null,
+      operatingState: state);
+    var context = new DefaultHttpContext { Response = { Body = new MemoryStream() } };
+    context.Request.Method = method;
+    context.Request.Path = path;
+    await middleware.InvokeAsync(context);
+    return context;
+  }
+
+  [Test]
+  public async Task ReadOnly_AMutationIs503WithTheMode_AReadAndAProbePassAsync() {
+    var mutation = await _withStateAsync("ReadOnly", "POST", "/api/jobs");
+    var read = await _withStateAsync("ReadOnly", "GET", "/api/jobs");
+    var probe = await _withStateAsync("ReadOnly", "POST", "/health");
+    var normal = await _withStateAsync("Normal", "POST", "/api/jobs");
+
+    await Assert.That(mutation.Response.StatusCode).IsEqualTo(StatusCodes.Status503ServiceUnavailable);
+    await Assert.That(mutation.Response.Headers[DatabaseAvailabilityMiddleware.OPERATING_MODE_HEADER].ToString()).IsEqualTo("ReadOnly");
+    mutation.Response.Body.Position = 0;
+    await Assert.That(await new StreamReader(mutation.Response.Body).ReadToEndAsync()).Contains("operating_mode");
+    await Assert.That(read.Response.StatusCode).IsEqualTo(StatusCodes.Status200OK);
+    await Assert.That(probe.Response.StatusCode).IsEqualTo(StatusCodes.Status200OK);
+    await Assert.That(normal.Response.StatusCode).IsEqualTo(StatusCodes.Status200OK);
+  }
 }

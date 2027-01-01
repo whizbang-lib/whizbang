@@ -28,7 +28,7 @@ public sealed class PgPendingDutyWorkStore : IPendingDutyWorkStore {
   private readonly IConfiguration _configuration;
   private readonly IServiceInstanceProvider _instanceProvider;
   private readonly INotificationConnectionStringFallback? _connectionStringFallback;
-  private readonly INotificationDataSource? _notificationDataSource;
+  private readonly ICoordinationDataSource? _notificationDataSource;
 
   /// <summary>Creates the store.</summary>
   /// <param name="options">Where the connection comes from.</param>
@@ -43,7 +43,7 @@ public sealed class PgPendingDutyWorkStore : IPendingDutyWorkStore {
       IConfiguration configuration,
       IServiceInstanceProvider instanceProvider,
       INotificationConnectionStringFallback? connectionStringFallback = null,
-      INotificationDataSource? notificationDataSource = null) {
+      ICoordinationDataSource? notificationDataSource = null) {
     ArgumentNullException.ThrowIfNull(options);
     ArgumentNullException.ThrowIfNull(roleOptions);
     ArgumentNullException.ThrowIfNull(configuration);
@@ -151,6 +151,6 @@ public sealed class PgPendingDutyWorkStore : IPendingDutyWorkStore {
 
   private async ValueTask<NpgsqlConnection> _openAsync(CancellationToken cancellationToken) {
     var resolution = NotificationConnectionStringResolver.Resolve(_options, _configuration, _connectionStringFallback).WithAppliedSearchPath();
-    return await NotificationConnectionPlan.Create(_notificationDataSource, resolution).OpenAsync(cancellationToken).ConfigureAwait(false);
+    return await NotificationConnectionPlan.ForCoordination(_notificationDataSource, resolution).OpenAsync(cancellationToken).ConfigureAwait(false);
   }
 }

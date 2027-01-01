@@ -47,6 +47,11 @@ public sealed class TransientDatabaseFailure {
   public const string COMMAND_TIMEOUT = "command_timeout";
   /// <summary>The provider marked the failure transient without a SQLSTATE this class names.</summary>
   public const string PROVIDER_TRANSIENT = "provider_transient";
+  /// <summary>
+  /// A write ran in a read-only transaction (25006): most often a pooled server session another client left read-only,
+  /// which the Postgres driver heals once on a connection behind a transaction-mode pooler (#3019).
+  /// </summary>
+  public const string READ_ONLY_SESSION = "read_only_session";
 #pragma warning restore CA1707
 
   private TransientDatabaseFailure(string reason, string? sqlState, Exception cause) {
@@ -71,6 +76,22 @@ public sealed class TransientDatabaseFailure {
 
   /// <summary>The database exception the classification was read from.</summary>
   public Exception Cause { get; }
+
+  /// <summary>
+  /// Whether the server refused the connection outright: too many connections (SQLSTATE 53300) or not accepting
+  /// connections yet (57P03, a server starting up or recovering). A retry sooner than a few seconds only adds to the load
+  /// that made it refuse, so these ask for a longer floor (<see cref="DatabaseAvailabilityOptions.RefusalFloor"/>).
+  /// </summary>
+  /// <tests>tests/Whizbang.Core.Unit.Workers.Tests/Workers/DatabaseAvailabilityTests.cs:RefusesConnections_TooManyConnectionsAndNotYetAccepting_AreRefusalsAsync</tests>
+  public bool RefusesConnections => SqlState is "53300" or "57P03";
+
+  /// <summary>
+  /// Whether the failure says the database is unavailable to this instance (a lost or refused connection, a server out
+  /// of resources) rather than something about one statement (a deadlock, a timeout): the kind the instance's shared
+  /// <see cref="IDatabaseAvailability"/> backs off for.
+  /// </summary>
+  /// <tests>tests/Whizbang.Core.Unit.Workers.Tests/Workers/DatabaseAvailabilityTests.cs:MeansDatabaseUnavailable_OnlyConnectionAndResourceFailuresAsync</tests>
+  public bool MeansDatabaseUnavailable => Reason is CONNECTION_LOST or INSUFFICIENT_RESOURCES;
 
   /// <summary>
   /// Classifies an exception as a transient database failure when one is anywhere in it.
@@ -116,6 +137,7 @@ public sealed class TransientDatabaseFailure {
       "40001" => SERIALIZATION_FAILURE,
       "57014" => STATEMENT_CANCELED,
       "55P03" => LOCK_TIMEOUT,
+      "25006" => READ_ONLY_SESSION,
       "57P01" or "57P02" or "57P03" => CONNECTION_LOST,
       { } s when s.StartsWith("08", StringComparison.Ordinal) => CONNECTION_LOST,
       { } s when s.StartsWith("53", StringComparison.Ordinal) => INSUFFICIENT_RESOURCES,

@@ -19,13 +19,8 @@ internal static class MultiModelScopeHelper {
       DbContext context,
       ScopeFilterInfo? filterInfo)
       where T : class {
-    IQueryable<PerspectiveRow<T>> query;
-    if (SplitModeChangeTrackerHydrator.HasHydrator(typeof(PerspectiveRow<T>))) {
-      SplitModeChangeTrackerHydrator.EnsureHooked(context);
-      query = LensExpiryFilter.Apply(context.Set<PerspectiveRow<T>>().AsQueryable());
-    } else {
-      query = LensExpiryFilter.Apply(context.Set<PerspectiveRow<T>>().AsNoTracking());
-    }
+    // #3063: a multi-model lens reads each model's live records.
+    var query = LensRecords.Of<T>(context, LensRecordSet.Live);
     if (filterInfo.HasValue && !filterInfo.Value.IsEmpty) {
       query = ScopedAccessHelper.ApplyFilterInfo(query, filterInfo.Value);
     }
@@ -40,7 +35,7 @@ internal static class MultiModelScopeHelper {
       where T : class {
     var query = GetQuery<T>(context, filterInfo);
     var row = await query.FirstOrDefaultAsync(r => r.Id == id, cancellationToken);
-    return PerspectiveDataCoalescer.CoalescedData(row); // WORKAROUND(dotnet/efcore#38625)
+    return LensRowReads.DataOf(row);
   }
 
   internal static ScopeFilterInfo? BuildFilterInfo(

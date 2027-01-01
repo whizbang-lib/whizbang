@@ -15,6 +15,7 @@ namespace Whizbang.Core.Observability;
 /// <tests>tests/Whizbang.Core.Tests/Observability/TableStatisticsRegistrationTests.cs:AValueNoReadingCouldHonor_IsRefusedNamingItsKeyAsync</tests>
 public sealed class TableStatisticsOptionsValidator : IValidateOptions<TableStatisticsOptions> {
   private const string SECTION = "Whizbang:TableStatistics:";
+  private const string AT_LEAST_ONE = "must be at least 1";
 
   /// <inheritdoc />
   public ValidateOptionsResult Validate(string? name, TableStatisticsOptions options) {
@@ -24,7 +25,7 @@ public sealed class TableStatisticsOptionsValidator : IValidateOptions<TableStat
       failures.Add(_failure(nameof(options.CollectionInterval), "must be greater than zero", options.CollectionInterval));
     }
     if (options.MaxTrackedTables < 1) {
-      failures.Add(_failure(nameof(options.MaxTrackedTables), "must be at least 1", options.MaxTrackedTables));
+      failures.Add(_failure(nameof(options.MaxTrackedTables), AT_LEAST_ONE, options.MaxTrackedTables));
     }
     if (options.EventTypeSampleInterval < TimeSpan.Zero) {
       failures.Add(_failure(nameof(options.EventTypeSampleInterval), "must not be negative; 00:00:00 turns the sample off",
@@ -34,15 +35,21 @@ public sealed class TableStatisticsOptionsValidator : IValidateOptions<TableStat
       failures.Add(_failure(nameof(options.EventTypeSamplePercent), "must be greater than 0 and at most 100",
         options.EventTypeSamplePercent));
     }
+    if (options.EventTypeSampleMaxRows < 1) {
+      failures.Add(_failure(nameof(options.EventTypeSampleMaxRows), AT_LEAST_ONE, options.EventTypeSampleMaxRows));
+    }
     if (options.MaxEventTypes < 1) {
-      failures.Add(_failure(nameof(options.MaxEventTypes), "must be at least 1", options.MaxEventTypes));
+      failures.Add(_failure(nameof(options.MaxEventTypes), AT_LEAST_ONE, options.MaxEventTypes));
     }
     if (options.PendingReclamationSampleInterval < TimeSpan.Zero) {
       failures.Add(_failure(nameof(options.PendingReclamationSampleInterval),
         "must not be negative; 00:00:00 turns the reading off", options.PendingReclamationSampleInterval));
     }
     if (options.PendingReclamationCountCap < 1) {
-      failures.Add(_failure(nameof(options.PendingReclamationCountCap), "must be at least 1", options.PendingReclamationCountCap));
+      failures.Add(_failure(nameof(options.PendingReclamationCountCap), AT_LEAST_ONE, options.PendingReclamationCountCap));
+    }
+    if (!(options.SampleJitter >= 0 && options.SampleJitter <= SampleWindows.MAX_JITTER)) {
+      failures.Add(_failure(nameof(options.SampleJitter), "must be from 0 to 0.5, a share of the interval", options.SampleJitter));
     }
     return failures.Count == 0 ? ValidateOptionsResult.Success : ValidateOptionsResult.Fail(failures);
   }

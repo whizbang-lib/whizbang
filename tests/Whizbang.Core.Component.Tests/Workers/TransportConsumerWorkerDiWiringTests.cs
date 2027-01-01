@@ -31,8 +31,8 @@ namespace Whizbang.Core.Tests.Workers;
 /// green while a production host wires the worker differently. This suite mirrors the REAL
 /// registration path instead: per-assembly module initializers assign
 /// <see cref="ServiceRegistrationCallbacks.MessageTypeCatalog"/>, <c>InvokeAll</c> registers the
-/// union catalog + resolvers, the worker is registered via <c>AddHostedService</c> (type-activated,
-/// optional ctor parameters filled by the container), and the assertion runs against the worker
+/// union catalog + resolvers, the worker is registered via <c>AddTransportConsumer</c> (built by the container from
+/// its registrations, optional parameters included), and the assertion runs against the worker
 /// instance RESOLVED FROM THE CONTAINER. If any link — accumulation, union, resolver registration,
 /// or optional-parameter injection — breaks, a collective event received over the wire loses its
 /// flags and this test goes red.
@@ -77,14 +77,7 @@ public class TransportConsumerWorkerDiWiringTests {
       ServiceRegistrationCallbacks.InvokeAll(services, new ServiceRegistrationOptions());
       services.AddScoped<IWorkCoordinator>(_ => coordinator);
       services.AddSingleton<ITransport>(transport);
-      var options = new TransportConsumerOptions();
-      options.Destinations.Add(new TransportDestination("di-flags-topic"));
-      services.AddSingleton(options);
-      services.AddSingleton(new SubscriptionResilienceOptions());
       services.AddSingleton(new JsonSerializerOptions());
-      services.AddSingleton(new OrderedStreamProcessor(logger: NullLogger<OrderedStreamProcessor>.Instance, parallelizeStreams: false));
-      // The worker requires an instance identity, as it does in production composition.
-      services.AddWhizbangInstanceIdentity();
       // The worker waits on schema readiness. This fixture has no schema step, so it registers a
       // gate that is already open rather than a real one nothing would ever mark ready: the
       // difference between those two is a passing test and a five-second hang.
@@ -99,7 +92,9 @@ public class TransportConsumerWorkerDiWiringTests {
       services.AddSingleton<IReceptorRegistryQuery>(new PermissiveReceptorRegistryQuery());
       services.AddSingleton(new WhizbangMetrics(meterFactory: new ServiceCollection().AddMetrics().BuildServiceProvider().GetRequiredService<IMeterFactory>()));
       services.AddSingleton<TransportMetrics>();
-      services.AddHostedService<TransportConsumerWorker>();
+      // The registration a host uses (#3144): it brings the worker's options, resilience, ordered processor and
+      // instance identity, and hosts the worker the container builds.
+      new WhizbangBuilder(services).AddTransportConsumer([new TransportDestination("di-flags-topic")]);
 
       await using var sp = services.BuildServiceProvider();
       var worker = sp.GetHostedWorkers().OfType<TransportConsumerWorker>().Single();

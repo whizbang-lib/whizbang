@@ -11,6 +11,8 @@ When a test fails intermittently, check these patterns in order:
 3. **Insufficient timeouts** → Increase waiter/delay timeouts for parallel load
 4. **Timing-sensitive operations** → Use deterministic synchronization instead of delays
 5. **A fake-clock advance that is lost** → Check the clock double reports a timer only after it registers it (Pattern 10)
+6. **The class that runs last times out, or the process is killed (exit 137)** → Find what the process keeps for each
+   finished test (Pattern 13)
 
 ---
 
@@ -66,6 +68,16 @@ stream" whenever a parallel test registered sagas in between. The fix:
 - **Writers share one key and restore.** Every test that calls `AddWhizbangSagas` or asserts on the global
   runs under `[NotInParallel(ProcessWideSagaNamespace.NOT_IN_PARALLEL_KEY)]` and puts the prior value back
   (`using var _ = new ProcessWideSagaNamespace();`).
+
+### Never empty a process-wide registry to reach a branch
+
+A key serializes only the tests that carry that same key: different keys run side by side. So a test that
+empties a registry every host reads (and puts it back in a `finally`) breaks whichever test under another key
+reads it in between. `WhizbangIdProviderRegistryCoverageTests` emptied the WhizbangId DI callback list to reach
+`InvokeDICallbacks`'s "nothing registered" guard; `AddWhizbangIdProviders_WithCustomProvider_UsesCustomProviderAsync`
+(key `WhizbangIdProvider`) then built a container with no typed providers and failed with "No service for type
+IWhizbangIdProvider`1[RegistryTestId1]". The fix: the method's body takes the registrations as an argument, and
+the tests hand it their own list, so nothing shared is ever emptied.
 
 ### When to Use `[NotInParallel]`
 - Tests that modify static state
@@ -376,7 +388,7 @@ the verification discipline that goes with it.
 `NOW()` is the start time of the **current transaction**. A seed written by one autocommit
 statement and a decision made by the next are two transactions, so the gap the function reads is
 the seeded gap **plus however long the test took between them**. Against the doorbell debounce's
-windows (50 ms floor, 100 ms rapid gap, 30 s heartbeat liveness) that is a race the test loses
+windows (50 ms floor, 200 ms rapid gap since migration 1112, 30 s heartbeat liveness) that is a race the test loses
 whenever the runner stalls.
 
 ### Fix - CORRECT
@@ -466,6 +478,14 @@ public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSp
 The same order applies to a wrapped `Change`: call `inner.Change` first, then report. The shared
 `tests/Whizbang.Core.Component.Tests/Workers/ArmingClock.cs` already does this; prefer it to a private copy.
 
+### The same loss with a correct clock: an advance that meets the loop's re-arm
+A worker loop that re-arms its timer at the end of each tick (`PeriodicTimer.Period = ...`, an idle backoff) loses an
+advance that lands meanwhile, with no fault in the clock. `Advance` moves the time first and looks for due timers second;
+a re-arm between the two is due one period after the **new** time, so nothing fires. A test that is signaled from inside a
+tick (a publish, a callback) and advances at once races the end of that same tick, and hangs once in many loaded runs
+(#3260, `PacedBackfillEndToEndTests`). Either wait for the re-arm to be reported before advancing (`ArmingClock`), or fire the
+loop's timer by hand and wait for its re-arm as the tick's end (that test's `TickedClock`).
+
 ### Rule
 A clock double reports a wait only once an advance would end it. To prove the order, advance the clock from inside
 the report itself (the earliest any test could) and assert the timer fired; with the wrong order that test fails every
@@ -516,6 +536,111 @@ To find others, compare per-line condition coverage across several queue runs' `
 ### Rule
 When a single test is the only one that makes an await suspend, make the suspension structural (same-thread body,
 asserted `IsCompleted == false`) rather than a signal raced against a cancellation on another thread.
+
+---
+
+## Pattern 12: An Allocation Count That Holds the Runtime's Work, Not Only the Call's
+
+### Symptoms
+- A test that asserts a call allocates nothing (`GC.GetAllocatedBytesForCurrentThread()` around a warmed loop) fails
+  once in many runs with a few hundred bytes to a few KB, under coverage or CPU load, on a branch that does not touch
+  the code it measures (#2886: 4.8 to 8.1 KB against a form read; #2955: 1,160 bytes against a stream id check)
+- The same test passes every time when its class runs alone
+- Or the meter itself fails with "1 method(s) were compiled on this thread while the call was counted" (#2997: a
+  dispatcher invoke, `dynamicClass::ResolveService`)
+
+### Root Cause
+The thread's allocation count holds every managed allocation on the thread, including the runtime's own: compiling
+a method, loading a type it names, filling a lazily built runtime cache. A warm call pays all of that before the
+count starts, but only if the counted calls run the very code the warm call ran. With tiered compilation on (the
+default) they do not: a method is promoted after some calls, its optimized code is compiled on a background thread and
+installed at a moment no test chooses, and the first run of the new code does runtime work on the measuring thread.
+Measured on #2886's test: 5 of 18 loaded runs failed with tiering on, 1 of 18 with only on-stack replacement off, 0 of
+18 with tiering off. A collection placed inside the counted window adds its own work to the count as well.
+
+Tiering is not the only background code replacement. The dependency injection container's dynamic engine compiles a
+service's resolver on a thread-pool thread after the service's first resolutions and installs it whenever that
+finishes; the first call that then resolves the service compiles the dynamic method (`dynamicClass::ResolveService`) on
+the calling thread. Measured with a JIT event listener on a dispatcher invoke (which resolves its receptor every call):
+the compile landed on the 6th, 7th, 8th or 9th invoke from run to run, with and without coverage, and under CI load
+after two warm calls, inside the count (#2997). And code another test runs can land on the measuring thread: an
+`ActivityListener` or `MeterListener` registered for a source the call writes to runs its callback on that thread.
+
+### Fix - CORRECT
+Count with `ThreadAllocationMeter` (`tests/Whizbang.Core.Tests/Helpers`), in a test that runs alone (`[NotInParallel]`
+with no key), in a test project that sets `<TieredCompilation>false</TieredCompilation>` and
+`<RuntimeHostConfigurationOption Include="Microsoft.Extensions.DependencyInjection.DisableDynamicEngine" Value="true" />`
+(the container then resolves by interpretation, as under AOT):
+
+```csharp
+var allocated = ThreadAllocationMeter.AllocatedBy(() => validator.ValidateAppend(stream, envelope, ENTRY_POINT), 1_000);
+var afterGc = ThreadAllocationMeter.AllocatedAfterCollectionBy(() => _ = TypeNameFormatter.SimpleName(type), 1_000);
+await Assert.That(allocated).IsEqualTo(0L);
+```
+
+The meter refuses to count unless all three hold. It warms with passes of exactly the counted size until one compiles
+nothing on the thread (at most `MAX_WARM_PASSES`, then it fails naming a path that never settles), so a branch first
+taken on a later call has run before the count; it fails a count during which a method was compiled on the measuring
+thread, and runs a requested collection between the warm passes and the count. Each
+failure names itself, so runtime work never reads as an allocation, and a real allocation is counted exactly (one
+`new object()` per call over 1,000 calls is 24,000 bytes on 64-bit, every run). When the counted calls did not all
+allocate the same, the test's output names the ones that differed and what the process did around each: read that line
+before guessing at a cause. For a call whose warm-up is more than
+a call of itself, warm it through the same delegate and use `ThreadAllocationMeter.Count`.
+
+To measure what a collection costs a call that allocates for other reasons too (a weakly held type name or namespace
+rebuilt after each collection, #2548), use `ThreadAllocationMeter.ExtraAfterCollectionBy`: it counts the call once
+inside a no-GC region (`GC.TryStartNoGCRegion`), so no collection from any thread can empty the value before that
+count, and once right after a full collection it confirms by its signal (an unreferenced sentinel object is gone). The
+difference is the rebuild. A region that a forced collection or an over-budget allocation ended fails as itself; it
+is never measured again. This replaced `WeakNameCacheProbe`, which took the median of 25 pairs and remade any pair a
+foreign collection reached. Because the measuring test runs alone, no other test's collection can end its region.
+
+### Rule
+Never compare an allocation count against a tolerance, take a median, retry it, or warm a fixed number of times and
+hope: count with the meter in a test that runs alone, with every background code replacement (tiering, the container's
+dynamic engine) off, assert the exact value, and keep collections out of the counted window.
+
+---
+
+## Pattern 13: The Last Tests of a Long Run Pay for What the First Ones Left in Memory
+
+### Symptoms
+- A class passes alone, and in a full run times out on a statement that takes milliseconds (`NpgsqlException: Timeout
+  during reading attempt`), or the test process ends with exit code 137
+- It is always the same class: the one that runs last (keyed tests run after every unconstrained one)
+- More memory or fewer parallel tests makes it go away
+
+### Root Cause
+The process keeps something for every test it has finished. Nothing fails while it grows; near the machine's memory limit
+the kernel starts dropping and re-reading pages, so any statement can stall past its timeout, and then the
+out-of-memory killer ends the largest process. The class that is running at that point is the witness, not the cause.
+`CleanupIntegrityMatrixTests` failed this way after about 12,000 tests (#3253): the servers' own history (`sar -r`,
+`sar -B`) shows used memory climbing through the run, then major faults going from under 1 to 650 a second in the ten
+minutes that held the timeout. A heap dump named two holders, neither of them in that class:
+
+- **Npgsql's pools.** `new NpgsqlConnection(connectionString)` makes a data source per connection string, with the
+  database's whole type catalog, and keeps it until the process exits; `ClearPool` closes connections and keeps the rest.
+  Every test has a database, and so connection strings, of its own.
+- **A static cache keyed by an object's hash code.** `JsonContextRegistry` kept the metadata it built for each
+  `JsonSerializerOptions` by `options.GetHashCode()`, so no options were ever collected. That was a product defect.
+
+### Fix - CORRECT
+Let go of it where the test's own resource ends. `PerTestDatabaseFactory` tells `TestSupport/NpgsqlPools` which database
+it is done with, and its pools are disposed (`DroppedDatabasePoolTests`); the metadata lives in a
+`ConditionalWeakTable` and goes with its options (`JsonContextRegistryRetentionTests`). Raising the timeout, retrying or
+splitting the class only moves the failure to whatever runs last then.
+
+### Finding the holder
+1. `dotnet-gcdump collect -p <pid>` during the run, twice: `dotnet-gcdump report` starts with the live heap size. If it
+   grows with the number of finished tests, something holds them.
+2. `dotnet-dump collect --type Heap`, then `dumpheap -stat -live` for a type whose count tracks the tests that finished
+   (data sources, options, contexts, fixtures), and `gcroot <address>` on one of them. The first static on the path is the
+   holder. Do this before fixing anything: the first suspect in #3253 (a service provider per test in Entity Framework's
+   cache) held one instance.
+
+### Rule
+A cache that outlives its key's owner is keyed weakly or emptied when the owner ends. Never key one by a hash code.
 
 ---
 

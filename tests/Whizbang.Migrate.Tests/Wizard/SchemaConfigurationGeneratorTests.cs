@@ -16,8 +16,8 @@ public class SchemaConfigurationGeneratorTests {
     var decisions = new SchemaDecisions {
       Strategy = SchemaStrategy.SameDbDifferentSchema,
       SchemaName = "whizbang",
-      InfrastructurePrefix = "wb_",
-      PerspectivePrefix = "wb_per_"
+      InfrastructurePrefix = "wh_",
+      PerspectivePrefix = "wh_per_"
     };
 
     // Act
@@ -26,8 +26,8 @@ public class SchemaConfigurationGeneratorTests {
     // Assert
     await Assert.That(json).Contains("\"schema\":");
     await Assert.That(json).Contains("\"name\": \"whizbang\"");
-    await Assert.That(json).Contains("\"infrastructure_prefix\": \"wb_\"");
-    await Assert.That(json).Contains("\"perspective_prefix\": \"wb_per_\"");
+    await Assert.That(json).Contains("\"infrastructure_prefix\": \"wh_\"");
+    await Assert.That(json).Contains("\"perspective_prefix\": \"wh_per_\"");
   }
 
   [Test]
@@ -52,7 +52,7 @@ public class SchemaConfigurationGeneratorTests {
     var decisions = new SchemaDecisions {
       Strategy = SchemaStrategy.SameDbSameSchemaWithPrefix,
       SchemaName = "public",
-      InfrastructurePrefix = "wb_"
+      InfrastructurePrefix = "wh_"
     };
 
     // Act
@@ -60,7 +60,7 @@ public class SchemaConfigurationGeneratorTests {
 
     // Assert
     await Assert.That(json).Contains("\"name\": \"public\"");
-    await Assert.That(json).Contains("\"infrastructure_prefix\": \"wb_\"");
+    await Assert.That(json).Contains("\"infrastructure_prefix\": \"wh_\"");
   }
 
   [Test]

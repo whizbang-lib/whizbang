@@ -36,7 +36,9 @@ credentials. Whizbang runs with the application's privileges and cannot defend a
 ## Trust boundaries
 
 1. **Broker to application.** Every received message is untrusted input, including its envelope (type
-   name, headers, security context).
+   name, headers, security context). The security context on a message (tenant, user, roles, permissions)
+   is not signed and is applied as written, so write access to the broker and to the outbox and inbox
+   tables is the boundary that protects it.
 2. **HTTP client to application.** Requests arrive through ASP.NET Core; authentication and
    authorization are the application's, using ASP.NET Core's mechanisms, and the framework's transports
    filter what they read through the scoped lenses to the caller's scope.
@@ -53,7 +55,8 @@ credentials. Whizbang runs with the application's privileges and cannot defend a
   only to the job that publishes or pushes. At runtime the library needs no privileges beyond the application's own, and it changes the database schema only with the credentials the application gives it.
 - **Fail-safe defaults.** A message whose type the receiving service has no metadata for is never
   deserialized. An offloaded body whose hash does not match is not used. A sealed body opens only under
-  the cipher name and key identifier it was sealed with.
+  the cipher name and key identifier it was sealed with, and from descriptor format 2 on, only under the
+  algorithms its descriptor names; an unwrapped data key that is not 256 bits is refused.
 - **Complete mediation.** Scoped reads go through the scoped lens factory, which applies the caller's
   scope to every query rather than relying on each query to remember it.
 - **Economy of mechanism.** Wiring is generated at compile time, so the runtime has no reflection-driven
@@ -71,7 +74,7 @@ credentials. Whizbang runs with the application's privileges and cannot defend a
 | Deserialization of untrusted data (CWE-502) | Payloads deserialize only through source-generated JSON metadata that the application and the framework register; no reflection-based resolver is configured. A type name with no registered metadata is never deserialized: it goes to a raw receptor if one is registered, and is otherwise dropped. |
 | Uncontrolled resource consumption (CWE-400) | A maximum payload size (5 MiB by default, configurable per message type and per dispatch) is enforced where a message is serialized, before it is stored or sent. Claim batches and work queues are bounded. |
 | Improper integrity checking (CWE-354) | Offloaded bodies are verified against the SHA-256 hash in their claim before they are used; encrypted bodies also carry an authentication tag. |
-| Broken or risky cryptography (CWE-327) | Security relies only on AES-256-GCM from the .NET runtime with a fresh random key and nonce per body. MD5 and SHA-1 appear only to derive stable identifiers, never for protection. |
+| Broken or risky cryptography (CWE-327) | Security relies only on AES-256-GCM from the .NET runtime with a fresh random key and nonce per body, and no public-key algorithm that a quantum computer would break. Each key-encryption key's wraps are counted against the AES-GCM random-nonce limit with a health warning. MD5 and SHA-1 appear only to derive stable, persisted identifiers, never for protection. See [Cryptography and post-quantum readiness](https://whizbang-lib.github.io/docs/fundamentals/security/cryptography). |
 | Exposure of sensitive information (CWE-200) | Field-level permissions can mask or redact fields for callers without access. Secret scanning runs on every push and pull request. |
 | Use of vulnerable components (CWE-1395) | Dependencies are pinned with committed lock files and restored in locked mode; NuGetAudit fails any restore that resolves a package with an advisory; a pull request cannot add a dependency with a known moderate or higher vulnerability (dependency review); Dependabot and a weekly OSV scan watch for advisories in what is already there. Every package ships a software bill of materials, and its dependencies' licenses are checked against an allow list when it is packed. |
 | Unverified downloads (CWE-494) | Stable releases carry a Sigstore-signed SLSA provenance statement; nuget.org adds its repository signature. See [Verifying a release](../SECURITY.md#verifying-a-release). |
@@ -95,8 +98,10 @@ serialization invariants.
 **You cannot expect** the library to:
 
 - **authenticate senders.** The security context carried on a message is not signed: anyone who can
-  publish to your broker can claim any context. Restrict who can send to your queues and topics, and
-  use the broker's own authentication and network controls.
+  publish to your broker, or write to the outbox and inbox tables, can claim any context. Restrict who can
+  send to your queues and topics and who can write to the database, and use the broker's own
+  authentication and network controls. `MessageSecurityOptions.ValidateCredentials` is reserved for signed
+  scope, which is planned, and has no effect today.
 - **stop a hostile producer that bypasses the framework.** The payload limit is enforced when the
   framework serializes a message; a raw producer can still send a large message to your broker.
   Configure the broker's own message size limit.

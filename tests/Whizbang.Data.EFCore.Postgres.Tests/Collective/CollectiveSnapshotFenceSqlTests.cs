@@ -26,6 +26,17 @@ public class CollectiveSnapshotFenceSqlTests : EFCoreTestBase {
   private const string UNRELATED = "Tests.SomethingElse, Tests";
   private static readonly string[] _modelTypes = [GRANTED, REVOKED];
 
+  // These are the fence's rules for collectives applied before stamping (#1963): a database an earlier release upgraded,
+  // where stamping is not in force yet. With it in force, a collective the sink stamps is never in flight
+  // (CollectiveStampedSnapshotFenceSqlTests, #3028).
+  [Before(Test)]
+  public async Task BeforeStampingAsync() {
+    await using var connection = new NpgsqlConnection(ConnectionString);
+    await connection.OpenAsync();
+    await using var command = new NpgsqlCommand("DELETE FROM wh_settings WHERE setting_key = 'collective_stamping'", connection);
+    await command.ExecuteNonQueryAsync();
+  }
+
   [Test]
   public async Task Fence_WithNoCollectiveOfTheRowInFlight_IsQuiet_AndMarksTheStoresHighestCommitSequenceAsync() {
     await _eventAsync(GRANTED, "tenant-a", commitSequence: 10, workProcessed: true);

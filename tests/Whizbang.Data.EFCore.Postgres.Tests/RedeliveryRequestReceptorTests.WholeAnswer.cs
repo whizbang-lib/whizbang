@@ -41,9 +41,11 @@ public partial class RedeliveryRequestReceptorTests {
   }
 
   [Test]
-  public async Task Receptor_AnAnswerThatSelectsNothing_PublishesNoBundleAsync() {
+  public async Task Receptor_AnAnswerThatSelectsNothing_EndsWithOneEmptyBundleAsync() {
     var serializer = await _answerAsync(new RedeliveryPumpOptions { SelectPageSize = 2, MaxEventsPerRequest = 100 });
 
-    await Assert.That(serializer.Captured).IsEmpty();
+    var bundle = serializer.Captured.Single().Payload;
+    await Assert.That(bundle.InnerEventIds).IsEmpty().Because("#2703: the requester hears the answer ended, with nothing in it");
+    await Assert.That(bundle.AnswerContinues).IsFalse();
   }
 }

@@ -47,7 +47,7 @@ internal sealed class PostgresArchivedStreamExtents(PostgresArchiveConnection da
       "WHERE l.stream_id = ANY(@ids) AND (l.state = 'Archived' OR l.archive_locator IS NOT NULL OR l.archive_deleted_at IS NOT NULL)";
     await using var connection = await _database.Open(cancellationToken).ConfigureAwait(false);
     foreach (var batch in streamIds.Chunk(LOOKUP_BATCH_SIZE)) {
-      await using var command = new NpgsqlCommand(sql, connection);
+      await using var command = new WhizbangNpgsqlCommand(sql, connection);
       command.Parameters.AddWithValue("ids", batch);
       await using var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
       while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false)) {

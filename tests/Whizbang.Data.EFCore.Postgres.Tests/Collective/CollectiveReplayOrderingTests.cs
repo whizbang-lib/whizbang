@@ -91,23 +91,31 @@ public class CollectiveReplayOrderingTests {
   }
 
   [Test]
-  public async Task Interleave_TwoUnstampedCollectives_FoldInEventIdOrderAsync() {
+  public async Task Interleave_TwoUnstampedCollectives_FoldInStreamOrder_NotByIdAsync() {
+    // #2551: with no commit sequence to go by, the sink queue breaks the
+    // tie by the stream's version, and so does the replay. The ids run the other way (the earlier event has the higher id).
+    var earlier = _envelope(_earlierCommitId, "a");
+    earlier.LocalStreamVersion = 1;
+    var later = _envelope(_laterCommitId, "b");
+    later.LocalStreamVersion = 2;
     var (applier, _) = _applier(
       records: [
         _record(_keyStream, _earlierCommitId, typeof(FlipCollectiveEvent), commitSequence: null),
         _record(_keyStream, _laterCommitId, typeof(FlipCollectiveEvent), commitSequence: null),
       ],
-      streams: new() { [_keyStream] = [_envelope(_earlierCommitId, "a"), _envelope(_laterCommitId, "b")] });
+      streams: new() { [_keyStream] = [later, earlier] });
 
     var merged = await _interleaveAsync(applier, _perStream());
 
     await Assert.That(merged.Select(e => e.MessageId.Value)).IsEquivalentTo(
-      [_perStreamId, _laterCommitId, _earlierCommitId], TUnit.Assertions.Enums.CollectionOrdering.Matching)
-      .Because("With no commit sequence to go by, the sink queue breaks the tie on event_id, and so does the replay.");
+      [_perStreamId, _earlierCommitId, _laterCommitId], TUnit.Assertions.Enums.CollectionOrdering.Matching)
+      .Because("With no commit sequence to go by, the sink queue breaks the tie on the stream's version, and so does the "
+        + "replay, never on the id.");
   }
 
+  // #3192: collectives of different streams share no stream position, and fold in commit order, never by id.
   [Test]
-  public async Task Interleave_UnkeyedCollectives_KeepTheirMessageIdPlacesAsync() {
+  public async Task Interleave_CollectivesOfDifferentStreams_FoldInCommitOrder_NotByIdAsync() {
     var otherStream = Guid.CreateVersion7();
     var (applier, _) = _applier(
       records: [
@@ -122,8 +130,8 @@ public class CollectiveReplayOrderingTests {
     var merged = await _interleaveAsync(applier, _perStream());
 
     await Assert.That(merged.Select(e => e.MessageId.Value)).IsEquivalentTo(
-      [_perStreamId, _laterCommitId, _unkeyedId], TUnit.Assertions.Enums.CollectionOrdering.Matching)
-      .Because("Collectives on different streams are not ordered against each other; they keep the message-id order.");
+      [_perStreamId, _unkeyedId, _laterCommitId], TUnit.Assertions.Enums.CollectionOrdering.Matching)
+      .Because("The other stream's collective was committed first (5 before 11), though its id sorts after the key's.");
   }
 
   [Test]
@@ -190,21 +198,21 @@ public class CollectiveReplayOrderingTests {
       .Because("the archived events' own commit sequences put the key's collectives in commit order");
   }
 
-  // #1931: a collective stream archived whole is archived data. A rebuild folds it only under IncludeAll; a rebuild that
-  // skips archived data, or includes it only while a stream is alive, leaves it out. A rewind (a replay) always lists it.
+  // #3028 D12: a collective stream archived whole is small, and a rebuild that left it out dropped its collectives and
+  // reported success (#3031), so every rebuild lists it, whatever it chose for the rows' own archived data.
   [Test]
-  [Arguments(RebuildArchivedData.Skip, false)]
-  [Arguments(RebuildArchivedData.IncludeWhileLive, false)]
-  [Arguments(RebuildArchivedData.IncludeAll, true)]
-  public async Task Interleave_InARebuild_ListsTheCollectiveStreamsArchivedWhole_OnlyUnderIncludeAllAsync(
-      RebuildArchivedData choice, bool listed) {
+  [Arguments(RebuildArchivedData.Skip)]
+  [Arguments(RebuildArchivedData.IncludeWhileLive)]
+  [Arguments(RebuildArchivedData.IncludeAll)]
+  public async Task Interleave_InARebuild_ListsTheCollectiveStreamsArchivedWhole_WhateverItChoseForArchivedDataAsync(
+      RebuildArchivedData choice) {
     var (applier, asked) = _applierListing(_keyStream);
 
     var merged = await _interleaveAsync(applier, _perStream(), ProcessingMode.Rebuild, choice);
 
-    await Assert.That(asked.Count > 0).IsEqualTo(listed);
-    await Assert.That(merged.Any(e => e.Payload is ICollectiveEvent)).IsEqualTo(listed)
-      .Because("the archived collective folds only when the rebuild includes streams archived whole");
+    await Assert.That(asked).Count().IsEqualTo(1);
+    await Assert.That(merged.Any(e => e.Payload is ICollectiveEvent)).IsTrue()
+      .Because("the archived collective folds whatever the rebuild chose for archived data");
   }
 
   [Test]
@@ -288,7 +296,9 @@ public class CollectiveReplayOrderingTests {
     LocalCommitSequence = localCommitSequence,
   };
 
-  // The row's own event, carrying the tenant the replay scopes its collective lookup to.
+  // The row's own event, carrying the tenant the replay scopes its collective lookup to, committed before every
+  // collective here (#3192: a replay places a collective among the row's events by commit sequence alone, and an event
+  // read without one is unstamped, after every stamped collective).
   private static List<MessageEnvelope<IEvent>> _perStream() => [
     new(new MessageId(_perStreamId), new ProbeEvent(), [
       new MessageHop {
@@ -297,7 +307,7 @@ public class CollectiveReplayOrderingTests {
         Timestamp = DateTimeOffset.UtcNow,
         Scope = Whizbang.Core.Security.ScopeDelta.FromSecurityContext(new Whizbang.Core.Observability.SecurityContext { TenantId = _scope.TenantId }),
       },
-    ]),
+    ]) { LocalCommitSequence = 1 },
   ];
 
   private sealed record FlipModel {

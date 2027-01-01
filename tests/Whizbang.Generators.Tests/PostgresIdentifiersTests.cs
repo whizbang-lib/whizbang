@@ -85,4 +85,23 @@ public class PostgresIdentifiersTests {
 
   private static string _nameOf(string statement) =>
     statement["CREATE INDEX IF NOT EXISTS ".Length..statement.IndexOf(" ON ", StringComparison.Ordinal)];
+
+  /// <summary>#2670: an identifier is quoted with its own double quotes doubled.</summary>
+  [Test]
+  public async Task Quote_DoublesEmbeddedQuotesAsync() {
+    await Assert.That(PostgresIdentifiers.Quote("My\"Schema")).IsEqualTo("\"My\"\"Schema\"");
+  }
+
+  /// <summary>
+  /// #2670: a column is quoted as the name PostgreSQL stored for it bare, so a reserved word is a name and a mixed-case
+  /// ColumnName stays the folded column an earlier release created.
+  /// </summary>
+  [Test]
+  [Arguments("order", "\"order\"")]
+  [Arguments("ExternalId", "\"externalid\"")]
+  [Arguments("caf\u00C9_1", "\"caf\u00C9_1\"")]
+  public async Task QuoteFolded_FoldsAsciiLettersAsTheParserDoes_ThenQuotesAsync(string name, string expected) {
+    await Assert.That(PostgresIdentifiers.QuoteFolded(name)).IsEqualTo(expected);
+  }
 }
+

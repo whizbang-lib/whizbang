@@ -24,7 +24,7 @@ namespace Whizbang.Data.Dapper.Postgres.Tests;
 /// <code-under-test>src/Whizbang.Data.Postgres/MigrationHashUpgrade.cs</code-under-test>
 /// <docs>operations/infrastructure/migrations#what-counts-as-a-change</docs>
 [Category("Integration")]
-public class NormalizedMigrationHashTests : IAsyncDisposable {
+public class NormalizedMigrationHashTests {
   private const string REWRITE_MESSAGE = "normalized form";
   private const string TABLE_SQL = "CREATE TABLE IF NOT EXISTS wh_norm_probe (id int);";
   private const string PROBE_SQL = "-- counts how often this file runs\nINSERT INTO wh_norm_probe VALUES (1);";
@@ -35,10 +35,7 @@ public class NormalizedMigrationHashTests : IAsyncDisposable {
   [Before(Test)]
   public async Task SetupAsync() {
     await SharedPostgresContainer.InitializeAsync();
-    _databaseName = $"test_{TrackedGuid.New().Value:N}";
-    await using var admin = new NpgsqlConnection(SharedPostgresContainer.ConnectionString);
-    await admin.OpenAsync();
-    await admin.ExecuteAsync($"CREATE DATABASE {_databaseName}");
+    _databaseName = (await PerTestDatabaseFactory.CreateAsync("dpmighash")).Name;
     _connectionString = new NpgsqlConnectionStringBuilder(SharedPostgresContainer.ConnectionString) {
       Database = _databaseName
     }.ConnectionString;
@@ -49,19 +46,9 @@ public class NormalizedMigrationHashTests : IAsyncDisposable {
     if (_databaseName is null) {
       return;
     }
-    try {
-      await using var admin = new NpgsqlConnection(SharedPostgresContainer.ConnectionString);
-      await admin.OpenAsync();
-      await admin.ExecuteAsync($"DROP DATABASE IF EXISTS {_databaseName} WITH (FORCE)");
-    } catch (NpgsqlException) {
-      // The shared container drops leftovers when it stops.
-    }
+    // Ends the test's sessions and drops its database under the setup guard, never failing the test for tidying up (#3174).
+    await PerTestDatabaseFactory.DropAsync(_databaseName);
     _databaseName = null;
-  }
-
-  public async ValueTask DisposeAsync() {
-    await TeardownAsync();
-    GC.SuppressFinalize(this);
   }
 
   private sealed class Provider(params MigrationScript[] migrations) : IMigrationProvider {
@@ -288,7 +275,7 @@ public class NormalizedMigrationHashTests : IAsyncDisposable {
     var applied = await _appliedAsync();
     await Assert.That(applied).Contains(CHANGED).Because("a file whose content really changed is applied");
     await Assert.That((await _rowAsync(CHANGED)).Status).IsEqualTo((short)2);
-    await Assert.That(applied.All(name => string.CompareOrdinal(name, CHANGED) >= 0)).IsTrue()
+    await Assert.That(applied.All(name => Whizbang.Data.Postgres.MigrationFileOrder.Instance.Compare(name, CHANGED) >= 0)).IsTrue()
       .Because("only the changed file and the later files redefining its objects run; every earlier file is recognized");
     await Assert.That(applied).DoesNotContain("087_StreamDigests");
   }

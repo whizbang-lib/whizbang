@@ -67,8 +67,10 @@ public sealed class PgWorkAvailablePollSourceSchemaGateTests {
     gate.MarkReady();
     var failure = await Assert.That(async () => await source.TickForTestsAsync(cancellationToken))
       .Throws<PostgresException>()
-      .Because("with the gate open the probe reaches the server, which has no work tables in this database");
-    await Assert.That(failure!.SqlState).IsEqualTo("42P01");
+      .Because("with the gate open the probe reaches the server, which has no framework schema in this database");
+    // #2958: the probe asks wh_claimable_work_exists, so a database without the framework's schema answers that the
+    // function does not exist (42883) where the probe's own query once answered that its table did not (42P01).
+    await Assert.That(failure!.SqlState).IsEqualTo("42883");
   }
 
   private sealed class CountingSink : ISignalSink {

@@ -147,6 +147,44 @@ public class DapperWorkCoordinatorWithDataTests : PostgresTestBase {
 
   // ----- GetStreamEventsAsync row mapping -----
 
+  /// <summary>
+  /// #2591: an ephemeral event whose body the reap deleted, and a Sourced event whose body is missing, are each read as a
+  /// row named unreadable for its own reason, with an empty body, next to a readable one, which carries no reason.
+  /// </summary>
+  [Test]
+  public async Task GetStreamEventsAsync_AnEventWhoseBodyWasReaped_IsReadAsUnreadable_NextToAReadableOneAsync() {
+    var c = _build();
+    var instanceId = (Guid)TrackedGuid.New();
+    var healthyStream = (Guid)TrackedGuid.New();
+    var reapedStream = (Guid)TrackedGuid.New();
+    var healthyEvent = (Guid)TrackedGuid.New();
+    var reapedEvent = (Guid)TrackedGuid.New();
+
+    await using var conn = new NpgsqlConnection(ConnectionString);
+    await conn.OpenAsync();
+    await _seedEventStoreRowAsync(conn, healthyEvent, healthyStream, version: 1, commitSequence: 100L);
+    await _seedEventStoreRowAsync(conn, reapedEvent, reapedStream, version: 1, commitSequence: 101L);
+    var missingStream = (Guid)TrackedGuid.New();
+    var missingEvent = (Guid)TrackedGuid.New();
+    await _seedEventStoreRowAsync(conn, missingEvent, missingStream, version: 1, commitSequence: 102L);
+    await conn.ExecuteAsync("UPDATE wh_event_store SET flags = 8 WHERE event_id = @id", new { id = reapedEvent });
+    Guid[] bodiesGone = [reapedEvent, missingEvent];
+    await conn.ExecuteAsync("DELETE FROM wh_event_body WHERE event_id = ANY(@ids)", new { ids = bodiesGone });
+    await _seedUnclaimedPerspectiveEventAsync(conn, (Guid)TrackedGuid.New(), missingStream, "ReapedPerspective", missingEvent);
+    await _seedUnclaimedPerspectiveEventAsync(conn, (Guid)TrackedGuid.New(), healthyStream, "ReapedPerspective", healthyEvent);
+    await _seedUnclaimedPerspectiveEventAsync(conn, (Guid)TrackedGuid.New(), reapedStream, "ReapedPerspective", reapedEvent);
+
+    var events = await c.GetStreamEventsAsync(instanceId, [healthyStream, reapedStream, missingStream]);
+
+    await Assert.That(events.Count).IsEqualTo(3);
+    var healthy = events.Single(e => e.EventId == healthyEvent);
+    var reaped = events.Single(e => e.EventId == reapedEvent);
+    await Assert.That(healthy.UnreadableReason).IsNull();
+    await Assert.That(reaped.UnreadableReason).IsEqualTo(StreamEventData.BODY_REAPED);
+    await Assert.That(reaped.EventData).IsEqualTo(string.Empty);
+    await Assert.That(events.Single(e => e.EventId == missingEvent).UnreadableReason).IsEqualTo(StreamEventData.BODY_MISSING);
+  }
+
   [Test]
   public async Task GetStreamEventsAsync_SeededClaimableEvent_MapsAllFieldsAndClaimsRowAsync() {
     var c = _build();
@@ -338,6 +376,57 @@ public class DapperWorkCoordinatorWithDataTests : PostgresTestBase {
 
     await Assert.That(rows.Single().Priority).IsEqualTo(250)
       .Because("the drain publishes the row's number; a fetch that drops it ships every message undeclared");
+  }
+
+  /// <summary>
+  /// #2633: the claim stamps this build's derivation scheme on an inbox row's first claim, in the update it already
+  /// makes, and the fetch returns each row's: the shared scheme for a row a build before the column claimed first.
+  /// </summary>
+  [Test]
+  public async Task ClaimAndFetch_RecordAndReturnTheSchemeTheRowFirstRanUnderAsync() {
+    var c = _build();
+    var instanceId = (Guid)TrackedGuid.New();
+    var streamId = (Guid)TrackedGuid.New();
+    var msgId = (Guid)TrackedGuid.New();
+    await c.StoreInboxMessagesAsync([_makeInbox(msgId, streamId, _makeHops(streamId))], partitionCount: 100);
+    await using var conn = new NpgsqlConnection(ConnectionString);
+    await conn.OpenAsync();
+    await conn.ExecuteAsync(
+      "INSERT INTO wh_service_instances (instance_id, service_name, host_name, process_id, last_heartbeat_at, started_at) VALUES (@i, 'test', 'test-host', 1, NOW(), NOW())",
+      new { i = instanceId });
+
+    // This coordinator claims perspective streams only and refuses the inbox rows it leased, after the claim committed
+    await Assert.That(async () => await c.ClaimWorkAsync(new ClaimWorkRequest(instanceId, "test", "test-host", 1, PartitionCount: 1))).Throws<NotImplementedException>();
+    await conn.ExecuteAsync("UPDATE wh_inbox_state SET chain_emitted_at = NOW() WHERE message_id = @m", new { m = msgId });
+    var claimed = await c.FetchInboxBatchAsync([streamId], instanceId, maxPerStream: 10);
+    await conn.ExecuteAsync("UPDATE wh_inbox_state SET derivation_scheme = NULL WHERE message_id = @m", new { m = msgId });
+    var unrecorded = await c.FetchInboxBatchAsync([streamId], instanceId, maxPerStream: 10);
+
+    await Assert.That(claimed.Single().DerivationScheme).IsEqualTo(HandlingDerivationScheme.OwnHandling)
+      .Because("the claim handed this build's scheme, and the row's first claim recorded it");
+    await Assert.That(unrecorded.Single().DerivationScheme).IsEqualTo(HandlingDerivationScheme.SharedWithCaller)
+      .Because("a row that records none was claimed first by a build before the column");
+  }
+
+  /// <summary>#2556: each fetched inbox row is recorded under its stream's claimed tenure, so its commit names that epoch.</summary>
+  [Test]
+  public async Task FetchInboxBatchAsync_RecordsEachRowUnderItsStreamsClaimedTenureAsync() {
+    var tenures = new PartitionTenures();
+    var c = new DapperWorkCoordinator(ConnectionString, _jsonOptions, NullLogger<DapperWorkCoordinator>.Instance, tenures: tenures);
+    var instanceId = (Guid)TrackedGuid.New();
+    var streamId = (Guid)TrackedGuid.New();
+    var msgId = (Guid)TrackedGuid.New();
+    await c.StoreInboxMessagesAsync([_makeInbox(msgId, streamId, _makeHops(streamId))], partitionCount: 100);
+    await using var conn = new NpgsqlConnection(ConnectionString);
+    await conn.OpenAsync();
+    await conn.ExecuteAsync(
+      "UPDATE wh_inbox_state SET instance_id = @i, lease_expiry = NOW() + INTERVAL '5 minutes', chain_emitted_at = NOW() WHERE message_id = @m",
+      new { i = instanceId, m = msgId });
+    tenures.RecordClaim(new Dictionary<Guid, long> { [streamId] = 7 }, new Dictionary<Guid, int> { [streamId] = 42 });
+
+    _ = await c.FetchInboxBatchAsync([streamId], instanceId, maxPerStream: 10);
+
+    await Assert.That(tenures.OfWork(msgId)).IsEqualTo(new PartitionTenure(42, 7));
   }
 
   [Test]
@@ -878,10 +967,11 @@ public class DapperWorkCoordinatorWithDataTests : PostgresTestBase {
 
     await using var conn = new NpgsqlConnection(ConnectionString);
     await conn.OpenAsync();
+    // Completed (2) with RewindRequired (32): a trigger is only kept while the rewind flag is set (migration 664).
     await conn.ExecuteAsync(@"
       INSERT INTO wh_perspective_cursors
         (stream_id, perspective_name, last_event_id, status, rewind_trigger_event_id)
-      VALUES (@s, @p, @le, 2, @rt)",
+      VALUES (@s, @p, @le, 34, @rt)",
       new { s = streamId, p = perspectiveName, le = lastEventId, rt = rewindTriggerId });
 
     var info = await c.GetPerspectiveCursorAsync(streamId, perspectiveName);
@@ -891,7 +981,7 @@ public class DapperWorkCoordinatorWithDataTests : PostgresTestBase {
     await Assert.That(cursor.StreamId).IsEqualTo(streamId);
     await Assert.That(cursor.PerspectiveName).IsEqualTo(perspectiveName);
     await Assert.That(cursor.LastEventId).IsEqualTo(lastEventId);
-    await Assert.That(cursor.Status).IsEqualTo(PerspectiveProcessingStatus.Completed);
+    await Assert.That(cursor.Status).IsEqualTo(PerspectiveProcessingStatus.Completed | PerspectiveProcessingStatus.RewindRequired);
     await Assert.That(cursor.RewindTriggerEventId).IsEqualTo(rewindTriggerId);
   }
 }

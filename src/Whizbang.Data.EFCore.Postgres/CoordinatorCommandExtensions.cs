@@ -32,6 +32,6 @@ internal static class CoordinatorCommandExtensions {
   /// <param name="connection">The coordinator's connection, always an Npgsql one.</param>
   /// <returns>The command.</returns>
   /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/CoordinatorCommandTimeoutSqlTests.cs</tests>
-  internal static Npgsql.NpgsqlCommand CreateCoordinatorCommand(this DbConnection connection) =>
+  internal static Whizbang.Data.Postgres.WhizbangNpgsqlCommand CreateCoordinatorCommand(this DbConnection connection) =>
     Whizbang.Data.Postgres.WhizbangCommand.CreateCoordinatorCommand((Npgsql.NpgsqlConnection)connection);
 }

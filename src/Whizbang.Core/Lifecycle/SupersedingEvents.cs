@@ -153,7 +153,8 @@ public static class SupersedingEvents {
   /// <returns>Every registered superseding type; the history reconcile walks the stored events of each (#2110).</returns>
   /// <docs>fundamentals/events/superseding-events#history-stored-before-the-declaration</docs>
   /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Lifecycle/SupersedingEventsTests.cs:Types_ListsEveryRegisteredSupersedingType_AndNoOtherAsync</tests>
-  public static IReadOnlyList<Type> Types() => [.. _byType.Keys];
+  /// <remarks>A type a keyed perspective routes stream-wide is left out (#3013): it is kept whole, so its history is never superseded.</remarks>
+  public static IReadOnlyList<Type> Types() => [.. _byType.Keys.Where(static t => !Perspectives.KeyedReachCatalog.KeepsEveryEvent(t))];
 
   /// <summary>The key a typed <paramref name="payload"/> is stored with: the dispatch and direct-append paths.</summary>
   /// <param name="payload">The payload, possibly null.</param>

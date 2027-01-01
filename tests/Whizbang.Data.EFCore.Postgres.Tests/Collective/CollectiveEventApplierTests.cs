@@ -5,6 +5,7 @@
 
 using System.Linq.Expressions;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Diagnostics;
 using TUnit.Assertions.Extensions;
 using TUnit.Core;
 using Whizbang.Core.Lenses;
@@ -38,7 +39,7 @@ public class CollectiveEventApplierTests {
     await using var ctx = _newCtx();
 
     await Assert.That(() => CollectiveEventApplier<JobModel>.ApplyAsync(
-        entry, new Handler(), evt, resolver, ctx, Guid.NewGuid(), CollectiveApplyOptions.Default))
+        entry, new Handler(), evt, resolver, ctx, Guid.NewGuid(), CollectiveDefaults.BuiltIn()))
       .ThrowsExactly<ArgumentException>()
       .Because("Entry registered for TypeA but dispatched a TypeB — that's a registry routing bug, not a domain condition.");
   }
@@ -51,7 +52,7 @@ public class CollectiveEventApplierTests {
     await using var ctx = _newCtx();
 
     await Assert.That(() => CollectiveEventApplier<JobModel>.ApplyAsync(
-        entry, new Handler(), evt, resolver, ctx, Guid.NewGuid(), CollectiveApplyOptions.Default))
+        entry, new Handler(), evt, resolver, ctx, Guid.NewGuid(), CollectiveDefaults.BuiltIn()))
       .ThrowsExactly<ArgumentException>()
       .Because("Dispatching to CollectiveEventApplier<JobModel> with an entry whose ModelType is OtherModel means the type-fanout in the upstream dispatcher is wrong.");
   }
@@ -64,7 +65,7 @@ public class CollectiveEventApplierTests {
     await using var ctx = _newCtx();
 
     await Assert.That(() => CollectiveEventApplier<JobModel>.ApplyAsync(
-        entry, new Handler(), evt, resolver, ctx, Guid.NewGuid(), CollectiveApplyOptions.Default))
+        entry, new Handler(), evt, resolver, ctx, Guid.NewGuid(), CollectiveDefaults.BuiltIn()))
       .ThrowsExactly<ArgumentException>()
       .Because("DI should have dispatched the 'tenant' event to the tenant resolver — a mismatched resolver means the registry lookup is wrong.");
   }
@@ -76,7 +77,7 @@ public class CollectiveEventApplierTests {
     var evt = new TypeA(new TenantScope("t"));
     await using var ctx = _newCtx();
     await Assert.That(() => CollectiveEventApplier<JobModel>.ApplyAsync(
-        null!, new Handler(), evt, new StubResolver("tenant"), ctx, Guid.NewGuid(), CollectiveApplyOptions.Default))
+        null!, new Handler(), evt, new StubResolver("tenant"), ctx, Guid.NewGuid(), CollectiveDefaults.BuiltIn()))
       .ThrowsExactly<ArgumentNullException>();
   }
 
@@ -86,7 +87,7 @@ public class CollectiveEventApplierTests {
     var evt = new TypeA(new TenantScope("t"));
     await using var ctx = _newCtx();
     await Assert.That(() => CollectiveEventApplier<JobModel>.ApplyAsync(
-        entry, null!, evt, new StubResolver("tenant"), ctx, Guid.NewGuid(), CollectiveApplyOptions.Default))
+        entry, null!, evt, new StubResolver("tenant"), ctx, Guid.NewGuid(), CollectiveDefaults.BuiltIn()))
       .ThrowsExactly<ArgumentNullException>();
   }
 
@@ -159,8 +160,10 @@ public class CollectiveEventApplierTests {
   }
 
   private static Ctx _newCtx() {
+    // EF Core fails the 21st provider a process builds; ignore it so this result never depends on what shares the shard (#2748).
     var options = new DbContextOptionsBuilder<Ctx>()
       .UseInMemoryDatabase($"applier-{Guid.NewGuid():N}")
+      .ConfigureWarnings(w => w.Ignore(CoreEventId.ManyServiceProvidersCreatedWarning))
       .Options;
     return new Ctx(options);
   }

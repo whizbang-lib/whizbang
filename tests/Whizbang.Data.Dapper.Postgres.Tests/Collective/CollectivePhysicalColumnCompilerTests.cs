@@ -486,6 +486,15 @@ public class CollectivePhysicalColumnCompilerTests {
     await Assert.That(CollectivePhysicalColumns.Quote("we\"ird")).IsEqualTo("\"we\"\"ird\"");
   }
 
+  /// <summary>
+  /// Issue #2686: a column is quoted as PostgreSQL stored it written bare, ASCII letters folded to lower case, the
+  /// same column the schema created for a mixed-case <c>ColumnName</c>.
+  /// </summary>
+  [Test]
+  public async Task Quote_FoldsAMixedCaseColumnAsTheSchemaStoredItAsync() {
+    await Assert.That(CollectivePhysicalColumns.Quote("OrderTotal")).IsEqualTo("\"ordertotal\"");
+  }
+
   [Test]
   public async Task RenderSetList_NoDocumentAndNoColumns_FallsBackToDataEqualsDataAsync() {
     await Assert.That(CollectivePhysicalColumns.RenderSetList(null, [])).IsEqualTo("data = data");

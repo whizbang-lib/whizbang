@@ -121,7 +121,7 @@ public class EventStoreConcurrentAppendTests : EFCoreTestBase {
     // A re-run of 224 re-runs every later migration that redefines the function too (the ledger's redefinition
     // closure), so the server ends on the last word, which the store calls (228 added a trailing parameter, #1546).
     var migrations = new PostgresMigrationProvider().GetMigrations()
-      .Where(m => string.CompareOrdinal(m.Name, "224_") >= 0
+      .Where(m => MigrationFileOrder.Instance.Compare(m.Name, "224_") >= 0
         && m.Sql.Contains("FUNCTION public.wh_append_event(", StringComparison.Ordinal))
       .ToList();
     await Assert.That(migrations[0].Name).StartsWith("224_");

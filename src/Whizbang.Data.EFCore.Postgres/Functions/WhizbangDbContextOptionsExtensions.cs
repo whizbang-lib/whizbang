@@ -6,7 +6,9 @@ using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Infrastructure;
 using Microsoft.EntityFrameworkCore.Metadata.Conventions.Infrastructure;
 using Microsoft.EntityFrameworkCore.Query;
+using Microsoft.EntityFrameworkCore.Storage;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.DependencyInjection.Extensions;
 using Npgsql.EntityFrameworkCore.PostgreSQL.Infrastructure;
 using Whizbang.Data.EFCore.Postgres.Observability;
 using Whizbang.Data.EFCore.Postgres.Perspectives;
@@ -56,20 +58,24 @@ public static class WhizbangDbContextOptionsExtensions {
   }
 
   /// <summary>
-  /// Adds Whizbang's custom PostgreSQL function translators to the Npgsql provider.
-  /// Call this method when configuring Npgsql options to enable optimized principal filtering.
+  /// Adds Whizbang's services to the Npgsql provider: its custom PostgreSQL function translators, the query postprocessor
+  /// that sets a strongly-typed id inside a document in the form the fleet reads, the migrations model differ that moves
+  /// an id's column by name, and the interceptors for statement attribution and the server's database name.
   /// </summary>
   /// <param name="optionsBuilder">The Npgsql DbContext options builder.</param>
   /// <returns>The same options builder for fluent chaining.</returns>
   /// <example>
+  /// The generated registration of a <c>[WhizbangDbContext]</c> calls it already. A context registered by hand calls it
+  /// where its options are built:
   /// <code>
-  /// protected override void OnConfiguring(DbContextOptionsBuilder optionsBuilder)
-  /// {
-  ///   optionsBuilder.UseNpgsql(connectionString, npgsqlOptions =>
-  ///   {
-  ///     npgsqlOptions.UseWhizbangFunctions();
-  ///   });
-  /// }
+  /// services.AddDbContextFactory&lt;OrdersDbContext&gt;(options =&gt;
+  ///   options.UseNpgsql(dataSource, npgsql =&gt; npgsql.UseWhizbangFunctions()));
+  /// </code>
+  /// A generated context that sets its own provider does so in <c>OnConfiguringExtended</c>, which its generated
+  /// <c>OnConfiguring</c> calls (an override of its own is WHIZ711):
+  /// <code>
+  /// partial void OnConfiguringExtended(DbContextOptionsBuilder optionsBuilder) =&gt;
+  ///   optionsBuilder.UseNpgsql(connectionString, npgsql =&gt; npgsql.UseWhizbangFunctions());
   /// </code>
   /// </example>
   /// <remarks>
@@ -78,6 +84,9 @@ public static class WhizbangDbContextOptionsExtensions {
   ///   <item><see cref="JsonArrayContainsAnyTranslator"/> - Translates to PostgreSQL's ?| operator</item>
   /// </list>
   /// </remarks>
+  /// <docs>fundamentals/identity/whizbang-ids#stored-form-switch</docs>
+  // EF Core's ReplaceService takes the type unannotated: keeps its constructor in a trimmed or native AOT build.
+  [DynamicDependency(DynamicallyAccessedMemberTypes.PublicConstructors, typeof(ContainmentPostprocessorFactory))]
   public static NpgsqlDbContextOptionsBuilder UseWhizbangFunctions(
       this NpgsqlDbContextOptionsBuilder optionsBuilder) {
     ArgumentNullException.ThrowIfNull(optionsBuilder);
@@ -90,6 +99,10 @@ public static class WhizbangDbContextOptionsExtensions {
     ((IRelationalDbContextOptionsBuilderInfrastructure)optionsBuilder).OptionsBuilder
       .ReplaceService<IQueryTranslationPostprocessorFactory, ContainmentPostprocessorFactory>();
 
+    // #2518: migrations add moves a strongly-typed id's column from an earlier release's <column>_Value to <column>,
+    // paired by name, never by shape alone, so two ids of one shape never swap values.
+    WhizbangIdConvention.ReplaceMigrationsModelDiffer(((IRelationalDbContextOptionsBuilderInfrastructure)optionsBuilder).OptionsBuilder);
+
     // Statement attribution: commands run inside a framework mechanism lead with its comment and are counted. Added
     // once, however often this is called, so a statement is never counted twice. The core extension is always there:
     // the ReplaceService above adds it when nothing had.
@@ -98,6 +111,22 @@ public static class WhizbangDbContextOptionsExtensions {
     if (interceptors?.Contains(WhizbangCommandAttributionInterceptor.Instance) != true) {
       coreOptionsBuilder.AddInterceptors(WhizbangCommandAttributionInterceptor.Instance);
     }
+
+    // #3019: every command the context runs is the framework's, so a statement that meets a pooled session another client
+    // left read-only is healed. Added once, as above.
+    if (interceptors?.Contains(WhizbangCommandCreationInterceptor.Instance) != true) {
+      coreOptionsBuilder.AddInterceptors(WhizbangCommandCreationInterceptor.Instance);
+    }
+
+    // #2518: a strongly-typed id in a document follows the gate of its schema as the server names the database, which a
+    // pooler's alias or a connection string of the coordinator's own does not change. Added once, as above.
+    if (interceptors?.Contains(ServerDatabaseNameInterceptor.Instance) != true) {
+      coreOptionsBuilder.AddInterceptors(ServerDatabaseNameInterceptor.Instance);
+    }
+
+    // #3105: the jsonb containment markers are translated by a service rather than by functions in the model, which
+    // native AOT's compiled model cannot carry. Added once, whichever switch asks first.
+    QueryTranslation.JsonbContainmentOptionsExtension.AddTo(coreOptionsBuilder);
 
     // Add our custom method call translator plugin to the existing collection
     // This preserves Npgsql's built-in translators while adding our own
@@ -228,6 +257,17 @@ internal sealed class WhizbangOptionsExtension : IDbContextOptionsExtension {
     // Add our translator plugin to the collection (alongside Npgsql's built-in plugins)
     // Must be scoped because it depends on NpgsqlSqlExpressionFactory which is scoped
     services.AddScoped<IMethodCallTranslatorPlugin, WhizbangMethodCallTranslatorPlugin>();
+    services.AddScoped<IMethodCallTranslatorPlugin, DictionaryMemberTranslatorPlugin>();
+
+    // #2918: protected perspective documents. The stored hash of an indexed member is translated here; the query compiler
+    // guards and rewrites every query before its parameters are extracted, so the guard has no bypass and a lookup's hash
+    // is a client-side parameter; the read interceptor resolves the keys of the rows an asynchronous query read before
+    // they are materialized. Replace rather than add: the compiler is one service, whoever registered it first.
+    services.AddScoped<IMethodCallTranslatorPlugin, ProtectedIndexTranslatorPlugin>();
+#pragma warning disable EF1001 // the query compiler is internal EF Core API: the one point every query passes before its parameters are extracted
+    services.Replace(ServiceDescriptor.Scoped<Microsoft.EntityFrameworkCore.Query.Internal.IQueryCompiler, QueryTranslation.ProtectedQueryCompiler>());
+#pragma warning restore EF1001
+    services.AddSingleton<Microsoft.EntityFrameworkCore.Diagnostics.IInterceptor>(Perspectives.ProtectedReadInterceptor.Instance);
 
     // The consumer's own, AFTER the framework's. Entity Framework returns the first translation any
     // plugin offers, so this is what decides who wins a method both claim, and the framework
@@ -243,6 +283,21 @@ internal sealed class WhizbangOptionsExtension : IDbContextOptionsExtension {
     // Entity Framework converts is decided by the model it built and not by a generator's partial
     // discovery of it. Every generated perspective context carries this extension.
     services.AddSingleton<IConventionSetPlugin, CanonicalTemporalConventionSetPlugin>();
+    // #2918: after the temporal convention, which would otherwise put its own reader back on a protected date or time.
+    services.AddSingleton<IConventionSetPlugin, ProtectedDocumentMembersConventionSetPlugin>();
+    // #3139: a perspective document whose two writers (Entity Framework and the atomic upsert) would store a member
+    // under different keys fails when the model is built, unless the model opted into aligning them.
+    services.AddSingleton<IConventionSetPlugin, DocumentKeyAgreementConventionSetPlugin>();
+
+    // A dictionary inside a perspective document is a value stored as an array of key/value objects (#1911). Entity
+    // Framework asks the type mapping source while it discovers a complex type's members, so the mapping has to be
+    // answered there. A key lookup on one is translated by DictionaryMemberTranslatorPlugin, above.
+    services.AddSingleton<IRelationalTypeMappingSourcePlugin, DictionaryMemberTypeMappingSourcePlugin>();
+
+    // A strongly-typed id is a uuid scalar (#2518): inside a document a UUID string, like a Guid and like the transport
+    // writes it, rather than the object {"Value": ...} Entity Framework would otherwise discover. Answered at the same
+    // point as the dictionary mapping, for the same reason.
+    services.AddSingleton<IRelationalTypeMappingSourcePlugin, WhizbangIdTypeMappingSourcePlugin>();
   }
 
   public void Validate(IDbContextOptions options) {

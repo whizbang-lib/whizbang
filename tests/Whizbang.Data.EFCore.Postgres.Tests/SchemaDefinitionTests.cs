@@ -58,7 +58,7 @@ public class SchemaDefinitionTests : EFCoreTestBase {
     const string sql = @"
       SELECT column_name, data_type, is_nullable
       FROM information_schema.columns
-      WHERE table_name = 'wh_per_order'
+      WHERE table_name = 'wh_per_order__store'
       ORDER BY ordinal_position";
 
     await using var command = new NpgsqlCommand(sql, connection);
@@ -225,7 +225,7 @@ public class SchemaDefinitionTests : EFCoreTestBase {
     const string sql = @"
       SELECT indexname
       FROM pg_indexes
-      WHERE tablename = 'wh_per_order'
+      WHERE tablename = 'wh_per_order__store'
         AND indexdef LIKE '%created_at%'";
 
     await using var command = new NpgsqlCommand(sql, connection);

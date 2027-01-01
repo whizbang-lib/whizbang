@@ -107,6 +107,46 @@ public class GenericMessageTypeGenerationTests {
     await Assert.That(_byFile(errors)).IsEmpty();
   }
 
+  // An abstract generic base between a base command that declares auto-populated properties and the messages, typing
+  // the stream id with a strong id (#2894).
+  private const string ABSTRACT_GENERIC_BASE = IMPLICIT_USINGS + """
+    using System;
+    using Whizbang.Core;
+    using Whizbang.Core.Attributes;
+
+    namespace Shop;
+
+    public class BaseCommand : ICommand {
+      [StreamId] public virtual Guid StreamId { get; set; }
+      [PopulateTimestamp(TimestampKind.SentAt)] public virtual DateTimeOffset SentAt { get; set; }
+      [PopulateFromService(ServiceKind.ServiceName)] public virtual string OriginatingService { get; set; } = "";
+    }
+
+    public abstract class BaseCommand<TStreamId> : BaseCommand where TStreamId : struct, IWhizbangId {
+      private TStreamId _streamId;
+
+      [StreamId(Override = true)]
+      public new TStreamId StreamId {
+        get => _streamId;
+        set { _streamId = value; base.StreamId = value.ToGuid(); }
+      }
+    }
+
+    [WhizbangId] public readonly partial struct OrderId;
+
+    public class ShipOrder : BaseCommand<OrderId> { }
+    """;
+
+  /// <summary>An abstract generic message base typing the stream id with a strong id compiles with every generator (#2894).</summary>
+  [Test]
+  [RequiresAssemblyFiles]
+  [RequiresUnreferencedCode("Finds the generators by reflection over the generator assembly.")]
+  public async Task AbstractGenericBase_WithAStrongIdStreamId_GeneratedCodeCompilesAsync() {
+    var errors = GeneratorTestHelper.GetGeneratedCompilationErrors(_allGenerators(), ABSTRACT_GENERIC_BASE);
+
+    await Assert.That(_byFile(errors)).IsEmpty();
+  }
+
   // One line per generated file with errors, naming its first error, so a failure lists every generator at fault.
   private static List<string> _byFile(IEnumerable<Diagnostic> errors) =>
     [.. errors.GroupBy(static e => Path.GetFileName(e.Location.SourceTree?.FilePath ?? "(no file)"))

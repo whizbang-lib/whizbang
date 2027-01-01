@@ -244,7 +244,15 @@ public sealed class RoutingOptions {
   /// <para>
   /// Startup fails when a listed type is one this service consumes (a receptor, a perspective, a tag consumer, the
   /// receive-boundary predicate or a runtime event subscription). A listed type on a namespace this service absorbs
-  /// (<see cref="AbsorbNamespaces"/>) is allowed, with a startup warning: it is then neither delivered nor stored.
+  /// (<see cref="AbsorbNamespaces"/>) is allowed, with a startup warning, but nothing on an absorbed namespace is excluded
+  /// at the broker: it is still delivered and stored (#2835).
+  /// </para>
+  /// <para>
+  /// Whether the broker applies the list is decided per event subscription at startup, by
+  /// <c>Whizbang:Transports:&lt;transport&gt;:BrokerFiltering</c> (<see cref="Transports.BrokerFilteringOptions"/>): an
+  /// exclusion the transport cannot apply (Azure Service Bus: a filter over 1,024 characters; RabbitMQ: any exclusion)
+  /// leaves that subscription receiving every event, and the receive boundary discards what nothing here consumes.
+  /// The fallback is reported by the <c>whizbang_broker_filtering</c> health check.
   /// </para>
   /// <para>
   /// Performance: Azure Service Bus evaluates a SQL filter rule more slowly than the default match-all rule, so only a

@@ -3,6 +3,7 @@
 
 using System.Linq.Expressions;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Diagnostics;
 using TUnit.Assertions;
 using TUnit.Core;
 using Whizbang.Core;
@@ -70,8 +71,10 @@ public class VectorSearchExtensionsTests {
   }
 
   private VectorTestDbContext _createInMemoryDbContext() {
+    // EF Core fails the 21st provider a process builds; ignore it so this result never depends on what shares the shard (#2748).
     var options = new DbContextOptionsBuilder<VectorTestDbContext>()
         .UseInMemoryDatabase(databaseName: _idProvider.NewGuid().ToString())
+        .ConfigureWarnings(w => w.Ignore(CoreEventId.ManyServiceProvidersCreatedWarning))
         .Options;
     return new VectorTestDbContext(options);
   }

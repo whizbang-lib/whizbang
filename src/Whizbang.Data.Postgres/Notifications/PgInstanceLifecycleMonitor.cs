@@ -49,7 +49,7 @@ public sealed partial class PgInstanceLifecycleMonitor(
   ISignalBus signalBus,
   ILogger<PgInstanceLifecycleMonitor> logger,
   INotificationConnectionStringFallback? connectionStringFallback = null,
-  INotificationDataSource? notificationDataSource = null,
+  ICoordinationDataSource? notificationDataSource = null,
   IOptions<HeartbeatWorkerOptions>? heartbeatOptions = null,
   TimeProvider? timeProvider = null,
   InstanceLivenessMetrics? metrics = null,
@@ -61,7 +61,7 @@ public sealed partial class PgInstanceLifecycleMonitor(
   private readonly ISignalBus _signalBus = signalBus ?? throw new ArgumentNullException(nameof(signalBus));
   private readonly ILogger<PgInstanceLifecycleMonitor> _logger = logger ?? throw new ArgumentNullException(nameof(logger));
   private readonly INotificationConnectionStringFallback? _connectionStringFallback = connectionStringFallback;
-  private readonly INotificationDataSource? _notificationDataSource = notificationDataSource;
+  private readonly ICoordinationDataSource? _notificationDataSource = notificationDataSource;
   private readonly HeartbeatWorkerOptions _heartbeat = heartbeatOptions?.Value ?? new HeartbeatWorkerOptions();
   private readonly TimeProvider _time = timeProvider ?? TimeProvider.System;
   private readonly InstanceLivenessMetrics? _metrics = metrics;
@@ -141,7 +141,7 @@ public sealed partial class PgInstanceLifecycleMonitor(
     // Prefer the registered notification data source, the only path that
     // works under UseNpgsql(NpgsqlDataSource), where the resolver's fallback
     // string has had its credentials stripped by Npgsql.
-    var plan = NotificationConnectionPlan.Create(_notificationDataSource, resolution);
+    var plan = NotificationConnectionPlan.ForCoordination(_notificationDataSource, resolution);
     if (!plan.IsAvailable) {
       return ComputeTickInterval(null, threshold);
     }
@@ -163,7 +163,7 @@ public sealed partial class PgInstanceLifecycleMonitor(
     await using var conn = await plan.OpenAsync(ct);
     // #2027: the one liveness rule decides who is dead (the window each instance declares, or a direct instance's held
     // alive-lock); this detector keeps no threshold of its own. The threshold only paces the next scan.
-    await using var cmd = new NpgsqlCommand(@"
+    await using var cmd = new WhizbangNpgsqlCommand(@"
       SELECT instance_id,
              EXTRACT(EPOCH FROM (NOW() - last_heartbeat_at))::double precision AS age_seconds,
              wh_instance_is_live(instance_id) AS alive

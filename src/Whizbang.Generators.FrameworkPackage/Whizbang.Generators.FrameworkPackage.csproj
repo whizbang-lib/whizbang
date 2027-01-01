@@ -1,0 +1,69 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!-- #3248: the framework-package build of the generators. A Whizbang package that declares messages (Whizbang.Sagas)
+       loads it as an analyzer, so its message registration is generated at build time by the same code every consumer's
+       messages get: the JSON metadata, the wire names (bare, envelope, former names from the committed pinned-type
+       ledger), the polymorphic routes and the message-type catalog. It compiles the Whizbang.Generators sources of the
+       message generators and the pinned-type rename analyzer, and nothing else: a framework package is not a service, and the generators that compose a host
+       (dispatcher, receptors, lens and perspective services, service-assembly facts, stream id extractors) would join
+       every host that loads the package. FrameworkPackageGeneratorsTests fails when the set changes.
+       Never packed: it exists only to build the framework's own packages. -->
+
+  <PropertyGroup>
+    <IsPackable>false</IsPackable>
+    <TargetFramework>netstandard2.0</TargetFramework>
+    <TargetFrameworks></TargetFrameworks>
+    <RootNamespace>Whizbang.Generators</RootNamespace>
+    <EnforceExtendedAnalyzerRules>true</EnforceExtendedAnalyzerRules>
+    <IsRoslynComponent>true</IsRoslynComponent>
+    <LangVersion>latest</LangVersion>
+    <NoWarn>$(NoWarn);RS2008</NoWarn>
+    <ILRepackEnabled>true</ILRepackEnabled>
+    <DebugType>embedded</DebugType>
+    <ILRepackExcludeFilters>System.Index;System.Range</ILRepackExcludeFilters>
+    <PolySharpExcludeTypeForwardedToDeclarations>true</PolySharpExcludeTypeForwardedToDeclarations>
+    <!-- The one difference from the consumer build: a package leaves the bases consumers extend to their contexts. -->
+    <DefineConstants>$(DefineConstants);WHIZBANG_FRAMEWORK_PACKAGE</DefineConstants>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Microsoft.CodeAnalysis.CSharp" PrivateAssets="all" />
+    <PackageReference Include="Microsoft.CodeAnalysis.Analyzers">
+      <PrivateAssets>all</PrivateAssets>
+      <IncludeAssets>runtime; build; native; contentfiles; analyzers</IncludeAssets>
+    </PackageReference>
+    <PackageReference Include="PolySharp" PrivateAssets="all" />
+    <PackageReference Include="System.Text.Json" PrivateAssets="all" />
+    <PackageReference Include="ILRepack.Lib.MSBuild.Task" PrivateAssets="all" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="../Whizbang.Generators.Shared/Whizbang.Generators.Shared.csproj">
+      <PrivateAssets>all</PrivateAssets>
+      <ReferenceOutputAssembly>true</ReferenceOutputAssembly>
+    </ProjectReference>
+  </ItemGroup>
+
+  <ItemGroup>
+    <Compile Include="../Whizbang.Generators/MessageJsonContextGenerator*.cs" Link="Linked/%(Filename)%(Extension)" />
+    <Compile Include="../Whizbang.Generators/MessageTypeCatalogGenerator.cs" Link="Linked/%(Filename)%(Extension)" />
+    <Compile Include="../Whizbang.Generators/WhizbangIdGenerator.cs" Link="Linked/%(Filename)%(Extension)" />
+    <Compile Include="../Whizbang.Generators/Ledger/*.cs" Link="Linked/Ledger/%(Filename)%(Extension)" />
+    <Compile Include="../Whizbang.Generators/Sagas/*.cs" Link="Linked/Sagas/%(Filename)%(Extension)" />
+    <Compile Include="../Whizbang.Generators/Utilities/*.cs" Link="Linked/Utilities/%(Filename)%(Extension)" />
+    <Compile Include="../Whizbang.Generators/DiagnosticDescriptors.cs" Link="Linked/%(Filename)%(Extension)" />
+    <Compile Include="../Whizbang.Generators/GlobalSuppressions.cs" Link="Linked/%(Filename)%(Extension)" />
+    <Compile Include="../Whizbang.Generators/*TypeInfo.cs" Link="Linked/%(Filename)%(Extension)" />
+    <Compile Include="../Whizbang.Generators/InheritanceInfo.cs" Link="Linked/%(Filename)%(Extension)" />
+    <Compile Include="../Whizbang.Generators/WhizbangId*.cs" Exclude="../Whizbang.Generators/WhizbangIdGenerator.cs" Link="Linked/%(Filename)%(Extension)" />
+    <Compile Include="../Whizbang.Generators/CompileTimeMessageClassification.cs" Link="Linked/%(Filename)%(Extension)" />
+    <Compile Include="../Whizbang.Generators/ConcreteSubtypeIndex.cs" Link="Linked/%(Filename)%(Extension)" />
+    <Compile Include="../Whizbang.Generators/PathResolver.cs" Link="Linked/%(Filename)%(Extension)" />
+    <Compile Include="../Whizbang.Generators/UuidVersionMask.cs" Link="Linked/%(Filename)%(Extension)" />
+    <Compile Include="../Whizbang.Generators/RoslynGuards.cs" Link="Linked/%(Filename)%(Extension)" />
+    <!-- Rename governance (WHIZ120/121/122/119) over the package's committed ledger, as a consumer's pinned types get. -->
+    <Compile Include="../Whizbang.Generators/Analyzers/PinnedTypeRenameAnalyzer.cs" Link="Linked/Analyzers/%(Filename)%(Extension)" />
+    <EmbeddedResource Include="../Whizbang.Generators/Templates/**/*.cs" Link="Templates/%(RecursiveDir)%(Filename)%(Extension)" />
+  </ItemGroup>
+
+</Project>

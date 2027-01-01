@@ -21,8 +21,16 @@
     same broker and database server)
 
 .PARAMETER ProjectFilter
-    Filter to specific test projects using native .NET 10 --test-modules globbing (e.g., "Core", "EFCore.Postgres")
-    Pattern: **/bin/**/Debug/<framework>/*{Filter}*.dll
+    Run only the test projects whose NAME matches this regular expression (e.g., "Core", "EFCore\.Postgres",
+    "^Whizbang\.Core\.Tests$"). The name is the project's file name without .csproj or .dll, such as
+    Whizbang.Data.EFCore.Postgres.Tests; never its path, so a pattern such as "Postgres\.Tests[/\\]" matches nothing.
+    The same rule applies at every step (the build, -CountTests, -Coverage and test discovery), and a pattern that
+    selects no project fails before anything builds, naming the pattern (#2974).
+
+.PARAMETER ExcludeProjectFilter
+    Leave out the test projects whose NAME matches this regular expression, by the same rule as -ProjectFilter. It
+    applies on its own ("everything except X") as well as with -ProjectFilter or -Tag. A pattern that excludes no
+    project fails before anything builds, as do an include and an exclude that together leave none (#2974).
 
 .PARAMETER TestFilter
     Filter to specific tests by name pattern using --treenode-filter (e.g., "ProcessWorkBatchAsync")
@@ -98,13 +106,27 @@
     targets net10.0 and net11.0). CI runs each framework of a release build as its own job (#2427). Empty (the
     default) runs every framework the build targets.
 
+.PARAMETER CoverageFramework
+    The one target framework coverage is measured on (#2135): with -ModuleCoverage and a -Framework other than this
+    one, the run collects no coverage, so a release build's net10.0 legs run their tests without it and only the
+    net11.0 reports reach the quality gate. Empty (the default), or without -Framework, coverage is collected as asked.
+
 .PARAMETER Cleanup
-    Clean up ALL test containers after tests complete, including shared containers
-    (postgres, rabbitmq, servicebus, mssql containers). Default: $true.
-    Use -Cleanup:$false to preserve shared containers for faster subsequent runs.
+    Accepted for existing callers and ignored: a run removes no test container (#2952). Several runs can share
+    one Docker, and no run owns a Whizbang test container: the shared postgres and rabbitmq and the Service Bus
+    emulator pairs are reused from run to run, and Testcontainers' reapers remove themselves when their test
+    process ends. -Cleanup:$false is accepted silently; -Cleanup:$true warns and points to -FullCleanup. The value
+    may be text, as a shell or remote runner passes it ('$false', 'false', '0'; '$true', 'true', '1') (#2974).
+
+.PARAMETER FullCleanup
+    After the run, remove every Whizbang test container (the shared ones included) and every Testcontainers
+    reaper on this machine, and prune unused Docker networks and volumes. This breaks any other test run using
+    the same Docker, so use it only on a machine no other run is using. The next run recreates the shared
+    containers.
 
 .PARAMETER CleanupOnly
-    Only clean up test containers without running any tests. Useful for freeing resources.
+    Only run the full cleanup (as -FullCleanup does after a run) without running any tests. Useful for freeing
+    resources on a machine no other test run is using.
 
 .PARAMETER ExcludeIntegration
     DEPRECATED: Use -Mode instead. Exclude integration tests from the run.
@@ -123,6 +145,10 @@
 .EXAMPLE
     ./Run-Tests.ps1 -ProjectFilter "Core"
     Runs only test projects with "Core" in the name
+
+.EXAMPLE
+    ./Run-Tests.ps1 -Mode Integration -ExcludeProjectFilter '^Whizbang\.Data\.EFCore\.Postgres\.Tests$'
+    Runs every integration test project except Whizbang.Data.EFCore.Postgres.Tests
 
 .EXAMPLE
     ./Run-Tests.ps1 -ProjectFilter "EFCore.Postgres" -TestFilter "ProcessWorkBatchAsync"
@@ -251,7 +277,8 @@
     - Simplified parameter interface
 
     Native Filtering (.NET 10):
-    - ProjectFilter uses `--test-modules` with globbing patterns (**/bin/**/Debug/<framework>/*{Filter}*.dll)
+    - ProjectFilter and ExcludeProjectFilter select by project name (a regular expression) and pass the selected DLLs
+      to `--test-modules`
     - TestFilter uses `--treenode-filter` with wildcard patterns (/*/*/*/*{Filter}*)
     - Leverages Microsoft.Testing.Platform filtering for maximum performance
     - Maintains full parallelism across filtered tests
@@ -309,6 +336,7 @@ param(
     [switch]$ModuleCoverage,  # CI: each test module collects its own line AND branch coverage
                               # (MTP --coverage, cobertura) inside the normal `dotnet test` run.
                               # No report is generated; the CI quality job merges the files.
+    [string]$CoverageFramework = "",  # CI: -ModuleCoverage applies only when -Framework is empty or this framework (#2135)
 
     [switch]$ReportTrx,  # Emit TRX result files (TestResults/*.trx) for CI test-status publishing
 
@@ -335,8 +363,9 @@ param(
     })]
     [string]$Tag = "",  # Filter by WhizbangTestTags (e.g., "AzureServiceBus", "Docker", "Messaging")
 
-    [bool]$Cleanup = $true,  # Clean up ALL containers after tests (default: true). Use -Cleanup:$false to preserve shared containers
-    [switch]$CleanupOnly,  # Only clean up containers, don't run tests
+    [object]$Cleanup = $true,  # Ignored (#2952): accepted so existing callers keep working. See -FullCleanup. Text too (#2974)
+    [switch]$FullCleanup,  # After the run, remove every Whizbang test container and reaper, and prune (#2952)
+    [switch]$CleanupOnly,  # Only run the full cleanup, don't run tests
     [switch]$CountTests,  # Count tests per project and summarize, then exit (no build, no run)
     [switch]$NoBuild,  # Skip building, use existing build artifacts (for CI when artifacts are pre-built)
     [bool]$Fast = $true,  # Disable analyzers, XML docs, and code style enforcement for faster builds. Use -Fast:$false for full analysis
@@ -379,6 +408,12 @@ $testRunVerdictModule = Join-Path $PSScriptRoot "lib" "TestRunVerdict.psm1"
 Import-Module $testRunVerdictModule -Force
 # Each test module's results back beside its DLL (Testing Platform 2.5 writes them under the working directory)
 Import-Module (Join-Path $PSScriptRoot "lib" "ModuleTestResults.psm1") -Force
+# The test modules' own stall report (#2733): the settings that turn it on, and printing what the modules wrote.
+Import-Module (Join-Path $PSScriptRoot "lib" "StalledTestReport.psm1") -Force
+# Which run's reports a coverage gate counts, and a failed run's full output on disk (#3235)
+Import-Module (Join-Path $PSScriptRoot "lib" "RunCoverageReports.psm1") -Force
+$failedTestOutputModule = Join-Path $PSScriptRoot "lib" "FailedTestOutput.psm1"
+Import-Module $failedTestOutputModule -Force
 # How many test modules run at once: one at a time for an integration run on several frameworks
 Import-Module (Join-Path $PSScriptRoot "lib" "TestModuleParallelism.psm1") -Force
 
@@ -425,6 +460,7 @@ $WhizbangTestTypes = [ordered]@{
     Integration = @{ Modes = @('Integration', 'AiIntegrations'); InAll = $true }
     Benchmark   = @{ Modes = @(); InAll = $false; RunBy = 'BenchmarkDotNet: dotnet run -c Release in the benchmark project' }
     Soak        = @{ Modes = @(); InAll = $false; RunBy = 'scripts/Run-Soak.ps1' }
+    NativeAot   = @{ Modes = @(); InAll = $false; RunBy = 'Test · Native AOT in .github/workflows/ci.yml: published with PublishAot and run as a native executable' }
 }
 
 # Derive settings from Mode
@@ -453,6 +489,15 @@ if ($useAiOutput) {
 # latency assertion that failed at 10.5 s; the twelve further "failures" in that project were
 # fail-fast collateral, every one cancelled at 0 ms. Measuring coverage with fail-fast on is
 # self-defeating: the flakier the suite, the less of it the number describes.
+#
+# Coverage is measured on one framework (#2135). Each framework is a compilation of its own, and with runtime async on
+# (it is off since #3384) their async methods differ too, so a merge of both builds' reports describes neither and the
+# whole-library gate misreads lines; a leg on another framework runs its tests without collecting.
+if ($ModuleCoverage -and $CoverageFramework -and $Framework -and $Framework -ne $CoverageFramework) {
+    Write-Host "Coverage is measured on $CoverageFramework only; this $Framework leg runs its tests without collecting it."
+    $ModuleCoverage = $false
+}
+
 if ($NoFailFast) {
     $FailFast = $false
 } elseif ($useAiOutput -and -not $PSBoundParameters.ContainsKey('FailFast')) {
@@ -494,43 +539,14 @@ $historyFile = Join-Path $PSScriptRoot ".." "logs" "test-runs.jsonl"
 $estimate = Get-RunEstimate -FilePath $historyFile -FilterKey "mode" -FilterValue $Mode
 $estimateStr = if ($estimate) { $estimate.Formatted } else { "" }
 
-# Handle -CleanupOnly: just clean up containers and exit
+# Container cleanup (#2952): a run removes no test container unless asked, since other runs on this machine may be
+# using them. -CleanupOnly runs the full cleanup and exits.
+Import-Module (Join-Path $PSScriptRoot 'lib' 'TestContainerCleanup.psm1') -Force
+$cleanupWarning = Get-CleanupParameterWarning -Bound $PSBoundParameters.ContainsKey('Cleanup') -Value $Cleanup
+if ($cleanupWarning) { Write-Warning $cleanupWarning }
 if ($CleanupOnly) {
     Write-Host "Cleaning up ALL test containers..." -ForegroundColor Yellow
-
-    # Stop and remove all test containers including shared ones
-    $allTestContainers = @(
-        "whizbang-test-postgres",
-        "whizbang-test-rabbitmq"
-    )
-
-    foreach ($name in $allTestContainers) {
-        $container = docker ps -a --filter "name=$name" --format "{{.ID}}" 2>$null
-        if ($container) {
-            Write-Host "  Stopping $name..." -ForegroundColor Gray
-            docker stop $container 2>&1 | Out-Null
-            docker rm $container 2>&1 | Out-Null
-        }
-    }
-
-    # Clean up all whizbang test containers (using name prefix for safety)
-    # This ensures we ONLY clean up containers created by Whizbang tests, not other projects
-    $whizbangContainers = docker ps -a --filter "name=whizbang-test-" --format "{{.ID}}" 2>$null
-    if ($whizbangContainers) {
-        Write-Host "  Stopping Whizbang test containers..." -ForegroundColor Gray
-        $whizbangContainers | ForEach-Object { docker stop $_ 2>&1 | Out-Null; docker rm $_ 2>&1 | Out-Null }
-    }
-
-    # Clean up Testcontainers ryuk (safe - this is Testcontainers' own reaper)
-    $ryukContainers = docker ps -a --filter "ancestor=testcontainers/ryuk" --format "{{.ID}}" 2>$null
-    if ($ryukContainers) {
-        $ryukContainers | ForEach-Object { docker stop $_ 2>&1 | Out-Null; docker rm $_ 2>&1 | Out-Null }
-    }
-
-    # Prune unused networks and volumes
-    docker network prune -f 2>&1 | Out-Null
-    docker volume prune -f 2>&1 | Out-Null
-
+    Invoke-FullTestContainerCleanup
     Write-Host "Container cleanup complete." -ForegroundColor Green
     exit 0
 }
@@ -538,6 +554,20 @@ if ($CleanupOnly) {
 # Navigate to repo root
 $repoRoot = Split-Path -Parent $PSScriptRoot
 Push-Location $repoRoot
+
+# -ProjectFilter and -ExcludeProjectFilter (#2974): one rule at every step, a regular expression matched against the
+# project name. A filter that selects no project is refused here, before anything builds, naming the pattern: it used
+# to build the solution for an hour and then run nothing, or run the project it meant to leave out.
+Import-Module (Join-Path $PSScriptRoot 'lib' 'TestProjectSelection.psm1') -Force
+$projectFilterError = Get-ProjectFilterError -ProjectPath @(Get-DeclaredTestProjectPath -RepoRoot $repoRoot) `
+    -ProjectFilter $ProjectFilter -ExcludeProjectFilter $ExcludeProjectFilter
+if ($projectFilterError) {
+    # Written, not Write-Error: this script stops on errors, and its trap re-throws a Write-Error as a bare
+    # "ScriptHalted" with the message lost.
+    if ($env:GITHUB_ACTIONS -eq 'true') { Write-Host "::error::$projectFilterError" } else { Write-Host $projectFilterError -ForegroundColor Red }
+    Pop-Location
+    exit 1
+}
 
 # The frameworks this build targets (#2135): net11.0 day to day, net10.0 and net11.0 on a release branch.
 # Directory.Build.props decides (the same branch detection the build uses), so the runner never names a
@@ -549,10 +579,16 @@ if ($script:TestFrameworks.Count -eq 0) {
     Write-Error "Could not read TargetFrameworks from Directory.Build.props (dotnet msbuild -getProperty)."
     exit 1
 }
-# -Framework narrows the run to one of them: CI runs each framework of a release build as its own job (#2427).
+# -Framework narrows the run to one of them: CI runs each framework of a release build as its own job (#2427). It may
+# also name a release framework the development build does not target: a test project that always targets every
+# release framework (the EF Core suite, #3167) has a leg on each of them on every branch. Only projects that target
+# the framework are selected for it (Test-ProjectTargetsFramework), so nothing else runs on that leg.
 if ($Framework) {
-    if ($Framework -notin $script:TestFrameworks) {
-        Exit-RefusedParameters "-Framework $Framework is not one this build targets ($($script:TestFrameworks -join ';'))."
+    $releaseFrameworks = @(((& dotnet msbuild (Join-Path $repoRoot 'Directory.Build.props') -getProperty:WhizbangReleaseTargetFrameworks 2>$null) | Out-String).Trim() -split ';' |
+        ForEach-Object { $_.Trim() } | Where-Object { $_ })
+    $knownFrameworks = @($script:TestFrameworks + $releaseFrameworks | Select-Object -Unique)
+    if ($Framework -notin $knownFrameworks) {
+        Exit-RefusedParameters "-Framework $Framework is not one this build or a release targets ($($knownFrameworks -join ';'))."
     }
     $script:TestFrameworks = @($Framework)
 }
@@ -573,21 +609,10 @@ function Get-BuiltTestFrameworks {
     return $built
 }
 
-# Clean up any leftover test containers from previous runs
-# This ensures tests start with a clean slate even if previous runs were interrupted
+# Start the shared containers an integration run needs. Nothing is removed first (#2952): another run on this
+# machine may be using any Whizbang test container or reaper. A stopped Service Bus emulator pair is recreated by
+# its fixture, and an interrupted run's Testcontainers containers are removed by that run's reaper.
 if ($includeIntegrationTests -or $onlyIntegrationTests) {
-    if (-not $useAiOutput) {
-        Write-Host "Cleaning up any leftover test containers..." -ForegroundColor Yellow
-    }
-
-    # Stop and remove Whizbang test containers EXCEPT shared containers which are designed to persist
-    # We use name-based filtering with "whizbang-test-" prefix to avoid killing other projects' containers
-    # Shared containers are intentionally kept running for reuse (postgres, rabbitmq, servicebus, mssql)
-    $whizbangContainers = docker ps -a --filter "name=whizbang-test-" --format "{{.ID}} {{.Names}}" | Where-Object { $_ -notmatch "whizbang-test-postgres" -and $_ -notmatch "whizbang-test-rabbitmq" -and $_ -notmatch "whizbang-test-servicebus" -and $_ -notmatch "whizbang-test-mssql" } | ForEach-Object { ($_ -split " ")[0] }
-    if ($whizbangContainers) {
-        $whizbangContainers | ForEach-Object { docker stop $_ 2>&1 | Out-Null; docker rm $_ 2>&1 | Out-Null }
-    }
-
     # Docker Hub images come from the CI mirror when TESTCONTAINERS_HUB_IMAGE_NAME_PREFIX is set, and from
     # Docker Hub otherwise (local runs). Same rule as Testcontainers and the C# fixtures (CiImages.cs).
     Import-Module (Join-Path $PSScriptRoot 'lib' 'CiImages.psm1') -Force
@@ -688,20 +713,18 @@ if ($includeIntegrationTests -or $onlyIntegrationTests) {
         }
     }
 
-    # Stop and remove Testcontainers ryuk (reaper) containers
-    $ryukContainers = docker ps -a --filter "ancestor=testcontainers/ryuk" --format "{{.ID}}"
-    if ($ryukContainers) {
-        $ryukContainers | ForEach-Object { docker stop $_ 2>&1 | Out-Null; docker rm $_ 2>&1 | Out-Null }
-    }
-
-    # Prune stale Docker networks and volumes (non-interactive)
-    docker network prune -f 2>&1 | Out-Null
-    docker volume prune -f 2>&1 | Out-Null
-
     if (-not $useAiOutput) {
-        Write-Host "Container cleanup complete." -ForegroundColor Green
         Write-Host ""
     }
+}
+
+# Pulls the images the fixtures of these test projects start and Docker does not have yet, before any test runs: a test
+# that waited on a container's first start could time out during the pull (#3309). A Unit run starts no container.
+function Install-RunFixtureImage {
+    param([string[]]$ProjectPath)
+    if (-not ($includeIntegrationTests -or $onlyIntegrationTests)) { return }
+    Import-Module (Join-Path $PSScriptRoot 'lib' 'TestFixtureImages.psm1')
+    Install-TestFixtureImage -Image @(Get-TestFixtureImage -RepoRoot $repoRoot -ProjectPath @($ProjectPath | Sort-Object -Unique))
 }
 
 # Ctrl+C handler — kill dotnet child processes cleanly
@@ -890,9 +913,7 @@ if ($CountTests) {
         Where-Object { $_.Name -notmatch "AppHost" } | ForEach-Object { $_.FullName }
     $countScope += Get-ChildItem -Path "$repoRoot/samples" -Recurse -Filter "*.Tests.csproj" -ErrorAction SilentlyContinue |
         Where-Object { $_.Name -notmatch "AppHost" } | ForEach-Object { $_.FullName }
-    if ($ProjectFilter) {
-        $countScope = @($countScope | Where-Object { $_ -match $ProjectFilter })
-    }
+    $countScope = @($countScope | Where-Object { Test-TestProjectSelected -Path $_ -ProjectFilter $ProjectFilter -ExcludeProjectFilter $ExcludeProjectFilter })
 
     Write-TestInventory -Rows (Get-TestInventory -RepoRoot $repoRoot -ProjectPaths $countScope)
     Write-Host ""
@@ -1017,6 +1038,7 @@ function Invoke-CoverageReport {
 $failFastTriggered = $false
 $script:moduleResultsRoot = $null
 $script:testModulePaths = @()
+$script:stalledTestReportEnvironment = @{}
 try {
     # Determine parallel level
     $MaxParallel = Get-TestModuleParallelism -Mode $Mode -Frameworks $script:TestFrameworks -Requested $MaxParallel -ProcessorCount ([Environment]::ProcessorCount)
@@ -1084,6 +1106,9 @@ try {
         }
         Set-Alias -Name Write-Host -Value Write-IndentedHost -Scope Script
     }
+
+    # The new-code coverage gate counts the reports collected since this (scripts/lib/RunCoverageReports.psm1, #3235).
+    if ($Coverage -or $ModuleCoverage) { Write-CoverageRunStart -RepoRoot $repoRoot -StartedUtc $script:runStartTime }
 
     # Build the dotnet test command
     $testArgs = @("test")
@@ -1178,10 +1203,8 @@ try {
             Where-Object { $_.Name -notmatch "AppHost" } |
             ForEach-Object { $_.FullName }
 
-        # Apply project filter if specified
-        if ($ProjectFilter) {
-            $testProjectPaths = @($testProjectPaths | Where-Object { $_ -match $ProjectFilter })
-        }
+        # Apply the project filters, by project name (#2974)
+        $testProjectPaths = @($testProjectPaths | Where-Object { Test-TestProjectSelected -Path $_ -ProjectFilter $ProjectFilter -ExcludeProjectFilter $ExcludeProjectFilter })
 
         # Select by the declared <WhizbangTestType>, exactly as discovery does below. This used to match
         # project NAMES ("Integration.Tests", "Postgres.Tests"), which ran every Component, Soak and
@@ -1190,11 +1213,6 @@ try {
             $content = Get-Content $_ -Raw -ErrorAction SilentlyContinue
             $content -match '<WhizbangTestType>\s*(\w+)\s*</WhizbangTestType>' -and $Matches[1] -in $selectedTestTypes
         })
-
-        # Apply exclude filter if specified
-        if ($ExcludeProjectFilter) {
-            $testProjectPaths = @($testProjectPaths | Where-Object { $_ -notmatch $ExcludeProjectFilter })
-        }
 
         # Apply Tag filter if specified (coverage mode)
         if ($Tag) {
@@ -1227,6 +1245,8 @@ try {
         } else {
             Write-Host "Unit tests: $($unitTestProjects.Count) (parallel), Integration tests: $($integrationTestProjects.Count) (sequential)" -ForegroundColor Gray
         }
+
+        Install-RunFixtureImage -ProjectPath $integrationTestProjects
 
         # Helper function to run a single test project with coverage
         # Extract test counts from dotnet test output (summary lines or progress indicators)
@@ -1284,11 +1304,16 @@ try {
             Remove-Item $outFile, $errFile -ErrorAction SilentlyContinue
             # Parse test counts from full output before truncating
             $counts = Get-TestCountsFromOutput -FullOutput $output
+            $crashLines = @(Select-TestProcessCrashLine -Line ($output -split "`n"))
+            $outputFile = if ($proc.ExitCode -ne 0 -or $crashLines.Count -gt 0) {
+                Save-FailedTestOutput -Directory (Join-Path $projDir "bin" $Config $Framework "TestResults") -Name $projName -Output $output
+            }
             return [PSCustomObject]@{
                 ProjectName = if ($script:TestFrameworks.Count -gt 1) { "$projName ($Framework)" } else { $projName }
                 ExitCode = $proc.ExitCode
                 # From the full output, before it is cut down to the failure signal (#2231).
-                CrashLines = @(Select-TestProcessCrashLine -Line ($output -split "`n"))
+                CrashLines = $crashLines
+                OutputFile = $outputFile
                 Output = (_selectFailureSignal ($output -split "`n")) -join "`n"
                 TestsPassed = $counts.Passed
                 TestsFailed = $counts.Failed
@@ -1384,8 +1409,9 @@ try {
                     $reportTrx = $using:ReportTrx
                     $resultsBag = $using:results
                     $coverageSettingsPath = Join-Path $using:repoRoot "codecoverage.config"
-                    # A parallel runspace sees none of the script's functions or modules; this one it needs.
+                    # A parallel runspace sees none of the script's functions or modules; these it needs.
                     Import-Module $using:testRunVerdictModule -Force
+                    Import-Module $using:failedTestOutputModule -Force
 
                     if ($IsLinux -or $IsMacOS) {
                         $testExe = Join-Path $projectDir "bin" $config $framework $projectName
@@ -1445,11 +1471,16 @@ try {
                     }
 
                     $exitCode = $LASTEXITCODE
+                    $crashLines = @(Select-TestProcessCrashLine -Line ($fullOutput -split "`n"))
+                    $outputFile = if ($exitCode -ne 0 -or $crashLines.Count -gt 0) {
+                        Save-FailedTestOutput -Directory (Join-Path $projectDir "bin" $config $framework "TestResults") -Name $projectName -Output $fullOutput
+                    }
                     $resultsBag.Add([PSCustomObject]@{
                         ProjectName = $runName
                         ExitCode = $exitCode
                         # From the full output, before it is cut down to the failure signal (#2231).
-                        CrashLines = @(Select-TestProcessCrashLine -Line ($fullOutput -split "`n"))
+                        CrashLines = $crashLines
+                        OutputFile = $outputFile
                         Output = $failureSignal -join "`n"
                         TestsPassed = $tPassed
                         TestsFailed = $tFailed
@@ -1521,7 +1552,7 @@ try {
                 }
             } else {
                 $totalProjectsFailed++
-                $failedProjects += $result.ProjectName
+                $failedProjects += "$($result.ProjectName) (full output: $($result.OutputFile))"
                 # A project whose tests all ran and merely reported failures still produced a
                 # COMPLETE cobertura, and dropping it would discard real coverage. Only a project
                 # that was cut short mid-run produces a truncated one. Exit code 143 is the
@@ -1541,7 +1572,7 @@ try {
                     Write-Host "  ✗ $($result.ProjectName) FAILED" -ForegroundColor Red
                 }
                 # Always show output for failed projects (both AI and verbose modes)
-                Write-Host "    --- Output (last 30 lines) ---" -ForegroundColor DarkGray
+                Write-Host "    --- Output (cut down; all of it is in $($result.OutputFile)) ---" -ForegroundColor DarkGray
                 $result.Output -split "`n" | ForEach-Object { Write-Host "    $_" -ForegroundColor Gray }
                 Write-Host "    --- End output ---" -ForegroundColor DarkGray
             }
@@ -1814,6 +1845,21 @@ try {
         exit 1
     }
 
+    # The projects in Whizbang.slnx: full path -> the path the solution names it by.
+    function Get-SolutionProjectMap {
+        $solutionPath = Join-Path -Path $repoRoot -ChildPath 'Whizbang.slnx'
+        $map = @{}
+        if (Test-Path $solutionPath) {
+            foreach ($m in [regex]::Matches((Get-Content $solutionPath -Raw), '<Project Path="([^"]+\.csproj)"')) {
+                $map[[System.IO.Path]::GetFullPath((Join-Path -Path $repoRoot -ChildPath $m.Groups[1].Value))] = $m.Groups[1].Value
+            }
+        }
+        return $map
+    }
+
+    # Whether this run has built the whole solution (Ensure-BuildExists), which builds every project in it.
+    $script:solutionBuilt = $false
+
     # Helper function to ensure build exists for dynamic DLL discovery
     function Ensure-BuildExists {
         # Discovery maps a BUILT DLL back to its .csproj and only then reads <WhizbangTestType>, so a
@@ -1833,13 +1879,7 @@ try {
         # so a project outside it (a benchmark, the soak suite) stays unbuilt however often it runs:
         # counting one made every invocation rebuild the whole solution for nothing. In CI that was
         # every test suite, about eight minutes each, on every run.
-        $solutionPath = Join-Path -Path $repoRoot -ChildPath 'Whizbang.slnx'
-        $solutionProjects = @{}
-        if (Test-Path $solutionPath) {
-            foreach ($m in [regex]::Matches((Get-Content $solutionPath -Raw), '<Project Path="([^"]+\.csproj)"')) {
-                $solutionProjects[[System.IO.Path]::GetFullPath((Join-Path -Path $repoRoot -ChildPath $m.Groups[1].Value))] = $true
-            }
-        }
+        $solutionProjects = Get-SolutionProjectMap
         $declaredProjects = @(
             Get-ChildItem -Path $repoRoot -Recurse -Filter "*.csproj" -ErrorAction SilentlyContinue |
                 Where-Object { $_.FullName.Substring($repoRoot.Length) -notmatch "[/\\]\.worktrees[/\\]" } |
@@ -1867,11 +1907,9 @@ try {
             # word and its tests would silently stop running. That is an error, naming the projects.
             if ($NoBuild) {
                 $selected = @($unbuilt | Where-Object {
-                    $name = [System.IO.Path]::GetFileNameWithoutExtension($_.Name)
                     (Get-ProjectTestType $_.FullName) -in $selectedTestTypes -and
                     (-not $Tag -or (@(Get-ProjectTags $_.FullName) -contains $Tag)) -and
-                    (-not $ProjectFilter -or $name -match $ProjectFilter) -and
-                    (-not $ExcludeProjectFilter -or $name -notmatch $ExcludeProjectFilter) -and
+                    (Test-TestProjectSelected -Path $_.FullName -ProjectFilter $ProjectFilter -ExcludeProjectFilter $ExcludeProjectFilter) -and
                     (Test-ProjectTargetsFramework $_.FullName)
                 })
                 if ($selected.Count -gt 0) {
@@ -1899,6 +1937,55 @@ try {
                 Write-RunError "Build failed. Cannot discover test projects."
                 exit 1
             }
+            $script:solutionBuilt = $true
+        }
+    }
+
+    # Builds every project behind the test modules this run is about to run (#2685). `dotnet test --test-modules`
+    # builds nothing, and Ensure-BuildExists builds only when some test project has no output at all, so without
+    # this a run tests whatever was last built rather than the tree: a test added since then never runs, and a
+    # failure can belong to code that has since changed. -NoBuild skips it, because there the build output is the
+    # tree's (CI downloads it). Projects in the solution build together through a solution filter, in parallel
+    # and with their dependencies once; a project outside it builds on its own. A solution build this run already
+    # did covers every project in the solution.
+    function Build-RunProjects {
+        param([string[]]$ModulePaths)
+        if ($NoBuild) { return }
+        $solution = Get-SolutionProjectMap
+        $inSolution = [System.Collections.Generic.List[string]]::new()
+        $outside = [System.Collections.Generic.List[string]]::new()
+        foreach ($module in @($ModulePaths | Sort-Object -Unique)) {
+            $csproj = Get-CsprojForDll ([System.IO.FileInfo]::new($module))
+            if (-not $csproj) { continue }
+            $full = [System.IO.Path]::GetFullPath($csproj)
+            if ($solution.ContainsKey($full)) {
+                if (-not $script:solutionBuilt -and -not $inSolution.Contains($solution[$full])) { $inSolution.Add($solution[$full]) }
+            } elseif (-not $outside.Contains($full)) {
+                $outside.Add($full)
+            }
+        }
+        $count = $inSolution.Count + $outside.Count
+        if ($count -eq 0) { return }
+        Write-Host "Building the $count test project(s) this run runs..." -ForegroundColor Gray
+        $failed = @()
+        if ($inSolution.Count -gt 0) {
+            $filter = Join-Path ([System.IO.Path]::GetTempPath()) "run-tests-$PID-$([guid]::NewGuid().ToString('N')).slnf"
+            @{ solution = @{ path = (Join-Path $repoRoot 'Whizbang.slnx'); projects = @($inSolution) } } |
+                ConvertTo-Json -Depth 4 | Set-Content -LiteralPath $filter
+            try {
+                & dotnet build $filter --configuration $Configuration --verbosity quiet @fastBuildArgs
+                if ($LASTEXITCODE -ne 0) { $failed += @($inSolution | ForEach-Object { [System.IO.Path]::GetFileNameWithoutExtension($_) }) }
+            } finally {
+                Remove-Item -LiteralPath $filter -ErrorAction SilentlyContinue
+            }
+        }
+        foreach ($project in $outside) {
+            & dotnet build $project --configuration $Configuration --verbosity quiet @fastBuildArgs
+            if ($LASTEXITCODE -ne 0) { $failed += [System.IO.Path]::GetFileNameWithoutExtension($project) }
+        }
+        if ($failed.Count -gt 0) {
+            Write-RunError "Build failed for the test project(s) this run runs ($($failed -join ', ')), so none of them ran."
+            exit 1
         }
     }
 
@@ -1923,14 +2010,9 @@ try {
             Where-Object { $_.FullName.Substring($repoRoot.Length) -notmatch "[/\\]\.worktrees[/\\]" } |
             Where-Object { $_.FullName -match "bin[/\\]$Configuration[/\\]$($script:FrameworkPattern)[/\\]" } |
             Where-Object { $_.Name -notmatch $excludePattern } |
-            Where-Object { -not $ExcludeProjectFilter -or $_.Name -notmatch $ExcludeProjectFilter } |
+            Where-Object { Test-TestProjectSelected -Path $_.FullName -ProjectFilter $ProjectFilter -ExcludeProjectFilter $ExcludeProjectFilter } |
             Where-Object { Test-IsPrimaryTestDll $_ } |
             Where-Object { Test-HasTag $_ $Tag })
-
-        # Apply project filter if also specified
-        if ($ProjectFilter) {
-            $tagFilteredDlls = @($tagFilteredDlls | Where-Object { $_.Name -match $ProjectFilter })
-        }
 
         # Apply test type filtering based on mode
         $tagFilteredDlls = @($tagFilteredDlls | Where-Object { Test-IsSelectedTestType $_ })
@@ -1954,10 +2036,13 @@ try {
         # "*Tests.dll", not "*.Tests.dll": a project named ...IntegrationTests (no dot) was invisible to
         # every pattern here and never ran (#1196). Every match is still checked against its project's
         # declared test type, so the wider pattern admits no assembly that is not a test project.
-        $filteredDlls = @(Get-ChildItem -Path $repoRoot -Recurse -Filter "*$ProjectFilter*Tests.dll" -ErrorAction SilentlyContinue |
+        # The filters select by project name, as a regular expression (#2974): this used to glob the file name with
+        # the pattern, so a regular expression ("^A\.Tests$") matched no file.
+        $filteredDlls = @(Get-ChildItem -Path $repoRoot -Recurse -Filter "*Tests.dll" -ErrorAction SilentlyContinue |
+            Where-Object { $_.FullName.Substring($repoRoot.Length) -notmatch "[/\\]\.worktrees[/\\]" } |
             Where-Object { $_.FullName -match "bin[/\\]$Configuration[/\\]$($script:FrameworkPattern)[/\\]" } |
             Where-Object { $_.Name -notmatch "AppHost" } |
-            Where-Object { -not $ExcludeProjectFilter -or $_.Name -notmatch $ExcludeProjectFilter } |
+            Where-Object { Test-TestProjectSelected -Path $_.FullName -ProjectFilter $ProjectFilter -ExcludeProjectFilter $ExcludeProjectFilter } |
             Where-Object { Test-IsPrimaryTestDll $_ } |
             ForEach-Object { [System.IO.Path]::GetRelativePath($repoRoot, $_.FullName) })
 
@@ -1978,6 +2063,7 @@ try {
         $selectedDlls = @(Get-ChildItem -Path $repoRoot -Recurse -Filter "*Tests.dll" -ErrorAction SilentlyContinue |
             Where-Object { $_.FullName.Substring($repoRoot.Length) -notmatch "[/\\]\.worktrees[/\\]" } |
             Where-Object { $_.FullName -match "bin[/\\]$Configuration[/\\]$($script:FrameworkPattern)[/\\]" } |
+            Where-Object { Test-TestProjectSelected -Path $_.FullName -ExcludeProjectFilter $ExcludeProjectFilter } |
             Where-Object { Test-IsPrimaryTestDll $_ } |
             Where-Object { Test-IsSelectedTestType $_ } |
             ForEach-Object { [System.IO.Path]::GetRelativePath($repoRoot, $_.FullName) })
@@ -1998,6 +2084,11 @@ try {
         }
     }
 
+    Build-RunProjects -ModulePaths $script:testModulePaths
+
+    # The images the integration projects' fixtures start, pulled here where no test's timeout runs (#3309).
+    Install-RunFixtureImage -ProjectPath @($script:testModulePaths | ForEach-Object { Get-CsprojForDll ([System.IO.FileInfo]::new($_)) } | Where-Object { $_ })
+
     # Each module's results (TRX, Cobertura, binary coverage, a hang dump) beside its own DLL, in
     # bin/<config>/<framework>/TestResults, where the CI uploads, Test-CoverageCollected.ps1 and the coverage report
     # below look. Since Testing Platform 2.5 `dotnet test` writes every module's results to TestResults under its
@@ -2008,6 +2099,14 @@ try {
     $script:moduleResultsRoot = Join-Path $repoRoot "TestResults" "by-module"
     $testArgs += Get-ModuleResultsArgument -ResultsRoot $script:moduleResultsRoot
 
+    # Every module also reports its own stalls (#2733, tests/StalledTestReport.cs): after half the hang dump timeout with
+    # no test starting or finishing it writes the tests still running to TestResults/<module>_<pid>_stalled.log, where
+    # the suites upload the hang dumps from. The platform's hang dump prints that list only after naming the dump file,
+    # and naming it can throw, which aborts the module with no list at all. Without a hang dump the report is off, even
+    # when the calling shell had it on; the finally block below puts the shell's values back.
+    $script:stalledTestReportDirectory = Join-Path $repoRoot "TestResults"
+    $script:stalledTestReportEnvironment = Enable-StalledTestReport -HangDumpTimeout $HangDumpTimeout -ResultsDirectory $script:stalledTestReportDirectory
+
     # Use --treenode-filter for test name filtering (MTP native filtering)
     # Pattern: /*/*/*/*{Filter}* matches any assembly/namespace/class/method containing the filter
     if ($TestFilter) {
@@ -2017,6 +2116,10 @@ try {
 
     # FailFast tracking (declared at outer scope for finally block access)
     $failFastTriggered = $false
+
+    # Everything the run prints, kept when it fails (#3235): the summary below shows only what it can parse.
+    $script:runOutput = Start-RunOutput -Directory (Join-Path $repoRoot "TestResults")
+    $stderrContent = ""
 
     # Run tests
     if (-not $useAiOutput) {
@@ -2128,6 +2231,7 @@ try {
                 $readTask = $null  # Reset for next read
 
                 if ($null -eq $lineStr) { continue }
+                $script:runOutput.Writer.WriteLine($lineStr)
 
                 $lineCounter++
                 $lastOutputTime = Get-Date
@@ -2582,9 +2686,7 @@ try {
                         Where-Object { $_.Name -notmatch "AppHost" } | ForEach-Object { $_.FullName }
                     $inventoryScope += Get-ChildItem -Path "$repoRoot/samples" -Recurse -Filter "*.Tests.csproj" -ErrorAction SilentlyContinue |
                         Where-Object { $_.Name -notmatch "AppHost" } | ForEach-Object { $_.FullName }
-                    if ($ProjectFilter) {
-                        $inventoryScope = @($inventoryScope | Where-Object { $_ -match $ProjectFilter })
-                    }
+                    $inventoryScope = @($inventoryScope | Where-Object { Test-TestProjectSelected -Path $_ -ProjectFilter $ProjectFilter -ExcludeProjectFilter $ExcludeProjectFilter })
 
                     $declaredRows = Get-TestInventory -RepoRoot $repoRoot -ProjectPaths $inventoryScope
                     if ($declaredRows) {
@@ -2768,6 +2870,7 @@ try {
 
             # Stream ALL output in verbose mode (this is the key difference from AI mode)
             Write-Host $lineStr
+            $script:runOutput.Writer.WriteLine($lineStr)
 
             # Strip ANSI escape sequences for reliable regex matching
             # TUnit outputs color codes (e.g., \e[31m) that break summary line parsing
@@ -2936,9 +3039,23 @@ try {
         # Tee output for failure detection (dotnet test may return 0 despite test failures)
         & dotnet @testArgs | Tee-Object -Variable _testOutput
         $script:_normalModeOutput = $_testOutput -join "`n"
+        $script:runOutput.Writer.WriteLine($script:_normalModeOutput)
+        # The totals the run history records, from the platform's summary of each module: this mode does not parse
+        # the output as it goes, and left unset they stopped every run under strict mode (ScriptHalted).
+        $totalPassed = 0; $totalFailed = 0; $totalSkipped = 0; $failedTests = @()
+        foreach ($m in [regex]::Matches($script:_normalModeOutput, '(?m)^\s*(succeeded|failed|skipped):\s*(\d+)\s*$')) {
+            switch ($m.Groups[1].Value) {
+                'succeeded' { $totalPassed += [int]$m.Groups[2].Value }
+                'failed' { $totalFailed += [int]$m.Groups[2].Value }
+                'skipped' { $totalSkipped += [int]$m.Groups[2].Value }
+            }
+        }
     }
 
     Move-ModuleTestResult -ResultsRoot $script:moduleResultsRoot -ModulePath $script:testModulePaths | Out-Null
+
+    # The tests each stalled module was still running, in the run's own output (#2733).
+    Show-StalledTestReport -HangDumpTimeout $HangDumpTimeout -ResultsDirectory $script:stalledTestReportDirectory | Out-Null
 
     # Check exit code (also consider projectErrors in AI mode since they may not affect LASTEXITCODE)
     if ($useAiOutput -or $useVerboseLogging) {
@@ -2978,6 +3095,8 @@ try {
             }
         }
     }
+
+    Complete-RunOutput -RunOutput $script:runOutput -Failed $hasErrors -StandardError $stderrContent
 
     # --- Coverage Report Generation (skipped when Run-PR handles it separately) ---
     if ($Coverage -and -not $NoReport) {
@@ -3091,52 +3210,17 @@ try {
         catch { Write-Warning "Could not move the test modules' results beside their DLLs: $_" }
     }
 
-    # Clean up test containers after test run completes (especially important after fail-fast)
-    # This ensures containers don't hang around after abrupt test termination. Skipped where there is no
-    # docker at all (a runner that runs only the unit and component suites): nothing to clean, and calling
-    # it would fail a run whose tests all passed.
-    Import-Module (Join-Path $PSScriptRoot 'lib' 'CiImages.psm1') -Force
-    if (($includeIntegrationTests -or $onlyIntegrationTests -or $failFastTriggered -or $Cleanup) -and (Test-DockerAvailable)) {
+    # The stall report settings the calling shell had before the run (#2733).
+    Restore-StalledTestReportEnvironment -Saved $script:stalledTestReportEnvironment
+
+    # -FullCleanup removes every Whizbang test container and reaper after the run, and prunes (#2952). Without it the
+    # run removes none: other runs on this machine may be using them. Does nothing where there is no docker at all.
+    if ($FullCleanup) {
         if (-not $useAiOutput) {
             Write-Host ""
-            Write-Host "Cleaning up test containers..." -ForegroundColor Yellow
+            Write-Host "Cleaning up ALL test containers (-FullCleanup)..." -ForegroundColor Yellow
         }
-
-        # Clean up Whizbang test containers using name-based filtering ONLY
-        # This ensures we NEVER kill containers from other projects (postgres, rabbitmq, etc.)
-        # All Whizbang test containers use the "whizbang-test-" prefix
-        if ($Cleanup) {
-            # Full cleanup: remove ALL whizbang-test-* containers including shared ones
-            $whizbangContainers = docker ps -a --filter "name=whizbang-test-" --format "{{.ID}}" 2>$null
-            if ($whizbangContainers) {
-                $whizbangContainers | ForEach-Object {
-                    docker stop $_ 2>&1 | Out-Null
-                    docker rm $_ 2>&1 | Out-Null
-                }
-            }
-
-            # Prune unused volumes (only when doing full cleanup)
-            docker volume prune -f 2>&1 | Out-Null
-        } else {
-            # Partial cleanup: preserve shared containers (postgres, rabbitmq, servicebus, mssql)
-            $whizbangContainers = docker ps -a --filter "name=whizbang-test-" --format "{{.ID}} {{.Names}}" 2>$null | Where-Object { $_ -notmatch "whizbang-test-postgres" -and $_ -notmatch "whizbang-test-rabbitmq" -and $_ -notmatch "whizbang-test-servicebus" -and $_ -notmatch "whizbang-test-mssql" } | ForEach-Object { ($_ -split " ")[0] }
-            if ($whizbangContainers) {
-                $whizbangContainers | ForEach-Object {
-                    docker stop $_ 2>&1 | Out-Null
-                    docker rm $_ 2>&1 | Out-Null
-                }
-            }
-        }
-
-        # Clean up Testcontainers ryuk (safe - this is Testcontainers' own reaper)
-        $ryukContainers = docker ps -a --filter "ancestor=testcontainers/ryuk" --format "{{.ID}}" 2>$null
-        if ($ryukContainers) {
-            $ryukContainers | ForEach-Object {
-                docker stop $_ 2>&1 | Out-Null
-                docker rm $_ 2>&1 | Out-Null
-            }
-        }
-
+        Invoke-FullTestContainerCleanup
         if (-not $useAiOutput) {
             Write-Host "Container cleanup complete." -ForegroundColor Green
         }

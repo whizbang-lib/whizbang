@@ -346,6 +346,25 @@ public interface IEventStore {
   Task<long> GetLastSequenceAsync(Guid streamId, CancellationToken cancellationToken = default);
 
   /// <summary>
+  /// The stream's head as an append's optimistic-concurrency check reads it (#2659): the version the stream is at for the
+  /// check that an append names, 0 for a stream with no events. A read through
+  /// <see cref="Perspectives.IStreamModel{TModel}"/> records it, and the store compares the append against the same head.
+  /// </summary>
+  /// <param name="streamId">The stream.</param>
+  /// <param name="cancellationToken">Cancels the read.</param>
+  /// <returns>The head; never negative.</returns>
+  /// <remarks>
+  /// It can differ from <see cref="GetLastSequenceAsync"/>, which also answers a stream's archived history: the Postgres
+  /// stores read it from <c>wh_stream_head</c>, the one function the append's check reads, so a stream whose hot events
+  /// are gone but whose ledger row records a version reads the head an append is checked against, never a version the
+  /// check would count as a move. A store with no such check answers its last sequence, and 0 for an empty stream.
+  /// </remarks>
+  /// <docs>fundamentals/event-store/optimistic-concurrency#the-head</docs>
+  /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/EventStoreStreamHeadTests.cs</tests>
+  async Task<long> GetStreamHeadAsync(Guid streamId, CancellationToken cancellationToken = default) =>
+    Math.Max(await GetLastSequenceAsync(streamId, cancellationToken).ConfigureAwait(false), 0);
+
+  /// <summary>
   /// Appends an event and waits for the specified perspective type to process it.
   /// This is the synchronous verification pattern for request-response over event sourcing.
   /// </summary>

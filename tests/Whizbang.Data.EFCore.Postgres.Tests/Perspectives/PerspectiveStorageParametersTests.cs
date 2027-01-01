@@ -70,7 +70,9 @@ public class PerspectiveStorageParametersTests {
   /// <summary>The override setting is a comma-separated list of bare table names; spaces and empty entries are ignored.</summary>
   [Test]
   public async Task ManualTables_AreReadFromACommaSeparatedListAsync() {
-    await Assert.That(PerspectiveStorageParameters.ManualTables(" wh_per_a, ,wh_per_b ,")).IsEquivalentTo(["wh_per_a", "wh_per_b"]);
+    await Assert.That(PerspectiveStorageParameters.ManualTables(" wh_per_a, ,wh_per_b__store ,"))
+      .IsEquivalentTo(["wh_per_a__store", "wh_per_b__store"])
+      .Because("#2773: an operator names the read model, whose rows (and storage settings) are its store's");
     await Assert.That(PerspectiveStorageParameters.ManualTables(null)).IsEmpty();
     await Assert.That(PerspectiveStorageParameters.ManualTables("")).IsEmpty();
   }

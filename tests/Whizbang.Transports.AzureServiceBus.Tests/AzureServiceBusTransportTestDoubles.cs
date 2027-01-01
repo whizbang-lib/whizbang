@@ -178,6 +178,9 @@ internal sealed class RaisableServiceBusClient(string fullyQualifiedNamespace = 
   /// <summary>When true, single-message sends never complete (they only observe cancellation).</summary>
   public bool HangOnSend { get; set; }
 
+  /// <summary>When set, every single-message send waits on this task: the test decides when the send completes.</summary>
+  public Task? HeldSend { get; set; }
+
   /// <summary>Optional TryAddMessage policy for created message batches (default: always accept).</summary>
   public Func<ServiceBusMessage, bool>? TryAddCallback { get; set; }
 
@@ -191,11 +194,40 @@ internal sealed class RaisableServiceBusClient(string fullyQualifiedNamespace = 
     return LastProcessor;
   }
 
+  /// <summary>Every session processor created, in order; a recycle adds one (#2654).</summary>
+  public List<RaisableSessionProcessor> CreatedSessionProcessors { get; } = [];
+
+  /// <summary>Called with each session processor as it is created, before it is returned; a throw
+  /// here fails the creation. Lets a test act at the moment a replacement is being made.</summary>
+  public Action<RaisableSessionProcessor>? SessionProcessorCreated { get; set; }
+
   public override ServiceBusSessionProcessor CreateSessionProcessor(
     string topicName, string subscriptionName, ServiceBusSessionProcessorOptions options = default!) {
-    LastSessionProcessor = new RaisableSessionProcessor();
+    var processor = new RaisableSessionProcessor { CreatedWithMaxConcurrentSessions = options.MaxConcurrentSessions };
+    // The mock-constructed processor reports the SDK's default concurrency until it is resized;
+    // start it at the size it was created with, as a real processor does.
+    processor.UpdateConcurrency(options.MaxConcurrentSessions, options.MaxConcurrentCallsPerSession);
+    SessionProcessorCreated?.Invoke(processor);
+    LastSessionProcessor = processor;
     LastSessionProcessorOptions = options;
-    return LastSessionProcessor;
+    CreatedSessionProcessors.Add(processor);
+    return processor;
+  }
+
+  /// <summary>The messages a peek of any subscription finds, in sequence order, whether or not a receiver holds them.</summary>
+  public List<ServiceBusReceivedMessage> PeekableMessages { get; } = [];
+
+  public override ServiceBusReceiver CreateReceiver(string topicName, string subscriptionName) =>
+    new PeekingReceiver(PeekableMessages);
+
+  /// <summary>A receiver that only peeks: the first message at or after the asked sequence number.</summary>
+  private sealed class PeekingReceiver(List<ServiceBusReceivedMessage> messages) : ServiceBusReceiver {
+    public override Task<ServiceBusReceivedMessage> PeekMessageAsync(
+        long? fromSequenceNumber = null, CancellationToken cancellationToken = default) =>
+      Task.FromResult(messages.Find(m => m.SequenceNumber >= (fromSequenceNumber ?? 0))!);
+
+    [System.Diagnostics.CodeAnalysis.SuppressMessage("Usage", "CA2215:Dispose methods should call base class dispose", Justification = "Base ServiceBusReceiver.DisposeAsync() calls CloseAsync which fails on mocking-constructor instances; this fake holds nothing")]
+    public override ValueTask DisposeAsync() => ValueTask.CompletedTask;
   }
 
   public override ServiceBusSender CreateSender(string queueOrTopicName) {
@@ -204,6 +236,7 @@ internal sealed class RaisableServiceBusClient(string fullyQualifiedNamespace = 
       SendException = SendException,
       SendBatchException = SendBatchException,
       HangOnSend = HangOnSend,
+      HeldSend = HeldSend,
       TryAddCallback = TryAddCallback
     };
     return LastSender;
@@ -224,9 +257,12 @@ internal sealed class RaisableProcessor : ServiceBusProcessor {
   /// <summary>When set, StopProcessingAsync returns a faulted task with this exception.</summary>
   public Exception? StopProcessingException { get; set; }
 
+  /// <summary>When set, StartProcessingAsync returns a faulted task with this exception. Null by default.</summary>
+  public Exception? StartProcessingException { get; set; }
+
   public override Task StartProcessingAsync(CancellationToken cancellationToken = default) {
     StartProcessingAsyncCallCount++;
-    return Task.CompletedTask;
+    return StartProcessingException is null ? Task.CompletedTask : Task.FromException(StartProcessingException);
   }
 
   public override Task StopProcessingAsync(CancellationToken cancellationToken = default) {
@@ -313,7 +349,19 @@ internal sealed class RaisableSessionProcessor : ServiceBusSessionProcessor {
     return StopProcessingException is null ? Task.CompletedTask : Task.FromException(StopProcessingException);
   }
 
-  public override Task CloseAsync(CancellationToken cancellationToken = default) => Task.CompletedTask;
+  /// <summary>The MaxConcurrentSessions the processor was created with.</summary>
+  public int CreatedWithMaxConcurrentSessions { get; init; }
+
+  /// <summary>Total CloseAsync invocations (DisposeAsync closes).</summary>
+  public int CloseCallCount { get; private set; }
+
+  /// <summary>When set, CloseAsync (and so DisposeAsync) fails with this exception. Null by default.</summary>
+  public Exception? CloseException { get; set; }
+
+  public override Task CloseAsync(CancellationToken cancellationToken = default) {
+    CloseCallCount++;
+    return CloseException is null ? Task.CompletedTask : Task.FromException(CloseException);
+  }
 
   public Task RaiseSessionMessageAsync(ProcessSessionMessageEventArgs args) => OnProcessSessionMessageAsync(args);
 
@@ -342,10 +390,14 @@ internal sealed class RecordingBatchSender : ServiceBusSender {
   public Exception? SendException { get; init; }
   public Exception? SendBatchException { get; init; }
   public bool HangOnSend { get; init; }
+  public Task? HeldSend { get; init; }
   public Func<ServiceBusMessage, bool>? TryAddCallback { get; init; }
   public int DisposeCount { get; private set; }
 
   public override Task SendMessageAsync(ServiceBusMessage message, CancellationToken cancellationToken = default) {
+    if (HeldSend is not null) {
+      return HeldSend;
+    }
     if (HangOnSend) {
       var hang = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
       _ = cancellationToken.Register(() => hang.TrySetCanceled(cancellationToken));
@@ -729,8 +781,15 @@ internal sealed class RecordingProvisioningAdminClient : IServiceBusAdminClient 
     return Task.CompletedTask;
   }
 
+  /// <summary>When set, every rule creation fails with this exception (a throttled or refused management call). Null by
+  /// default.</summary>
+  public Exception? CreateRuleException { get; set; }
+
   public Task CreateRuleAsync(string topicName, string subscriptionName, CreateRuleOptions options, CancellationToken cancellationToken = default) {
     ManagementOpCount++;
+    if (CreateRuleException is not null) {
+      return Task.FromException(CreateRuleException);
+    }
     CreatedRules.Add((topicName, subscriptionName, options));
     return Task.CompletedTask;
   }
@@ -760,4 +819,16 @@ internal sealed class RecordingProvisioningAdminClient : IServiceBusAdminClient 
         userMetadata: string.Empty);
     }
   }
+}
+
+/// <summary>
+/// A fake clock whose timers never fire, so a transport's periodic evaluation loop never runs
+/// beside a test's own sweeps: every evaluation is one the test made, in the order it made them.
+/// Delays and timers are created against a second fake clock that never advances.
+/// </summary>
+internal sealed class SweepOnlyClock : Microsoft.Extensions.Time.Testing.FakeTimeProvider {
+  private readonly Microsoft.Extensions.Time.Testing.FakeTimeProvider _frozen = new();
+
+  public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period) =>
+    _frozen.CreateTimer(callback, state, dueTime, period);
 }

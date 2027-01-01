@@ -75,4 +75,13 @@ public sealed class WhizbangReceptorRegistryQueryAdapter(
     => _scoped is null
       ? Whizbang.Core.Generated.WhizbangReceptorRegistryQuery.GetHandledCollectiveEventTypes()
       : _scoped.GetHandledCollectiveEventTypes();
+
+  /// <inheritdoc />
+  /// <remarks>A scoped host answers for its own service's receptors only (#2243), as for the consumed set.</remarks>
+  /// <tests>tests/Whizbang.Core.Tests/Generated/WhizbangReceptorRegistryQueryWrittenMessagesTests.cs:Adapter_GetWrittenMessageTypes_ReadsTheGeneratedRegistryAsync</tests>
+  /// <tests>tests/Whizbang.Core.Tests/Generated/WhizbangReceptorRegistryQueryWrittenMessagesTests.cs:AScopedHost_AnswersForItsOwnServicesWritesOnlyAsync</tests>
+  public IReadOnlyList<string>? GetWrittenMessageTypes()
+    => _scoped is null
+      ? Whizbang.Core.Generated.WhizbangReceptorRegistryQuery.GetWrittenMessageTypes()
+      : _scoped.GetWrittenMessageTypes();
 }

@@ -18,15 +18,24 @@ namespace Whizbang.Core.Workers;
 /// the cycle moves on to the next, so one broken step never stops the others; cancellation is
 /// shutdown and propagates.
 /// </para>
+/// <para>
+/// Each run is given the <see cref="MaintenanceRunContext"/> of its pass (#2752): what triggered it, how the idle gate
+/// admitted it, when it started and this instance's role, with the cycle's scope and cancellation. Register a step with
+/// <see cref="MaintenanceStepServiceCollectionExtensions.AddMaintenanceStep{TStep}(Microsoft.Extensions.DependencyInjection.IServiceCollection)"/>.
+/// </para>
 /// </remarks>
 /// <docs>fundamentals/workers/maintenance-steps#maintenance-steps</docs>
 /// <tests>tests/Whizbang.Core.Unit.Workers.Tests/Workers/MaintenanceWorkerStepTests.cs</tests>
+/// <tests>tests/Whizbang.Core.Unit.Workers.Tests/Workers/MaintenanceRunContextTests.cs</tests>
 public interface IMaintenanceStep {
   /// <summary>A short name for logs.</summary>
   string Name { get; }
 
-  /// <summary>Runs the step once.</summary>
-  /// <param name="services">The maintenance cycle's scoped service provider.</param>
-  /// <param name="cancellationToken">Cancels the step; set at shutdown.</param>
-  Task RunAsync(IServiceProvider services, CancellationToken cancellationToken);
+  /// <summary>Runs the step once, in the pass <paramref name="context"/> describes.</summary>
+  /// <param name="context">
+  /// The pass: its trigger, admission, start time and role, the cycle's scoped service provider
+  /// (<see cref="MaintenanceRunContext.Services"/>) and the shutdown token (<see cref="MaintenanceRunContext.CancellationToken"/>).
+  /// </param>
+  /// <returns>The step's run.</returns>
+  Task RunAsync(MaintenanceRunContext context);
 }

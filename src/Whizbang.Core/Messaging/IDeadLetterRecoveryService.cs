@@ -48,6 +48,19 @@ public interface IDeadLetterRecoveryService {
   /// <summary>Terminal state — moves the row to HoldForReview.</summary>
   Task MarkHoldingAsync(Guid deadLetterId, CancellationToken ct = default);
 
+  /// <summary>
+  /// An operator's hold: moves the row to HoldForReview as <see cref="MarkHoldingAsync"/> does, and records that an
+  /// operator placed it, so nothing automatic makes the row due again (#2860). The default, for a service with no
+  /// record of who held a row, holds it as <see cref="MarkHoldingAsync"/> does.
+  /// </summary>
+  /// <param name="deadLetterId">The dead letter to hold.</param>
+  /// <param name="ct">Cancellation token.</param>
+  /// <docs>operations/dead-letter-queue/operator-api</docs>
+  /// <tests>tests/Whizbang.Hosting.AspNet.Component.Tests/DeadLetterOperatorEndpointsCoverageTests.cs:IdTakingEndpoints_ActOnAWellFormedIdAsync</tests>
+  /// <tests>tests/Whizbang.Hosting.AspNet.Component.Tests/DeadLetterOperatorEndpointsTests.cs:PostHold_MarksHoldForReviewAsync</tests>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/RestoredStreamAwaitingReplaySqlTests.cs:AWaitingAppendAnOperatorHeld_IsNeverRevived_AndOneTheWorkerHeldIsAsync</tests>
+  Task MarkHeldByOperatorAsync(Guid deadLetterId, CancellationToken ct = default) => MarkHoldingAsync(deadLetterId, ct);
+
   /// <summary>Terminal state — moves the row to PermanentlyFailed.</summary>
   Task MarkPermanentlyFailedAsync(Guid deadLetterId, CancellationToken ct = default);
 
@@ -76,6 +89,25 @@ public interface IDeadLetterRecoveryService {
   /// <param name="staggerMinutes">Window to spread re-offers across (#669); 0 schedules all immediately.</param>
   /// <param name="ct">Cancellation token.</param>
   Task<int> ResetForGenerationAsync(string currentGeneration, int staggerMinutes, CancellationToken ct = default);
+
+  /// <summary>
+  /// The replay after a deploy for held dead letters whose failure a new build can fix (#3220): re-offers every held row of
+  /// one of <paramref name="reasons"/> that a build before <paramref name="currentGeneration"/> dead-lettered, with its
+  /// recovery attempts cleared and its due time staggered across <paramref name="staggerMinutes"/>, once per message: a row
+  /// already replayed on a later build than its own, and a row whose message dead-lettered for the same reason on another
+  /// build (a replay that failed the same way), are left held, as are rows an operator holds. The default, for a service
+  /// with no such replay, schedules nothing. Returns the number of rows re-offered.
+  /// </summary>
+  /// <param name="currentGeneration">The build identity being replayed onto.</param>
+  /// <param name="reasons">The failure reasons whose held rows are replayed.</param>
+  /// <param name="staggerMinutes">Window to spread re-offers across; 0 schedules all immediately.</param>
+  /// <param name="ct">Cancellation token.</param>
+  /// <returns>The number of rows re-offered.</returns>
+  /// <docs>operations/dead-letter-queue/recovery#a-missing-registration-is-replayed-after-a-deploy</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/MissingRegistrationReplaySqlTests.cs</tests>
+  Task<int> ReplayHeldForGenerationAsync(
+      string currentGeneration, IReadOnlyList<MessageFailureReason> reasons, int staggerMinutes, CancellationToken ct = default)
+    => Task.FromResult(0);
 
   // -------------------- Held-cohort campaign surface (P1) --------------------
   // Backing for DeadLetterRecoveryOptions.RetryHeldOnStartup. Campaigns operate on
@@ -120,6 +152,20 @@ public interface IDeadLetterRecoveryService {
   Task<int> ReleaseHeldCohortAsync(string fingerprint, TimeSpan stagger, CancellationToken ct = default);
 
   /// <summary>
+  /// Settles every held dead letter of a cohort as permanently failed, with <paramref name="note"/>, as an operator's
+  /// decision (#3077): the supported way to give up a cohort that will never be retried, such as a stranded saga's
+  /// triggers stored with no security context, without hand-written SQL. Rows recovery is still working on are left alone.
+  /// </summary>
+  /// <param name="fingerprint">The cohort's error fingerprint.</param>
+  /// <param name="note">Why, appended to each row's operator notes.</param>
+  /// <param name="ct">Cancels the write.</param>
+  /// <returns>How many rows were settled; 0 from a store that cannot do it.</returns>
+  /// <docs>operations/dead-letter-queue/operator-api</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/DlqCanaryCampaignSqlTests.cs:GiveUpHeldCohort_SettlesOnlyItsHeldRows_WithTheNoteAsync</tests>
+  /// <tests>tests/Whizbang.Hosting.AspNet.Component.Tests/DeadLetterOperatorEndpointsCoverageTests.cs:PostCohortGiveUp_ThroughAStoreThatCannotSettleACohort_ReportsNothingSettledAsync</tests>
+  Task<int> GiveUpHeldCohortAsync(string fingerprint, string note, CancellationToken ct = default) => Task.FromResult(0);
+
+  /// <summary>
   /// Fingerprints whose canary campaign reached a terminal <see cref="CanaryVerdictKind.Pass"/>
   /// for <paramref name="generation"/>. A Pass is standing evidence about the build, not a
   /// one-shot release trigger: the recovery worker consults this before quarantining an
@@ -140,6 +186,34 @@ public interface IDeadLetterRecoveryService {
   /// fingerprint arrived since the wave started (requarantines = the wave washing back).
   /// </summary>
   Task<int> CountWaveRequarantinesAsync(string fingerprint, string generation, CancellationToken ct = default);
+
+  /// <summary>
+  /// Every canary campaign with no verdict yet, whichever generation started it, with its probe dead-letter ids (#3080).
+  /// The recovery worker reads it once per scan: each probe gets its one attempt whatever its reason's rule allows, and
+  /// each campaign is evaluated by its own generation, so a deploy no longer orphans one. Returns null from a store that
+  /// cannot list them, which keeps the worker on the campaigns it started itself.
+  /// </summary>
+  /// <param name="ct">Cancels the read.</param>
+  /// <returns>The unresolved campaigns, oldest first; null when the store cannot list them.</returns>
+  /// <docs>operations/dead-letter-queue/canary-recovery</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/DlqCanaryCampaignSqlTests.cs:UnresolvedCampaigns_AreListedWithTheirGenerationAndProbes_AndAResolvedOneIsNotAsync</tests>
+  Task<IReadOnlyList<CanaryCampaign>?> ListUnresolvedCampaignsAsync(CancellationToken ct = default) =>
+    Task.FromResult<IReadOnlyList<CanaryCampaign>?>(null);
+
+  /// <summary>
+  /// Closes a Pending campaign as <see cref="CanaryVerdictKind.Abandoned"/> (#3080): one of a generation no longer
+  /// running, which nothing is left to conclude. It spends no generation budget and is not a Pass; a cohort keeps at most
+  /// one abandoned campaign, and the retention removes it once the cohort is gone.
+  /// </summary>
+  /// <param name="fingerprint">The campaign's cohort.</param>
+  /// <param name="generation">The generation that started it.</param>
+  /// <param name="ct">Cancels the write.</param>
+  /// <returns>Whether the campaign was Pending and is now abandoned; false from a store that cannot close one.</returns>
+  /// <docs>operations/dead-letter-queue/canary-recovery</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/DlqCanaryCampaignSqlTests.cs:AbandoningACampaign_ClosesIt_AndKeepsOneAbandonedCampaignPerCohortAsync</tests>
+  /// <tests>tests/Whizbang.Core.Component.Tests/Workers/DeadLetterRecoveryWorkerTests.cs:AStoreThatCannotListOrCloseCampaigns_ListsNone_AndClosesNoneAsync</tests>
+  Task<bool> AbandonCampaignAsync(string fingerprint, string generation, CancellationToken ct = default) =>
+    Task.FromResult(false);
 
   // -------------------- Stack backfill surface (P2) --------------------
   // The relational stack layer normalizes in C# (one implementation — see
@@ -190,7 +264,17 @@ public enum CanaryVerdictKind {
   /// <summary>Probes split — some message types recover, some do not. The cohort stays
   /// held for operator review; the split is reported rather than auto-released.</summary>
   Mixed = 3,
+  /// <summary>Closed unresolved: its generation is no longer running and nothing is left to conclude it (#3080). It
+  /// spends no generation budget and is not a Pass, so the cohort is neither condemned nor released by it.</summary>
+  Abandoned = 4,
 }
+
+/// <summary>An unresolved canary campaign: its cohort, the generation that started it, and its probe rows (#3080).</summary>
+/// <param name="Fingerprint">The cohort's error fingerprint.</param>
+/// <param name="Generation">The build generation that started the campaign.</param>
+/// <param name="ProbeIds">The dead letters the campaign probes.</param>
+/// <docs>operations/dead-letter-queue/canary-recovery</docs>
+public sealed record CanaryCampaign(string Fingerprint, string Generation, IReadOnlyList<Guid> ProbeIds);
 
 /// <summary>A campaign verdict with its probe arithmetic.</summary>
 /// <docs>operations/dead-letter-queue/canary-recovery</docs>

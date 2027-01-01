@@ -137,6 +137,40 @@ public partial class OrderSaga {
              + "the other receptors being present makes that look like a working generator");
     await Assert.That(dispatcher).Contains("SagaCompletionWatchdogTickEvent")
       .Because("the handler has to be bound to the framework tick type it actually receives");
+    await Assert.That(dispatcher).DoesNotContain("SagaAbandonDeadlineHandler")
+      .Because("each framework shape is resolved on its own; the deadline type is not declared here");
+  }
+
+  /// <summary>
+  /// The abandon deadline handler is generated, bound to the framework's deadline event, when that type resolves
+  /// (#2693): without it a [Saga]'s runs would arm deadlines nothing receives.
+  /// </summary>
+  [Test]
+  public async Task TheAbandonDeadlineReceptor_IsGeneratedWhenTheDeadlineTypeIsReferencedAsync() {
+    const string source = SAGA_ATTRIBUTE_DECL + """
+
+namespace Whizbang.Sagas {
+  public sealed class SagaAbandonDeadlineEvent : global::Whizbang.Core.IEvent {
+    public System.Guid StreamId { get; set; }
+  }
+}
+
+namespace MyApp.Sagas;
+
+[global::Whizbang.Sagas.Saga("orders")]
+public partial class OrderSaga {
+  public sealed record ItemCompletedEvent;
+  public sealed record ItemFailedEvent;
+}
+
+""";
+
+    var result = GeneratorTestHelper.RunGenerator<ReceptorDiscoveryGenerator>(source);
+
+    var dispatcher = GeneratorTestHelper.GetGeneratedSource(result, "ReceptorRegistry.g.cs");
+    await Assert.That(dispatcher).Contains("SagaAbandonDeadlineHandler");
+    await Assert.That(dispatcher).Contains("SagaAbandonDeadlineEvent");
+    await Assert.That(dispatcher).DoesNotContain("SagaCompletionWatchdogTickHandler");
   }
 
   [Test]
@@ -266,5 +300,34 @@ public partial class OrderSaga {
     var dispatcher = GeneratorTestHelper.GetGeneratedSource(result, "ReceptorRegistry.g.cs");
     await Assert.That(dispatcher).IsNotNull();
     await Assert.That(dispatcher).DoesNotContain("SagaCompletionWatchdogTickHandler");
+  }
+
+  /// <summary>
+  /// The cross-service cancel handler is generated, bound to the framework's cancel command, when that type resolves
+  /// (#2694): without it a [Saga]'s runs could not be canceled from another service.
+  /// </summary>
+  [Test]
+  public async Task TheCancelReceptor_IsGeneratedWhenTheCancelCommandIsReferencedAsync() {
+    const string source = SAGA_ATTRIBUTE_DECL + """
+
+namespace Whizbang.Sagas {
+  public sealed record CancelSagaCommand(string SagaName, System.Guid SagaId, System.Guid EntityId, string Reason) : global::Whizbang.Core.ICommand;
+}
+
+namespace MyApp.Sagas;
+
+[global::Whizbang.Sagas.Saga("orders")]
+public partial class OrderSaga {
+  public sealed record ItemCompletedEvent;
+  public sealed record ItemFailedEvent;
+}
+
+""";
+
+    var result = GeneratorTestHelper.RunGenerator<ReceptorDiscoveryGenerator>(source);
+
+    var dispatcher = GeneratorTestHelper.GetGeneratedSource(result, "ReceptorRegistry.g.cs");
+    await Assert.That(dispatcher).Contains("SagaCancelHandler");
+    await Assert.That(dispatcher).Contains("CancelSagaCommand");
   }
 }

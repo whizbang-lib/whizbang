@@ -379,8 +379,10 @@ public class EFCorePerspectiveConfigurationGenerator : IIncrementalGenerator {
     // Perspective discovered - extract TModel from first type argument
     var modelType = perspectiveForInterface.TypeArguments[0];
 
-    // Extract physical fields from model type
-    var physicalFields = _extractPhysicalFields(modelType as INamedTypeSymbol);
+    // Extract physical fields from model type. A keyed model's row-key parts are columns of its composite key (#3013).
+    var keyParts = KeyedModelDiscovery.HasRowKeys(modelType) ? KeyedModelDiscovery.From(modelType).Parts : null;
+    var physicalFields = _extractPhysicalFields(modelType as INamedTypeSymbol)
+        .AddRange(keyParts is null ? [] : keyParts.Select(KeyedModelDiscovery.ToPhysicalField));
 
     // Detect polymorphic properties in model type
     var hasPolymorphicProperties = _hasPolymorphicProperties(modelType as INamedTypeSymbol);
@@ -391,8 +393,10 @@ public class EFCorePerspectiveConfigurationGenerator : IIncrementalGenerator {
         TableSource: PerspectiveTableNaming.From(modelType),
         PhysicalFields: physicalFields,
         HasPolymorphicProperties: hasPolymorphicProperties,
+        PropertyAccessPaths: _propertyAccessPaths(modelType as INamedTypeSymbol),
         BuildsDataIndex: PerspectiveQueriesDiscovery.From(modelType as INamedTypeSymbol).BuildsDataIndex,
-        ModelLocation: LocationUtilities.FirstOrNone(modelType)
+        ModelLocation: LocationUtilities.FirstOrNone(modelType),
+        RowKeyColumns: keyParts is null ? null : [.. keyParts.Select(static p => p.ColumnName)]
     );
   }
 
@@ -411,10 +415,31 @@ public class EFCorePerspectiveConfigurationGenerator : IIncrementalGenerator {
         TableName: tableName,
         PhysicalFields: candidate.PhysicalFields,
         HasPolymorphicProperties: candidate.HasPolymorphicProperties,
+        PropertyAccessPaths: candidate.PropertyAccessPaths,
         BuildsDataIndex: candidate.BuildsDataIndex,
         ModelLocation: candidate.ModelLocation,
-        IsManualTableName: candidate.TableSource.IsManual);
+        IsManualTableName: candidate.TableSource.IsManual,
+        RowKeyColumns: candidate.RowKeyColumns);
   }
+
+  // upstream-workaround: dotnet/efcore#40023
+  /// <summary>
+  /// The document's collections Entity Framework is to fill through their properties: each one with a setter it may
+  /// call outside an object initializer, by member path (#3176, dotnet/efcore#40023).
+  /// </summary>
+  /// <remarks>Asked of the shared discovery, which WHIZ206 asks too, so the two cannot disagree about a member.</remarks>
+  private static EquatableArray<string> _propertyAccessPaths(INamedTypeSymbol? modelType) =>
+    [.. CollectionMemberDiscovery.From(modelType).Where(static c => c.HasSetter).Select(static c => c.Path)];
+
+  /// <summary>
+  /// The statement that has Entity Framework fill each of the document's collections with a setter through its
+  /// property, or a comment when there is none.
+  /// </summary>
+  private static string _dataPropertyAccess(PerspectiveInfo perspective) =>
+    perspective.PropertyAccessPaths.Count > 0
+      ? "global::Whizbang.Data.EFCore.Postgres.Perspectives.PerspectivePropertyAccess.UseProperties(d, "
+        + string.Join(", ", perspective.PropertyAccessPaths.Select(static p => $"\"{p}\"")) + ");"
+      : "// No collection with a setter in the document.";
 
   private const string GLOBAL_PREFIX = "global::";
   private const string PHYSICAL_FIELD_ATTRIBUTE = "Whizbang.Core.Perspectives.PhysicalFieldAttribute";
@@ -509,8 +534,8 @@ public class EFCorePerspectiveConfigurationGenerator : IIncrementalGenerator {
       }
     }
 
-    // Default column name is snake_case of property name
-    var finalColumnName = columnName ?? NamingConventionUtilities.ToSnakeCase(propertyName);
+    // The declared name, else the snake_case of the property, folded as PostgreSQL folds a bare name (#2686)
+    var finalColumnName = PostgresIdentifiers.ColumnName(columnName, propertyName);
 
     return new PhysicalFieldInfo(
         PropertyName: propertyName,
@@ -573,8 +598,8 @@ public class EFCorePerspectiveConfigurationGenerator : IIncrementalGenerator {
       }
     }
 
-    // Default column name is snake_case of property name
-    var finalColumnName = columnName ?? NamingConventionUtilities.ToSnakeCase(propertyName);
+    // The declared name, else the snake_case of the property, folded as PostgreSQL folds a bare name (#2686)
+    var finalColumnName = PostgresIdentifiers.ColumnName(columnName, propertyName);
 
     // If not indexed, set index type to None
     if (!isIndexed) {
@@ -592,7 +617,8 @@ public class EFCorePerspectiveConfigurationGenerator : IIncrementalGenerator {
         VectorDimensions: dimensions,
         VectorDistanceMetric: distanceMetric,
         VectorIndexType: indexType,
-        VectorIndexLists: indexLists
+        VectorIndexLists: indexLists,
+        IsSharedVector: VectorFieldDiscovery.IsShared(attribute)
     );
   }
 
@@ -617,8 +643,8 @@ public class EFCorePerspectiveConfigurationGenerator : IIncrementalGenerator {
       }
     }
 
-    // Default column name is snake_case of property name
-    var finalColumnName = columnName ?? NamingConventionUtilities.ToSnakeCase(propertyName);
+    // The declared name, else the snake_case of the property, folded as PostgreSQL folds a bare name (#2686)
+    var finalColumnName = PostgresIdentifiers.ColumnName(columnName, propertyName);
 
     return new PhysicalFieldInfo(
         PropertyName: propertyName,
@@ -653,7 +679,8 @@ public class EFCorePerspectiveConfigurationGenerator : IIncrementalGenerator {
   /// </summary>
   private static string _generatePhysicalFieldConfigurations(
       ImmutableArray<PhysicalFieldInfo> physicalFields,
-      string tableName) {
+      string tableName,
+      bool keepsLives) {
     if (physicalFields.IsEmpty) {
       return string.Empty;
     }
@@ -673,6 +700,10 @@ public class EFCorePerspectiveConfigurationGenerator : IIncrementalGenerator {
         // default profile, which expects a rendering rather than the canonical number.
         sb.AppendLine($"        .HasColumnType(\"{columnType}\")");
         sb.AppendLine($"        .HasConversion({COLUMN_CONVERTER}<{_getCSharpType(field)}>());");
+      } else if (field.IdScalarType is not null) {
+        // A strongly typed id (a keyed row-key part, #3013) is stored as the scalar it wraps, through its Value and From.
+        sb.AppendLine($"        .HasColumnType(\"{columnType}\")");
+        sb.AppendLine($"        .HasConversion(id => id.Value, value => {field.TypeName}.From(value));");
       } else if (field.EnumScalarType is { } scalar && string.IsNullOrWhiteSpace(field.ColumnType)) {
         // An enumeration is stored as its underlying number. The conversion is explicit: left to convention,
         // EF Core picks its enum conversion from the column type, and a text column made it store the name.
@@ -683,7 +714,28 @@ public class EFCorePerspectiveConfigurationGenerator : IIncrementalGenerator {
       }
       sb.AppendLine();
 
-      _appendPhysicalFieldIndexes(sb, field, tableName);
+      if (field.IsSharedVector) {
+        // A shared vector (#2629): the row holds its reference, written as a null beside the vector so every writer
+        // names both columns; the trigger moves the vector into the vector table and writes the hash.
+        sb.AppendLine($"      entity.Property<byte[]?>(\"{SharedVectorSql.HashColumn(field.ColumnName)}\")");
+        sb.AppendLine($"        .HasColumnName(\"{SharedVectorSql.HashColumn(field.ColumnName)}\")");
+        sb.AppendLine("        .HasColumnType(\"bytea\");");
+        // The vector table, which a search over the settled field is driven by: its vector index is the declared one.
+        sb.AppendLine($"      global::Whizbang.Data.EFCore.Postgres.SharedVectorModel.Map(modelBuilder, \"{SharedVectorSql.VectorTable(tableName, field.ColumnName)}\", {field.VectorDimensions.GetValueOrDefault()});");
+        sb.AppendLine();
+        continue;
+      }
+
+      _appendPhysicalFieldIndexes(sb, field, tableName, keepsLives);
+    }
+
+    if (physicalFields.Any(f => f.IsSharedVector)) {
+      // The row is mapped to its write view (#2773, owner decision D3), which reads each shared vector where it is and
+      // writes through to the store (EF Core 10 cannot read a JSON complex property of a row mapped to a table and a view
+      // at once); only the framework writes it. The store is recorded for the framework's own SQL, which addresses it.
+      sb.AppendLine($"      entity.ToTable(\"{SharedVectorSql.WriteView(tableName)}\", t => t.ExcludeFromMigrations());");
+      sb.AppendLine($"      entity.HasAnnotation(\"{SharedVectorSql.TABLE_ANNOTATION}\", \"{PerspectiveTableNaming.StoreName(tableName)}\");");
+      sb.AppendLine();
     }
 
     return sb.ToString();
@@ -692,14 +744,15 @@ public class EFCorePerspectiveConfigurationGenerator : IIncrementalGenerator {
   /// <summary>
   /// Appends the index a physical field declares, if any: a plain or unique index, or a vector index.
   /// </summary>
-  private static void _appendPhysicalFieldIndexes(StringBuilder sb, PhysicalFieldInfo field, string tableName) {
+  private static void _appendPhysicalFieldIndexes(StringBuilder sb, PhysicalFieldInfo field, string tableName, bool keepsLives) {
     // Generate index if configured
     if (field.IsIndexed && !field.IsVector) {
       var indexName = $"ix_{tableName}_{field.ColumnName}";
       if (field.IsUnique) {
         sb.AppendLine($"      entity.HasIndex(\"{field.ColumnName}\")");
         sb.AppendLine($"        .HasDatabaseName(\"{indexName}\")");
-        sb.AppendLine("        .IsUnique();");
+        // #3063: a value is unique among the live records; a keyed model keeps no lives, so its index has no filter.
+        sb.AppendLine(keepsLives ? "        .IsUnique()\n        .HasFilter(\"deleted_id = '00000000-0000-0000-0000-000000000000'\");" : "        .IsUnique();");
       } else {
         sb.AppendLine($"      entity.HasIndex(\"{field.ColumnName}\")");
         sb.AppendLine($"        .HasDatabaseName(\"{indexName}\");");
@@ -732,8 +785,7 @@ public class EFCorePerspectiveConfigurationGenerator : IIncrementalGenerator {
   /// </summary>
   /// <remarks>
   /// The column is where such a field is read from: the hydrators copy it into the model. Mapped as
-  /// part of the document as well, a dictionary is refused by the mapping outright (WHIZ810), and any
-  /// other shape would be a second, competing reader of the same value.
+  /// part of the document as well, the field would have a second, competing reader of the same value.
   /// </remarks>
   private static string _generateDocumentExclusions(ImmutableArray<PhysicalFieldInfo> physicalFields) {
     var sb = new StringBuilder();
@@ -763,7 +815,7 @@ public class EFCorePerspectiveConfigurationGenerator : IIncrementalGenerator {
 
     // Normalize the type name
     // An enumeration is stored as its underlying number, so its column is typed from that scalar.
-    var typeName = (field.EnumScalarType ?? field.TypeName)
+    var typeName = (field.EnumScalarType ?? field.IdScalarType ?? field.TypeName)
         .Replace(GLOBAL_PREFIX, "")
         .TrimEnd('?');
 
@@ -960,7 +1012,7 @@ public class EFCorePerspectiveConfigurationGenerator : IIncrementalGenerator {
         "Whizbang.Data.EFCore.Postgres.Generators.Templates.Snippets"
     );
 
-    var physicalFieldConfigs = _generatePhysicalFieldConfigurations(perspective.PhysicalFields, perspective.TableName);
+    var physicalFieldConfigs = _generatePhysicalFieldConfigurations(perspective.PhysicalFields, perspective.TableName, perspective.RowKeyColumns is null);
 
     // No temporal conversion is emitted. The canonical temporal form is applied by a convention
     // every generated context carries, which walks the model Entity Framework built and so reaches
@@ -974,12 +1026,39 @@ public class EFCorePerspectiveConfigurationGenerator : IIncrementalGenerator {
 
     return snippet
         .Replace("__MODEL_TYPE__", perspective.ModelTypeName)
+        .Replace("__STORE_NAME__", PerspectiveTableNaming.StoreName(perspective.TableName))
         .Replace("__TABLE_NAME__", perspective.TableName)
         .Replace("__SCHEMA__", effectiveSchema)
         .Replace("__DATA_GIN_INDEX__", dataIndex)
-        .Replace("__PHYSICAL_FIELD_CONFIGS__", physicalFieldConfigs)
-        .Replace("/*__DATA_EXCLUSIONS__*/", _generateDocumentExclusions(perspective.PhysicalFields));
+        .Replace("__PHYSICAL_FIELD_CONFIGS__", physicalFieldConfigs + _compositeKeyOf(perspective))
+        .Replace("/*__DATA_EXCLUSIONS__*/", _generateDocumentExclusions(perspective.PhysicalFields))
+        .Replace("/*__DATA_PROPERTY_ACCESS__*/", _dataPropertyAccess(perspective))
+        .Replace("entity.HasKey(e => e.Id);", _keyOf(perspective));
   }
+
+  // upstream-workaround: dotnet/efcore#40022 (DeletedAt and the life key are members of the generic row, reached through their properties)
+  /// <summary>
+  /// The entity's key: the stream id for an ordinary perspective row; for a keyed model's row (#3013), the stream id and
+  /// each row-key column in order, matching the table's composite primary key.
+  /// </summary>
+  /// <remarks>A keyed row's key names its row-key columns, so it is declared after them, at the end of the configuration.</remarks>
+  private static string _keyOf(PerspectiveInfo perspective) =>
+    perspective.RowKeyColumns is null
+      ? "// #3063: a stream's records are keyed by the stream and their life: the deleting event's id, the sentinel on the\n"
+        + "      // live record. The life is a hidden, storage-only property of the row (#3319), mapped here and nowhere by\n"
+        + "      // convention, reached through its accessor so native AOT can map it; DeletedId reads it.\n"
+        + "      entity.Property(e => e.StorageOnlyLifeKey).HasColumnName(\"deleted_id\")"
+        + ".UsePropertyAccessMode(global::Microsoft.EntityFrameworkCore.PropertyAccessMode.Property);\n"
+        + "      entity.Property(e => e.DeletedAt).HasColumnName(\"deleted_at\")"
+        + ".UsePropertyAccessMode(global::Microsoft.EntityFrameworkCore.PropertyAccessMode.Property);\n"
+        + "      entity.HasKey(\"Id\", \"StorageOnlyLifeKey\");"
+      : "// Keyed model (#3013): the composite key is declared after its columns.";
+
+  /// <summary>A keyed model's composite key (#3013): the stream id, then each row-key column in order.</summary>
+  private static string _compositeKeyOf(PerspectiveInfo perspective) =>
+    perspective.RowKeyColumns is { } columns
+      ? $"      entity.HasKey(\"Id\", {string.Join(", ", columns.Select(static c => $"\"{c}\""))});\n"
+      : "";
 
   /// <summary>
   /// Applies vector extension configuration to the template based on whether any perspectives have vector fields.

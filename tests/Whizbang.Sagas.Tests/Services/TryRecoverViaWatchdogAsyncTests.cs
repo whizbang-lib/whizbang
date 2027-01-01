@@ -387,7 +387,7 @@ public class TryRecoverViaWatchdogAsyncTests {
       BaseSagaModel? projectionOverride)
     : BaseSagaService<TestInitiatedEvent, TestItemsDispatchedEvent, TestItemStartedEvent, TestItemCompletedEvent,
                       TestItemFailedEvent, TestCompletedEvent, TestResetEvent, TestHookStartedEvent, TestHookCompletedEvent>(
-        SAGA_NAME, emitter, itemRepository, terminalReader, NullLogger<TestSagaService>.Instance) {
+        SAGA_NAME, emitter, itemRepository, terminalReader, new SagaOptions(), NullLogger<TestSagaService>.Instance) {
 
     private readonly BaseSagaModel? _projectionOverride = projectionOverride;
 

@@ -49,8 +49,19 @@ public static class ControlPlaneTypeRegistry {
     Register(typeof(RequestRedeliveryCommand));
     // A paced backfill window's answer (#2092) travels with the window's bundles.
     Register(typeof(BackfillWindowAnswer));
+    // #2544: a request for missing origin positions and its answer.
+    Register(typeof(RequestOriginPositions));
+    Register(typeof(OriginPositionsAnswer));
     // An audit rebuild request (#1724) is the same kind of framework request to an origin, with no user behind it.
     Register(typeof(Whizbang.Core.Commands.System.RequestAuditRebuildCommand));
+    // An offloaded-body key re-wrap (#2792) is operator intent with no user behind it, like an audit rebuild.
+    Register(typeof(Whizbang.Core.Commands.System.RewrapOffloadedBodyKeysCommand));
+    // #2870: starting or pausing an archive replica's backfill is operator intent with no user behind it.
+    Register(typeof(Whizbang.Core.Commands.System.ArchiveReplicaBackfillCommand));
+    // #3290: an operator's on-demand run is operator intent with no user behind it, like the commands above.
+    Register(typeof(Whizbang.Core.Commands.System.RunMaintenanceNowCommand));
+    Register(typeof(Whizbang.Core.Commands.System.RunIntegrityNowCommand));
+    Register(typeof(Whizbang.Core.Commands.System.RunWorkerNowCommand));
     // The BUNDLE the redelivery control plane ships back, not just the request for it. Missing it
     // meant a failed repair bundle was dead-lettered like domain traffic instead of dropped —
     // which fed the recovery ladder and produced unbounded churn.
@@ -58,6 +69,12 @@ public static class ControlPlaneTypeRegistry {
     Register(typeof(Whizbang.Core.Minting.AuditEventsComposite));
     Register(typeof(Whizbang.Core.Minting.CoalescedEventsComposite));
     Register(typeof(Whizbang.Core.Commands.System.RebuildPerspectiveCommand));
+    // #2713: the operating-mode control plane: the fleet request and the events every service emits.
+    foreach (var type in Whizbang.Core.OperatingMode.Fleet.OperatingModeControlTopic.MessageTypes) {
+      Register(type);
+    }
+    // #3066: an erasure notice only wakes a follower and is superseded by the next; a stored copy is worthless.
+    Register(typeof(Whizbang.Core.DataProtection.SubjectErasureNotice));
   }
 
   /// <summary>Registers a message type name as control-plane. Idempotent.</summary>

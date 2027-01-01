@@ -21,9 +21,10 @@ namespace Whizbang.Core.Perspectives;
 /// <strong>Delete vs Purge:</strong>
 /// </para>
 /// <para>
-/// <c>Delete</c> keeps the row: the runner stores the model returned with the action, or the current model when none
-/// is returned. It sets nothing on the model; to record when the row was deleted, set a field such as
-/// <c>DeletedAt</c> on the model you return.
+/// <c>Delete</c> is a framework-owned soft delete: the runner moves the stream's live record aside as a deleted record,
+/// keyed by the deleting event's id and dated at that event's time, holding the model returned with the action (or the
+/// current model). Reads return live records by default, later events on the stream are skipped (logged and counted)
+/// until an Apply returns <see cref="Undelete"/> or <see cref="Resurrect"/>, and a rebuild produces the same records.
 /// </para>
 /// <para>
 /// <c>Purge</c> performs a hard delete by removing the row from the database entirely.
@@ -55,10 +56,11 @@ public enum ModelAction {
   None = 0,
 
   /// <summary>
-  /// Soft delete - keep the row, with the model returned alongside the action or the current model.
-  /// The runner sets nothing on the model: a timestamp such as <c>DeletedAt</c> is the Apply's to set.
+  /// Soft delete: the stream's live record becomes a deleted record, keyed by this event's id and dated at its time,
+  /// holding the model returned alongside the action or the current model. Later events on the stream are skipped
+  /// (logged and counted) until an Apply returns <see cref="Undelete"/> or <see cref="Resurrect"/>.
   /// </summary>
-  /// <docs>fundamentals/perspectives/perspectives-with-actions</docs>
+  /// <docs>fundamentals/perspectives/perspectives-with-actions#soft-delete</docs>
   Delete = 1,
 
   /// <summary>
@@ -74,11 +76,20 @@ public enum ModelAction {
   Purge = 2,
 
   /// <summary>
-  /// Recreate the row of a purged stream with the returned model, and forget the purge. Use it on the
-  /// events that legitimately start the stream over (a reopen, a restore). On a stream that is not purged
-  /// it is an ordinary update. A <c>Resurrect</c> with no model is skipped like any other event on a
-  /// purged stream.
+  /// Start the stream over. On a purged stream it recreates the row with the returned model and forgets the purge; a
+  /// <c>Resurrect</c> with no model is skipped like any other event on a purged stream. On a soft-deleted stream it
+  /// starts a new life: a new live record from the returned model (an empty model when none is returned), with the
+  /// deleted records kept beside it. On a live stream it is an ordinary update.
   /// </summary>
   /// <docs>fundamentals/perspectives/perspectives-with-actions#purge-stays-purged</docs>
-  Resurrect = 3
+  /// <docs>fundamentals/perspectives/perspectives-with-actions#soft-delete</docs>
+  Resurrect = 3,
+
+  /// <summary>
+  /// Undo a soft delete: the stream's most recent deleted record becomes its live record again, and folding continues
+  /// from its state (or from the model returned alongside the action). Allowed only while the stream has no live
+  /// record; on a live stream it is a reported conflict (logged and counted) and nothing changes.
+  /// </summary>
+  /// <docs>fundamentals/perspectives/perspectives-with-actions#soft-delete</docs>
+  Undelete = 4
 }

@@ -7,6 +7,7 @@ using Whizbang.Core;
 using Whizbang.Core.Messaging;
 using Whizbang.Core.Observability;
 using Whizbang.Core.Perspectives;
+using Whizbang.Data.Postgres;
 
 namespace Whizbang.Data.EFCore.Postgres.Perspectives;
 
@@ -94,7 +95,7 @@ public sealed class EFCorePerspectiveReplayReader<TDbContext>(TDbContext context
     }
     var result = new HashSet<Guid>();
     try {
-      await using var cmd = connection.CreateCommand();
+      await using var cmd = connection.CreateWhizbangCommand();
       cmd.CommandText = """
         SELECT event_id
         FROM wh_perspective_events

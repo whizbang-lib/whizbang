@@ -54,6 +54,34 @@ public class BodyClaimWireHelperTests {
     await Assert.That(ti).IsNull();
   }
 
+  [Test]
+  [Arguments("true", true)]
+  [Arguments("True", true)]
+  [Arguments("TRUE", true)]
+  [Arguments("false", false)]
+  [Arguments("False", false)]
+  [Arguments(null, false)]
+  [Arguments("", false)]
+  [Arguments("1", false)]
+  public async Task IsClaimHeader_MatchesTrueCaseInsensitivelyAsync(string? headerValue, bool expected) {
+    // Azure Service Bus and RabbitMQ encode JSON booleans as CLR bool, whose .ToString() produces
+    // "True" (capital T), whereas string headers carry "true".
+    await Assert.That(BodyClaimWireHelper.IsClaimHeader(headerValue)).IsEqualTo(expected);
+  }
+
+  [Test]
+  public async Task ResolveDeserializeTypeInfo_CapitalTrueClaimHeader_IgnoresResolver_ReturnsClaimEnvelopeTypeAsync() {
+    var called = false;
+    JsonTypeInfo? Resolver(string name, JsonSerializerOptions o) { called = true; return null; }
+
+    var ti = BodyClaimWireHelper.ResolveDeserializeTypeInfo(
+      "Unregistered.Original.Envelope, Unregistered.Asm", isClaimHeaderValue: "True", _options(), Resolver);
+
+    await Assert.That(called).IsFalse();
+    await Assert.That(ti).IsNotNull();
+    await Assert.That(ti!.Type).IsEqualTo(typeof(MessageEnvelope<BodyClaimEnvelopePayload>));
+  }
+
   private static JsonSerializerOptions _options() =>
     new() { TypeInfoResolver = Whizbang.Core.Serialization.JsonContextRegistry.CreateCombinedOptions().TypeInfoResolver };
 

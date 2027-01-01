@@ -104,7 +104,7 @@ public class SearchIndexGenerationTests {
 
     var index = output.IndexOf("_code_fold_trgm ON", StringComparison.Ordinal);
     await Assert.That(index).IsGreaterThan(-1);
-    await Assert.That(output).Contains("USING gin (\"\"testapp\"\".wh_fold(code) gin_trgm_ops)", StringComparison.Ordinal)
+    await Assert.That(output).Contains("USING gin (\"\"testapp\"\".wh_fold(\"\"code\"\") gin_trgm_ops)", StringComparison.Ordinal)
       .Because("a promoted field is searched on its column, so the index folds the column");
     var begin = output.LastIndexOf("-- @whizbang:optional-extension pg_trgm", index, StringComparison.Ordinal);
     var end = output.IndexOf("-- @whizbang:optional-extension-end", index, StringComparison.Ordinal);

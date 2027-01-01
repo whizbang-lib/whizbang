@@ -758,6 +758,47 @@ public partial class PerspectiveWorkerDeepPathChannelTests {
     }
   }
 
+  [Test]
+  public async Task FirePostLifecycleDetached_WithRealLifecycleCoordinator_PropagatesIsNewFalseAndReplayModeAsync() {
+    var invoker = new ContextCapturingInvoker();
+    var coordinator = new LifecycleMarkingCoordinator();
+    const string perspectiveName = "Deep.CoordinatorIsNewPerspective";
+    var registry = new SingleRunnerRegistry(perspectiveName, new RecordingRunner(), [typeof(DeepChannelEvent)]);
+    var (worker, _, provider) = _buildBranchWorker(coordinator, registry, new BranchSetup {
+      Services = services => services.AddScoped<IReceptorInvoker>(_ => invoker)
+    });
+
+    var replayed = Guid.CreateVersion7();
+    var fresh = Guid.CreateVersion7();
+    var batch = _postLifecycleBatch(replayed, fresh);
+    var lifecycle = new LifecycleCoordinator(NullLogger<LifecycleCoordinator>.Instance);
+    foreach (var (eventId, (envelope, streamId)) in batch) {
+      lifecycle.BeginTracking(
+        LifecycleTrackingPath.Perspective, eventId, envelope,
+        LifecycleStage.PrePerspectiveDetached, MessageSource.Local, streamId, typeof(RecordingRunner));
+      lifecycle.ExpectPerspectiveCompletions(eventId, [perspectiveName]);
+      lifecycle.SignalPerspectiveComplete(eventId, perspectiveName);
+    }
+
+    await worker.FirePostLifecycleDetachedAsync(
+      batch, lifecycle, invoker, [], provider, CancellationToken.None,
+      batchIsNewByEventId: new Dictionary<Guid, bool> { [replayed] = false });
+    await lifecycle.DrainAllDetachedAsync();
+
+    foreach (var stage in _terminalStages) {
+      var replayedContext = invoker.ContextAt(replayed, stage);
+      await Assert.That(replayedContext).IsNotNull();
+      await Assert.That(replayedContext!.IsNewEvent).IsFalse()
+        .Because($"the real coordinator must forward IsNewEvent=false into {stage} for already-processed events (#3129)");
+      await Assert.That(replayedContext.ProcessingMode).IsEqualTo(ProcessingMode.Replay);
+
+      var freshContext = invoker.ContextAt(fresh, stage);
+      await Assert.That(freshContext).IsNotNull();
+      await Assert.That(freshContext!.IsNewEvent).IsTrue();
+      await Assert.That(freshContext.ProcessingMode).IsNull();
+    }
+  }
+
   // ------------------------------------------------------------------
   // Detached stages whose scope has no receptor invoker
   // ------------------------------------------------------------------

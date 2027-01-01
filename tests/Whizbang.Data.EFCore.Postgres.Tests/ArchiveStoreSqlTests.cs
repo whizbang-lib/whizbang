@@ -3,6 +3,7 @@
 
 using System.Data;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using Npgsql;
@@ -234,6 +235,62 @@ public class ArchiveStoreSqlTests : EFCoreTestBase {
     await Assert.That(read[1].CommitSequence).IsNull().Because("an unstamped event is archived unstamped, never given a position");
     await Assert.That(read[1].OriginServiceId).IsNull();
     await Assert.That(read[1].OriginCommitSequence).IsNull();
+  }
+
+  /// <summary>
+  /// #2832: an archived event keeps its derivation fingerprint and a restore puts it back, so a copy of its id that
+  /// arrives after the restore is still told apart: a retry from a collision.
+  /// </summary>
+  [Test]
+  public async Task Write_ThenRestore_KeepEachEventsDerivationFingerprintAsync() {
+    await using var ctx = CreateDbContext();
+    var connection = await _openAsync(ctx);
+    var stream = Guid.CreateVersion7();
+    var ids = await _streamAsync(connection, stream, 2);
+    await using (var place = connection.CreateCommand()) {
+      place.CommandText = "UPDATE wh_event_store SET derivation_fingerprint = -9 WHERE event_id = @derived";
+      place.Parameters.AddWithValue("derived", ids[0]);
+      _ = await place.ExecuteNonQueryAsync();
+    }
+    var store = _store();
+
+    _ = await store.WriteAsync(ArchiveBatch.WholeStream(stream));
+    _ = await store.RestoreAsync(stream);
+
+    await Assert.That(await _scalarAsync(connection, "SELECT derivation_fingerprint::bigint FROM wh_event_store WHERE event_id = @id", ids[0]))
+      .IsEqualTo(-9L).Because("a restored event is compared like a hot one, or a collision with it is lost again");
+    await Assert.That(await _scalarAsync(connection, "SELECT (derivation_fingerprint IS NULL)::int FROM wh_event_store WHERE event_id = @id", ids[1]))
+      .IsEqualTo(1L).Because("an event with a minted id was archived without one and is restored without one");
+  }
+
+  /// <summary>
+  /// #2800: an archived received event keeps the version its origin appended it at, read back through the archive and
+  /// put back by a restore, so archived and restored history is ordered as the hot read ordered it.
+  /// </summary>
+  [Test]
+  public async Task Write_ThenReadAndRestore_KeepEachEventsOriginStreamVersionAsync() {
+    await using var ctx = CreateDbContext();
+    var connection = await _openAsync(ctx);
+    var stream = Guid.CreateVersion7();
+    var ids = await _streamAsync(connection, stream, 2);
+    await using (var place = connection.CreateCommand()) {
+      place.CommandText =
+        "UPDATE wh_event_store SET origin_service_id = @origin, origin_commit_sequence = NULL, origin_stream_version = 17 WHERE event_id = @received";
+      place.Parameters.AddWithValue("origin", Guid.CreateVersion7());
+      place.Parameters.AddWithValue("received", ids[0]);
+      _ = await place.ExecuteNonQueryAsync();
+    }
+    var store = _store();
+
+    _ = await store.WriteAsync(ArchiveBatch.WholeStream(stream));
+    var read = await _readAllAsync(store, stream);
+    _ = await store.RestoreAsync(stream);
+
+    await Assert.That(read[0].OriginStreamVersion).IsEqualTo(17L)
+      .Because("an event received before its origin stamped it is placed by this version, archived or not");
+    await Assert.That(read[1].OriginStreamVersion).IsNull();
+    await Assert.That(await _scalarAsync(connection, "SELECT origin_stream_version FROM wh_event_store WHERE event_id = @id", ids[0]))
+      .IsEqualTo(17L).Because("the restore puts the event back with its position");
   }
 
   [Test]
@@ -858,7 +915,8 @@ public class ArchiveStoreSqlTests : EFCoreTestBase {
     await _executeAsync(connection, "SELECT stamp_pending_commit_sequences(1000)");
     var services = new ServiceCollection();
     services.AddLogging();
-    services.AddDbContext<ArchiveRegistrationDbContext>(options => options.UseNpgsql(ConnectionString));
+    // EF Core fails the 21st provider a process builds; ignore it so this result never depends on what shares the shard (#2748).
+    services.AddDbContext<ArchiveRegistrationDbContext>(options => options.UseNpgsql(ConnectionString).ConfigureWarnings(w => w.Ignore(CoreEventId.ManyServiceProvidersCreatedWarning)));
     services.AddSingleton(NpgsqlDataSource.Create(ConnectionString));
     var selector = new Whizbang.Core.Perspectives.WhizbangPerspectiveBuilder(services).WithEFCore<ArchiveRegistrationDbContext>();
     _ = selector.WithDriver.Postgres;
@@ -873,6 +931,8 @@ public class ArchiveStoreSqlTests : EFCoreTestBase {
       .Because("the driver qualifies the archive table with the context's schema, as it does its other stores");
     await Assert.That(provider.GetRequiredService<PostgresArchiveConnection>().Schema).IsEqualTo("public")
       .Because("a store that keeps state in the database (the blob store's manifest) reaches it the way the table store does");
+    await Assert.That(provider.GetRequiredService<Whizbang.Core.Workers.IHeavyWorkAdmission>()).IsTypeOf<PostgresHeavyWorkAdmission>()
+      .Because("#2913: the server-wide admission of heavy work is turn-key on the EF Core driver");
     var result = await provider.GetRequiredService<Whizbang.Core.Lifecycle.IStreamPrefixTruncator>().TruncateAsync(stream, 2, Whizbang.Core.Lifecycle.Disposition.Archive);
 
     await Assert.That(result).IsEqualTo(new StreamTruncateResult("truncated", 2));

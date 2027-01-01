@@ -82,9 +82,22 @@ public class JsonMessageSerializer : IMessageSerializer {
       options.Converters.Add(new MetadataConverter());
     }
 
-    // Add JsonStringEnumConverter if not present
-    if (!options.Converters.Any(c => c is JsonStringEnumConverter)) {
-      options.Converters.Add(new JsonStringEnumConverter());
+    // The envelope's enums are written by name, each through its own closed converter, which native AOT compiles
+    // ahead of time; the non-generic JsonStringEnumConverter this replaces built one per enum at run time (#3137). These
+    // are exactly the enums the envelope's types reach whose metadata the options' converters reach, so the bytes are
+    // the ones the non-generic converter wrote (JsonMessageSerializerWireFormatTests walks the envelope to keep it so).
+    // A message's own enums are described by its generated context, which no options converter reaches: they were, and
+    // stay, numbers.
+    _addStringEnumConverter<Whizbang.Core.Dispatch.DispatchModes>(options);
+    _addStringEnumConverter<Messaging.MessageSource>(options);
+    _addStringEnumConverter<Messaging.EventFlags>(options);
+    _addStringEnumConverter<Messaging.LifecycleStage>(options);
+    _addStringEnumConverter<Whizbang.Core.Security.ScopeProp>(options);
+  }
+
+  private static void _addStringEnumConverter<TEnum>(JsonSerializerOptions options) where TEnum : struct, Enum {
+    if (!_hasConverter<TEnum>(options)) {
+      options.Converters.Add(new JsonStringEnumConverter<TEnum>());
     }
   }
 

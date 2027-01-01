@@ -7,7 +7,15 @@ namespace Whizbang.Core.Perspectives;
 /// <param name="Name">The column name.</param>
 /// <param name="IsVector">Whether the column holds a vector, which a store reads back as its components.</param>
 /// <docs>fundamentals/perspectives/physical-fields</docs>
-public readonly record struct SplitPhysicalColumn(string Name, bool IsVector);
+public readonly record struct SplitPhysicalColumn(string Name, bool IsVector) {
+  /// <summary>
+  /// Whether the column is a <c>[VectorField(Shared = true)]</c> (#2629): the row holds a reference and the vector is in
+  /// the field's vector table, where a store that reads with SQL reads it from.
+  /// </summary>
+  /// <docs>fundamentals/perspectives/vector-fields#shared-vectors</docs>
+  /// <tests>tests/Whizbang.Data.Dapper.Postgres.Tests/Perspectives/DapperSharedVectorFieldTests.cs</tests>
+  public bool IsSharedVector { get; init; }
+}
 
 /// <summary>
 /// The promoted columns of a <see cref="FieldStorageMode.Split"/> model and the generated code that copies

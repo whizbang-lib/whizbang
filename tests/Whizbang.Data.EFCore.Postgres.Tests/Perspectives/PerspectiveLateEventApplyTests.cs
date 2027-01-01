@@ -40,7 +40,7 @@ namespace Whizbang.Data.EFCore.Postgres.Tests.Perspectives;
 [Category("Shard4")]
 public class PerspectiveLateEventApplyTests : EFCoreTestBase {
   private const string PERSPECTIVE = "item_progress";
-  private const string TABLE = "wh_per_item_progress";
+  private const string TABLE = "wh_per_item_progress__store";
   private const int STREAM_COUNT = 16;
 
   [Test]

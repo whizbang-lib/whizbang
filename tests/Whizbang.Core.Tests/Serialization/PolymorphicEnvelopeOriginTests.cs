@@ -63,6 +63,26 @@ public class PolymorphicEnvelopeOriginTests {
   }
 
   [Test]
+  public async Task InterfaceTypedEnvelope_CarriesAnOrderCriticalEventsPredecessor_AndOmitsItWhenThereIsNoneAsync() {
+    var options = JsonContextRegistry.CreateCombinedOptions();
+    var typeInfo = JsonContextRegistry.GetPolymorphicEnvelopeTypeInfo<IEvent>(options)!;
+    var payload = new OriginWireProbeEvent(Guid.Parse("0b6e3c1d-2f4a-4e5b-8c7d-6a5b4c3d2e1f"), "ordered");
+    var ordered = new MessageEnvelope<IEvent>(MessageId.New(), payload, []) {
+      PredecessorCommitSequence = 20,
+      PredecessorType = "Orders.OrderCreated, Orders",
+    };
+    var normal = new MessageEnvelope<IEvent>(MessageId.New(), payload, []);
+
+    var back = JsonSerializer.Deserialize(JsonSerializer.Serialize(ordered, typeInfo), typeInfo)!;
+    var normalJson = JsonNode.Parse(JsonSerializer.Serialize(normal, typeInfo))!.AsObject();
+
+    await Assert.That(back.PredecessorCommitSequence).IsEqualTo(20L).Because("#1627: the shape names every envelope field");
+    await Assert.That(back.PredecessorType).IsEqualTo("Orders.OrderCreated, Orders");
+    await Assert.That(normalJson.ContainsKey("PredecessorCommitSequence")).IsFalse();
+    await Assert.That(normalJson.ContainsKey("PredecessorType")).IsFalse();
+  }
+
+  [Test]
   public async Task InterfaceTypedEnvelope_WrittenBeforeTheFields_ReadsWithUnstampedDefaultsAsync() {
     var options = JsonContextRegistry.CreateCombinedOptions();
     var typeInfo = JsonContextRegistry.GetPolymorphicEnvelopeTypeInfo<IEvent>(options)!;

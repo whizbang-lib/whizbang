@@ -46,9 +46,7 @@ public class OutboxClaimHonoursPriorityTests {
     var sql = new Whizbang.Data.Postgres.PostgresMigrationProvider(
         typeof(Whizbang.Data.Postgres.PostgresMigrationProvider).Assembly, "__SCHEMA__")
       .GetMigrations()
-      .Where(m => m.Sql.Contains($"FUNCTION __SCHEMA__.{function}", StringComparison.Ordinal))
-      .OrderBy(m => m.Name, StringComparer.Ordinal)
-      .Last().Sql;
+      .Last(m => m.Sql.Contains($"FUNCTION __SCHEMA__.{function}", StringComparison.Ordinal)).Sql;
     var at = sql.IndexOf($"FUNCTION __SCHEMA__.{function}", StringComparison.Ordinal);
     return sql[at..];
   }

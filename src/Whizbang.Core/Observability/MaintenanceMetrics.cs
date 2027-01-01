@@ -1,6 +1,7 @@
 // Copyright (c) whizbang-lib contributors.
 // SPDX-License-Identifier: MIT
 
+using System.Diagnostics;
 using System.Diagnostics.Metrics;
 
 namespace Whizbang.Core.Observability;
@@ -27,6 +28,8 @@ namespace Whizbang.Core.Observability;
 ///   <b>whizbang.ephemeral.history_walk_remaining</b> (#2289): what cleanup has left to do, so a dashboard can tell
 ///   "nothing left to clean" from "cleanup is falling behind". See
 ///   <see cref="UpdatePendingReclamation(PendingReclamation)"/>.</description></item>
+///   <item><description><b>whizbang.maintenance.stream_disposition.*</b> (#3378): what the end-of-life step did with
+///   streams, what it put off and why, what still waits, and how long a run took.</description></item>
 /// </list>
 /// </remarks>
 /// <docs>fundamentals/perspectives/row-retention</docs>
@@ -57,6 +60,87 @@ public sealed class MaintenanceMetrics {
   /// <docs>operations/infrastructure/operational-retention#metrics</docs>
   public PassiveCounter<long> OperationalRowsExpired { get; }
 
+  /// <summary>Tag on <see cref="QueueIndexRebuildsGaveUp"/>: the index whose rebuild gave up.</summary>
+  public const string INDEX_TAG = "index";
+
+  /// <summary>Tag on <see cref="QueueIndexRebuildsGaveUp"/>: the queue table the index is on.</summary>
+  public const string TABLE_TAG = "table";
+
+  /// <summary>
+  /// Concurrent rebuilds of a queue index that gave up because a lock wait passed
+  /// <c>Whizbang:Workers:Maintenance:ReindexLockTimeout</c> (#2611), tagged <see cref="INDEX_TAG"/> and
+  /// <see cref="TABLE_TAG"/>. The rebuild is tried again on a later cycle; sustained non-zero means a transaction stays
+  /// open across cycles, and the step's warning names it.
+  /// </summary>
+  /// <docs>operations/observability/metrics#queue-index-rebuild</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/QueueIndexReindexSqlTests.cs:TheStep_BehindAnIdleTransaction_GivesUp_NamesTheBlocker_CountsIt_AndLeavesNoLeftoverAsync</tests>
+  public PassiveCounter<long> QueueIndexRebuildsGaveUp { get; }
+
+  /// <summary>
+  /// Round 11 (#3068): maintenance tasks and registered steps that failed, one per failed cycle, tagged by <c>task</c> (the
+  /// task's or step's name). Read beside <c>whizbang.maintenance.consecutive_failures</c>, the run each is in now.
+  /// </summary>
+  /// <docs>operations/infrastructure/maintenance#a-task-that-keeps-failing-is-reported</docs>
+  /// <tests>tests/Whizbang.Core.Unit.Workers.Tests/Workers/MaintenanceWorkerTaskIsolationTests.cs:AStepFailingCycleAfterCycle_IsCountedEachCycle_AndReportedOnceAtTheConfiguredRunAsync</tests>
+  public PassiveCounter<long> TaskFailures { get; }
+
+  // Round 11 (#3068): the cycles in a row each task that has failed failed, zero once it ran again.
+  private readonly System.Collections.Concurrent.ConcurrentDictionary<string, int> _failedInARow = new(StringComparer.Ordinal);
+
+  /// <summary>Tag on <see cref="Passes"/>: what started the pass (<see cref="Whizbang.Core.Workers.MaintenanceRunTrigger"/>).</summary>
+  public const string TRIGGER_TAG = "trigger";
+
+  /// <summary>Tag on <see cref="Passes"/>: how the idle gate let the pass through (<see cref="Whizbang.Core.Workers.MaintenanceRunAdmission"/>).</summary>
+  public const string ADMISSION_TAG = "admission";
+
+  /// <summary>
+  /// Maintenance passes this process ran (#2752), tagged <see cref="TRIGGER_TAG"/> (<c>FirstAfterStart</c>,
+  /// <c>Interval</c>) and <see cref="ADMISSION_TAG"/> (<c>Settled</c>, <c>Unmeasured</c>, <c>ForcedAfterDeferrals</c>,
+  /// <c>Ungated</c>). A deferred tick is not a pass. A rising <c>ForcedAfterDeferrals</c> series means the service does
+  /// not settle between passes, so cleanup runs under load.
+  /// </summary>
+  /// <docs>fundamentals/workers/maintenance-steps#observing-a-pass</docs>
+  /// <tests>tests/Whizbang.Core.Unit.Workers.Tests/Workers/MaintenanceRunContextTests.cs:EachPass_IsCounted_TaggedByTriggerAndAdmissionAsync</tests>
+  public PassiveCounter<long> Passes { get; }
+
+  /// <summary>Tag on <see cref="StreamsDisposed"/> and <see cref="StreamEventsDisposed"/>: a <see cref="StreamDispositionOutcome"/>.</summary>
+  public const string OUTCOME_TAG = "outcome";
+
+  /// <summary>Tag on <see cref="StreamsPutOff"/>: a <see cref="StreamPutOffReason"/>, or the status the store or the truncate answered.</summary>
+  public const string REASON_TAG = "reason";
+
+  /// <summary>
+  /// The <see cref="TRIGGER_TAG"/> of a sealed stream whose finalize grace passed; any other stream's is the name of its
+  /// <see cref="Lifecycle.StreamEndOfLifeTrigger"/>.
+  /// </summary>
+  public const string FINALIZE_GRACE_TRIGGER = "FinalizeGrace";
+
+  /// <summary>
+  /// Streams the end-of-life step disposed of (#3378), tagged <see cref="OUTCOME_TAG"/> and <see cref="TRIGGER_TAG"/> (what
+  /// made it due, not what started the maintenance pass).
+  /// </summary>
+  /// <docs>operations/observability/metrics#stream-end-of-life</docs>
+  /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Lifecycle/StreamDispositionStepTests.cs:EachDisposition_CountsItsStreamAndEvents_ByOutcomeAndTriggerAsync</tests>
+  public PassiveCounter<long> StreamsDisposed { get; }
+
+  /// <summary>Events that left the hot store with the streams <see cref="StreamsDisposed"/> counts, tagged alike (#3378).</summary>
+  /// <docs>operations/observability/metrics#stream-end-of-life</docs>
+  /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Lifecycle/StreamDispositionStepTests.cs:EachDisposition_CountsItsStreamAndEvents_ByOutcomeAndTriggerAsync</tests>
+  public PassiveCounter<long> StreamEventsDisposed { get; }
+
+  /// <summary>
+  /// Streams the end-of-life step put off or was refused (#3378), tagged <see cref="REASON_TAG"/> and
+  /// <see cref="TRIGGER_TAG"/>, once for each try.
+  /// </summary>
+  /// <docs>operations/observability/metrics#stream-end-of-life</docs>
+  /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Lifecycle/StreamDispositionStepTests.cs:AStreamPutOff_IsCountedByItsReasonAsync</tests>
+  public PassiveCounter<long> StreamsPutOff { get; }
+
+  /// <summary>How long one run of the end-of-life step took, in milliseconds (#3378), a failed one included.</summary>
+  /// <docs>operations/observability/metrics#stream-end-of-life</docs>
+  /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Lifecycle/StreamDispositionStepTests.cs:ARunOfTheStep_RecordsHowLongItTook_AFailedOneTooAsync</tests>
+  public Histogram<double> StreamDispositionDuration { get; }
+
   // The latest operational retention reading (#2354), replaced whole by each one.
   private IReadOnlyList<Whizbang.Core.Workers.OperationalRetentionSweepResult> _operational = [];
 
@@ -82,6 +166,28 @@ public sealed class MaintenanceMetrics {
       "whizbang.maintenance.operational_rows_expired",
       description: "Operational records the retention sweep removed past their resting period; tagged by category");
     OperationalRowsExpired.Touch(CATEGORY_TAG, Enum.GetNames<Whizbang.Core.Workers.OperationalCategory>());
+    QueueIndexRebuildsGaveUp = meter.CreatePassiveCounter<long>(
+      "whizbang.maintenance.queue_index_rebuild.gave_up",
+      description: "Concurrent rebuilds of a queue index that gave up because a lock wait passed ReindexLockTimeout; tagged by index and table");
+    TaskFailures = meter.CreatePassiveCounter<long>(
+      "whizbang.maintenance.task_failures",
+      description: "Maintenance tasks and registered steps that failed, one per failed cycle; tagged by task");
+    meter.CreateObservableGauge(
+      "whizbang.maintenance.consecutive_failures",
+      () => _failedInARow.Select(f => new Measurement<long>(f.Value, new KeyValuePair<string, object?>("task", f.Key))),
+      description: "The cycles in a row a maintenance task or step that has failed failed, 0 once it ran again; tagged by task. "
+                   + "At Whizbang:Workers:Maintenance:FailedCyclesBeforeError the failure is logged as an error");
+    Passes = meter.CreatePassiveCounter<long>(
+      "whizbang.maintenance.passes",
+      description: "Maintenance passes this process ran; tagged by trigger (FirstAfterStart, Interval, OnDemand) and admission (Settled, Unmeasured, ForcedAfterDeferrals, Ungated, PassedOver)");
+    // A cycle's pass is first-after-start or on the interval; a direct run is not a pass and is not counted.
+    Whizbang.Core.Workers.MaintenanceRunTrigger[] cycleTriggers =
+      [Whizbang.Core.Workers.MaintenanceRunTrigger.FirstAfterStart, Whizbang.Core.Workers.MaintenanceRunTrigger.Interval];
+    foreach (var trigger in cycleTriggers) {
+      foreach (var admission in Enum.GetValues<Whizbang.Core.Workers.MaintenanceRunAdmission>()) {
+        Passes.Touch(_passTags(trigger, admission));
+      }
+    }
     meter.CreateObservableGauge(
       "whizbang.maintenance.operational_rows",
       _observeOperationalRows,
@@ -96,11 +202,40 @@ public sealed class MaintenanceMetrics {
       "whizbang.maintenance.pending_rows",
       _observePendingRows,
       description: "Rows a maintenance task would remove now; tagged by task, and capped=true when the count stopped at the cap (at least that many)");
+    // #3378: what the end-of-life step did.
+    StreamsDisposed = meter.CreatePassiveCounter<long>(
+      "whizbang.maintenance.stream_disposition.streams",
+      description: "Streams the end-of-life step disposed of; tagged by outcome (archived, purged, compacted, truncated) and trigger (FinalizeGrace, IdleTtl, MaxAge, TenantByteCap, VersionCap)");
+    StreamEventsDisposed = meter.CreatePassiveCounter<long>(
+      "whizbang.maintenance.stream_disposition.events",
+      description: "Events that left the hot store with the streams the end-of-life step disposed of; tagged by outcome and trigger");
+    StreamsPutOff = meter.CreatePassiveCounter<long>(
+      "whizbang.maintenance.stream_disposition.put_off",
+      description: "Streams the end-of-life step put off or was refused, once for each try; tagged by reason and trigger");
+    StreamDispositionDuration = meter.CreateHistogram<double>(
+      "whizbang.maintenance.stream_disposition.duration",
+      unit: "ms",
+      description: "How long one run of the end-of-life step took, in milliseconds");
+    meter.CreateObservableGauge(
+      "whizbang.maintenance.stream_disposition.waiting",
+      _observeWaitingStreams,
+      description: "Streams past their end-of-life policy or finalize grace that the step has not reached, after its last run; counted up to a cap (capped=true: at least that many); reported by the maintainer duty's holder only");
+    meter.CreateObservableGauge(
+      "whizbang.maintenance.stream_disposition.oldest_waiting_age_seconds",
+      _observeOldestWaitingStream,
+      unit: "s",
+      description: "How long ago the first of the waiting streams came due, when the step last ran; with capped=true, the first of those counted");
     // #2365: cleanup lag the seal gate holds back.
     meter.CreateObservableGauge(
       "whizbang.maintenance.eligible_not_yet_deleted",
       _observeCutsAwaitingSeal,
       description: "Streams due for a cut (task: truncate | archive) that the seal gate holds, this service's seal or a consumer's; counted up to a cap (capped=true: at least that many); reported by the maintainer duty's holder only");
+    // #2667: the same reading, per origin whose seal holds the streams; read beside the origin's sealed_through and
+    // verified_percent (whizbang.stream_integrity.*), which carry the same origin_service_id.
+    meter.CreateObservableGauge(
+      "whizbang.maintenance.eligible_not_yet_deleted_by_origin",
+      _observeCutsHeldByOrigin,
+      description: "Streams due for a cut that an origin's seal holds, per origin_service_id; counted up to a cap (capped=true: at least that many); a stream held only by a lane's open epoch or a consumer's seal is under no origin; reported by the maintainer duty's holder only");
     meter.CreateObservableGauge(
       "whizbang.ephemeral.history_walk_remaining",
       _observeHistoryWalkRemaining,
@@ -143,14 +278,25 @@ public sealed class MaintenanceMetrics {
   public void UpdateCutsAwaitingSeal(CutsAwaitingSeal? reading) =>
     Volatile.Write(ref _cutsAwaitingSeal, reading ?? CutsAwaitingSeal.NotReported);
 
+  /// <summary>#3164: the reading the cut gauges report, for the integrity health report, which reads it and computes nothing.</summary>
+  internal CutsAwaitingSeal CurrentCutsAwaitingSeal => Volatile.Read(ref _cutsAwaitingSeal);
+
   private IEnumerable<Measurement<long>> _observeCutsAwaitingSeal() {
     foreach (var (task, rows) in Volatile.Read(ref _cutsAwaitingSeal).Tasks) {
       yield return new Measurement<long>(
-        rows.Rows, new KeyValuePair<string, object?>("task", task), new KeyValuePair<string, object?>("capped", rows.Capped));
+        rows.Rows, new KeyValuePair<string, object?>("task", task), new KeyValuePair<string, object?>(CAPPED_TAG, rows.Capped));
+    }
+  }
+
+  private IEnumerable<Measurement<long>> _observeCutsHeldByOrigin() {
+    foreach (var (origin, rows) in Volatile.Read(ref _cutsAwaitingSeal).Origins) {
+      yield return new Measurement<long>(rows.Rows,
+        new KeyValuePair<string, object?>("origin_service_id", origin.ToString()), new KeyValuePair<string, object?>(CAPPED_TAG, rows.Capped));
     }
   }
 
   private const string CATEGORY_TAG = "category";
+  private const string CAPPED_TAG = "capped";
 
   /// <summary>Records the rows one retention batch removed from a category's table (#2354).</summary>
   /// <param name="category">The table's category.</param>
@@ -188,7 +334,7 @@ public sealed class MaintenanceMetrics {
   private IEnumerable<Measurement<long>> _observePendingRows() {
     foreach (var (task, rows) in Volatile.Read(ref _pending).Tasks) {
       yield return new Measurement<long>(
-        rows.Rows, new KeyValuePair<string, object?>("task", task), new KeyValuePair<string, object?>("capped", rows.Capped));
+        rows.Rows, new KeyValuePair<string, object?>("task", task), new KeyValuePair<string, object?>(CAPPED_TAG, rows.Capped));
     }
   }
 
@@ -197,6 +343,76 @@ public sealed class MaintenanceMetrics {
       yield return new Measurement<long>(remaining, new KeyValuePair<string, object?>("event_type", eventType));
     }
   }
+
+  /// <summary>Counts a stream the end-of-life step disposed of, and its events (#3378).</summary>
+  /// <param name="outcome">A <see cref="StreamDispositionOutcome"/>.</param>
+  /// <param name="trigger">What made it due.</param>
+  /// <param name="events">The events that left the hot store.</param>
+  /// <tests>tests/Whizbang.Core.Tests/Observability/MaintenanceMetricsDispositionTests.cs</tests>
+  public void RecordStreamDisposed(string outcome, string trigger, long events) {
+    var tags = new TagList { { OUTCOME_TAG, outcome }, { TRIGGER_TAG, trigger } };
+    StreamsDisposed.Add(1, tags);
+    StreamEventsDisposed.Add(events, tags);
+  }
+
+  /// <summary>Counts a stream the end-of-life step put off or was refused (#3378).</summary>
+  /// <param name="reason">A <see cref="StreamPutOffReason"/>, or the status the store or the truncate answered.</param>
+  /// <param name="trigger">What made it due.</param>
+  /// <tests>tests/Whizbang.Core.Tests/Observability/MaintenanceMetricsDispositionTests.cs</tests>
+  public void RecordStreamPutOff(string reason, string trigger) =>
+    StreamsPutOff.Add(1, new TagList { { REASON_TAG, reason }, { TRIGGER_TAG, trigger } });
+
+  /// <summary>
+  /// Replaces the reading of the streams that wait for the end-of-life step (#3378); null withdraws it, so an instance
+  /// without the maintainer duty, or one whose last count failed, reports no series.
+  /// </summary>
+  /// <param name="reading">The reading; null withdraws it.</param>
+  /// <param name="now">When it was taken, which the oldest stream's age is measured to.</param>
+  /// <docs>operations/observability/metrics#stream-end-of-life</docs>
+  /// <tests>tests/Whizbang.Core.Tests/Observability/MaintenanceMetricsDispositionTests.cs:TheBacklog_IsOneSeriesWithItsCap_AndItsOldestAge_AndAWithdrawnOneIsNoneAsync</tests>
+  public void UpdateStreamDispositionBacklog(StreamDispositionBacklog? reading, DateTimeOffset now) =>
+    Volatile.Write(ref _dispositionBacklog, reading is null ? null : new DispositionBacklog(reading, now));
+
+  private sealed record DispositionBacklog(StreamDispositionBacklog Reading, DateTimeOffset TakenAt);
+
+  // The latest count of the streams that wait for the end-of-life step (#3378), replaced whole by each one.
+  private DispositionBacklog? _dispositionBacklog;
+
+  private IEnumerable<Measurement<long>> _observeWaitingStreams() {
+    if (Volatile.Read(ref _dispositionBacklog) is { Reading.Waiting: var waiting }) {
+      yield return new Measurement<long>(waiting.Rows, new KeyValuePair<string, object?>(CAPPED_TAG, waiting.Capped));
+    }
+  }
+
+  private IEnumerable<Measurement<double>> _observeOldestWaitingStream() {
+    if (Volatile.Read(ref _dispositionBacklog) is { Reading: { OldestDueAt: { } due, Waiting: var waiting }, TakenAt: var takenAt }) {
+      yield return new Measurement<double>((takenAt - due).TotalSeconds, new KeyValuePair<string, object?>(CAPPED_TAG, waiting.Capped));
+    }
+  }
+
+  /// <summary>Counts one maintenance pass by what started it and how the idle gate admitted it (#2752).</summary>
+  /// <param name="trigger">What started the pass.</param>
+  /// <param name="admission">How the idle gate let it through.</param>
+  /// <tests>tests/Whizbang.Core.Unit.Workers.Tests/Workers/MaintenanceRunContextTests.cs:EachPass_IsCounted_TaggedByTriggerAndAdmissionAsync</tests>
+  public void RecordPass(Whizbang.Core.Workers.MaintenanceRunTrigger trigger, Whizbang.Core.Workers.MaintenanceRunAdmission admission) =>
+    Passes.Add(1, _passTags(trigger, admission));
+
+  private static TagList _passTags(Whizbang.Core.Workers.MaintenanceRunTrigger trigger, Whizbang.Core.Workers.MaintenanceRunAdmission admission) =>
+    new() { { TRIGGER_TAG, trigger.ToString() }, { ADMISSION_TAG, admission.ToString() } };
+
+  /// <summary>Round 11 (#3068): counts a failed cycle of a task or step, and the run of failures it is in.</summary>
+  /// <param name="taskName">The task's or step's name.</param>
+  /// <param name="inARow">The cycles in a row it has failed, this one included.</param>
+  /// <tests>tests/Whizbang.Core.Unit.Workers.Tests/Workers/MaintenanceWorkerTaskIsolationTests.cs:AStepFailingCycleAfterCycle_IsCountedEachCycle_AndReportedOnceAtTheConfiguredRunAsync</tests>
+  public void RecordTaskFailed(string taskName, int inARow) {
+    TaskFailures.Add(1, new KeyValuePair<string, object?>("task", taskName));
+    _failedInARow[taskName] = inARow;
+  }
+
+  /// <summary>Round 11 (#3068): a task or step that had failed ran again, so its run of failures reads zero.</summary>
+  /// <param name="taskName">The task's or step's name.</param>
+  /// <tests>tests/Whizbang.Core.Unit.Workers.Tests/Workers/MaintenanceWorkerTaskIsolationTests.cs:AStepThatRecovers_ReportsItsRecovery_AndAFreshRunCountsFromOneAsync</tests>
+  public void RecordTaskRan(string taskName) => _failedInARow[taskName] = 0;
 
   /// <summary>Records one task's cycle outcome. Duration always records; rows only when &gt; 0.</summary>
   /// <param name="taskName">The maintenance task name (e.g. <c>reap_expired_perspective_rows</c>).</param>

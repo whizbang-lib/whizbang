@@ -100,6 +100,10 @@ public static class VectorSearchExtensions {
 
     var propertyName = _getPropertyNameFromSelector(vectorSelector);
     var searchVectorValue = new Vector(searchVector);
+    // #2629: a settled shared field is searched from its vector table, which its vector index serves.
+    if (SharedVectorSearch.TryOrder(query, propertyName, SharedVectorDistance.Cosine, searchVectorValue) is { } shared) {
+      return shared;
+    }
 
     var param = Expression.Parameter(typeof(PerspectiveRow<TModel>), "r");
     // Vector columns are shadow properties on PerspectiveRow, not inside Data
@@ -206,6 +210,10 @@ public static class VectorSearchExtensions {
 
     var propertyName = _getPropertyNameFromSelector(vectorSelector);
     var searchVectorValue = new Vector(searchVector);
+    // #2629: a settled shared field is searched from its vector table, which its vector index serves.
+    if (SharedVectorSearch.TryOrder(query, propertyName, SharedVectorDistance.L2, searchVectorValue) is { } shared) {
+      return shared;
+    }
 
     var param = Expression.Parameter(typeof(PerspectiveRow<TModel>), "r");
     // Vector columns are shadow properties on PerspectiveRow, not inside Data
@@ -309,6 +317,10 @@ public static class VectorSearchExtensions {
 
     var propertyName = _getPropertyNameFromSelector(vectorSelector);
     var searchVectorValue = new Vector(searchVector);
+    // #2629: a settled shared field is searched from its vector table, which its vector index serves.
+    if (SharedVectorSearch.TryOrder(query, propertyName, SharedVectorDistance.InnerProduct, searchVectorValue) is { } shared) {
+      return shared;
+    }
 
     var param = Expression.Parameter(typeof(PerspectiveRow<TModel>), "r");
     // Vector columns are shadow properties on PerspectiveRow, not inside Data

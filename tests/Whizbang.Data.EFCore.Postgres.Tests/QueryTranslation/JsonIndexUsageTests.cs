@@ -43,7 +43,8 @@ namespace Whizbang.Data.EFCore.Postgres.Tests.QueryTranslation;
 /// <docs>fundamentals/perspectives/physical-fields</docs>
 [Category("Integration")]
 [Category("Shard5")]
-public class JsonIndexUsageTests : IAsyncDisposable {
+[System.Diagnostics.CodeAnalysis.SuppressMessage("Design", "CA1001:Types that own disposable fields should be disposable", Justification = "#1954: the [After(Test)] hook disposes them, the fixture's one teardown; a disposable fixture would be disposed by TUnit a second time.")]
+public class JsonIndexUsageTests {
   private const string TABLE = "wh_per_json_index";
 
   // Enough rows that a sequential scan is genuinely the worse plan for a selective range. Without
@@ -67,6 +68,7 @@ public class JsonIndexUsageTests : IAsyncDisposable {
     public double Dbl { get; init; }
     public float Flt { get; init; }
     public Grade Level { get; init; }
+    public char Initial { get; init; }
   }
 
   private sealed class IndexDbContext(DbContextOptions<IndexDbContext> options) : DbContext(options) {
@@ -142,6 +144,7 @@ public class JsonIndexUsageTests : IAsyncDisposable {
         Dbl = 1.5d,
         Flt = 1.5f,
         Level = Grade.Low,
+        Initial = 'a',
       },
       Metadata = new PerspectiveMetadata(),
       Scope = new PerspectiveScope(),
@@ -167,7 +170,8 @@ public class JsonIndexUsageTests : IAsyncDisposable {
                  'Money', (g || '.25')::numeric,
                  'Dbl', g + 0.5,
                  'Flt', g + 0.25,
-                 'Level', (g % 3)),
+                 'Level', (g % 3),
+                 'Initial', CASE WHEN g % 10000 = 0 THEN 'z' ELSE chr(97 + g % 25) END),
                shape.metadata, shape.scope
         FROM generate_series(1, {ROWS}) g
         CROSS JOIN (SELECT metadata, scope FROM {TABLE} LIMIT 1) shape;
@@ -176,7 +180,7 @@ public class JsonIndexUsageTests : IAsyncDisposable {
   }
 
   [After(Test)]
-  public async ValueTask DisposeAsync() {
+  public async Task TeardownAsync() {
     if (_context is not null) {
       await _context.DisposeAsync();
       _context = null;
@@ -188,7 +192,6 @@ public class JsonIndexUsageTests : IAsyncDisposable {
 
     }
 
-    GC.SuppressFinalize(this);
   }
 
   private static async Task _execAsync(NpgsqlConnection db, string sql) {
@@ -213,6 +216,9 @@ public class JsonIndexUsageTests : IAsyncDisposable {
       // correctly the cheaper plan. That would fail this test for a reason that has nothing to do
       // with the index expression being right.
       "guid" => (r => r.Data.Reference.CompareTo(_nearMaximumReference) > 0, "Reference", JsonIndexCast.Uuid),
+      // A char is compared as character(1), not ordered: C# orders chars by code point and PostgreSQL by collation. One
+      // row in ten thousand holds 'z', so the equality is selective (#2986).
+      "char" => (r => r.Data.Initial == 'z', "Initial", JsonIndexCast.Character),
       _ => throw new InvalidOperationException(type),
     };
 
@@ -236,6 +242,7 @@ public class JsonIndexUsageTests : IAsyncDisposable {
   [Arguments("float")]
   [Arguments("enum")]
   [Arguments("guid")]
+  [Arguments("char")]
   public async Task TheGeneratedIndexExpression_IsTheOneAQueryUsesAsync(
     string type, CancellationToken cancellationToken) {
     var (filter, key, cast) = _caseFor(type);

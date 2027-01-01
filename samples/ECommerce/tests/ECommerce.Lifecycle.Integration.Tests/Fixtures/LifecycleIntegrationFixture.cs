@@ -5,6 +5,7 @@ using System.Net.Http.Headers;
 using System.Text;
 using System.Text.Json;
 using ECommerce.Integration.Tests.Fixtures;
+using ECommerce.Integration.TestUtilities.Fixtures;
 using ECommerce.Lifecycle.Integration.Tests.Domain;
 using ECommerce.Lifecycle.Integration.Tests.Generated;
 using Microsoft.EntityFrameworkCore;
@@ -29,6 +30,7 @@ using Whizbang.Core.Transports;
 using Whizbang.Core.Workers;
 using Whizbang.Data.EFCore.Postgres;
 using Whizbang.Hosting.RabbitMQ;
+using Whizbang.Testing.Containers;
 using Whizbang.Testing.Lifecycle;
 using Whizbang.Testing.Workers;
 using Whizbang.Transports.RabbitMQ;
@@ -42,6 +44,7 @@ namespace ECommerce.Lifecycle.Integration.Tests.Fixtures;
 /// </summary>
 public sealed class LifecycleIntegrationFixture : IAsyncDisposable {
   private readonly string _rabbitMqConnection;
+  private readonly string _virtualHost;
   private readonly string _postgresConnection;
   private readonly Uri _managementApiUri;
   private readonly string _testId;
@@ -61,7 +64,11 @@ public sealed class LifecycleIntegrationFixture : IAsyncDisposable {
     string postgresConnection,
     Uri managementApiUri,
     string testId) {
-    _rabbitMqConnection = rabbitMqConnection;
+    // A virtual host of this fixture's own on the shared broker, which outlives every test process: its default virtual
+    // host carries what other suites left there, and an operating-mode fleet request another suite broadcast lands in the
+    // durable queue an earlier run of this fixture bound, so the next run's host starts with its messaging held.
+    _virtualHost = $"lifecycle-{testId}";
+    _rabbitMqConnection = new UriBuilder(rabbitMqConnection) { Path = "/" + Uri.EscapeDataString(_virtualHost) }.Uri.ToString();
     _postgresConnection = postgresConnection;
     _managementApiUri = managementApiUri;
     _testId = testId;
@@ -75,6 +82,7 @@ public sealed class LifecycleIntegrationFixture : IAsyncDisposable {
   public async Task InitializeAsync(CancellationToken ct = default) {
     Console.WriteLine($"[LifecycleFixture] InitializeAsync START (testId={_testId})");
 
+    await _createVirtualHostAsync(ct);
     _host = _createHost();
 
     await _initializeDatabaseSchemaAsync(ct);
@@ -82,8 +90,11 @@ public sealed class LifecycleIntegrationFixture : IAsyncDisposable {
     await _host.StartAsync(ct);
     Console.WriteLine("[LifecycleFixture] Host started");
 
-    // Wait for TransportConsumerWorker to subscribe
-    await Task.Delay(3000, ct);
+    // Wait until every transport consumer is actually receiving on its destinations (the worker's own signal), so a
+    // dispatch a test makes next is never sent to a destination nothing is bound to yet.
+    await Task.WhenAll(_host.Services.GetHostedWorkers()
+      .OfType<TransportConsumerWorker>()
+      .Select(c => c.WaitForSubscriptionsReadyAsync(ct)));
     Console.WriteLine("[LifecycleFixture] Consumer workers ready");
 
     _scope = _host.Services.CreateScope();
@@ -113,11 +124,8 @@ public sealed class LifecycleIntegrationFixture : IAsyncDisposable {
       _host.Dispose();
     }
 
-    // Cleanup RabbitMQ resources
-    await _deleteQueueAsync($"lifecycle-mockbatch-queue-{_testId}");
-    await _deleteQueueAsync($"lifecycle-mocknoise-queue-{_testId}");
-    await _deleteExchangeAsync($"mockbatchtest-{_testId}");
-    await _deleteExchangeAsync($"mockbatchnoise-{_testId}");
+    // Cleanup RabbitMQ resources: the fixture's virtual host goes, with every queue and exchange its host declared in it.
+    await VirtualHostCleanup.DeleteAsync(_managementClient, _virtualHost, "LifecycleFixture");
 
     // Cleanup database
     await _dropDatabaseAsync();
@@ -236,6 +244,9 @@ public sealed class LifecycleIntegrationFixture : IAsyncDisposable {
         ["SubscriberName"] = JsonElement.Parse("\"lifecycle-test\"")
       }));
     builder.Services.AddSingleton(consumerOptions);
+    // WHIZ502: this fixture hosts the consumer with test doubles (a permissive receptor query, default routing,
+    // its own channel writer) in place of the registered ones, which AddTransportConsumer builds the worker from.
+#pragma warning disable WHIZ502
     builder.Services.AddWhizbangWorker(StartupStage.AcceptingCommands, sp =>
       new TransportConsumerWorker(
         transport: sp.GetRequiredService<ITransport>(),
@@ -255,6 +266,7 @@ public sealed class LifecycleIntegrationFixture : IAsyncDisposable {
         ephemeralModeResolver: new EphemeralModeResolver(NullMessageTypeCatalog.Instance),
         eventMarkerResolver: new EventMarkerResolver(NullMessageTypeCatalog.Instance),
         controlClass: Options.Create(new ControlClassOptions())));
+#pragma warning restore WHIZ502
 
     // Logging
     builder.Services.AddLogging(logging => {
@@ -283,7 +295,7 @@ public sealed class LifecycleIntegrationFixture : IAsyncDisposable {
 
     // Connect to postgres db to create the test database
     connectionBuilder.Database = "postgres";
-    await using var connection = new NpgsqlConnection(connectionBuilder.ConnectionString);
+    await using var connection = new NpgsqlConnection(PerTestDatabaseFactory.ForSetup(connectionBuilder.ConnectionString));
     await connection.OpenAsync(ct);
 
     // Create database if not exists
@@ -302,7 +314,7 @@ public sealed class LifecycleIntegrationFixture : IAsyncDisposable {
       var connectionBuilder = new NpgsqlConnectionStringBuilder(_postgresConnection);
       var dbName = connectionBuilder.Database;
       connectionBuilder.Database = "postgres";
-      await using var connection = new NpgsqlConnection(connectionBuilder.ConnectionString);
+      await using var connection = new NpgsqlConnection(PerTestDatabaseFactory.ForSetup(connectionBuilder.ConnectionString));
       await connection.OpenAsync();
 
       await using var terminateCommand = connection.CreateCommand();
@@ -320,16 +332,18 @@ public sealed class LifecycleIntegrationFixture : IAsyncDisposable {
     }
   }
 
-  private async Task _deleteQueueAsync(string queueName) {
-    try {
-      await _managementClient.DeleteAsync($"/api/queues/%2F/{queueName}");
-    } catch { /* cleanup best effort */ }
-  }
+  /// <summary>The fixture's virtual host as the management API's paths name it.</summary>
+  private string _virtualHostPath => Uri.EscapeDataString(_virtualHost);
 
-  private async Task _deleteExchangeAsync(string exchangeName) {
-    try {
-      await _managementClient.DeleteAsync($"/api/exchanges/%2F/{exchangeName}");
-    } catch { /* cleanup best effort */ }
+  /// <summary>Creates the fixture's virtual host and grants the fixture's user everything in it. A failure is fatal: a
+  /// fixture that fell back to the shared default virtual host would inherit what other suites left there.</summary>
+  private async Task _createVirtualHostAsync(CancellationToken ct) {
+    using (var created = await _managementClient.PutAsync($"/api/vhosts/{_virtualHostPath}", content: null, ct)) {
+      created.EnsureSuccessStatusCode();
+    }
+    using var permissions = new StringContent("""{"configure":".*","write":".*","read":".*"}""", Encoding.UTF8, "application/json");
+    using var granted = await _managementClient.PutAsync($"/api/permissions/{_virtualHostPath}/guest", permissions, ct);
+    granted.EnsureSuccessStatusCode();
   }
 
   private static void _registerPerspectiveStore<TModel>(IServiceCollection services, string tableName)

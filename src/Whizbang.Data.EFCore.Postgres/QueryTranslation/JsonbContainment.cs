@@ -8,6 +8,7 @@ using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Query.SqlExpressions;
 using Microsoft.EntityFrameworkCore.Storage;
 using Microsoft.EntityFrameworkCore.Storage.ValueConversion;
+using Npgsql.EntityFrameworkCore.PostgreSQL.Query;
 using Npgsql.EntityFrameworkCore.PostgreSQL.Query.Expressions.Internal;
 
 namespace Whizbang.Data.EFCore.Postgres.QueryTranslation;
@@ -28,8 +29,8 @@ namespace Whizbang.Data.EFCore.Postgres.QueryTranslation;
 /// </para>
 /// <para>
 /// These methods are never called. They exist so a rewritten expression tree has something for EF
-/// Core to translate, and each is registered with <c>HasDbFunction(...).HasTranslation(...)</c> by
-/// <see cref="JsonbContainmentModelExtensions.UseWhizbangJsonbContainment"/>. One overload per CLR
+/// Core to translate, and each is translated by <see cref="JsonbContainmentTranslatorPlugin"/>; a model opts into the
+/// rewrite with <see cref="JsonbContainmentModelExtensions.UseWhizbangJsonbContainment"/>. One overload per CLR
 /// type is required because EF Core needs a closed method with mappable parameter types; an open
 /// generic cannot be registered.
 /// </para>
@@ -286,19 +287,24 @@ public static class JsonbContainment {
   /// Builds <c>&lt;column&gt; @&gt; jsonb_build_object('Key', &lt;value&gt;)</c> from the translated
   /// arguments, nesting one object per path segment so a nested member works the same way.
   /// </summary>
+  /// <param name="sql">
+  /// The provider's expression factory, whose public <see cref="NpgsqlSqlExpressionFactory.Contains"/> builds the
+  /// containment operator (#3317).
+  /// </param>
   /// <param name="args">The translated arguments: the JSON member, then the value.</param>
   /// <returns>The containment expression, or the untouched member when the shape is unexpected.</returns>
-  [SuppressMessage("Usage", "EF1001:Internal EF Core API usage",
-    Justification = "PgUnknownBinaryExpression is the provider's only seam for emitting an arbitrary " +
-      "operator, and containment is the one operator a GIN index answers. There is no public equivalent: " +
-      "SqlBinaryExpression's ExpressionType has no containment member, and the function form " +
-      "jsonb_contains() is not matched to the index by the planner. ProviderCapabilities pins the provider " +
-      "versions this was validated against, so a bump fails a test rather than silently degrading queries.")]
-  internal static SqlExpression Emit(IReadOnlyList<SqlExpression> args) {
+  internal static SqlExpression Emit(NpgsqlSqlExpressionFactory sql, IReadOnlyList<SqlExpression> args) {
+    ArgumentNullException.ThrowIfNull(sql);
     ArgumentNullException.ThrowIfNull(args);
 
     if (args.Count != 2) {
       throw new ArgumentException("A containment translation takes exactly two arguments.", nameof(args));
+    }
+
+    // upstream-workaround: dotnet/efcore#40026. A text member of a perspective row's converted scope (#3297) arrives
+    // as the provider's own extraction from the column, not as a JSON scalar of a complex property.
+    if (ConvertedScopeContainment(sql, args[0], args[1]) is { } scopeContainment) {
+      return scopeContainment;
     }
 
     if (_withoutPlantedConversion(args[0]) is not JsonScalarExpression json || json.Json.TypeMapping is null
@@ -309,27 +315,103 @@ public static class JsonbContainment {
       return _equality(args[0], args[1]);
     }
 
-    SqlExpression payload = _normalized(args[1], json, json.Json.TypeMapping);
-
-    // Build the containment document from the inside out, so a.b.c becomes {"a":{"b":{"c":value}}}.
-    for (var i = json.Path.Count - 1; i >= 0; i--) {
-      var name = json.Path[i].PropertyName;
-      if (name is null) {
-        // An array index cannot be expressed as a containment key.
-        return _equality(args[0], args[1]);
-      }
-
-      payload = new SqlFunctionExpression(
-        "jsonb_build_object",
-        [new SqlConstantExpression(name, typeof(string), StringTypeMapping.Default), payload],
-        nullable: true,
-        argumentsPropagateNullability: _argumentsPropagateNullability,
-        typeof(string),
-        json.Json.TypeMapping);
+    if (json.Path.Any(segment => segment.PropertyName is null)) {
+      // An array index cannot be expressed as a containment key.
+      return _equality(args[0], args[1]);
     }
 
-    return new PgUnknownBinaryExpression(json.Json, payload, "@>", typeof(bool), BoolTypeMapping.Default);
+    var value = _normalized(_withoutStrongIdConversion(args[1], json), json, json.Json.TypeMapping);
+    var contains = _contains(sql, json, _document(json, value));
+    if (json.TypeMapping is not Perspectives.WhizbangIdTypeMapping) {
+      return contains;
+    }
+
+    // #2518: a row still holding the id as the object an earlier release wrote, {"OrderId":{"Value":"<uuid>"}}, is
+    // matched by a second document. Both arms are containment, so the document index answers each.
+    var asObject = _contains(sql, json, _document(json, _object(STRONG_ID_VALUE, value, json.Json.TypeMapping)));
+    return new SqlBinaryExpression(ExpressionType.OrElse, contains, asObject, typeof(bool), BoolTypeMapping.Default);
   }
+
+  /// <summary>The key a strongly-typed id's object form held its value under.</summary>
+  private const string STRONG_ID_VALUE = "Value";
+
+  /// <summary>
+  /// The column and key of <c>scope -&gt;&gt; 'key'</c>, a text member the provider reads out of a perspective row's
+  /// converted scope (dotnet/efcore#40026, #3297); null for any other shape.
+  /// </summary>
+  /// <remarks>
+  /// upstream-workaround: dotnet/efcore#40026. Only the scope's text members reach here as this shape: the rewriter
+  /// plants the marker for a converted scope only for them (<c>JsonbContainmentRewriter._isConvertedScopeText</c>), and a
+  /// string stored as a JSON string is its natural form. Remove with the converted scope.
+  /// </remarks>
+  [SuppressMessage("Usage", "EF1001:Internal EF Core API usage",
+    Justification = "PgJsonTraversalExpression is the provider's expression for a member read out of a jsonb value; it has no public equivalent.")]
+  private static (SqlExpression Column, string Key)? _convertedScopeText(SqlExpression member) =>
+    member is PgJsonTraversalExpression {
+      ReturnsText: true,
+      Expression: ColumnExpression { Name: CONVERTED_SCOPE_COLUMN } column,
+      Path: [SqlConstantExpression { Value: string key }],
+    } && key is "t" or "u" or "o" or "c"
+      ? (column, key)
+      : null;
+
+  /// <summary>
+  /// <c>scope @&gt; jsonb_build_object(key, value)</c> for a text member of a perspective row's converted scope
+  /// (dotnet/efcore#40026, #3297), the containment test the complex mapping's member compiled to; null for any other
+  /// member, which the caller handles as before.
+  /// </summary>
+  /// <remarks>
+  /// upstream-workaround: dotnet/efcore#40026. Used by the expression-tree rewrite (through <see cref="Emit"/>) and by
+  /// the translated-tree reshaping, so a tenant filter reaches the scope's GIN index in either containment mode.
+  /// Remove with the converted scope. The operator is built by the provider's public factory, as every other containment
+  /// test is (#3317).
+  /// </remarks>
+  /// <param name="sql">The provider's expression factory.</param>
+  /// <param name="member">The translated member.</param>
+  /// <param name="value">The translated value it is compared with.</param>
+  /// <returns>The containment test, or null.</returns>
+  internal static SqlExpression? ConvertedScopeContainment(NpgsqlSqlExpressionFactory sql, SqlExpression member, SqlExpression value) =>
+    _convertedScopeText(member) is (var column, var key)
+      ? sql.Contains(column, _object(key, value, _jsonbDocument))
+      : null;
+
+  /// <summary>The column a perspective row's scope is stored in.</summary>
+  private const string CONVERTED_SCOPE_COLUMN = "scope";
+
+  /// <summary>The jsonb mapping a document built for the converted scope carries.</summary>
+  [SuppressMessage("Usage", "EF1001:Internal EF Core API usage",
+    Justification = "The provider's jsonb mapping has no public constructor surface; JsonbDocument builds its documents the same way.")]
+  private static readonly RelationalTypeMapping _jsonbDocument =
+    new Npgsql.EntityFrameworkCore.PostgreSQL.Storage.Internal.Mapping.NpgsqlJsonTypeMapping("jsonb", typeof(string), null);
+
+  /// <summary>The containment test of a document against the member's column.</summary>
+  /// <remarks>
+  /// Built by the provider's public factory, the same call its own <c>EF.Functions.JsonContains</c> translation makes
+  /// (#3317), on both EF Core lines. The SQL is the same as the arbitrary-operator expression rendered, except that the
+  /// provider leaves out the parentheses it put around that expression inside <c>AND</c> and <c>OR</c>: PostgreSQL binds
+  /// <c>@&gt;</c> more tightly than either, so the statement and its plan are unchanged.
+  /// </remarks>
+  private static SqlExpression _contains(NpgsqlSqlExpressionFactory sql, JsonScalarExpression json, SqlExpression document) =>
+    sql.Contains(json.Json, document);
+
+  /// <summary>The containment document, built from the inside out, so a.b.c becomes {"a":{"b":{"c":value}}}.</summary>
+  private static SqlExpression _document(JsonScalarExpression json, SqlExpression value) {
+    var payload = value;
+    for (var i = json.Path.Count - 1; i >= 0; i--) {
+      payload = _object(json.Path[i].PropertyName!, payload, json.Json.TypeMapping!);
+    }
+    return payload;
+  }
+
+  /// <summary><c>jsonb_build_object('key', value)</c>.</summary>
+  private static SqlFunctionExpression _object(string key, SqlExpression value, RelationalTypeMapping jsonb) =>
+    new(
+      "jsonb_build_object",
+      [new SqlConstantExpression(key, typeof(string), StringTypeMapping.Default), value],
+      nullable: true,
+      argumentsPropagateNullability: _argumentsPropagateNullability,
+      typeof(string),
+      jsonb);
 
   /// <summary>
   /// Builds <c>&lt;column&gt; @&gt; ANY(jsonb_containment_set('Key', &lt;values&gt;))</c>, which is the
@@ -344,7 +426,7 @@ public static class JsonbContainment {
   /// here rather than a user error, so it fails loudly instead of guessing.
   /// </remarks>
   [SuppressMessage("Usage", "EF1001:Internal EF Core API usage",
-    Justification = "Same seam and same reasoning as Emit: the containment operator has no public expression type.")]
+    Justification = "Builds @> ANY, which has no public form (see _containsAny, #3317).")]
   internal static SqlExpression EmitSet(IReadOnlyList<SqlExpression> args) {
     ArgumentNullException.ThrowIfNull(args);
 
@@ -362,9 +444,26 @@ public static class JsonbContainment {
         "Set membership is only compiled for a top-level member; the rewriter should not have offered this path.");
     }
 
+    // A strongly-typed id never arrives here (#2518): the rewriter offers set membership only for a string, Guid, int or
+    // long member, and an id compared through its Guid reaches this translation still converted, which the shape check
+    // above refuses. An `in` over ids is answered by the equalities of each candidate (Emit, both forms) or by the
+    // either-form `= ANY` the tolerance rewrite reads.
+    return _containsAny(json, key, args[1]);
+  }
+
+  /// <summary><c>&lt;column&gt; @&gt; ANY (jsonb_containment_set('Key', &lt;values&gt;))</c>.</summary>
+  /// <remarks>
+  /// The one containment form not built by <see cref="NpgsqlSqlExpressionFactory.Contains"/> (#3317): that builds
+  /// <c>left @&gt; right</c>, and the provider's public <c>ANY</c> expression (<see cref="NpgsqlSqlExpressionFactory.Any"/>)
+  /// takes only equality and pattern matching as its operator, so <c>@&gt; ANY</c> has no public form on either EF Core
+  /// line and stays on the arbitrary-operator expression.
+  /// </remarks>
+  [SuppressMessage("Usage", "EF1001:Internal EF Core API usage",
+    Justification = "@> ANY has no public form: the provider's ANY expression takes only equality and pattern matching (#3317).")]
+  private static PgUnknownBinaryExpression _containsAny(JsonScalarExpression json, string key, SqlExpression values) {
     var documents = new SqlFunctionExpression(
       "jsonb_containment_set",
-      [new SqlConstantExpression(key, typeof(string), StringTypeMapping.Default), args[1]],
+      [new SqlConstantExpression(key, typeof(string), StringTypeMapping.Default), values],
       nullable: true,
       argumentsPropagateNullability: _argumentsPropagateNullability,
       typeof(string),
@@ -385,6 +484,28 @@ public static class JsonbContainment {
     return new PgUnknownBinaryExpression(json.Json, parenthesized, "@> ANY", typeof(bool), BoolTypeMapping.Default);
   }
 
+
+  /// <summary>
+  /// A strongly-typed id's value as the id itself, carrying the member's id mapping, rather than the conversion to
+  /// <see cref="Guid"/> the rewriter wrapped it in to reach the Guid overload (#2518).
+  /// </summary>
+  /// <remarks>
+  /// The rewriter runs after the query's parameters are extracted, so its conversion stays in the tree around a
+  /// parameter typed by the id, which no mapping describes as a Guid. Given the member's mapping, the parameter is sent
+  /// through the id's converter as a uuid, which <c>jsonb_build_object</c> renders as the UUID string the row holds.
+  /// </remarks>
+  private static SqlExpression _withoutStrongIdConversion(SqlExpression value, JsonScalarExpression member) {
+    if (member.TypeMapping is not Perspectives.WhizbangIdTypeMapping mapping
+        || value is not SqlUnaryExpression { OperatorType: ExpressionType.Convert } conversion) {
+      return value;
+    }
+
+    return conversion.Operand switch {
+      SqlParameterExpression parameter => parameter.ApplyTypeMapping(mapping),
+      SqlConstantExpression constant => constant.ApplyTypeMapping(mapping),
+      _ => value,
+    };
+  }
 
   /// <summary>
   /// The compared value, cast to the member's own store type when that is what makes the built
@@ -610,7 +731,8 @@ public static class JsonbContainment {
   /// would offer a property whose document the emission cannot build correctly.
   /// </para>
   /// <para>
-  /// One conversion is not a hazard. An enumeration to its own underlying number is how every
+  /// Two conversions are not a hazard. A strongly-typed id to its Guid is how every id is stored, as the UUID string
+  /// jsonb renders a uuid as (#2518). An enumeration to its own underlying number is how every
   /// enumeration is stored, and the overload chosen for it is the underlying type's, so the document
   /// is built in exactly the stored form. Treating that as converted would exclude every enumeration
   /// for the wrong reason. An enumeration stored as its name is a real conversion and is excluded,
@@ -625,11 +747,18 @@ public static class JsonbContainment {
     }
 
     var model = Nullable.GetUnderlyingType(clrType) ?? clrType;
+    var provider = Nullable.GetUnderlyingType(converter.ProviderClrType) ?? converter.ProviderClrType;
+
+    // A strongly-typed id to its Guid is how every id is stored (#2518): the document is built from the Guid, which
+    // jsonb renders as the same lowercase UUID string the writers store.
+    if (provider == typeof(Guid) && typeof(Whizbang.Core.IWhizbangId).IsAssignableFrom(model)) {
+      return true;
+    }
+
     if (!model.IsEnum) {
       return false;
     }
 
-    var provider = Nullable.GetUnderlyingType(converter.ProviderClrType) ?? converter.ProviderClrType;
     return provider == Enum.GetUnderlyingType(model);
   }
 
@@ -650,25 +779,30 @@ public static class JsonbContainment {
 /// <docs>fundamentals/perspectives/jsonb-containment</docs>
 public static class JsonbContainmentModelExtensions {
   /// <summary>
-  /// Registers every <see cref="JsonbContainment"/> overload with its SQL translation. Without this
-  /// the rewriter stands down, so a model that has not opted in keeps the extraction form.
+  /// The model annotation that opts a model into the containment rewrite. It is an annotation, not a registered
+  /// function, so it survives into a compiled model (#3105).
+  /// </summary>
+  public const string ANNOTATION_NAME = "Whizbang:JsonbContainment";
+
+  /// <summary>
+  /// Opts the model into the containment rewrite. Without this the rewriter stands down, so a model that has not
+  /// opted in keeps the extraction form. The markers' SQL translation is a context service added by the Whizbang
+  /// options switches, not part of the model, so the model can be compiled.
   /// </summary>
   /// <param name="modelBuilder">The model being configured.</param>
   /// <returns>The same builder, for chaining.</returns>
   public static ModelBuilder UseWhizbangJsonbContainment(this ModelBuilder modelBuilder) {
     ArgumentNullException.ThrowIfNull(modelBuilder);
 
-    foreach (var overload in JsonbContainment.Overloads) {
-      modelBuilder.HasDbFunction(overload).HasTranslation(JsonbContainment.Emit);
-    }
-
-    foreach (var overload in JsonbContainment.SetOverloads) {
-      modelBuilder.HasDbFunction(overload).HasTranslation(JsonbContainment.EmitSet);
-    }
-
-    // The document builders a filter on a promoted jsonb column is compiled into.
-    JsonbDocument.Register(modelBuilder);
-
-    return modelBuilder;
+    // An annotation and not a registered function (#3105): a function with a custom translation stops
+    // `dotnet ef dbcontext optimize` from generating a compiled model, which native AOT requires. The translation is a
+    // service, JsonbContainmentTranslatorPlugin, added by UseWhizbangFunctions and UseWhizbangPhysicalFields.
+    return modelBuilder.HasAnnotation(ANNOTATION_NAME, true);
   }
+
+  /// <summary>Whether a model has opted into the containment rewrite.</summary>
+  /// <param name="model">The model being queried.</param>
+  /// <returns>True when <see cref="UseWhizbangJsonbContainment"/> configured it.</returns>
+  internal static bool IsOptedIn(Microsoft.EntityFrameworkCore.Metadata.IReadOnlyModel model) =>
+    model.FindAnnotation(ANNOTATION_NAME)?.Value is true;
 }

@@ -72,6 +72,23 @@ public class PerspectiveIdempotencyFilterTests {
       .Because("an event at the row's own position is the event the row records: dropping it is right");
   }
 
+  /// <summary>
+  /// #2933: a row that applied an event after its position in the stream's order, although stored below it, records that
+  /// event with the higher commit sequence it already held. Its own event redelivered is applied, not below the row.
+  /// </summary>
+  [Test]
+  public async Task FindRewindAnchor_TheRowsOwnEventBelowTheSequenceItRecords_IsNoAnchorAsync() {
+    var rowEvent = _v7();
+    var below = _v7();
+
+    await Assert.That(PerspectiveIdempotencyFilter.FindRewindAnchor(rowEvent.ToString("D"), 500, [(rowEvent, 400L)])).IsNull()
+      .Because("the row records this event: it is applied");
+    await Assert.That(PerspectiveIdempotencyFilter.FindRewindAnchor(rowEvent.ToString("D"), 500, [(rowEvent, 400L), (below, 450L)]))
+      .IsEqualTo(below).Because("another event below the position is still an anchor");
+    await Assert.That(PerspectiveIdempotencyFilter.FindRewindAnchor("not-a-guid", 500, [(below, 450L)])).IsEqualTo(below)
+      .Because("a recorded id that is not an id names no event, so nothing is excused");
+  }
+
   [Test]
   public async Task FindRewindAnchor_EventsAtOrAboveThePosition_KeepsTheFilterAsync() {
     var anchor = PerspectiveIdempotencyFilter.FindRewindAnchor(_v7().ToString("D"), 500, [(_v7(), 500L), (_v7(), 501L)]);

@@ -44,6 +44,12 @@ public interface ICollectiveSpec<TModel> : ICollectiveSpecSetters where TModel :
   /// <inheritdoc />
   LambdaExpression ICollectiveSpecSetters.UntypedSetters => Setters;
 
+  /// <inheritdoc/>
+  CollectiveApplyOptions ICollectiveSpecSetters.UntypedOptions => Options;
+
+  /// <inheritdoc/>
+  LambdaExpression? ICollectiveSpecSetters.UntypedWhere => Where;
+
   /// <summary>
   /// Optional per-model WHERE projection. When non-null, the handler — which knows its own model — shapes
   /// the cohort onto its own columns (e.g. <c>r =&gt; statuses.Contains(r.Data.Status)</c>), letting the
@@ -68,6 +74,13 @@ public interface ICollectiveSpec<TModel> : ICollectiveSpecSetters where TModel :
   /// <docs>fundamentals/messaging/collective-events</docs>
   /// <tests>tests/Whizbang.Core.Unit.Perspectives.Tests/Perspectives/CollectiveWhereComposerTests.cs:Framework_WithHandlerWhere_AndsScopeAndHandlerAsync</tests>
   Expression<Func<PerspectiveRow<TModel>, bool>>? Where => null;
+
+  /// <summary>
+  /// This apply's options (#3028 addendum A.2): what it does with records that are not plain live records, and its batch
+  /// size and timeout, where it differs from the handler and the consumer's defaults. Inherits everything by default.
+  /// </summary>
+  /// <docs>fundamentals/messaging/collective-events</docs>
+  CollectiveApplyOptions Options => CollectiveApplyOptions.Inherit;
 }
 
 /// <summary>
@@ -80,4 +93,20 @@ public interface ICollectiveSpec<TModel> : ICollectiveSpecSetters where TModel :
 public interface ICollectiveSpecSetters {
   /// <summary>The spec's <see cref="ICollectiveSpec{TModel}.Setters"/>.</summary>
   LambdaExpression UntypedSetters { get; }
+
+  /// <summary>
+  /// The spec's per-apply options, for a caller that holds the spec untyped (#3028 addendum A.5: a replay compares the
+  /// options an apply recorded with the ones its handler resolves today). Inherit everything unless the spec sets them.
+  /// </summary>
+  /// <docs>fundamentals/messaging/collective-events#when-the-code-or-the-defaults-change</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/Collective/CollectiveFingerprintTests.cs</tests>
+  CollectiveApplyOptions UntypedOptions => CollectiveApplyOptions.Inherit;
+
+  /// <summary>
+  /// The spec's cohort predicate, for a caller that holds the spec untyped (#3028 addendum A.6: a recapture refuses an apply
+  /// whose predicate reads a sibling model). Null when the spec has none.
+  /// </summary>
+  /// <docs>fundamentals/messaging/collective-events#recapturing-recorded-decisions</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/Collective/CollectiveRecaptureTests.cs</tests>
+  LambdaExpression? UntypedWhere => null;
 }

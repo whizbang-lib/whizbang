@@ -69,6 +69,29 @@ public class RabbitMQReceiveStoresBeforeSettlingTests {
   }
 
   [Test]
+  public async Task Flush_AMessageWithAFieldThisBuildDoesNotHave_HandsOnItsPayloadAsSentAsync() {
+    var channel = new RecordingChannel();
+    var transport = await _transportAsync(channel);
+    var (props, body) = RabbitTestWire.ValidWireMessage("known");
+    var wire = System.Text.Json.Nodes.JsonNode.Parse(body)!;
+    wire["p"]!["Later"] = "kept";
+    var handled = new List<TransportMessage>();
+
+    await transport.FlushBatchAsync(
+      [_pending(channel, props, Encoding.UTF8.GetBytes(wire.ToJsonString()), 1)],
+      (batch, _) => {
+        handled.AddRange(batch);
+        return Task.CompletedTask;
+      },
+      null,
+      QUEUE);
+
+    await Assert.That(handled.Single().Envelope).IsTypeOf<MessageEnvelope<TestMessage>>();
+    await Assert.That(handled.Single().ReceivedPayload!.Value.GetProperty("Later").GetString()).IsEqualTo("kept")
+      .Because("the consumer stores the payload its sender wrote, and the typed one has already lost this field (#3389)");
+  }
+
+  [Test]
   public async Task Flush_AnEnvelopeOfATypeThisServiceDoesNotKnow_IsHandedOnToBeStoredBeforeItIsAckedAsync() {
     var channel = new RecordingChannel();
     var transport = await _transportAsync(channel);
@@ -105,7 +128,7 @@ public class RabbitMQReceiveStoresBeforeSettlingTests {
       logger: new CapturingLogger<MessageDiscardPolicy>(),
       meter: meter,
       routingOptions: Options.Create(new RoutingOptions()),
-      markerResolver: new EventMarkerResolver(NullMessageTypeCatalog.Instance));
+      markerResolver: new EventMarkerResolver(NullMessageTypeCatalog.Instance), retired: global::Microsoft.Extensions.Options.Options.Create(new global::Whizbang.Core.Messaging.RetiredEventTypesOptions()), catalog: global::Whizbang.Core.NullMessageTypeCatalog.Instance);
     var channel = new RecordingChannel();
     var connection = new FakeConnection(() => Task.FromResult<IChannel>(channel));
     var transport = await RabbitTestWire.NewInitializedTransportAsync(connection, discardPolicy: policy);

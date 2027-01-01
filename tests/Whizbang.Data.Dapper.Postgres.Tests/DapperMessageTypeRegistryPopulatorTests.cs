@@ -9,7 +9,6 @@ using TUnit.Assertions.Extensions;
 using TUnit.Core;
 using Whizbang.Core;
 using Whizbang.Data.Dapper.Postgres;
-using Whizbang.Testing.Containers;
 
 namespace Whizbang.Data.Dapper.Postgres.Tests;
 
@@ -20,55 +19,7 @@ namespace Whizbang.Data.Dapper.Postgres.Tests;
 /// not overwrite.
 /// </summary>
 [Category("Integration")]
-public class DapperMessageTypeRegistryPopulatorTests : IAsyncDisposable {
-  private string? _testDatabaseName;
-  private string? _connectionString;
-  private PostgresConnectionFactory? _connectionFactory;
-
-  [Before(Test)]
-  public async Task SetupAsync() {
-    await SharedPostgresContainer.InitializeAsync();
-
-    _testDatabaseName = $"test_{Guid.NewGuid():N}";
-    await using var adminConnection = new NpgsqlConnection(SharedPostgresContainer.ConnectionString);
-    await adminConnection.OpenAsync();
-    await adminConnection.ExecuteAsync($"CREATE DATABASE {_testDatabaseName}");
-
-    var builder = new NpgsqlConnectionStringBuilder(SharedPostgresContainer.ConnectionString) {
-      Database = _testDatabaseName,
-      Timezone = "UTC",
-      IncludeErrorDetail = true
-    };
-    _connectionString = builder.ConnectionString;
-    _connectionFactory = new PostgresConnectionFactory(_connectionString);
-
-    var initializer = new PostgresSchemaInitializer(_connectionString);
-    await initializer.InitializeSchemaAsync();
-  }
-
-  [After(Test)]
-  public async Task TeardownAsync() {
-    if (_testDatabaseName != null) {
-      try {
-        await using var adminConnection = new NpgsqlConnection(SharedPostgresContainer.ConnectionString);
-        await adminConnection.OpenAsync();
-        await adminConnection.ExecuteAsync($@"
-          SELECT pg_terminate_backend(pg_stat_activity.pid)
-          FROM pg_stat_activity
-          WHERE pg_stat_activity.datname = '{_testDatabaseName}'
-          AND pid <> pg_backend_pid()");
-        await adminConnection.ExecuteAsync($"DROP DATABASE IF EXISTS {_testDatabaseName} WITH (FORCE)");
-      } catch { /* ignore */ }
-      _testDatabaseName = null;
-      _connectionString = null;
-    }
-  }
-
-  public async ValueTask DisposeAsync() {
-    await TeardownAsync();
-    GC.SuppressFinalize(this);
-  }
-
+public class DapperMessageTypeRegistryPopulatorTests : PostgresTestBase {
   [Test]
   public async Task PopulateAsync_InsertsPinnedTypesAsync() {
     var catalog = new FakeCatalog([
@@ -76,7 +27,7 @@ public class DapperMessageTypeRegistryPopulatorTests : IAsyncDisposable {
       new MessageTypeCatalogEntry(typeof(SamplePinnedCmd), "Sample.PinnedCommand", "command", "22222222-2222-2222-2222-222222222222"),
     ]);
 
-    var populator = new DapperMessageTypeRegistryPopulator(catalog, _connectionFactory!);
+    var populator = new DapperMessageTypeRegistryPopulator(catalog, ConnectionFactory);
     await populator.PopulateAsync();
 
     var rows = await _queryRegistryAsync();
@@ -91,7 +42,7 @@ public class DapperMessageTypeRegistryPopulatorTests : IAsyncDisposable {
       new MessageTypeCatalogEntry(typeof(SamplePinned), "Sample.UnpinnedEvent", "event", null),
     ]);
 
-    var populator = new DapperMessageTypeRegistryPopulator(catalog, _connectionFactory!);
+    var populator = new DapperMessageTypeRegistryPopulator(catalog, ConnectionFactory);
     await populator.PopulateAsync();
 
     var rows = await _queryRegistryAsync();
@@ -107,7 +58,7 @@ public class DapperMessageTypeRegistryPopulatorTests : IAsyncDisposable {
       new MessageTypeCatalogEntry(typeof(SamplePinned), "Sample.PinnedEvent", "event", "11111111-1111-1111-1111-111111111111"),
     ]);
 
-    var populator = new DapperMessageTypeRegistryPopulator(catalog, _connectionFactory!);
+    var populator = new DapperMessageTypeRegistryPopulator(catalog, ConnectionFactory);
     await populator.PopulateAsync();
     var firstRow = (await _queryRegistryAsync()).Single();
 
@@ -125,13 +76,13 @@ public class DapperMessageTypeRegistryPopulatorTests : IAsyncDisposable {
     var catalog1 = new FakeCatalog([
       new MessageTypeCatalogEntry(typeof(SamplePinned), "Old.Namespace.FooEvent", "event", "11111111-1111-1111-1111-111111111111"),
     ]);
-    await new DapperMessageTypeRegistryPopulator(catalog1, _connectionFactory!).PopulateAsync();
+    await new DapperMessageTypeRegistryPopulator(catalog1, ConnectionFactory).PopulateAsync();
 
     // Subsequent run: same pinned_id, different CLR name (namespace was renamed)
     var catalog2 = new FakeCatalog([
       new MessageTypeCatalogEntry(typeof(SamplePinned), "New.Namespace.FooEvent", "event", "11111111-1111-1111-1111-111111111111"),
     ]);
-    await new DapperMessageTypeRegistryPopulator(catalog2, _connectionFactory!).PopulateAsync();
+    await new DapperMessageTypeRegistryPopulator(catalog2, ConnectionFactory).PopulateAsync();
 
     // Registry row remains pointing at the old CLR name — drift is reported, not reconciled.
     var rows = await _queryRegistryAsync();
@@ -146,14 +97,14 @@ public class DapperMessageTypeRegistryPopulatorTests : IAsyncDisposable {
     // Initial run: registry holds the OLD CLR name.
     await new DapperMessageTypeRegistryPopulator(new FakeCatalog([
       new MessageTypeCatalogEntry(typeof(SamplePinned), "Old.Namespace.FooEvent", "event", id),
-    ]), _connectionFactory!).PopulateAsync();
+    ]), ConnectionFactory).PopulateAsync();
 
     // Re-populate: same pinned_id, NEW name, with the OLD name recorded as a former name in the ledger.
     var logger = new CapturingLogger<DapperMessageTypeRegistryPopulator>();
     await new DapperMessageTypeRegistryPopulator(new FakeCatalog([
       new MessageTypeCatalogEntry(typeof(SamplePinned), "New.Namespace.FooEvent", "event", id)
         { FormerNames = ["Old.Namespace.FooEvent"] },
-    ]), _connectionFactory!, logger).PopulateAsync();
+    ]), ConnectionFactory, logger).PopulateAsync();
 
     // The acknowledged rename is reconciled in place: the row now holds the NEW name, same pinned_id.
     var rows = await _queryRegistryAsync();
@@ -168,13 +119,13 @@ public class DapperMessageTypeRegistryPopulatorTests : IAsyncDisposable {
     const string id = "11111111-1111-1111-1111-111111111111";
     await new DapperMessageTypeRegistryPopulator(new FakeCatalog([
       new MessageTypeCatalogEntry(typeof(SamplePinned), "Old.Namespace.FooEvent", "event", id),
-    ]), _connectionFactory!).PopulateAsync();
+    ]), ConnectionFactory).PopulateAsync();
 
     // Former names are recorded, but NONE of them is the stored old name -> still drift, not overwritten.
     await new DapperMessageTypeRegistryPopulator(new FakeCatalog([
       new MessageTypeCatalogEntry(typeof(SamplePinned), "New.Namespace.FooEvent", "event", id)
         { FormerNames = ["Some.Other.PriorName"] },
-    ]), _connectionFactory!).PopulateAsync();
+    ]), ConnectionFactory).PopulateAsync();
 
     var rows = await _queryRegistryAsync();
     await Assert.That(rows).Count().IsEqualTo(1);
@@ -187,12 +138,12 @@ public class DapperMessageTypeRegistryPopulatorTests : IAsyncDisposable {
     // Legacy state: stored '.'-nested (the old MessageTypeCatalogGenerator wrote the C# display form).
     await new DapperMessageTypeRegistryPopulator(new FakeCatalog([
       new MessageTypeCatalogEntry(typeof(SamplePinned), "Acme.Domain.OrderContracts.Projection", "perspective", id),
-    ]), _connectionFactory!).PopulateAsync();
+    ]), ConnectionFactory).PopulateAsync();
 
     // Current catalog reports the CLR '+'-nested form for the SAME pinned type.
     await new DapperMessageTypeRegistryPopulator(new FakeCatalog([
       new MessageTypeCatalogEntry(typeof(SamplePinned), "Acme.Domain.OrderContracts+Projection", "perspective", id),
-    ]), _connectionFactory!).PopulateAsync();
+    ]), ConnectionFactory).PopulateAsync();
 
     // Reconciled in place ('.'-encoding -> '+'), NOT flagged as drift. This is what closes the last gap:
     // perspective types with no message association (no DB '+' oracle) are still normalized via the catalog.
@@ -207,7 +158,7 @@ public class DapperMessageTypeRegistryPopulatorTests : IAsyncDisposable {
     const string dottedId = "11111111-1111-1111-1111-111111111111";
     // A stale '.'-row (this pinned id) AND the canonical '+'-row (a different identity) already coexist —
     // the exact shape seen in production. A naive rename '.'->'+' would violate the clr_type_name primary key.
-    await using (var conn = new NpgsqlConnection(_connectionString)) {
+    await using (var conn = new NpgsqlConnection(ConnectionString)) {
       await conn.OpenAsync();
       await conn.ExecuteAsync(
         @"INSERT INTO wh_message_type_registry (clr_type_name, pinned_id, kind, updated_at) VALUES
@@ -218,7 +169,7 @@ public class DapperMessageTypeRegistryPopulatorTests : IAsyncDisposable {
 
     await new DapperMessageTypeRegistryPopulator(new FakeCatalog([
       new MessageTypeCatalogEntry(typeof(SamplePinned), "Acme.Domain.OrderContracts+Projection", "perspective", dottedId),
-    ]), _connectionFactory!).PopulateAsync();
+    ]), ConnectionFactory).PopulateAsync();
 
     // The stale '+' duplicate is dropped and the pinned row is normalized — exactly one '+' row remains.
     var rows = await _queryRegistryAsync();
@@ -235,7 +186,7 @@ public class DapperMessageTypeRegistryPopulatorTests : IAsyncDisposable {
       new MessageTypeCatalogEntry(typeof(SamplePinnedCmd), "Sample.Perspective", "perspective", null),
     ]);
 
-    var populator = new DapperMessageTypeRegistryPopulator(catalog, _connectionFactory!);
+    var populator = new DapperMessageTypeRegistryPopulator(catalog, ConnectionFactory);
     await populator.PopulateAsync();
 
     var rows = await _queryRegistryAsync();
@@ -253,7 +204,7 @@ public class DapperMessageTypeRegistryPopulatorTests : IAsyncDisposable {
     ]);
     var logger = new CapturingLogger<DapperMessageTypeRegistryPopulator>();
 
-    var populator = new DapperMessageTypeRegistryPopulator(catalog, _connectionFactory!, logger);
+    var populator = new DapperMessageTypeRegistryPopulator(catalog, ConnectionFactory, logger);
     await populator.PopulateAsync();
 
     var summary = logger.Messages.FirstOrDefault(m => m.Contains("Message type registry populated", StringComparison.Ordinal));
@@ -265,7 +216,7 @@ public class DapperMessageTypeRegistryPopulatorTests : IAsyncDisposable {
 
   [Test]
   public async Task PopulateAsync_EmptyCatalog_LeavesRegistryUntouchedAsync() {
-    var populator = new DapperMessageTypeRegistryPopulator(new FakeCatalog([]), _connectionFactory!);
+    var populator = new DapperMessageTypeRegistryPopulator(new FakeCatalog([]), ConnectionFactory);
     await populator.PopulateAsync();
 
     var rows = await _queryRegistryAsync();
@@ -273,7 +224,7 @@ public class DapperMessageTypeRegistryPopulatorTests : IAsyncDisposable {
   }
 
   private async Task<List<RegistryRow>> _queryRegistryAsync() {
-    await using var connection = new NpgsqlConnection(_connectionString);
+    await using var connection = new NpgsqlConnection(ConnectionString);
     await connection.OpenAsync();
     var rows = await connection.QueryAsync<RegistryRow>(
       "SELECT type_id AS TypeId, clr_type_name AS ClrTypeName, pinned_id AS PinnedId, kind AS Kind, updated_at AS UpdatedAt FROM wh_message_type_registry ORDER BY clr_type_name");

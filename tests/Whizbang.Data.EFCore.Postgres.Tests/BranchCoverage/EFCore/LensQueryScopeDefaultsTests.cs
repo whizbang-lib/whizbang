@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.Extensions.Options;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
@@ -146,8 +147,9 @@ public class LensQueryScopeDefaultsTests {
       .WithMessageContaining("Tenant");
   }
 
+  // EF Core fails the 21st provider a process builds; ignore it so this result never depends on what shares the shard (#2748).
   private static BareContext _context() =>
-    new(new DbContextOptionsBuilder<BareContext>().UseNpgsql("Host=localhost;Database=never_opened").Options);
+    new(new DbContextOptionsBuilder<BareContext>().UseNpgsql("Host=localhost;Database=never_opened").ConfigureWarnings(w => w.Ignore(CoreEventId.ManyServiceProvidersCreatedWarning)).Options);
 
   private static IQueryable<PerspectiveRow<Doc>> _rows() => new[] {
     _row("tenant-a", "user-1", "group:p1"),

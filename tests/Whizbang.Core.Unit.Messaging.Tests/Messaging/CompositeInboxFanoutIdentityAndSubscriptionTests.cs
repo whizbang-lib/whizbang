@@ -179,7 +179,7 @@ public class CompositeInboxFanoutIdentityAndSubscriptionTests {
     };
 
     var result = CompositeInboxFanout.TryExpand(composite, _source(streamId), _scope(),
-      ownerOf: t => t.StartsWith("Contracts.Job.", StringComparison.Ordinal) ? owner : null);
+      ownerOf: (_, t) => t.StartsWith("Contracts.Job.", StringComparison.Ordinal) ? owner : null);
 
     await Assert.That(result.ReattributedChildren).IsEqualTo(1);
     var moved = result.Children[0];
@@ -192,6 +192,32 @@ public class CompositeInboxFanoutIdentityAndSubscriptionTests {
     await Assert.That(kept.SourceServiceId).IsEqualTo(answering)
       .Because("a type the lookup does not name keeps the origin the bundle carries");
     await Assert.That(kept.SourceCommitSequence).IsEqualTo(18L);
+  }
+
+  [Test]
+  public async Task TryExpand_ABundleItsWriterAnswered_MarksEveryChildAnsweredByWriterAsync() {
+    var streamId = Guid.CreateVersion7();
+    var composite = new RedeliveryComposite {
+      StreamId = streamId,
+      OriginServiceId = Guid.CreateVersion7(),
+      InnerPayloads = [JsonSerializer.Deserialize<JsonElement>("{\"v\":1}")],
+      InnerTypeNames = ["Contracts.Job.RowAddedEvent, Contracts"],
+      InnerEventIds = [Guid.CreateVersion7()],
+      AnsweredByWriter = true,
+    };
+
+    var marked = CompositeInboxFanout.TryExpand(composite, _source(streamId), _scope()).Children.Single();
+    var unmarked = CompositeInboxFanout.TryExpand(new RedeliveryComposite {
+      StreamId = streamId,
+      OriginServiceId = composite.OriginServiceId,
+      InnerPayloads = composite.InnerPayloads,
+      InnerTypeNames = composite.InnerTypeNames,
+      InnerEventIds = [Guid.CreateVersion7()],
+    }, _source(streamId), _scope()).Children.Single();
+
+    await Assert.That((marked.Flags & (EventFlags.AnsweredByWriter | EventFlags.NoRebroadcast)) == (EventFlags.AnsweredByWriter | EventFlags.NoRebroadcast)).IsTrue()
+      .Because("the stored child keeps its writer's claim beside the fan-out mark (#2867)");
+    await Assert.That((unmarked.Flags & EventFlags.AnsweredByWriter) != 0).IsFalse();
   }
 
   [Test]

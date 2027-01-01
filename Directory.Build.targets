@@ -17,14 +17,94 @@
     <LangVersion>14.0</LangVersion>
   </PropertyGroup>
 
-  <!-- Runtime async (#2135): on .NET 11 the runtime suspends and resumes async methods itself, instead of the
-       compiler emitting a state machine per method. Fewer allocations, and live stack traces show the real call
-       chain. It is opt-in on .NET 11 (default-on is planned for .NET 12) and needs no EnablePreviewFeatures on
-       net11.0. Only the net11.0 build gets it: net10.0 has no runtime support, and the netstandard2.0
-       generators and analyzers run inside the compiler. A project opts out with UseRuntimeAsync=false. -->
-  <PropertyGroup Condition="'$(TargetFramework)' != '' and '$(UseRuntimeAsync)' != 'false' and $([MSBuild]::IsTargetFrameworkCompatible('$(TargetFramework)', 'net11.0'))">
+  <!-- Runtime async (#2135) is off (#3384): on .NET 11.0.0 and 11.0.1 the JIT can leave a local out of what a
+       runtime-async method saves when it suspends, so the local is null or zero after the await and nothing throws
+       (dotnet/runtime#137356, fixed on release/11.0 after 11.0.1). The packages run on whatever runtime a host has, so
+       they stay on compiler-generated state machines until the lowest supported .NET 11 runtime carries the fix.
+       A project opts in with UseRuntimeAsync=true, on net11.0 only: net10.0 has no runtime support, and the
+       netstandard2.0 generators and analyzers run inside the compiler. -->
+  <PropertyGroup Condition="'$(TargetFramework)' != '' and '$(UseRuntimeAsync)' == 'true' and $([MSBuild]::IsTargetFrameworkCompatible('$(TargetFramework)', 'net11.0'))">
     <Features>$(Features);runtime-async=on</Features>
   </PropertyGroup>
+
+  <!-- Two Roslyn builds of every shipped analyzer and generator (#2989; the versions and why are in
+       Directory.Packages.props, the baseline build's paths in Directory.Build.props).
+
+       A project that drives the generators in process (the generator test suites and the build-cost benchmark) sets
+       WhizbangRoslynFollowsFramework: its net10.0 build, which a release build adds, then compiles against the baseline
+       Roslyn and loads the baseline build of each generator, so a release tests both builds under the compiler each
+       serves. Its net11.0 build tests the latest. -->
+  <PropertyGroup Condition="'$(WhizbangRoslynFollowsFramework)' == 'true' and '$(TargetFramework)' == '$(WhizbangRoslynBaselineTargetFramework)'">
+    <WhizbangRoslynBaseline>true</WhizbangRoslynBaseline>
+  </PropertyGroup>
+  <PropertyGroup Condition="'$(WhizbangRoslynBaseline)' == 'true'">
+    <DefineConstants>$(DefineConstants);WHIZBANG_ROSLYN_BASELINE</DefineConstants>
+  </PropertyGroup>
+  <!-- The baseline build is never packed itself: the project's package carries its output (WhizbangPackRoslynBuilds).
+       Its source is analyzed in the project, so neither Sonar nor the generated-file folder sees it twice. -->
+  <PropertyGroup Condition="$(MSBuildProjectName.EndsWith('.RoslynBaseline'))">
+    <IsPackable>false</IsPackable>
+    <SonarQubeExclude>true</SonarQubeExclude>
+    <EmitCompilerGeneratedFiles>false</EmitCompilerGeneratedFiles>
+    <!-- The compiler targets read the two before this file, so the path is cleared here as well. -->
+    <CompilerGeneratedFilesOutputPath></CompilerGeneratedFilesOutputPath>
+  </PropertyGroup>
+  <PropertyGroup>
+    <WhizbangRoslynBaselineProject>$(MSBuildProjectDirectory)/$(MSBuildProjectName).RoslynBaseline.csproj</WhizbangRoslynBaselineProject>
+    <WhizbangRoslynHasBaseline Condition="'$(WhizbangRoslynBaseline)' != 'true' and Exists('$(WhizbangRoslynBaselineProject)')">true</WhizbangRoslynHasBaseline>
+    <WhizbangRoslynBaselineApiVersion>$([System.Version]::Parse('$(WhizbangRoslynBaselineVersion)').ToString(2))</WhizbangRoslynBaselineApiVersion>
+    <WhizbangRoslynLatestApiVersion>$([System.Version]::Parse('$(WhizbangRoslynLatestVersion)').ToString(2))</WhizbangRoslynLatestApiVersion>
+  </PropertyGroup>
+  <!-- A project with a baseline build builds it too, so no build of the project, and no package of it, can lack it. -->
+  <ItemGroup Condition="'$(WhizbangRoslynHasBaseline)' == 'true'">
+    <ProjectReference Include="$(WhizbangRoslynBaselineProject)" ReferenceOutputAssembly="false" PrivateAssets="all" />
+  </ItemGroup>
+  <!-- In a baseline build, every referenced project that has a baseline build is replaced by it, metadata and all. -->
+  <!-- Evaluation allows no file test on an item's own path, so the twins are the intersection of each reference's would-be
+       twin with the baseline builds that exist (a glob lists only files that are there). -->
+  <ItemGroup Condition="'$(WhizbangRoslynBaseline)' == 'true'">
+    <_WhizbangRoslynBaselineProject Include="$(MSBuildThisFileDirectory)src/*/*.RoslynBaseline.csproj" />
+    <ProjectReference Update="@(ProjectReference)" WhizbangReplaces="%(Identity)" />
+    <_WhizbangRoslynTwin Include="@(ProjectReference->'%(RootDir)%(Directory)%(Filename).RoslynBaseline.csproj')" />
+    <_WhizbangRoslynNoTwin Include="@(_WhizbangRoslynTwin)" Exclude="@(_WhizbangRoslynBaselineProject)" />
+    <_WhizbangRoslynTwin Remove="@(_WhizbangRoslynNoTwin)" />
+    <ProjectReference Remove="@(_WhizbangRoslynTwin->'%(WhizbangReplaces)')" />
+    <ProjectReference Include="@(_WhizbangRoslynTwin)" WhizbangReplaces="" />
+  </ItemGroup>
+  <!-- The package carries both builds, each in the analyzer folder of the Roslyn it was built against; the SDK loads the
+       newest folder its compiler can. A project packs its analyzers to analyzers/dotnet/cs/ in its PackAnalyzerDll
+       target; this moves them to the latest folder and adds what the same target packs in the baseline build. -->
+  <PropertyGroup Condition="'$(WhizbangRoslynHasBaseline)' == 'true' and '$(IsPackable)' == 'true'">
+    <TargetsForTfmSpecificContentInPackage>$(TargetsForTfmSpecificContentInPackage);WhizbangPackRoslynBuilds</TargetsForTfmSpecificContentInPackage>
+  </PropertyGroup>
+  <Target Name="WhizbangPackRoslynBuilds">
+    <ItemGroup>
+      <_WhizbangLatestAnalyzer Include="@(TfmSpecificPackageFile)" Condition="'%(TfmSpecificPackageFile.PackagePath)' == 'analyzers/dotnet/cs/'" />
+      <TfmSpecificPackageFile Remove="@(_WhizbangLatestAnalyzer)" />
+      <TfmSpecificPackageFile Include="@(_WhizbangLatestAnalyzer)" PackagePath="analyzers/dotnet/roslyn$(WhizbangRoslynLatestApiVersion)/cs/" />
+    </ItemGroup>
+    <MSBuild Projects="$(WhizbangRoslynBaselineProject)" Targets="WhizbangAnalyzerPackageFiles">
+      <Output TaskParameter="TargetOutputs" ItemName="_WhizbangBaselineAnalyzer" />
+    </MSBuild>
+    <ItemGroup>
+      <TfmSpecificPackageFile Include="@(_WhizbangBaselineAnalyzer)" PackagePath="analyzers/dotnet/roslyn$(WhizbangRoslynBaselineApiVersion)/cs/" />
+    </ItemGroup>
+  </Target>
+  <Target Name="WhizbangAnalyzerPackageFiles" DependsOnTargets="PackAnalyzerDll" Returns="@(_WhizbangOwnAnalyzer)">
+    <ItemGroup>
+      <_WhizbangOwnAnalyzer Include="@(TfmSpecificPackageFile)" Condition="'%(TfmSpecificPackageFile.PackagePath)' == 'analyzers/dotnet/cs/'" />
+    </ItemGroup>
+  </Target>
+
+  <!-- One implementation per Entity Framework Core line (#3167). A project keeps what differs between the lines in an
+       EntityFrameworkCoreLines folder, one EFCore<line> subfolder each, and compiles only the subfolder of the line its
+       target framework resolves (WhizbangEntityFrameworkCoreLine, Directory.Packages.props): net10.0 EFCore10, net11.0
+       EFCore11. The code then names no compiler symbol for EF Core, and each implementation builds against its own
+       packages. -->
+  <ItemGroup Condition="'$(TargetFramework)' != '' and '$(WhizbangEntityFrameworkCoreLine)' != '' and Exists('$(MSBuildProjectDirectory)/EntityFrameworkCoreLines')">
+    <Compile Remove="EntityFrameworkCoreLines/EFCore*/**" />
+    <Compile Include="EntityFrameworkCoreLines/EFCore$(WhizbangEntityFrameworkCoreLine)/**/*.cs" />
+  </ItemGroup>
 
   <!-- Custom task to add retry logic with exponential backoff for file locking issues -->
   <UsingTask TaskName="RetryFileOperation" TaskFactory="RoslynCodeTaskFactory" AssemblyFile="$(MSBuildToolsPath)\Microsoft.Build.Tasks.Core.dll">
@@ -133,7 +213,7 @@
     that each one knows every type listed here and every type a project declares.
   -->
   <PropertyGroup>
-    <WhizbangKnownTestTypes>Unit;Component;Integration;Benchmark;Soak</WhizbangKnownTestTypes>
+    <WhizbangKnownTestTypes>Unit;Component;Integration;Benchmark;Soak;NativeAot</WhizbangKnownTestTypes>
   </PropertyGroup>
   <Target Name="ValidateWhizbangTestType"
           BeforeTargets="Build"
@@ -166,10 +246,47 @@
        the check would report that as an assembly identity change (CP0003) in every package. -->
   <PropertyGroup Condition="'$(IsPackable)' == 'true' and '$(IncludeBuildOutput)' != 'false' and '$(PackAsTool)' != 'true' and ('$(CI)' == 'true' or '$(WhizbangApiCheck)' == 'true')">
     <EnablePackageValidation>true</EnablePackageValidation>
-    <PackageValidationBaselineVersion Condition="'$(WhizbangUnreleasedPackage)' != 'true'">0.4457.0</PackageValidationBaselineVersion>
+    <PackageValidationBaselineVersion Condition="'$(WhizbangUnreleasedPackage)' != 'true'">0.4521.0</PackageValidationBaselineVersion>
   </PropertyGroup>
   <!-- A package with no stable release yet (WhizbangUnreleasedPackage=true in its project file) has no baseline on
        nuget.org to download, so restore would fail (NU1101). It is still validated, against itself; after its first
        stable release, delete the property so it is compared like every other package (docs/RELEASING.md,
        "Public API baseline"). -->
+
+  <!-- Reproducible generator packages (#2484). A generator that ILRepack merges is merged once, in place, with symbols
+       (its ILRepack.targets): the tests and coverage load that assembly, and its package ships it. ILRepack writes the
+       merged assembly to a per-run temp folder, and a separate symbol file's path, taken from that folder, goes into
+       the assembly's debug entry and its module id; an embedded symbol file is written from memory, so the assembly
+       records only the file name and two builds of one commit write the same bytes. A merged generator that does not
+       embed its symbols therefore fails its build here rather than shipping an assembly no second build reproduces.
+       .github/scripts/tests/ReproducibleBuildSettings.Tests.ps1 fails if this check, the merge or the pack item changes. -->
+  <Target Name="WhizbangRequireEmbeddedSymbols" BeforeTargets="CoreCompile;GenerateNuspec" Condition="'$(ILRepackEnabled)' == 'true'">
+    <Error Condition="'$(DebugType)' != 'embedded'"
+           Text="$(MSBuildProjectName) is merged by ILRepack, so it must set DebugType to embedded (it is '$(DebugType)'): a separate symbol file puts ILRepack's per-run temp path into the assembly, and two builds of one commit then differ (#2484)." />
+  </Target>
+  <!--
+    Dapper.AOT's generator and analyzer run only where a project asks for them (#3136). Whizbang.Data.Dapper.Postgres
+    references Dapper.AOT for the library its generated code calls, with PrivateAssets="analyzers", which keeps the
+    analyzer out of a package consumer (the nuspec dependency excludes it). A project reference does not honor that for
+    a transitive package's analyzer, so every project referencing the driver in this repository got the analyzer too,
+    and its own Dapper calls (tests use Dapper's runtime mapper freely) failed the build with DAP diagnostics. A project
+    whose Dapper calls Dapper.AOT should generate sets WhizbangDapperAot to true.
+  -->
+  <Target Name="WhizbangRemoveTransitiveDapperAotAnalyzer" AfterTargets="ResolveLockFileAnalyzers" BeforeTargets="CoreCompile" Condition="'$(WhizbangDapperAot)' != 'true'">
+    <ItemGroup>
+      <Analyzer Remove="@(Analyzer)" Condition="$([System.String]::Copy('%(Analyzer.Identity)').Replace('\', '/').ToLowerInvariant().Contains('/dapper.aot/'))" />
+    </ItemGroup>
+  </Target>
+
+  <!-- A package names the commit it was built from, never the branch: NuGet's pack in the .NET 11 SDK writes the checkout's
+       branch into the nuspec, so a build from a branch and one from a detached checkout of the same commit packed
+       different bytes (#2484). Cleared as the nuspec is written, after the SDK has read it from the checkout.
+       .github/scripts/tests/ReproducibleBuildSettings.Tests.ps1 fails if this goes. -->
+  <Target Name="WhizbangPackagesNameNoBranch" BeforeTargets="GenerateNuspec">
+    <PropertyGroup>
+      <RepositoryBranch />
+      <SourceBranchName />
+    </PropertyGroup>
+  </Target>
+
 </Project>

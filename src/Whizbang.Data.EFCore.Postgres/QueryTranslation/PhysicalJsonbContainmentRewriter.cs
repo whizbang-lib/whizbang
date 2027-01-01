@@ -7,6 +7,7 @@ using System.Text.Json.Serialization;
 using System.Text.Json.Serialization.Metadata;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Metadata;
+using Whizbang.Core.Perspectives;
 using Whizbang.Data.EFCore.Postgres.Perspectives;
 
 namespace Whizbang.Data.EFCore.Postgres.QueryTranslation;
@@ -61,7 +62,7 @@ namespace Whizbang.Data.EFCore.Postgres.QueryTranslation;
 public sealed class PhysicalJsonbContainmentRewriter(IModel? model) : ExpressionVisitor {
   private readonly IModel? _model = model;
 
-  private bool _enabled => _model?.FindDbFunction(JsonbDocument.MemberMethod) is not null;
+  private bool _enabled => _model is not null && JsonbContainmentModelExtensions.IsOptedIn(_model);
 
   private int _predicateDepth;
 
@@ -146,7 +147,7 @@ public sealed class PhysicalJsonbContainmentRewriter(IModel? model) : Expression
 
     var (source, value) = node.Object is not null
       ? (node.Object, node.Arguments[0])
-      : (_unwrapSpan(node.Arguments[0]), node.Arguments[1]);
+      : (SpanContains.Candidates(node.Arguments[0]), node.Arguments[1]);
 
     if (!_columnPath(source, out var column, out var steps) || !_valueDocument(value.Type, value, out var element)) {
       return false;
@@ -189,6 +190,7 @@ public sealed class PhysicalJsonbContainmentRewriter(IModel? model) : Expression
 
     var names = new HashSet<string>(StringComparer.Ordinal);
     Expression? merged = null;
+    bool? elementIsDictionary = null;
 
     foreach (var condition in conditions) {
       if (!_elementCondition(condition, element, out var steps, out var leaf)) {
@@ -201,11 +203,17 @@ public sealed class PhysicalJsonbContainmentRewriter(IModel? model) : Expression
         return conditions.Count == 1;
       }
 
-      // Merging is a shallow concatenation, so two conditions under one top-level member would replace
-      // each other rather than both apply. That shape is left alone.
-      if (steps[0] is not ConstantExpression { Value: string first } || !names.Add(first)) {
+      // Merging is a shallow concatenation: of two objects, which joins their members, or of two arrays of pairs,
+      // which joins their pairs (an element that is a dictionary stored as pairs, #1911). Two conditions under one
+      // top-level member or key would replace or contradict each other, and an element is an object or a
+      // dictionary, never both. Those shapes are left alone.
+      var isPair = steps[0].Type == typeof(object);
+      var top = isPair ? ((UnaryExpression)steps[0]).Operand : steps[0];
+      if (top is not ConstantExpression { Value: string first } || !names.Add(first)
+          || (elementIsDictionary is { } known && known != isPair)) {
         return false;
       }
+      elementIsDictionary = isPair;
 
       var part = _wrap(steps, leaf);
       merged = merged is null ? part : Expression.Call(JsonbDocument.MergeMethod, merged, part);
@@ -266,11 +274,23 @@ public sealed class PhysicalJsonbContainmentRewriter(IModel? model) : Expression
     return true;
   }
 
-  /// <summary>Nests <paramref name="leaf"/> inside one single-member object per step, innermost last.</summary>
+  /// <summary>
+  /// Nests <paramref name="leaf"/> inside one single-member object per step, innermost last, or, for a key of a
+  /// dictionary stored as pairs, inside a one-pair array: <c>[{"Key": key, "Value": inner}]</c>.
+  /// </summary>
   private static Expression _wrap(List<Expression> steps, Expression leaf) {
     var document = leaf;
     for (var i = steps.Count - 1; i >= 0; i--) {
-      document = Expression.Call(JsonbDocument.MemberMethod, steps[i], document);
+      // Every other step is a string: a member's stored name, or a key of a dictionary stored as an object.
+      document = steps[i].Type == typeof(object)
+        ? Expression.Call(JsonbDocument.ArrayMethod, Expression.Call(
+            JsonbDocument.MergeMethod,
+            Expression.Call(
+              JsonbDocument.MemberMethod,
+              Expression.Constant(DictionaryMemberForm.KEY),
+              Expression.Call(JsonbDocument.ValueOverloadFor(typeof(string))!, ((UnaryExpression)steps[i]).Operand)),
+            Expression.Call(JsonbDocument.MemberMethod, Expression.Constant(DictionaryMemberForm.VALUE), document)))
+        : Expression.Call(JsonbDocument.MemberMethod, steps[i], document);
     }
 
     return document;
@@ -327,7 +347,9 @@ public sealed class PhysicalJsonbContainmentRewriter(IModel? model) : Expression
           return false;
         }
 
-        steps.Add(key);
+        // A dictionary a perspective document stores is an array of key/value pairs (#1911), so its key is a pair's
+        // Key, not an object's member: marked by widening it to object, which a member step never is.
+        steps.Add(DictionaryMemberForms.TryGet(dictionary.Type, out _) ? Expression.Convert(key, typeof(object)) : key);
         return true;
 
       default:
@@ -381,13 +403,6 @@ public sealed class PhysicalJsonbContainmentRewriter(IModel? model) : Expression
   /// </remarks>
   private IEntityType? _entityType(Type rowType) =>
     _model!.GetEntityTypes().FirstOrDefault(entityType => entityType.ClrType == rowType);
-
-  /// <summary>
-  /// The array under C# 14's span conversion: <c>array.Contains(v)</c> in an expression tree binds to
-  /// <c>MemoryExtensions.Contains(op_Implicit(array), v)</c>.
-  /// </summary>
-  private static Expression _unwrapSpan(Expression source) =>
-    source is MethodCallExpression { Method.Name: "op_Implicit", Arguments: [var inner] } ? inner : source;
 
   /// <summary>
   /// Whether the subtree reads any parameter, which makes it something other than a value.

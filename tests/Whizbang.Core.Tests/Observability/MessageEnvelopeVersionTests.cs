@@ -90,6 +90,47 @@ public class MessageEnvelopeVersionTests {
     await Assert.That(envelope.DispatchContext.Source).IsEqualTo(MessageSource.Local); // v1 fallback
   }
 
+  /// <summary>
+  /// #3276: as <see cref="V1Envelope_DeserializesWithDefaultDispatchContextAsync"/>, through the source-generated
+  /// options every worker reads envelopes with, in the form a fired occurrence is stored in.
+  /// </summary>
+  [Test]
+  public async Task V1Envelope_ReadThroughTheRegisteredJsonContexts_HasTheDefaultDispatchContextAsync() {
+    var json = """{"p":{},"id":"019d0000-0000-7000-8000-000000000001","h":[]}""";
+    var typeInfo = Whizbang.Core.Serialization.JsonContextRegistry.CreateCombinedOptions().GetTypeInfo(typeof(MessageEnvelope<JsonElement>));
+
+    var envelope = (MessageEnvelope<JsonElement>)JsonSerializer.Deserialize(json, typeInfo)!;
+
+    await Assert.That(envelope.DispatchContext).IsNotNull();
+    await Assert.That(envelope.DispatchContext.Mode).IsEqualTo(DispatchModes.Outbox);
+    await Assert.That(envelope.DispatchContext.Source).IsEqualTo(MessageSource.Local);
+  }
+
+  /// <summary>
+  /// #3276: the .NET 10 System.Text.Json source generator builds the envelope with its JSON constructor and then
+  /// assigns every required member again in an object initializer, from the same constructor arguments. With no
+  /// "dc" on the wire (an occurrence the temporal engine fires, or any v1 envelope), the initializer assigns null
+  /// over the v1 default the constructor set, and a receptor stage that reads the dispatch mode throws. This
+  /// creates the envelope exactly as that generated creator does, on every framework.
+  /// </summary>
+  [Test]
+  public async Task V1Envelope_RequiredMembersReassignedFromAbsentArguments_KeepsTheDefaultDispatchContextAsync() {
+    MessageDispatchContext? absent = null;
+    var hops = new List<MessageHop>();
+    var id = MessageId.New();
+
+    var envelope = new MessageEnvelope<JsonElement>(id, default, hops, 1, absent) {
+      DispatchContext = absent!,
+      MessageId = id,
+      Hops = hops,
+    };
+
+    await Assert.That(envelope.DispatchContext).IsNotNull()
+      .Because("an envelope with no dispatch context on the wire is a v1 envelope, whatever creates it");
+    await Assert.That(envelope.DispatchContext.Mode).IsEqualTo(DispatchModes.Outbox);
+    await Assert.That(envelope.DispatchContext.Source).IsEqualTo(MessageSource.Local);
+  }
+
   [Test]
   public async Task V1Envelope_WithVersionField_DeserializesCorrectlyAsync() {
     // v1 JSON with explicit version but no DispatchContext

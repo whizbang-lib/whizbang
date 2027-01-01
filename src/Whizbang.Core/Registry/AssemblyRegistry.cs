@@ -48,7 +48,14 @@ public static class AssemblyRegistry<T> where T : class {
   /// Cached ordered list (invalidated on new registration).
   /// </summary>
   private static List<T>? _orderedContributions;
+  private static int _generation;
   private static readonly Lock _lock = new();
+
+  /// <summary>
+  /// Monotonically increasing registration generation, incremented on every <see cref="Register"/>
+  /// and <see cref="ClearForTesting"/> so per-type lookup caches invalidate automatically.
+  /// </summary>
+  internal static int Generation => Volatile.Read(ref _generation);
 
   /// <summary>
   /// Register a contribution. Called from [ModuleInitializer] - runs before Main().
@@ -62,6 +69,7 @@ public static class AssemblyRegistry<T> where T : class {
 
     lock (_lock) {
       _orderedContributions = null; // Invalidate cache
+      Interlocked.Increment(ref _generation);
     }
   }
 
@@ -104,6 +112,7 @@ public static class AssemblyRegistry<T> where T : class {
     lock (_lock) {
       _contributions.Clear();
       _orderedContributions = null;
+      Interlocked.Increment(ref _generation);
     }
   }
 }

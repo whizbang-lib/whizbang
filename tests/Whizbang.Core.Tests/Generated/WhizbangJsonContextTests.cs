@@ -106,5 +106,52 @@ public class WhizbangJsonContextTests {
     await Assert.That(model.DeletedAt).IsEqualTo(DateTimeOffset.MaxValue);
   }
 
+  [Test]
+  [Arguments(typeof(JsonElement))]
+  [Arguments(typeof(Whizbang.Core.Observability.MessageEnvelope<JsonElement>))]
+  [Arguments(typeof(Whizbang.Core.Offloads.BodyClaimEnvelopePayload))]
+  [Arguments(typeof(Whizbang.Core.Observability.MessageEnvelope<Whizbang.Core.Offloads.BodyClaimEnvelopePayload>))]
+  [Arguments(typeof(Whizbang.Core.Messaging.RequestRedeliveryCommand))]
+  [Arguments(typeof(Whizbang.Core.Observability.MessageEnvelope<Whizbang.Core.Messaging.RequestRedeliveryCommand>))]
+  [Arguments(typeof(Whizbang.Core.Minting.RedeliveryComposite))]
+  [Arguments(typeof(Whizbang.Core.Observability.MessageEnvelope<Whizbang.Core.Minting.RedeliveryComposite>))]
+  public async Task InfrastructureWireTypes_ResolveByNameAndBinder_InShortAndVersionedFormsAsync(Type targetType) {
+    var options = JsonContextRegistry.CreateCombinedOptions();
+    var binder = new Whizbang.Core.Messaging.MultiPassMessageTypeBinder();
+
+    var wireName = TypeNameFormatter.Format(targetType);
+    var versionedName = TypeNameFormatter.AssemblyQualifiedName(targetType);
+
+    var byWire = JsonContextRegistry.GetTypeInfoByName(wireName, options);
+    var byVersioned = JsonContextRegistry.GetTypeInfoByName(versionedName, options);
+    var boundWire = binder.BindWithDiagnostics(wireName);
+    var boundVersioned = binder.BindWithDiagnostics(versionedName);
+
+    await Assert.That(byWire).IsNotNull()
+      .Because($"{wireName} must resolve via JsonContextRegistry.GetTypeInfoByName");
+    await Assert.That(byWire!.Type).IsEqualTo(targetType);
+    await Assert.That(byVersioned).IsNotNull()
+      .Because($"{versionedName} must normalize and resolve via JsonContextRegistry.GetTypeInfoByName");
+    await Assert.That(byVersioned!.Type).IsEqualTo(targetType);
+    await Assert.That(boundWire.Type).IsEqualTo(targetType);
+    await Assert.That(boundVersioned.Type).IsEqualTo(targetType);
+  }
+
+  [Test]
+  [Arguments(typeof(IEvent))]
+  [Arguments(typeof(Whizbang.Core.Observability.MessageEnvelope<IEvent>))]
+  [Arguments(typeof(ICommand))]
+  [Arguments(typeof(Whizbang.Core.Observability.MessageEnvelope<ICommand>))]
+  [Arguments(typeof(IMessage))]
+  [Arguments(typeof(Whizbang.Core.Observability.MessageEnvelope<IMessage>))]
+  [Arguments(typeof(Whizbang.Core.Observability.MessageEnvelope<object>))]
+  public async Task InterfaceAndObjectEnvelopeTypes_AreNotNameRegistered_PreservingPolymorphicFallbackAsync(Type interfaceOrObjectType) {
+    var options = JsonContextRegistry.CreateCombinedOptions();
+    var wireName = TypeNameFormatter.Format(interfaceOrObjectType);
+
+    await Assert.That(JsonContextRegistry.GetTypeInfoByName(wireName, options)).IsNull()
+      .Because("interface/object types must return null from GetTypeInfoByName so transports fall back to GetPolymorphicEnvelopeTypeInfo");
+  }
+
   private sealed record InfinityTestModel(DateTimeOffset CreatedAt, DateTimeOffset? DeletedAt);
 }

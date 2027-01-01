@@ -20,6 +20,7 @@ public sealed class DapperCollectiveTableRegistry {
   public void Add(Type model, string tableName) {
     ArgumentNullException.ThrowIfNull(model);
     ArgumentException.ThrowIfNullOrWhiteSpace(tableName);
-    _tables[model] = tableName;
+    // The read model's store (#2773): the name given is the read model's, whose contract view refuses writes.
+    _tables[model] = Whizbang.Core.Perspectives.PerspectiveStoreNames.Of(tableName);
   }
 }

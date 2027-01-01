@@ -6,7 +6,10 @@
 #endregion
 
 using HotChocolate;
+using HotChocolate.Execution.Configuration;
 using HotChocolate.Types;
+using HotChocolate.Types.Descriptors;
+using Microsoft.Extensions.DependencyInjection;
 using Whizbang.Core;
 using Whizbang.Transports.HotChocolate;
 using Whizbang.Transports.Mutations;
@@ -16,6 +19,38 @@ namespace __NAMESPACE__;
 #region MUTATION_CLASSES
 // Mutation classes will be generated here
 #endregion
+
+/// <summary>
+/// Extension methods for registering the generated Whizbang GraphQL mutations with HotChocolate.
+/// </summary>
+public static class WhizbangMutationRegistrationExtensions {
+  /// <summary>
+  /// Adds every generated Whizbang mutation field to the mutation type. Each field resolves through a delegate written
+  /// here, so HotChocolate binds nothing by reflection, which native AOT cannot run.
+  /// </summary>
+  /// <param name="builder">The HotChocolate request executor builder.</param>
+  /// <returns>The builder for chaining.</returns>
+  public static IRequestExecutorBuilder AddWhizbangMutations(this IRequestExecutorBuilder builder) {
+    // Added once, however often this is called: a second copy of an extension would declare its field twice.
+    foreach (var service in builder.Services) {
+      if (service.ServiceType == typeof(WhizbangMutationsAdded)
+          && ((WhizbangMutationsAdded)service.ImplementationInstance!).SchemaName == builder.Name) {
+        return builder;
+      }
+    }
+    builder.Services.AddSingleton(new WhizbangMutationsAdded(builder.Name));
+    #region MUTATION_TYPE_REGISTRATIONS
+    // Mutation type registrations will be generated here
+    #endregion
+    // A mutation type for the fields to extend, when the application declares none.
+    builder.ConfigureSchema(schema => schema.TryAddRootType(
+      () => new ObjectType(descriptor => descriptor.Name(OperationTypeNames.Mutation)),
+      global::HotChocolate.Language.OperationType.Mutation));
+    return builder;
+  }
+
+  private sealed record WhizbangMutationsAdded(string SchemaName);
+}
 
 /// <summary>
 /// Diagnostic information about Whizbang GraphQL mutation discovery.

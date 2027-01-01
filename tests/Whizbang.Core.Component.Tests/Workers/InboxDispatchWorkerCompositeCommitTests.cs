@@ -35,7 +35,7 @@ namespace Whizbang.Core.Tests.Workers;
 /// </summary>
 /// <docs>fundamentals/messaging/composite-events#transactional-expansion</docs>
 [NotInParallel("WhizbangBackgroundServiceTests")]
-public class InboxDispatchWorkerCompositeCommitTests {
+public partial class InboxDispatchWorkerCompositeCommitTests {
 
   private sealed class FakeInstanceProvider : IServiceInstanceProvider {
     public Guid InstanceId { get; } = (Guid)TrackedGuid.New();
@@ -119,11 +119,28 @@ public class InboxDispatchWorkerCompositeCommitTests {
       return Task.FromResult<IReadOnlyList<RedeliveredBucketPresence>?>([]);
     }
 
+    /// <summary>#3246: this store's own service id; empty (unknown) unless a test sets it.</summary>
+    public Guid LocalServiceId { get; set; }
+    public int LocalServiceIdAsks => Volatile.Read(ref _localServiceIdAsks);
+    private int _localServiceIdAsks;
+    public Task<Guid> GetLocalServiceIdAsync(CancellationToken cancellationToken = default) {
+      Interlocked.Increment(ref _localServiceIdAsks);
+      return Task.FromResult(LocalServiceId);
+    }
+
     /// <summary>The domain claims this store holds (#2116); empty unless a test sets them.</summary>
     public IReadOnlyList<IntegrityDomainClaim> Claims { get; set; } = [];
     public Exception? ClaimsFailWith { get; set; }
     public Task<IReadOnlyList<IntegrityDomainClaim>> GetIntegrityDomainClaimsAsync(CancellationToken cancellationToken = default) =>
       ClaimsFailWith is { } failure ? Task.FromException<IReadOnlyList<IntegrityDomainClaim>>(failure) : Task.FromResult(Claims);
+
+    /// <summary>#2867: the known origin each held event's first hop names; empty unless a test sets it.</summary>
+    public IReadOnlyDictionary<Guid, Guid> FirstHops { get; set; } = new Dictionary<Guid, Guid>();
+    public ConcurrentQueue<IReadOnlyList<Guid>> FirstHopsAsked { get; } = new();
+    public Task<IReadOnlyDictionary<Guid, Guid>> GetFirstHopOriginsAsync(IReadOnlyList<Guid> eventIds, CancellationToken cancellationToken = default) {
+      FirstHopsAsked.Enqueue(eventIds);
+      return Task.FromResult(FirstHops);
+    }
 
     /// <summary>#2273: the handled ledger this store answers with; null keeps the interface default (no ledger).</summary>
     public HandledLedgerAnswer? Ledger { get; set; }
@@ -211,7 +228,8 @@ public class InboxDispatchWorkerCompositeCommitTests {
 
   private static Harness _harness(ICompositeEvent composite, IMessageDiscardPolicy? discardPolicy = null, Exception? commitFailure = null, bool withCoordinator = true,
       StreamIntegrityOptions? integrityOptions = null, Microsoft.Extensions.Logging.ILogger<InboxDispatchWorker>? logger = null,
-      RoutingOptions? routing = null, bool integrityMetrics = true, TimeProvider? timeProvider = null) {
+      RoutingOptions? routing = null, bool integrityMetrics = true, TimeProvider? timeProvider = null, IReceptorInvoker? receptorInvoker = null,
+      bool compositeMetrics = true) {
     var coordinator = new RecordingCoordinator { FailWith = commitFailure };
     var factory = new TestMeterFactory();
     var services = new ServiceCollection().AddSingleton<IEnvelopeSerializer>(new FakeEnvelopeSerializer());
@@ -223,6 +241,9 @@ public class InboxDispatchWorkerCompositeCommitTests {
     }
     if (withCoordinator) {
       services.AddScoped<IWorkCoordinator>(_ => coordinator);
+    }
+    if (receptorInvoker is not null) {
+      services.AddScoped(_ => receptorInvoker);
     }
     var sp = services.BuildServiceProvider();
     var metrics = new CompositeMetrics(new WhizbangMetrics(factory));
@@ -243,12 +264,13 @@ public class InboxDispatchWorkerCompositeCommitTests {
       leaseHandleOptions: Options.Create(new LeaseHandleOptions()),
       leaseRenewalOptions: Options.Create(new LeaseRenewalWorkerOptions()),
       receptorRegistry: new PermissiveReceptorRegistryQuery(),
-      discardPolicy: discardPolicy ?? new MessageDiscardPolicy(new PermissiveReceptorRegistryQuery(), NullLogger<MessageDiscardPolicy>.Instance, new System.Diagnostics.Metrics.Meter("test"), Options.Create(new RoutingOptions()), new EventMarkerResolver(NullMessageTypeCatalog.Instance)),
+      discardPolicy: discardPolicy ?? new MessageDiscardPolicy(new PermissiveReceptorRegistryQuery(), NullLogger<MessageDiscardPolicy>.Instance, new System.Diagnostics.Metrics.Meter("test"), Options.Create(new RoutingOptions()), new EventMarkerResolver(NullMessageTypeCatalog.Instance), global::Microsoft.Extensions.Options.Options.Create(new global::Whizbang.Core.Messaging.RetiredEventTypesOptions()), global::Whizbang.Core.NullMessageTypeCatalog.Instance),
       runtimeReceptorRegistry: NullReceptorRegistry.Instance,
       deadLetterStore: NullDeadLetterStore.Instance,
       generationProvider: new DefaultGenerationProvider(),
+      claimOptions: Options.Create(new ClaimWorkerOptions()),
       timeProvider: timeProvider,
-      compositeMetrics: metrics);
+      compositeMetrics: compositeMetrics ? metrics : null);
     return new Harness(worker, inbox, commitChannel, failures, coordinator, metrics, factory);
   }
 
@@ -276,6 +298,63 @@ public class InboxDispatchWorkerCompositeCommitTests {
 
     await cts.CancelAsync();
     await h.Worker.StopAsync(CancellationToken.None);
+  }
+
+  [Test]
+  public async Task Composite_PreFanoutReceptorStartsWorkThatOutlivesIt_TheWorkSeesNoCollectorAfterTheCommitAsync(CancellationToken cancellationToken) {
+    // #2944: the pre-fanout receptor's writes commit with the expansion; work it started that outlives the hook is not
+    // part of that commit, so once the hook released its collector a write from that work goes through the outbox.
+    var inBody = _outboxMessage();
+    var invoker = new PreFanoutWorkInvoker(inBody);
+    using var h = _harness(new Composite(new RowAdded("a")), receptorInvoker: invoker);
+    using var cts = new CancellationTokenSource();
+    await h.Worker.StartAsync(cts.Token);
+
+    await h.Inbox.WriteAsync(_compositeWork(), cts.Token);
+    var commit = await h.Coordinator.Commit(1).WaitAsync(cancellationToken);
+    invoker.HookReturned.SetResult();
+    var seenAfterTheHook = await invoker.SeenByTheWork.Task.WaitAsync(cancellationToken);
+
+    await Assert.That(commit.NewOutboxMessages!.Select(m => m.MessageId)).IsEquivalentTo([inBody.MessageId]);
+    await Assert.That(seenAfterTheHook).IsNull()
+      .Because("the hook's collector was released with its commit and is never a write target again");
+
+    await cts.CancelAsync();
+    await h.Worker.StopAsync(CancellationToken.None);
+  }
+
+  /// <summary>A pre-fanout receptor that writes once and starts work that reads the collector after the hook returned.</summary>
+  private sealed class PreFanoutWorkInvoker(OutboxMessage inBody) : IReceptorInvoker {
+    public TaskCompletionSource HookReturned { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    public TaskCompletionSource<DispatchOutboxCollector?> SeenByTheWork { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    private int _started;
+
+    public ValueTask InvokeAsync(IMessageEnvelope envelope, LifecycleStage stage, ILifecycleContext? context = null, CancellationToken cancellationToken = default) {
+      if (stage == LifecycleStage.PreInboxInline && Interlocked.Exchange(ref _started, 1) == 0) {
+        DispatchOutboxCollector.Current!.Add(inBody);
+        _ = Task.Run(async () => {
+          await HookReturned.Task;
+          SeenByTheWork.SetResult(DispatchOutboxCollector.Current);
+        }, CancellationToken.None);
+      }
+      return ValueTask.CompletedTask;
+    }
+  }
+
+  private static OutboxMessage _outboxMessage() {
+    var id = (Guid)TrackedGuid.New();
+    return new OutboxMessage {
+      MessageId = id,
+      Envelope = new MessageEnvelope<JsonElement> {
+        MessageId = MessageId.From(id),
+        Payload = JsonElement.Parse("{}"),
+        Hops = [],
+        DispatchContext = new MessageDispatchContext { Mode = DispatchModes.Outbox, Source = MessageSource.Outbox },
+      },
+      Metadata = new EnvelopeMetadata { MessageId = MessageId.From(id), Hops = [] },
+      EnvelopeType = "Whizbang.Core.Observability.MessageEnvelope`1[[TestApp.E, TestApp]], Whizbang.Core",
+      MessageType = "TestApp.E, TestApp",
+    };
   }
 
   [Test]
@@ -590,6 +669,80 @@ public class InboxDispatchWorkerCompositeCommitTests {
     await h.Worker.StopAsync(CancellationToken.None);
   }
 
+  /// <summary>
+  /// #2867: a child this consumer already holds, whose stored first hop names the bundle's own origin (a known origin),
+  /// was written by that origin: the namespace's owner does not take it, it keeps the carried sequence, and its held copy
+  /// is reconciled under the bundle's origin, so the position the writer carries reaches it.
+  /// </summary>
+  [Test]
+  public async Task Redelivery_AHeldChildWhoseFirstHopNamesTheBundlesOrigin_KeepsIt_AndIsReconciledAsync() {
+    var writer = (Guid)TrackedGuid.New();
+    var owner = (Guid)TrackedGuid.New();
+    var eventId = (Guid)TrackedGuid.New();
+    using var h = _harness(_redelivery(writer, eventId), integrityOptions: _autoRepair);
+    h.Coordinator.Claims = [new IntegrityDomainClaim { Domain = "contracts", OwnerServiceId = owner, OwnerServiceName = "orders-service" }];
+    h.Coordinator.FirstHops = new Dictionary<Guid, Guid> { [eventId] = writer };
+    using var cts = new CancellationTokenSource();
+    await h.Worker.StartAsync(cts.Token);
+
+    await h.Inbox.WriteAsync(_compositeWork(), cts.Token);
+    var commit = await h.Coordinator.Commit(1).WaitAsync(TimeSpan.FromSeconds(5));
+    var (reconciledOrigin, reconciledIds) = await h.Coordinator.Reconciled.Task.WaitAsync(TimeSpan.FromSeconds(5));
+
+    var child = commit.NewInboxMessages!.Single();
+    await Assert.That(child.SourceServiceId).IsEqualTo(writer)
+      .Because("its first hop names the writer, a known origin, so the namespace's owner is only the fallback");
+    await Assert.That(reconciledOrigin).IsEqualTo(writer);
+    await Assert.That(reconciledIds).IsEquivalentTo([eventId]);
+    await Assert.That(h.Coordinator.FirstHopsAsked.Single()).IsEquivalentTo([eventId])
+      .Because("the bundle's children are looked up once");
+
+    await cts.CancelAsync();
+    await h.Worker.StopAsync(CancellationToken.None);
+  }
+
+  /// <summary>
+  /// #2867: a bundle its writer answered about its own events (every answer since #2032 says so) names the child's writer
+  /// as surely as a first hop does. Its children keep the bundle's origin and carried sequence whatever service owns their
+  /// namespace, are stored marked AnsweredByWriter, so the correction counts their first hop, and are reconciled.
+  /// </summary>
+  [Test]
+  public async Task Redelivery_AWritersOwnAnswer_KeepsItsOriginForEveryChild_MarkedAsync() {
+    var writer = (Guid)TrackedGuid.New();
+    var owner = (Guid)TrackedGuid.New();
+    var eventId = (Guid)TrackedGuid.New();
+    var bundle = _redelivery(writer, eventId);
+    using var h = _harness(new RedeliveryComposite {
+      StreamId = bundle.StreamId,
+      OriginServiceId = writer,
+      InnerEventIds = bundle.InnerEventIds,
+      InnerTypeNames = bundle.InnerTypeNames,
+      InnerPayloads = bundle.InnerPayloads,
+      InnerStreamIds = bundle.InnerStreamIds,
+      InnerCommitSequences = bundle.InnerCommitSequences,
+      AnsweredByWriter = true,
+    }, integrityOptions: _autoRepair);
+    h.Coordinator.Claims = [new IntegrityDomainClaim { Domain = "contracts", OwnerServiceId = owner, OwnerServiceName = "orders-service" }];
+    using var cts = new CancellationTokenSource();
+    await h.Worker.StartAsync(cts.Token);
+
+    await h.Inbox.WriteAsync(_compositeWork(), cts.Token);
+    var commit = await h.Coordinator.Commit(1).WaitAsync(TimeSpan.FromSeconds(5));
+    var (reconciledOrigin, _) = await h.Coordinator.Reconciled.Task.WaitAsync(TimeSpan.FromSeconds(5));
+
+    var child = commit.NewInboxMessages!.Single();
+    await Assert.That(child.SourceServiceId).IsEqualTo(writer)
+      .Because("the answering origin wrote the child, so the namespace's owner is not asked");
+    await Assert.That(child.SourceCommitSequence).IsEqualTo(1L).Because("the carried sequence is the writer's own position");
+    await Assert.That((child.Flags & EventFlags.AnsweredByWriter) != 0).IsTrue()
+      .Because("the stored row keeps the writer's claim, which the correction then counts");
+    await Assert.That(reconciledOrigin).IsEqualTo(writer);
+    await Assert.That(h.Coordinator.FirstHopsAsked).IsEmpty().Because("a writer's answer needs no other evidence");
+
+    await cts.CancelAsync();
+    await h.Worker.StopAsync(CancellationToken.None);
+  }
+
   [Test]
   public async Task Redelivery_WithoutTheIntegrityMeter_StillStoresTheChildUnderTheOwnerAsync() {
     var answering = (Guid)TrackedGuid.New();
@@ -734,7 +887,7 @@ public class InboxDispatchWorkerCompositeCommitTests {
       // The composite row itself is typed JsonElement in this harness; consuming it keeps the row past the dispatch gate.
       new ConsumesTypesRegistry(nameof(RowAdded), nameof(JsonElement)), NullLogger<MessageDiscardPolicy>.Instance,
       new System.Diagnostics.Metrics.Meter("Whizbang.Tests.InboxDispatchWorkerCompositeCommitTests.Absorb"), Options.Create(routing),
-      new EventMarkerResolver(NullMessageTypeCatalog.Instance));
+      new EventMarkerResolver(NullMessageTypeCatalog.Instance), global::Microsoft.Extensions.Options.Options.Create(new global::Whizbang.Core.Messaging.RetiredEventTypesOptions()), global::Whizbang.Core.NullMessageTypeCatalog.Instance);
     using var h = _harness(new Composite(new RowAdded("a"), new RowRemoved("b")), discardPolicy: policy);
     using var cts = new CancellationTokenSource();
     await h.Worker.StartAsync(cts.Token);

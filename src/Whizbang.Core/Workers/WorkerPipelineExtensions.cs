@@ -279,6 +279,14 @@ public static class WorkerPipelineExtensions {
         sp.GetRequiredService<IOptions<MaintenanceWorkerOptions>>(),
         sp.GetService<Whizbang.Core.Capabilities.ICapabilityRegistry>(),
         sp.GetRequiredService<ILogger<OnlineTableRewriteStep>>())));
+    // #3358: the table a blue-green rebuild replaced is dropped once its retention has passed.
+    services.TryAddEnumerable(ServiceDescriptor.Singleton<IMaintenanceStep, KeptPerspectiveTableStep>(sp =>
+      new KeptPerspectiveTableStep(
+        sp.GetRequiredService<IOptions<MaintenanceWorkerOptions>>(),
+        sp.GetRequiredService<ILogger<KeptPerspectiveTableStep>>())));
+    // #2314: rows purged before purge markers existed get their marker where the generator proves the purge.
+    services.TryAddEnumerable(ServiceDescriptor.Singleton<IMaintenanceStep, PurgeMarkerBackfillStep>(sp =>
+      new PurgeMarkerBackfillStep(sp.GetRequiredService<ILogger<PurgeMarkerBackfillStep>>())));
     // #1746: bloated indexes on the queue tables that churn to empty are rebuilt concurrently, one per cycle, fleet-once.
     services.TryAddEnumerable(ServiceDescriptor.Singleton<IMaintenanceStep, QueueIndexReindexStep>(sp =>
       new QueueIndexReindexStep(
@@ -408,6 +416,40 @@ public static class WorkerPipelineExtensions {
     // worker-never-starts signature. Without a runner registry the worker parks with a
     // structured warning, so perspective-less services host it harmlessly.
     services.TryAddSingleton<PerspectiveWorker>();
+    // #2557: the old owner's side of a handover. It hands a partition over once no participant works a stream of it,
+    // after every participant saves what it holds there: the drains' in-flight streams, and the perspective worker's
+    // write-behind models. One tenure ledger per process says each stream's partition (#2556).
+    services.TryAddSingleton(_ => new Whizbang.Core.Messaging.PartitionTenures());
+    services.TryAddEnumerable(ServiceDescriptor.Singleton<IPartitionHandoverParticipant, DrainChannelsHandoverParticipant>(sp =>
+      new DrainChannelsHandoverParticipant(
+        sp.GetRequiredService<Whizbang.Core.Messaging.IOutboxDrainChannel>(),
+        sp.GetRequiredService<Whizbang.Core.Messaging.IInboxDrainChannel>(),
+        sp.GetRequiredService<Whizbang.Core.Messaging.IPerspectiveDrainChannel>())));
+    services.TryAddEnumerable(ServiceDescriptor.Singleton<IPartitionHandoverParticipant, PerspectiveWorker>(sp => sp.GetRequiredService<PerspectiveWorker>()));
+    // The participants are resolved on the first pass that hands a partition over, not when the worker is built: a
+    // host that never owns by map never builds the perspective worker on its account.
+    // #2925: it asks when the assigner publishes, on the host's signal bus, and otherwise only on the backstop.
+    services.TryAddSingleton(sp => {
+      var assigner = sp.GetRequiredService<Microsoft.Extensions.Options.IOptions<PartitionAssignerOptions>>().Value;
+      return new PartitionHandoverWorker(
+        sp.GetRequiredService<IServiceScopeFactory>(),
+        sp.GetRequiredService<Whizbang.Core.Observability.IServiceInstanceProvider>(),
+        sp.GetRequiredService<Whizbang.Core.Messaging.PartitionTenures>(),
+        _handoverParticipants(sp),
+        sp.GetRequiredService<Microsoft.Extensions.Logging.ILogger<PartitionHandoverWorker>>(),
+        new PartitionHandoverWorkerSettings {
+          Landed = sp.GetService<IQueuedWritesLandedSignal>(),
+          Stages = sp.GetService<Whizbang.Core.Startup.IStartupStageGate>(),
+          Time = sp.GetService<TimeProvider>(),
+          LeaveBudget = assigner.HandoverDeadline,
+          Signals = sp.GetService<Whizbang.Core.Signals.ISignalBus>(),
+          Backstop = assigner.HandoverBackstop,
+        });
+    });
+    // #2557 graceful leave: a stopping instance hands its partitions over after finishing its work in hand, before it
+    // releases its roles and deregisters.
+    services.TryAddEnumerable(ServiceDescriptor.Singleton<Whizbang.Core.RunControl.IReleasesHeldWork, PartitionHandoverWorker>(
+      sp => sp.GetRequiredService<PartitionHandoverWorker>()));
     // #2246: the flush policy of set-based perspective writes, registered where the worker is so a service that
     // registers nothing gets it; TryAdd, so a service's own policy wins. The state source and the write sink need a
     // DbContext and are registered by the storage driver.
@@ -435,6 +477,18 @@ public static class WorkerPipelineExtensions {
     // registration constructable (the F2-era lesson: extensions must be self-contained).
     services.TryAddSingleton<Whizbang.Core.Observability.WhizbangMetrics>();
     services.TryAddSingleton<Whizbang.Core.Observability.StreamIntegrityMetrics>();
+    // TURNKEY (#3164): the integrity health report in the logs, on by default; the maintainer's maintenance tick feeds it,
+    // and a singleton keeps what it logged across ticks. Whizbang:StreamIntegrity:HealthLog:Enabled=false turns it off.
+    // <docs>resilience/stream-integrity#integrity-health-report</docs>
+    services.TryAddSingleton(sp => new Whizbang.Core.Observability.IntegrityHealthLog(
+      sp.GetRequiredService<IOptions<Whizbang.Core.Messaging.StreamIntegrityOptions>>(),
+      sp.GetLoggerOrNullLogger<Whizbang.Core.Observability.IntegrityHealthLog>()));
+    // TURNKEY (#3190): reports Degraded when any integrity pair has stayed pinned longer than
+    // Whizbang:StreamIntegrity:HealthLog:DegradedAfter, reading the canonical StreamIntegrityMetrics reading.
+    // <docs>resilience/stream-integrity#integrity-health-report</docs>
+    services.TryAddEnumerable(ServiceDescriptor.Singleton<
+      Whizbang.Core.Health.IWhizbangHealthSource,
+      Whizbang.Core.Health.IntegrityPinAgeHealthSource>());
     services.TryAddSingleton<Whizbang.Core.Observability.MaintenanceMetrics>();
     services.TryAddSingleton<IntegrityCheckpointWorker>();
     services.TryAddSingleton<SubscriptionExpansionWorker>();
@@ -456,11 +510,15 @@ public static class WorkerPipelineExtensions {
     services.TryAddSingleton<IIntegritySweepRunner>(sp => sp.GetRequiredService<IntegrityAuditWorker>());
     services.TryAddSingleton<IntegritySweepScheduleState>();
     services.TryAddSingleton<Whizbang.Core.Messaging.IntegrityGapTracker>();
+    // #3215: counts the integrity messages that could not be made to fit the transport, for the health report.
+    services.TryAddSingleton<Whizbang.Core.Messaging.IntegrityWireHealth>();
     // #2362: this service's eligibility rules, from the generated catalog and the stream lifecycle settings, and the pair
     // guard every integrity receptor asks before comparing, repairing or redelivering.
     services.TryAddSingleton<Whizbang.Core.Messaging.IRuleFingerprintSource>(sp => new Whizbang.Core.Messaging.CatalogRuleFingerprintSource(
       sp.GetService<Whizbang.Core.IMessageTypeCatalog>() ?? Whizbang.Core.NullMessageTypeCatalog.Instance,
-      sp.GetRequiredService<Microsoft.Extensions.Options.IOptions<Whizbang.Core.Archival.StreamLifecycleOptions>>()));
+      sp.GetRequiredService<Microsoft.Extensions.Options.IOptions<Whizbang.Core.Archival.StreamLifecycleOptions>>(),
+      // #2329: a retired type's rule comes from configuration, since the application deleted its class.
+      sp.GetRequiredService<Microsoft.Extensions.Options.IOptions<Whizbang.Core.Messaging.RetiredEventTypesOptions>>()));
     services.TryAddSingleton(sp => new Whizbang.Core.Messaging.IntegrityPairGuard(
       sp.GetRequiredService<Whizbang.Core.Messaging.IRuleFingerprintSource>(),
       sp.GetRequiredService<Microsoft.Extensions.Options.IOptions<Whizbang.Core.Messaging.StreamIntegrityOptions>>(),
@@ -471,9 +529,21 @@ public static class WorkerPipelineExtensions {
     services.TryAddSingleton<OutboxPublishWorker>();
     services.TryAddSingleton<InboxDispatchWorker>();
     services.TryAddSingleton<OutboxDrainWorker>();
+    services.TryAddSingleton<Whizbang.Core.Observability.SequenceHoldMetrics>();
+    services.TryAddSingleton(sp => new Whizbang.Core.Observability.SequenceHoldWorker(
+      sp.GetRequiredService<IServiceScopeFactory>(),
+      sp.GetRequiredService<Whizbang.Core.Observability.IServiceInstanceProvider>(),
+      sp.GetService<Whizbang.Core.Configuration.WhizbangCoreOptions>() ?? new Whizbang.Core.Configuration.WhizbangCoreOptions(),
+      sp.GetRequiredService<Whizbang.Core.Observability.SequenceHoldMetrics>(),
+      sp.GetRequiredService<ILogger<Whizbang.Core.Observability.SequenceHoldWorker>>(),
+      sp.GetService<TimeProvider>()));
     services.TryAddSingleton<InboxDrainWorker>();
     services.TryAddSingleton<DeadLetterRecoveryWorker>();
     services.TryAddSingleton<TransportDeadLetterDrainWorker>();
+    // TURNKEY (#3290): on-demand runs of the maintenance cycle, the integrity checks and the other timed workers, claimed
+    // on the duty holder's maintenance tick; inert until a storage driver registers the run request store.
+    // <docs>operations/infrastructure/run-on-demand</docs>
+    Whizbang.Core.RunRequests.RunRequestServiceCollectionExtensions.AddWhizbangRunRequests(services);
     // Type-definition fingerprint reconciler (F-4): detect-by-default, act-by-opt-in. Inert without a
     // catalog (GetService returns null) or without the fingerprint tables (coordinator defaults no-op).
     services.AddOptions<Whizbang.Core.Configuration.EphemeralOptions>().ValidateOnStart();
@@ -498,6 +568,8 @@ public static class WorkerPipelineExtensions {
       Microsoft.Extensions.Hosting.IHostedService, Whizbang.Core.Archival.ArchivedStreamRowsConfigurator>());
     // Schema-init behavior (blocking by default; opt-in non-blocking + optional migration timeout).
     services.AddOptions<SchemaInitializationOptions>();
+    // #2915: a retry ceiling below the retry delay is refused when the options are first read.
+    services.TryAddEnumerable(ServiceDescriptor.Singleton<IValidateOptions<SchemaInitializationOptions>, SchemaInitializationOptionsValidator>());
     services.TryAddSingleton(TimeProvider.System);
     services.TryAddSingleton(sp => new Whizbang.Core.Fingerprint.TypeDefinitionReconciler(
       sp.GetRequiredService<Microsoft.Extensions.DependencyInjection.IServiceScopeFactory>(),
@@ -595,7 +667,13 @@ public static class WorkerPipelineExtensions {
       sp.GetRequiredService<ILogger<MessageDiscardPolicy>>(),
       new System.Diagnostics.Metrics.Meter(MessageDiscardPolicy.METER_NAME),
       sp.GetRequiredService<Microsoft.Extensions.Options.IOptions<Whizbang.Core.Routing.RoutingOptions>>(),
-      sp.GetRequiredService<IEventMarkerResolver>()));
+      sp.GetRequiredService<IEventMarkerResolver>(),
+      // #2329: a retired type is turned away at receive, so it is never stored again and integrity never compares it.
+      retired: sp.GetRequiredService<Microsoft.Extensions.Options.IOptions<Whizbang.Core.Messaging.RetiredEventTypesOptions>>(),
+      catalog: sp.GetRequiredService<IMessageTypeCatalog>(),
+      // #2854: this host's tag hooks, so a type it uses only through a tag hook (a tag declared in a shared contracts
+      // assembly) is kept at the receive boundary, as the excluded-event-types check already counts it consumed.
+      coreOptions: sp.GetService<Whizbang.Core.Configuration.WhizbangCoreOptions>()));
 
     // Poison detector (topology arc phase 8.5). Turnkey by construction: the valve it replaces —
     // the broker's MaxDeliveryCount, and every transport branch reading the same counter — cannot
@@ -659,6 +737,8 @@ public static class WorkerPipelineExtensions {
     services.AddWhizbangWorker(HeartbeatWorker.StartsAt, sp => sp.GetRequiredService<HeartbeatWorker>());
     services.AddWhizbangWorker(Whizbang.Core.Startup.StartupStage.AcceptingCommands, sp => sp.GetRequiredService<ClaimWorker>());
     services.AddWhizbangWorker(Whizbang.Core.Startup.StartupStage.AcceptingCommands, sp => sp.GetRequiredService<PerspectiveWorker>());
+    // #2557: hands over the partitions this instance is moving away from, once their work is done.
+    services.AddWhizbangWorker(Whizbang.Core.Startup.StartupStage.AcceptingCommands, sp => sp.GetRequiredService<PartitionHandoverWorker>());
     services.AddWhizbangWorker(Whizbang.Core.Startup.StartupStage.AcceptingCommands, sp => sp.GetRequiredService<OutboxCompletionFlushWorker>());
     services.AddWhizbangWorker(Whizbang.Core.Startup.StartupStage.AcceptingCommands, sp => sp.GetRequiredService<PerspectiveCompletionFlushWorker>());
     services.AddWhizbangWorker(Whizbang.Core.Startup.StartupStage.AcceptingCommands, sp => sp.GetRequiredService<FailureFlushWorker>());
@@ -677,6 +757,8 @@ public static class WorkerPipelineExtensions {
     services.AddWhizbangWorker(Whizbang.Core.Startup.StartupStage.AcceptingCommands, sp => sp.GetRequiredService<OutboxPublishWorker>());
     services.AddWhizbangWorker(Whizbang.Core.Startup.StartupStage.AcceptingCommands, sp => sp.GetRequiredService<InboxDispatchWorker>());
     services.AddWhizbangWorker(Whizbang.Core.Startup.StartupStage.AcceptingCommands, sp => sp.GetRequiredService<OutboxDrainWorker>());
+    // Sequence integrity (#2542): the age of the oldest outbox event this instance holds for its commit-order stamp.
+    services.AddWhizbangWorker(Whizbang.Core.Startup.StartupStage.AcceptingCommands, sp => sp.GetRequiredService<Whizbang.Core.Observability.SequenceHoldWorker>());
     services.AddWhizbangWorker(Whizbang.Core.Startup.StartupStage.AcceptingCommands, sp => sp.GetRequiredService<InboxDrainWorker>());
     services.AddWhizbangWorker(Whizbang.Core.Startup.StartupStage.AcceptingCommands, sp => sp.GetRequiredService<DeadLetterRecoveryWorker>());
     services.AddWhizbangWorker(Whizbang.Core.Startup.StartupStage.AcceptingCommands, sp => sp.GetRequiredService<TransportDeadLetterDrainWorker>());
@@ -712,13 +794,17 @@ public static class WorkerPipelineExtensions {
     services.TryAddSingleton<Whizbang.Core.Messaging.IPerspectiveChannelWriter, Whizbang.Core.Messaging.PerspectiveChannelWriter>();
 
     // Drain-mode channel: stream IDs that claim_work flagged for batched (RunWithEventsAsync) processing.
-    services.TryAddSingleton<Whizbang.Core.Messaging.IPerspectiveDrainChannel, Whizbang.Core.Messaging.PerspectiveDrainChannel>();
+    // #3218: a marker the drain neither refreshes nor clears lapses after Whizbang:Workers:Claim:InFlightDrainMaxAgeSeconds.
+    services.TryAddSingleton<Whizbang.Core.Messaging.IPerspectiveDrainChannel>(
+      sp => new Whizbang.Core.Messaging.PerspectiveDrainChannel(sp.GetService<TimeProvider>(), _inFlightDrainMaxAge(sp)));
 
     // Per-stream-id outbox/inbox drain channels: ClaimWorker writes stream_ids; OutboxDrainWorker /
     // InboxDrainWorker read them and call FetchOutboxBatchAsync / FetchInboxBatchAsync to pull
     // payloads on demand. Restores archive design where the poller does not carry full bodies.
-    services.TryAddSingleton<Whizbang.Core.Messaging.IOutboxDrainChannel, Whizbang.Core.Messaging.OutboxDrainChannel>();
-    services.TryAddSingleton<Whizbang.Core.Messaging.IInboxDrainChannel, Whizbang.Core.Messaging.InboxDrainChannel>();
+    services.TryAddSingleton<Whizbang.Core.Messaging.IOutboxDrainChannel>(
+      sp => new Whizbang.Core.Messaging.OutboxDrainChannel(sp.GetService<TimeProvider>(), _inFlightDrainMaxAge(sp)));
+    services.TryAddSingleton<Whizbang.Core.Messaging.IInboxDrainChannel>(
+      sp => new Whizbang.Core.Messaging.InboxDrainChannel(sp.GetService<TimeProvider>(), _inFlightDrainMaxAge(sp)));
 
     // NoOp notification listener by default — driver-specific extensions
     // (e.g., AddWhizbangPostgresNotifications) replace it with the real listener.
@@ -728,7 +814,9 @@ public static class WorkerPipelineExtensions {
 
     // AddOptions<T>() is idempotent (uses TryAdd internally for IOptions<T>).
     services.AddOptions<HeartbeatWorkerOptions>();
-    services.AddOptions<ClaimWorkerOptions>();
+    // #3007: MinimumWorkShare outside (0, 0.5] fails at host start, naming its key.
+    services.AddOptions<ClaimWorkerOptions>().ValidateOnStart();
+    services.TryAddEnumerable(ServiceDescriptor.Singleton<IValidateOptions<ClaimWorkerOptions>, ClaimWorkerOptionsValidator>());
     services.AddSingleton<Microsoft.Extensions.Options.IConfigureOptions<ClaimWorkerOptions>>(sp => {
       var configuration = sp.GetService<Microsoft.Extensions.Configuration.IConfiguration>();
       return new Microsoft.Extensions.Options.ConfigureOptions<ClaimWorkerOptions>(options => {
@@ -778,6 +866,9 @@ public static class WorkerPipelineExtensions {
         }
       });
     });
+    // #1627: the scheduled received-stream re-sequence's options, bound from Whizbang:ReceivedStreamResequence and
+    // validated at host start. The step itself is registered by the drivers that provide the re-sequence.
+    Whizbang.Core.Messaging.ReceivedStreamResequenceOptions.AddTo(services);
     // #1029: the receive path warns when integrity is on but received events carry no origin.
     services.TryAddSingleton(sp => new ReceivedOriginStampMonitor(
         sp.GetRequiredService<IOptions<StreamIntegrityOptions>>(),
@@ -1445,6 +1536,13 @@ public static class WorkerPipelineExtensions {
   /// acquire deadline so a saturated gate logs and degrades instead of hanging every caller. A gate the
   /// consumer registered before the pipeline is kept.
   /// </summary>
+  /// <summary>
+  /// How long a drain channel's in-flight marker stays in force without its drain refreshing or clearing it (#3218), from
+  /// the bound <see cref="ClaimWorkerOptions.InFlightDrainMaxAgeSeconds"/>.
+  /// </summary>
+  private static TimeSpan _inFlightDrainMaxAge(IServiceProvider services) =>
+    TimeSpan.FromSeconds(services.GetRequiredService<Microsoft.Extensions.Options.IOptions<ClaimWorkerOptions>>().Value.InFlightDrainMaxAgeSeconds);
+
   private static void _addWorkCoordinatorGate(IServiceCollection services) {
     services.AddOptions<WorkCoordinatorGateOptions>();
     services.AddSingleton<IConfigureOptions<WorkCoordinatorGateOptions>>(sp => {
@@ -1470,5 +1568,12 @@ public static class WorkerPipelineExtensions {
         metrics: sp.GetService<Whizbang.Core.Observability.WorkCoordinatorMetrics>(),
         interactiveReserve: gateOptions.InteractiveReserve);
     });
+  }
+
+  // Enumerated on each handover pass, so each participant is resolved only when a partition is handed over (#2557).
+  private static IEnumerable<IPartitionHandoverParticipant> _handoverParticipants(IServiceProvider sp) {
+    foreach (var participant in sp.GetServices<IPartitionHandoverParticipant>()) {
+      yield return participant;
+    }
   }
 }

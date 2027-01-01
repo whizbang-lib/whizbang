@@ -141,6 +141,8 @@ if ($Mode -eq "Ai") {
 
 # Import shared module
 Import-Module (Join-Path $PSScriptRoot "lib" "PR-Readiness-Common.psm1") -Force
+# Which reports the Coverage Report step counts (#3333).
+Import-Module (Join-Path $PSScriptRoot "lib" "RunCoverageReports.psm1") -Force
 
 $useAiOutput = $Mode -eq "Ai"
 $repoRoot = Split-Path -Parent $PSScriptRoot
@@ -648,7 +650,9 @@ function Invoke-Prepare {
         if (-not $continue -and $FailFast) { return @{ Passed = $false; Steps = $script:steps } }
     }
 
-    # Step 4: Build (captured by SonarScanner if started)
+    # Step 4: Build (captured by SonarScanner if started). The suites below take -NoBuild only when this build
+    # succeeded; otherwise each builds what it runs (#2685), rather than running whatever was last built.
+    $script:solutionBuilt = $false
     if ($SkipBuild) {
         $script:stepNumber++
         Write-Host "  ▶ [$($script:stepNumber)/$($script:totalSteps)] Build... ⏭️ Skipped $(Format-StepTiming 'Build')" -ForegroundColor DarkGray
@@ -657,6 +661,7 @@ function Invoke-Prepare {
         $continue = Run-Step -Name "Build" -FailureType "BuildFailure" -ShowOutput -Action {
             $buildResult = Invoke-ProcessWithProgressAndOutput -FilePath "dotnet" -Arguments "build --verbosity minimal" -WorkingDir $repoRoot
             $exitCode = $buildResult.ExitCode
+            $script:solutionBuilt = $exitCode -eq 0
             if ($exitCode -ne 0) {
                 # Extract error lines from build output
                 $errors = @($buildResult.Output -split "`n" |
@@ -684,6 +689,10 @@ function Invoke-Prepare {
         if (-not $continue -and $FailFast) { return @{ Passed = $false; Steps = $script:steps } }
     }
 
+    # The coverage report counts the reports collected since this, before the first suite. The start Run-Tests.ps1
+    # records is only its last run's, and the suites below are a run each.
+    $suitesStartedUtc = [DateTime]::UtcNow
+
     # Step 5: Unit tests (with coverage collection)
     $script:coveragePct = $null
     if ($SkipUnitTests) {
@@ -694,7 +703,7 @@ function Invoke-Prepare {
         $unitTestLogFile = Join-Path $originalRepoRoot "logs" "pr-unit-tests.log"
         $continue = Run-Step -Name "Unit Tests" -FailureType "TestFailure" -ShowOutput -Action {
             $testScript = Join-Path $PSScriptRoot "Run-Tests.ps1"
-            $testArgs = "-Mode AiUnit -Coverage -FailFast -NoBuild -NoHeader -NoReport -LogFile `"$unitTestLogFile`" -LogMode All"
+            $testArgs = "-Mode AiUnit -Coverage -FailFast $(Get-RunTestsBuildArgument -SolutionBuilt $script:solutionBuilt) -NoHeader -NoReport -LogFile `"$unitTestLogFile`" -LogMode All"
             $testResult = Invoke-ProcessWithProgressAndOutput -FilePath "pwsh" -Arguments "-NoProfile -ExecutionPolicy Bypass -File `"$testScript`" $testArgs" -WorkingDir $repoRoot
             $exitCode = $testResult.ExitCode
             if ($exitCode -ne 0) {
@@ -715,7 +724,7 @@ function Invoke-Prepare {
         $componentTestLogFile = Join-Path $originalRepoRoot "logs" "pr-component-tests.log"
         $continue = Run-Step -Name "Component Tests" -FailureType "TestFailure" -ShowOutput -Action {
             $testScript = Join-Path $PSScriptRoot "Run-Tests.ps1"
-            $testArgs = "-Mode AiComponent -Coverage -FailFast -NoBuild -NoHeader -NoReport -LogFile `"$componentTestLogFile`" -LogMode All"
+            $testArgs = "-Mode AiComponent -Coverage -FailFast $(Get-RunTestsBuildArgument -SolutionBuilt $script:solutionBuilt) -NoHeader -NoReport -LogFile `"$componentTestLogFile`" -LogMode All"
             $testResult = Invoke-ProcessWithProgressAndOutput -FilePath "pwsh" -Arguments "-NoProfile -ExecutionPolicy Bypass -File `"$testScript`" $testArgs" -WorkingDir $repoRoot
             $exitCode = $testResult.ExitCode
             if ($exitCode -ne 0) {
@@ -735,7 +744,7 @@ function Invoke-Prepare {
         $integrationTestLogFile = Join-Path $originalRepoRoot "logs" "pr-integration-tests.log"
         $continue = Run-Step -Name "Integration Tests" -FailureType "TestFailure" -ShowOutput -Action {
             $testScript = Join-Path $PSScriptRoot "Run-Tests.ps1"
-            $testArgs = "-Mode AiIntegrations -Coverage -FailFast -NoBuild -NoHeader -NoReport -LogFile `"$integrationTestLogFile`" -LogMode All"
+            $testArgs = "-Mode AiIntegrations -Coverage -FailFast $(Get-RunTestsBuildArgument -SolutionBuilt $script:solutionBuilt) -NoHeader -NoReport -LogFile `"$integrationTestLogFile`" -LogMode All"
             $testResult = Invoke-ProcessWithProgressAndOutput -FilePath "pwsh" -Arguments "-NoProfile -ExecutionPolicy Bypass -File `"$testScript`" $testArgs" -WorkingDir $repoRoot
             $exitCode = $testResult.ExitCode
             if ($exitCode -ne 0) {
@@ -747,50 +756,52 @@ function Invoke-Prepare {
     }
 
     # Step 8: Coverage report (combined from unit, component and integration test coverage)
-    # Matches CI pipeline: merge all cobertura XMLs, generate HTML + TextSummary + SonarQube format
+    # Matches CI pipeline: merge this run's cobertura XMLs, generate HTML + TextSummary + SonarQube format
     # MUST run before SonarQube Analysis so sonarscanner end can pick up the coverage data
     if (-not $SkipCoverage -and (-not $SkipUnitTests -or -not $SkipComponent -or -not $SkipIntegration)) {
         $continue = Run-Step -Name "Coverage Report" -FailureType "BuildFailure" -Action {
-            # Coverage files are in the original repo (tests run there, not in the scan folder)
-            $coberturaFiles = @(Get-ChildItem -Path (Join-Path $originalRepoRoot "tests") -Filter "*.cobertura.xml" -Recurse -ErrorAction SilentlyContinue |
-                Where-Object { $_.FullName -match "bin[/\\]Debug[/\\]net10\.0[/\\]TestResults" })
-
-            if ($coberturaFiles.Count -gt 0) {
-                $reportDir = Join-Path $originalRepoRoot "coverage-report"
-                $sonarDir = Join-Path $originalRepoRoot "coverage" "sonarqube"
-                $reports = ($coberturaFiles | ForEach-Object { $_.FullName }) -join ";"
-                $fileFilters = "-*.g.cs;-**/.whizbang-generated/*"
-
-                # Generate HTML + TextSummary + JsonSummary for human consumption
-                Invoke-ProcessWithProgress -FilePath "reportgenerator" -Arguments "`"-reports:$reports`" `"-targetdir:$reportDir`" `"-reporttypes:Html;TextSummary;JsonSummary`" `"-filefilters:$fileFilters`"" -WorkingDir $originalRepoRoot | Out-Null
-
-                # Generate SonarQube format for local SonarQube ingestion (matches CI pipeline)
-                Invoke-ProcessWithProgress -FilePath "reportgenerator" -Arguments "`"-reports:$reports`" `"-targetdir:$sonarDir`" `"-reporttypes:SonarQube`" `"-filefilters:$fileFilters`"" -WorkingDir $originalRepoRoot | Out-Null
-
-                # Copy SonarQube coverage report to scan folder so sonarscanner end can pick it up
-                if ($script:scanFolder -and (Test-Path $sonarDir)) {
-                    $scanSonarDir = Join-Path $script:scanFolder "coverage" "sonarqube"
-                    New-Item -ItemType Directory -Path $scanSonarDir -Force | Out-Null
-                    Copy-Item -Path (Join-Path $sonarDir "*") -Destination $scanSonarDir -Force
-                }
-
-                $summaryFile = Join-Path $reportDir "Summary.txt"
-                if (Test-Path $summaryFile) {
-                    $summaryText = Get-Content $summaryFile -Raw
-                    if ($summaryText -match "Line coverage:\s+([\d.]+)%") { $script:coveragePct = [double]$Matches[1] }
-                    $totalCovered = 0; $totalLines = 0
-                    if ($summaryText -match "Covered lines:\s+(\d+)") { $totalCovered = [int]$Matches[1] }
-                    if ($summaryText -match "Coverable lines:\s+(\d+)") { $totalLines = [int]$Matches[1] }
-                    Write-AiLine "    Coverage: $($script:coveragePct)% ($totalCovered / $totalLines lines)" -ForegroundColor Cyan
-                    Write-Host "    HTML report: $(Join-Path $reportDir 'index.html')" -ForegroundColor DarkCyan
-                    Write-Host "    SonarQube report: $(Join-Path $sonarDir 'SonarQube.xml')" -ForegroundColor DarkGray
-                }
-                @{ ExitCode = 0; Details = $null }
-            } else {
-                Write-Host "    No coverage data collected" -ForegroundColor Yellow
-                @{ ExitCode = 0; Details = $null }
+            # Coverage files are in the original repo (tests run there, not in the scan folder). Only this run's reports
+            # count, whatever framework they were built for, and a run that left none fails the step (#3333).
+            $runReports = Get-RunCoberturaReport -TestsRoot (Join-Path $originalRepoRoot "tests") -RunStartedUtc $suitesStartedUtc
+            if ($runReports.LeftOut -gt 0) {
+                Write-Host "    Left out $($runReports.LeftOut) coverage report(s) earlier runs left" -ForegroundColor DarkGray
             }
+            $reportDir = Join-Path $originalRepoRoot "coverage-report"
+            $sonarDir = Join-Path $originalRepoRoot "coverage" "sonarqube"
+            $reports = $runReports.Cobertura -join ";"
+            $fileFilters = "-*.g.cs;-**/.whizbang-generated/*"
+
+            # An earlier run's summary must not be read as this run's.
+            $summaryFile = Join-Path $reportDir "Summary.txt"
+            Remove-Item -LiteralPath $summaryFile -ErrorAction Ignore
+
+            # Generate HTML + TextSummary + JsonSummary for human consumption
+            $exitCode = Invoke-ProcessWithProgress -FilePath "reportgenerator" -Arguments "`"-reports:$reports`" `"-targetdir:$reportDir`" `"-reporttypes:Html;TextSummary;JsonSummary`" `"-filefilters:$fileFilters`"" -WorkingDir $originalRepoRoot
+            if ($exitCode -ne 0) { throw "reportgenerator exited with code $exitCode" }
+
+            # Generate SonarQube format for local SonarQube ingestion (matches CI pipeline)
+            $exitCode = Invoke-ProcessWithProgress -FilePath "reportgenerator" -Arguments "`"-reports:$reports`" `"-targetdir:$sonarDir`" `"-reporttypes:SonarQube`" `"-filefilters:$fileFilters`"" -WorkingDir $originalRepoRoot
+            if ($exitCode -ne 0) { throw "reportgenerator exited with code $exitCode" }
+
+            # Copy SonarQube coverage report to scan folder so sonarscanner end can pick it up
+            if ($script:scanFolder -and (Test-Path $sonarDir)) {
+                $scanSonarDir = Join-Path $script:scanFolder "coverage" "sonarqube"
+                New-Item -ItemType Directory -Path $scanSonarDir -Force | Out-Null
+                Copy-Item -Path (Join-Path $sonarDir "*") -Destination $scanSonarDir -Force
+            }
+
+            $summaryText = if (Test-Path $summaryFile) { Get-Content $summaryFile -Raw } else { "" }
+            if ($summaryText -notmatch "Line coverage:\s+([\d.]+)%") { throw "reportgenerator reported no line coverage in '$summaryFile'" }
+            $script:coveragePct = [double]$Matches[1]
+            $totalCovered = 0; $totalLines = 0
+            if ($summaryText -match "Covered lines:\s+(\d+)") { $totalCovered = [int]$Matches[1] }
+            if ($summaryText -match "Coverable lines:\s+(\d+)") { $totalLines = [int]$Matches[1] }
+            Write-AiLine "    Coverage: $($script:coveragePct)% ($totalCovered / $totalLines lines)" -ForegroundColor Cyan
+            Write-Host "    HTML report: $(Join-Path $reportDir 'index.html')" -ForegroundColor DarkCyan
+            Write-Host "    SonarQube report: $(Join-Path $sonarDir 'SonarQube.xml')" -ForegroundColor DarkGray
+            @{ ExitCode = 0; Details = $null }
         }
+        if (-not $continue -and $FailFast) { return @{ Passed = $false; Steps = $script:steps } }
     }
 
     # Step 9: Sonar end (finish analysis started before build)

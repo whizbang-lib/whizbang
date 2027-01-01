@@ -46,7 +46,7 @@ namespace Whizbang.Data.EFCore.Postgres.Tests.Collective;
 [Category("Integration")]
 [Category("CollectiveEvents")]
 [Category("Shard3")]
-public class CollectiveDispatcherEFCoreIntegrationTests : IAsyncDisposable {
+public class CollectiveDispatcherEFCoreIntegrationTests {
   static CollectiveDispatcherEFCoreIntegrationTests() {
     AppContext.SetSwitch("Npgsql.EnableLegacyTimestampBehavior", false);
   }
@@ -103,7 +103,7 @@ public class CollectiveDispatcherEFCoreIntegrationTests : IAsyncDisposable {
     }
 
     var progressCalls = 0;
-    var result = await _buildDispatcher(new CollectiveApplyOptions { BatchSize = 2 }).DispatchAsync(
+    var result = await _buildDispatcher(new CollectiveDefaults { BatchSize = 2 }).DispatchAsync(
       evt: new ArchiveJobsCollectiveEvent {
         Scope = new TenantCollectiveScope("t-batch"),
         OccurredAt = DateTimeOffset.UtcNow,
@@ -416,11 +416,6 @@ public class CollectiveDispatcherEFCoreIntegrationTests : IAsyncDisposable {
     }
   }
 
-  public async ValueTask DisposeAsync() {
-    await TeardownAsync();
-    GC.SuppressFinalize(this);
-  }
-
   internal sealed class JobModel {
     public string Status { get; set; } = string.Empty;
     public DateTimeOffset? ArchivedAt { get; set; }
@@ -445,6 +440,7 @@ public class CollectiveDispatcherEFCoreIntegrationTests : IAsyncDisposable {
       _mapRow<JobModel>(modelBuilder, "wh_per_collective_job");
       _mapRow<JobStatusModel>(modelBuilder, "wh_per_collective_job_status");
       _mapRow<OverlayModel>(modelBuilder, "wh_per_collective_overlay");
+      _mapRow<StrongIdOverlayModel>(modelBuilder, "wh_per_collective_strong_id_overlay");
       // POLYMORPHIC model mapping: Data is a SCALAR jsonb column (Property + HasColumnType), NOT
       // ComplexProperty().ToJson(). This is exactly what a consumer's generator produces for perspective models with
       // [JsonPolymorphic] members (e.g. a tenant-fields model whose field cells are polymorphic). EF Core 10
@@ -455,6 +451,18 @@ public class CollectiveDispatcherEFCoreIntegrationTests : IAsyncDisposable {
         e.HasKey(x => x.Id);
         e.Property(x => x.Id).HasColumnName("id");
         e.Property(x => x.Data).HasColumnName("data").HasColumnType("jsonb");
+        e.Property(x => x.Metadata).HasColumnName("metadata").HasColumnType("jsonb");
+        e.Property(x => x.Scope).HasColumnName("scope").HasColumnType("jsonb");
+        e.Property(x => x.CreatedAt).HasColumnName("created_at");
+        e.Property(x => x.UpdatedAt).HasColumnName("updated_at");
+        e.Property(x => x.Version).HasColumnName("version");
+      });
+      modelBuilder.Entity<PerspectiveRow<PolymorphicStrongIdModel>>(e => {
+        e.ToTable("wh_per_collective_poly_strong_id");
+        e.HasKey(x => x.Id);
+        e.Property(x => x.Id).HasColumnName("id");
+        e.Property(x => x.Data).HasColumnName("data").HasColumnType("jsonb")
+          .HasConversion(Whizbang.Data.EFCore.Postgres.Perspectives.PerspectiveDocumentSerialization.ConverterFor<PolymorphicStrongIdModel>());
         e.Property(x => x.Metadata).HasColumnName("metadata").HasColumnType("jsonb");
         e.Property(x => x.Scope).HasColumnName("scope").HasColumnType("jsonb");
         e.Property(x => x.CreatedAt).HasColumnName("created_at");
@@ -556,6 +564,28 @@ public class CollectiveDispatcherEFCoreIntegrationTests : IAsyncDisposable {
         sys_updated_at TIMESTAMPTZ,
         version INTEGER NOT NULL
       );
+      CREATE TABLE IF NOT EXISTS wh_per_collective_strong_id_overlay (
+        id UUID PRIMARY KEY,
+        data JSONB NOT NULL,
+        metadata JSONB NOT NULL,
+        scope JSONB NOT NULL,
+        created_at TIMESTAMPTZ NOT NULL,
+        updated_at TIMESTAMPTZ NOT NULL,
+        sys_created_at TIMESTAMPTZ,
+        sys_updated_at TIMESTAMPTZ,
+        version INTEGER NOT NULL
+      );
+      CREATE TABLE IF NOT EXISTS wh_per_collective_poly_strong_id (
+        id UUID PRIMARY KEY,
+        data JSONB NOT NULL,
+        metadata JSONB NOT NULL,
+        scope JSONB NOT NULL,
+        created_at TIMESTAMPTZ NOT NULL,
+        updated_at TIMESTAMPTZ NOT NULL,
+        sys_created_at TIMESTAMPTZ,
+        sys_updated_at TIMESTAMPTZ,
+        version INTEGER NOT NULL
+      );
       """);
   }
 
@@ -617,7 +647,7 @@ public class CollectiveDispatcherEFCoreIntegrationTests : IAsyncDisposable {
     return (await reader.GetFieldValueAsync<DateTime>(0), reader.GetInt32(1));
   }
 
-  private static CollectiveDispatcher _buildDispatcher(CollectiveApplyOptions? applyOptions = null) {
+  private static CollectiveDispatcher _buildDispatcher(CollectiveDefaults? applyOptions = null) {
     var services = new ServiceCollection();
     var handler = new JobPerspective();
     services.AddSingleton(handler);
@@ -896,6 +926,162 @@ public class CollectiveDispatcherEFCoreIntegrationTests : IAsyncDisposable {
         Expression<Func<PerspectiveRow<OverlayModel>, bool>>? Where) : ICollectiveSpec<OverlayModel>;
   }
 
+  internal sealed class StrongIdOverlayModel {
+    public TestOrderId OrderId { get; set; }
+    public bool IsActive { get; set; }
+    public Guid GlobalTemplateId { get; set; }
+  }
+
+  internal sealed class StrongIdOverlayActivePerspective {
+    [System.Diagnostics.CodeAnalysis.SuppressMessage("Minor Code Smell", "S2325:Methods and properties that don't access instance data should be static", Justification = "Invoked through the instance invoker the generator emits; a static member does not compile there.")]
+    public ICollectiveSpec<StrongIdOverlayModel> SetActive(SetActiveEvent e) {
+      var activated = TestOrderId.From(e.OverlayId);
+      return new WhereSpec(
+        s => s.SetProperty(o => o.IsActive, o => o.OrderId == activated),
+        r => r.Data.GlobalTemplateId == e.GlobalTemplateId);
+    }
+
+    private sealed record WhereSpec(
+        Expression<Action<ICollectiveSetters<StrongIdOverlayModel>>> Setters,
+        Expression<Func<PerspectiveRow<StrongIdOverlayModel>, bool>>? Where) : ICollectiveSpec<StrongIdOverlayModel>;
+  }
+
+  /// <summary>
+  /// A computed setter that compares a strong id finds the row whatever form the id is stored in, the object form an
+  /// earlier release wrote or the UUID string (#2518).
+  /// </summary>
+  [Test]
+  public async Task DispatchAsync_AComparisonOnAStrongId_MatchesItInEitherStoredFormAsync() {
+    var gid = Guid.CreateVersion7();
+    var (objectForm, uuidString) = (Guid.CreateVersion7(), Guid.CreateVersion7());
+    await _seedStrongIdOverlayAsync(objectForm, $$"""{"Value": "{{objectForm}}"}""", gid);
+    await _seedStrongIdOverlayAsync(uuidString, $"\"{uuidString}\"", gid);
+    var services = new ServiceCollection();
+    services.AddSingleton(new StrongIdOverlayActivePerspective());
+    var dispatcher = new CollectiveDispatcher(
+      services.BuildServiceProvider(),
+      [new(typeof(StrongIdOverlayModel), typeof(SetActiveEvent), typeof(StrongIdOverlayActivePerspective),
+        nameof(StrongIdOverlayActivePerspective.SetActive), CollectiveScopeHandling.Custom, CollectiveSpecKind.Linq,
+        static (h, e, _) => ((StrongIdOverlayActivePerspective)h).SetActive((SetActiveEvent)e))],
+      [new TenantCollectiveScopeResolver()],
+      [new EFCoreCollectiveEventExecutor<StrongIdOverlayModel>()]);
+    async Task<bool> activateAsync(Guid target) {
+      await dispatcher.DispatchAsync(
+        new SetActiveEvent { OverlayId = target, GlobalTemplateId = gid, Scope = new TenantCollectiveScope("t-A") },
+        Guid.NewGuid(), _ctx!, default);
+      return await _readStrongIdOverlayActiveAsync(target);
+    }
+
+    var objectFormMatched = await activateAsync(objectForm);
+    var uuidStringMatched = await activateAsync(uuidString);
+
+    await Assert.That(objectFormMatched).IsTrue().Because("the comparison reads the object form's Value");
+    await Assert.That(uuidStringMatched).IsTrue();
+    await Assert.That(await _readStrongIdOverlayActiveAsync(objectForm)).IsFalse()
+      .Because("the second event's comparison is false for the first row");
+  }
+
+  public sealed class PolymorphicStrongIdModel {
+    public TestOrderId OrderId { get; set; }
+    public bool IsActive { get; set; }
+    public TestOrderId GroupId { get; set; }
+  }
+
+  internal sealed class PolymorphicStrongIdPerspective {
+    [System.Diagnostics.CodeAnalysis.SuppressMessage("Minor Code Smell", "S2325:Methods and properties that don't access instance data should be static", Justification = "Invoked through the instance invoker the generator emits; a static member does not compile there.")]
+    public ICollectiveSpec<PolymorphicStrongIdModel> SetActiveAndGroup(SetActiveEvent e) {
+      var activated = TestOrderId.From(e.OverlayId);
+      var group = TestOrderId.From(e.GlobalTemplateId);
+      return new WhereSpec(
+        s => s.SetProperty(o => o.IsActive, o => o.OrderId == activated)
+              .SetProperty(o => o.GroupId, group),
+        r => r.Data.GroupId == group);
+    }
+
+    private sealed record WhereSpec(
+        Expression<Action<ICollectiveSetters<PolymorphicStrongIdModel>>> Setters,
+        Expression<Func<PerspectiveRow<PolymorphicStrongIdModel>, bool>>? Where) : ICollectiveSpec<PolymorphicStrongIdModel>;
+  }
+
+  /// <summary>
+  /// On a polymorphic table (scalar <c>jsonb</c> mapping), collective setters and predicates handle strongly-typed
+  /// ids (including inherited properties) in both stored forms (#3096).
+  /// </summary>
+  [Test]
+  public async Task DispatchAsync_PolymorphicTableWithStrongIds_MatchesBothFormsAndWritesGateFormAsync() {
+    var group = Guid.CreateVersion7();
+    var (objectForm, uuidString) = (Guid.CreateVersion7(), Guid.CreateVersion7());
+    await using (var conn = new NpgsqlConnection(_connectionString)) {
+      await conn.OpenAsync();
+      var scopeJson = JsonSerializer.Serialize(new PerspectiveScope { TenantId = "t-A" });
+      await conn.ExecuteAsync("""
+        INSERT INTO wh_per_collective_poly_strong_id (id, data, metadata, scope, created_at, updated_at, version)
+        VALUES
+          (@id1, @d1::jsonb, '{}'::jsonb, @scope::jsonb, now(), now(), 1),
+          (@id2, @d2::jsonb, '{}'::jsonb, @scope::jsonb, now(), now(), 1);
+        """, new {
+        id1 = objectForm,
+        d1 = $$$"""{"OrderId": {"Value": "{{{objectForm}}}"}, "IsActive": false, "GroupId": {"Value": "{{{group}}}"}}""",
+        id2 = uuidString,
+        d2 = $$"""{"OrderId": "{{uuidString}}", "IsActive": false, "GroupId": "{{group}}"}""",
+        scope = scopeJson,
+      });
+    }
+    var services = new ServiceCollection();
+    services.AddSingleton(new PolymorphicStrongIdPerspective());
+    var dispatcher = new CollectiveDispatcher(
+      services.BuildServiceProvider(),
+      [new(typeof(PolymorphicStrongIdModel), typeof(SetActiveEvent), typeof(PolymorphicStrongIdPerspective),
+        nameof(PolymorphicStrongIdPerspective.SetActiveAndGroup), CollectiveScopeHandling.Custom, CollectiveSpecKind.Linq,
+        static (h, e, _) => ((PolymorphicStrongIdPerspective)h).SetActiveAndGroup((SetActiveEvent)e))],
+      [new TenantCollectiveScopeResolver()],
+      [new EFCoreCollectiveEventExecutor<PolymorphicStrongIdModel>()]);
+
+    var result = await dispatcher.DispatchAsync(
+      new SetActiveEvent { OverlayId = objectForm, GlobalTemplateId = group, Scope = new TenantCollectiveScope("t-A") },
+      Guid.NewGuid(), _ctx!, default);
+
+    await Assert.That(result.AffectedRowCount).IsEqualTo(2);
+    await using var check = new NpgsqlConnection(_connectionString);
+    await check.OpenAsync();
+    var active1 = await check.ExecuteScalarAsync<bool>("SELECT (data->>'IsActive')::bool FROM wh_per_collective_poly_strong_id WHERE id = @id;", new { id = objectForm });
+    var active2 = await check.ExecuteScalarAsync<bool>("SELECT (data->>'IsActive')::bool FROM wh_per_collective_poly_strong_id WHERE id = @id;", new { id = uuidString });
+    var storedGroup = await check.ExecuteScalarAsync<string>("SELECT (data->'GroupId')::text FROM wh_per_collective_poly_strong_id WHERE id = @id;", new { id = objectForm });
+    await Assert.That(active1).IsTrue();
+    await Assert.That(active2).IsFalse();
+    await Assert.That(storedGroup).IsEqualTo($$"""{"Value": "{{group}}"}""");
+
+    // When the gate is open (or scoped to UUID string), the collective setter writes the UUID string instead.
+    using (Whizbang.Data.Postgres.StrongIdDocumentForms.ScopeTo(uuidString: true)) {
+      var openResult = await dispatcher.DispatchAsync(
+        new SetActiveEvent { OverlayId = uuidString, GlobalTemplateId = group, Scope = new TenantCollectiveScope("t-A") },
+        Guid.NewGuid(), _ctx!, default);
+      await Assert.That(openResult.AffectedRowCount).IsEqualTo(2);
+    }
+    var storedGroupAfterOpen = await check.ExecuteScalarAsync<string>("SELECT (data->'GroupId')::text FROM wh_per_collective_poly_strong_id WHERE id = @id;", new { id = objectForm });
+    await Assert.That(storedGroupAfterOpen).IsEqualTo($"\"{group}\"");
+  }
+
+  private async Task _seedStrongIdOverlayAsync(Guid id, string storedOrderId, Guid globalTemplateId) {
+    await using var conn = new NpgsqlConnection(_connectionString);
+    await conn.OpenAsync();
+    var data = $$"""{"OrderId": {{storedOrderId}}, "IsActive": false, "GlobalTemplateId": "{{globalTemplateId}}"}""";
+    var scopeJson = JsonSerializer.Serialize(new PerspectiveScope { TenantId = "t-A" });
+    await conn.ExecuteAsync("""
+      INSERT INTO wh_per_collective_strong_id_overlay (id, data, metadata, scope, created_at, updated_at, version)
+      VALUES (@id, @data::jsonb, '{}'::jsonb, @scope::jsonb, now(), now(), 1);
+      """, new { id, data, scope = scopeJson });
+  }
+
+  private async Task<bool> _readStrongIdOverlayActiveAsync(Guid id) {
+    await using var conn = new NpgsqlConnection(_connectionString);
+    await conn.OpenAsync();
+    await using var cmd = conn.CreateCommand();
+    cmd.CommandText = "SELECT (data->>'IsActive')::bool FROM wh_per_collective_strong_id_overlay WHERE id = @id;";
+    cmd.Parameters.AddWithValue(nameof(id), id);
+    return (bool)(await cmd.ExecuteScalarAsync())!;
+  }
+
   [Test]
   public async Task DispatchAsync_TwoAppliesSameModelSameEvent_BothApplyAsync() {
     var gid = Guid.NewGuid();
@@ -1170,7 +1356,7 @@ public class CollectiveDispatcherEFCoreIntegrationTests : IAsyncDisposable {
     return result == DBNull.Value || result is null ? null : (string)result;
   }
 
-  private static CollectiveDispatcher _buildSetTagDispatcher(CollectiveApplyOptions? options = null) {
+  private static CollectiveDispatcher _buildSetTagDispatcher(CollectiveDefaults? options = null) {
     var services = new ServiceCollection();
     var handler = new SetTagPerspective();
     services.AddSingleton(handler);
@@ -1202,7 +1388,7 @@ public class CollectiveDispatcherEFCoreIntegrationTests : IAsyncDisposable {
     await _seedCellsAsync(id, tenantId: "t-timeout", tag: "before");
     _capturedSql.Clear();
 
-    await _buildSetTagDispatcher(new CollectiveApplyOptions { StatementTimeoutSeconds = 30 }).DispatchAsync(
+    await _buildSetTagDispatcher(new CollectiveDefaults { StatementTimeoutSeconds = 30 }).DispatchAsync(
       evt: new SetTagCollectiveEvent { Scope = new TenantCollectiveScope("t-timeout"), Tag = "after" },
       collectiveEventId: Guid.NewGuid(),
       dbContextOrSession: _ctx!,
@@ -1268,7 +1454,7 @@ public class CollectiveDispatcherEFCoreIntegrationTests : IAsyncDisposable {
     }
     _capturedSql.Clear();
 
-    await _buildSetTagDispatcher(new CollectiveApplyOptions { BatchSize = 2 }).DispatchAsync(
+    await _buildSetTagDispatcher(new CollectiveDefaults { BatchSize = 2 }).DispatchAsync(
       evt: new SetTagCollectiveEvent { Scope = new TenantCollectiveScope("t-batch"), Tag = "after" },
       collectiveEventId: Guid.NewGuid(),
       dbContextOrSession: _ctx!,
@@ -1299,7 +1485,7 @@ public class CollectiveDispatcherEFCoreIntegrationTests : IAsyncDisposable {
       .Because("By default a collective apply serializes per (table, scope) via an exclusive advisory lock.");
 
     _capturedSql.Clear();
-    await _buildSetTagDispatcher(new CollectiveApplyOptions { SerializeApplies = false }).DispatchAsync(
+    await _buildSetTagDispatcher(new CollectiveDefaults { SerializeApplies = false }).DispatchAsync(
       evt: new SetTagCollectiveEvent { Scope = new TenantCollectiveScope("t-lock"), Tag = "b" },
       collectiveEventId: Guid.NewGuid(), dbContextOrSession: _ctx!, cancellationToken: default);
     await Assert.That(_capturedSql.Any(c => c.Contains("pg_advisory_xact_lock", StringComparison.OrdinalIgnoreCase))).IsFalse()
@@ -1342,7 +1528,7 @@ public class CollectiveDispatcherEFCoreIntegrationTests : IAsyncDisposable {
 
     var started = Stopwatch.StartNew();
     var busy = await Assert.That(async () =>
-        await _buildSetTagDispatcher(new CollectiveApplyOptions { LockWaitSeconds = 2, LockWaitRenewals = 0 }).DispatchAsync(
+        await _buildSetTagDispatcher(new CollectiveDefaults { LockWaitSeconds = 2, LockWaitRenewals = 0 }).DispatchAsync(
           evt: new SetTagCollectiveEvent { Scope = new TenantCollectiveScope("t-lockbusy"), Tag = "after" },
           collectiveEventId: Guid.NewGuid(), dbContextOrSession: _ctx!, cancellationToken: cancellationToken))
       .Throws<CollectiveApplyLockBusyException>()
@@ -1380,7 +1566,7 @@ public class CollectiveDispatcherEFCoreIntegrationTests : IAsyncDisposable {
     }
 
     var reports = 0;
-    await _buildSetTagDispatcher(new CollectiveApplyOptions { LockWaitSeconds = 1, LockWaitRenewals = 3 }).DispatchAsync(
+    await _buildSetTagDispatcher(new CollectiveDefaults { LockWaitSeconds = 1, LockWaitRenewals = 3 }).DispatchAsync(
       evt: new SetTagCollectiveEvent { Scope = new TenantCollectiveScope("t-lockwait"), Tag = "after" },
       collectiveEventId: Guid.NewGuid(), dbContextOrSession: _ctx!,
       onBatchApplied: async ct => {
@@ -1417,7 +1603,7 @@ public class CollectiveDispatcherEFCoreIntegrationTests : IAsyncDisposable {
 
     var reports = 0;
     var busy = await Assert.That(async () =>
-        await _buildSetTagDispatcher(new CollectiveApplyOptions { LockWaitSeconds = 1, LockWaitRenewals = 2 }).DispatchAsync(
+        await _buildSetTagDispatcher(new CollectiveDefaults { LockWaitSeconds = 1, LockWaitRenewals = 2 }).DispatchAsync(
           evt: new SetTagCollectiveEvent { Scope = new TenantCollectiveScope("t-lockheld"), Tag = "after" },
           collectiveEventId: Guid.NewGuid(), dbContextOrSession: _ctx!,
           onBatchApplied: _ => { Interlocked.Increment(ref reports); return ValueTask.CompletedTask; },
@@ -1441,7 +1627,7 @@ public class CollectiveDispatcherEFCoreIntegrationTests : IAsyncDisposable {
     await _seedCellsAsync(id, tenantId: "t-nobound", tag: "before");
     _capturedSql.Clear();
 
-    await _buildSetTagDispatcher(new CollectiveApplyOptions { LockWaitSeconds = null }).DispatchAsync(
+    await _buildSetTagDispatcher(new CollectiveDefaults { LockWaitSeconds = null }).DispatchAsync(
       evt: new SetTagCollectiveEvent { Scope = new TenantCollectiveScope("t-nobound"), Tag = "after" },
       collectiveEventId: Guid.NewGuid(), dbContextOrSession: _ctx!, cancellationToken: default);
 

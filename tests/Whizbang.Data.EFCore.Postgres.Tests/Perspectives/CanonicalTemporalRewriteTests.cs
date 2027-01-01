@@ -4,6 +4,7 @@
 using System.Collections.Immutable;
 using System.Text.Json.Serialization;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.EntityFrameworkCore.Metadata;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
@@ -90,8 +91,10 @@ public class CanonicalTemporalRewriteTests {
   private static RewriteContext _context() {
     OpaqueDocumentFixture.EnsureRegistered();
     OpaqueNodeFixture.EnsureRegistered();
+    // EF Core fails the 21st provider a process builds; ignore it so this result never depends on what shares the shard (#2748).
     return new RewriteContext(new DbContextOptionsBuilder<RewriteContext>()
       .UseNpgsql("Host=localhost;Database=probe;Username=u;Password=p", npgsql => npgsql.UseWhizbangFunctions())
+      .ConfigureWarnings(w => w.Ignore(CoreEventId.ManyServiceProvidersCreatedWarning))
       .Options);
   }
 
@@ -104,8 +107,10 @@ public class CanonicalTemporalRewriteTests {
 
   private static OpaqueMappedContext _opaqueMappedContext() {
     JsonContextRegistry.RegisterContext(MappedModelJsonContext.Default);
+    // EF Core fails the 21st provider a process builds; ignore it so this result never depends on what shares the shard (#2748).
     return new OpaqueMappedContext(new DbContextOptionsBuilder<OpaqueMappedContext>()
       .UseNpgsql("Host=localhost;Database=probe;Username=u;Password=p", npgsql => npgsql.UseWhizbangFunctions())
+      .ConfigureWarnings(w => w.Ignore(CoreEventId.ManyServiceProvidersCreatedWarning))
       .Options);
   }
 

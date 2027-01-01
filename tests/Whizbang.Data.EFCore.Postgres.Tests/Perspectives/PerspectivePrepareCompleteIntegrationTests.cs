@@ -36,12 +36,12 @@ namespace Whizbang.Data.EFCore.Postgres.Tests.Perspectives;
 [Category("Integration")]
 [Category("Shard4")]
 public partial class PerspectivePrepareCompleteIntegrationTests : EFCoreTestBase {
-  private const string ACTION_TABLE = "wh_per_action_test";
-  private const string PROGRESS_TABLE = "wh_per_item_progress";
-  private const string SPLIT_CLASS_TABLE = "wh_per_split_class_snapshot";
-  private const string SPLIT_RECORD_TABLE = "wh_per_init_only_split";
-  private const string EXTRACTED_TABLE = "wh_per_init_only_extracted";
-  private const string CAPPED_TABLE = "wh_per_prepared_apply_capped_item";
+  private const string ACTION_TABLE = "wh_per_action_test__store";
+  private const string PROGRESS_TABLE = "wh_per_item_progress__store";
+  private const string SPLIT_CLASS_TABLE = "wh_per_split_class_snapshot__store";
+  private const string SPLIT_RECORD_TABLE = "wh_per_init_only_split__store";
+  private const string EXTRACTED_TABLE = "wh_per_init_only_extracted__store";
+  private const string CAPPED_TABLE = "wh_per_prepared_apply_capped_item__store";
 
   // ---------------------------------------------------------------------------------------------------------------
   // The batch write stores what the per-pair path stores
@@ -231,6 +231,47 @@ public partial class PerspectivePrepareCompleteIntegrationTests : EFCoreTestBase
     await Assert.That(snapshotA.HasValue).IsTrue()
       .Because("stream A has now folded its third event since its last snapshot");
     await Assert.That(snapshotA.GetValueOrDefault().SnapshotEventId).IsEqualTo(aThird.MessageId.Value);
+  }
+
+  [Test]
+  [Arguments(false)]
+  [Arguments(true)]
+  public async Task EventsThatArriveOnePerDrain_AreSnapshottedAtTheInterval_ThoughEachDrainHasItsOwnRunnerAsync(bool setBased) {
+    // #3360: the count is stored with the row, in the row's own write, so it holds across runners, instances and restarts.
+    await using var dataSource = NpgsqlDataSource.Create(ConnectionString);
+    var snapshots = new EFCorePerspectiveSnapshotStore(dataSource);
+    var eventStore = new InMemoryEventStore();
+    var stream = Guid.CreateVersion7();
+    IPerspectiveRunner Runner(IEventStore events, WorkCoordinationDbContext context, IPerspectivePurgeMarkerStore? markers,
+        Func<object, object>? wrapStore, IPerspectiveApplyCoordinator? coordinator) =>
+      _generated("ActionTestPerspectiveRunner", _services<ActionTestPerspective>(markers), events,
+        _wrap(wrapStore, new EFCorePostgresPerspectiveStore<ActionTestModel>(context, ACTION_TABLE)), snapshots,
+        Options.Create(new PerspectiveSnapshotOptions { Enabled = true, SnapshotEveryNEvents = 3, MaxSnapshotsPerStream = 10 }),
+        coordinator);
+
+    var taken = new List<Guid?>();
+    var applied = new List<Guid>();
+    for (var i = 1; i <= 5; i++) {
+      var next = i == 1
+        ? await _appendAsync(eventStore, stream, new ActionTestCreatedEvent { StreamId = stream, Name = "a", Value = 1 }, i)
+        : await _appendAsync(eventStore, stream, new ActionTestUpdatedEvent { StreamId = stream, NewValue = i }, i);
+      var cursor = applied.Count == 0 ? (Guid?)null : applied[^1];
+      if (setBased) {
+        await _setBasedAsync(Runner, eventStore, stream, "action_test", cursor, [next]);
+      } else {
+        await _perPairAsync(Runner, eventStore, stream, "action_test", cursor, [next]);
+      }
+      applied.Add(next.MessageId.Value);
+      taken.Add((await snapshots.GetLatestSnapshotAsync(stream, "action_test"))?.SnapshotEventId);
+    }
+
+    await Assert.That(taken).IsEquivalentTo(new Guid?[] { null, null, applied[2], applied[2], applied[2] },
+      TUnit.Assertions.Enums.CollectionOrdering.Matching);
+    // Both reads an apply makes return the count: the stream's own and a batch's.
+    await using var context = CreateDbContext();
+    IPerspectiveStore<ActionTestModel> store = new EFCorePostgresPerspectiveStore<ActionTestModel>(context, ACTION_TABLE);
+    await Assert.That((await store.ReadForApplyAsync(stream)).Metadata!.EventsSinceSnapshot).IsEqualTo(2);
+    await Assert.That((await store.ReadForApplyManyAsync([stream]))![stream].ApplyRead.Metadata!.EventsSinceSnapshot).IsEqualTo(2);
   }
 
   // ---------------------------------------------------------------------------------------------------------------

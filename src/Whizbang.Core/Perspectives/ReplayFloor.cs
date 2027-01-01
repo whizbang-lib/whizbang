@@ -36,12 +36,14 @@ public static class ReplayFloor {
   /// <param name="stream">Every event of the stream the replay reads (the perspective's types), in any order.</param>
   /// <param name="snapshotVersion">The stream version the snapshot was taken at; null when it records none.</param>
   /// <param name="triggeringEventId">The event the rewind is for.</param>
+  /// <param name="rule">The stream order rule the rewind folds by (#2994).</param>
   /// <returns>Whether the rewind may restore the snapshot and replay the events above its version.</returns>
   /// <docs>fundamentals/perspectives/rewind#snapshot-selection</docs>
   /// <tests>tests/Whizbang.Core.Unit.Perspectives.Tests/Perspectives/ReplayFloorTests.cs:Qualifies_WhenTheOriginOrderPutsAnEventAboveTheSnapshotBeforeOneItHolds_IsFalseAsync</tests>
   /// <tests>tests/Whizbang.Core.Unit.Perspectives.Tests/Perspectives/ReplayFloorTests.cs:Qualifies_WhenTheHeldEventsComeFirstInReplayOrder_IsTrueAsync</tests>
   /// <tests>tests/Whizbang.Core.Unit.Perspectives.Tests/Perspectives/ReplayFloorTests.cs:AQualifyingFloor_AndTheReplayAboveIt_FoldTheStreamInTheOrderAFullReplayFoldsItAsync</tests>
-  public static bool Qualifies(IReadOnlyList<MessageEnvelope<IEvent>> stream, int? snapshotVersion, Guid triggeringEventId) {
+  public static bool Qualifies(
+      IReadOnlyList<MessageEnvelope<IEvent>> stream, int? snapshotVersion, Guid triggeringEventId, StreamOrderRule rule) {
     ArgumentNullException.ThrowIfNull(stream);
     if (snapshotVersion is not int version || stream.Any(e => e.LocalStreamVersion is null)) {
       return false;
@@ -51,6 +53,6 @@ public static class ReplayFloor {
       return false;
     }
     var held = stream.Count(e => e.LocalStreamVersion <= version);
-    return ReplayEventOrder.Order(stream).Take(held).All(e => e.LocalStreamVersion <= version);
+    return ReplayEventOrder.Order(stream, rule).Take(held).All(e => e.LocalStreamVersion <= version);
   }
 }

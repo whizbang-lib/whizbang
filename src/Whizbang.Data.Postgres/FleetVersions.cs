@@ -55,14 +55,14 @@ public static class FleetVersions {
     var target = string.IsNullOrEmpty(schema) ? "public" : schema.Replace("\"", string.Empty);
     var quoted = "\"" + target.Replace("\"", "\"\"") + "\"";
 
-    await using (var exists = new NpgsqlCommand("SELECT to_regclass($1) IS NOT NULL", connection)) {
+    await using (var exists = new WhizbangNpgsqlCommand("SELECT to_regclass($1) IS NOT NULL", connection)) {
       exists.Parameters.AddWithValue($"{quoted}.wh_service_instances");
       if (await exists.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false) is not true) {
         return [];
       }
     }
 
-    await using var command = new NpgsqlCommand(
+    await using var command = new WhizbangNpgsqlCommand(
       "SELECT DISTINCT coalesce(metadata ->> 'Version', $2) AS release "
       + $"FROM {quoted}.wh_service_instances "
       + $"WHERE instance_id <> $1 AND instance_id IN (SELECT l.instance_id FROM {quoted}.wh_live_instance_ids() l) "

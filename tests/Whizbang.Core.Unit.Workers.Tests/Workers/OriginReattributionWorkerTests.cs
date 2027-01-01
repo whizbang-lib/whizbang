@@ -1,6 +1,8 @@
 // Copyright (c) whizbang-lib contributors.
 // SPDX-License-Identifier: MIT
 
+using System.Data;
+using System.Data.Common;
 using System.Diagnostics.Metrics;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
@@ -77,14 +79,20 @@ public class OriginReattributionWorkerTests {
   }
 
   private static async Task<Host> _hostAsync(
-      bool? maintainer = true, string[]? ownedDomains = null, StreamIntegrityMetrics? metrics = null, bool routing = true) {
+      bool? maintainer = true, string[]? ownedDomains = null, StreamIntegrityMetrics? metrics = null, bool routing = true,
+      IMaintenanceLane? lane = null, bool withCoordinator = true) {
     var clock = new FakeTimeProvider(_origin);
     var coordinator = new WalkingCoordinator();
     var housekeeping = new HousekeepingCoordinator(
       new HousekeepingCoordinator.Settings { SettledCooldown = TimeSpan.Zero, MaxDeferral = TimeSpan.FromHours(1) }, clock);
     var services = new ServiceCollection();
-    services.AddScoped<IWorkCoordinator>(_ => coordinator);
+    if (withCoordinator) {
+      services.AddScoped<IWorkCoordinator>(_ => coordinator);
+    }
     services.AddSingleton(housekeeping);
+    if (lane is not null) {
+      services.AddSingleton<IMaintenanceLane>(lane);
+    }
     if (routing) {
       services.AddSingleton(Options.Create(new RoutingOptions().OwnDomains(ownedDomains ?? ["App.Contracts.Orders"])));
     }
@@ -321,12 +329,69 @@ public class OriginReattributionWorkerTests {
   }
 
   [Test]
+  public async Task Pass_WithNoOwnedDomains_SkipsHeavyLaneAcquisitionAsync() {
+    var lane = new RecordingLane();
+    await using var host = await _hostAsync(maintainer: true, ownedDomains: [], lane: lane);
+
+    var batches = await _worker(host).RunPassAsync(CancellationToken.None);
+
+    await Assert.That(batches).IsEqualTo(0);
+    await Assert.That(lane.Acquired).IsEmpty()
+      .Because("without owned domains the worker returns immediately without touching the database");
+  }
+
+  [Test]
+  public async Task Pass_WithoutCoordinatorOrRouting_SkipsHeavyLaneAcquisitionAsync() {
+    var noCoordLane = new RecordingLane();
+    await using (var host = await _hostAsync(maintainer: true, lane: noCoordLane, withCoordinator: false)) {
+      await Assert.That(await _worker(host).RunPassAsync(CancellationToken.None)).IsEqualTo(0);
+    }
+    await Assert.That(noCoordLane.Acquired).IsEmpty();
+
+    var noRoutingLane = new RecordingLane();
+    await using (var host = await _hostAsync(maintainer: true, routing: false, lane: noRoutingLane)) {
+      await Assert.That(await _worker(host).RunPassAsync(CancellationToken.None)).IsEqualTo(0);
+    }
+    await Assert.That(noRoutingLane.Acquired).IsEmpty();
+  }
+
+  [Test]
   public async Task Constructor_NullOptions_ThrowsAsync() {
     await using var sp = new ServiceCollection().BuildServiceProvider();
 
     await Assert.That(() => new OriginReattributionWorker(
       sp.GetRequiredService<IServiceScopeFactory>(), null!, NullLogger<OriginReattributionWorker>.Instance))
       .Throws<ArgumentNullException>();
+  }
+
+  private sealed class RecordingLane : IMaintenanceLane {
+    public bool IsAvailable => true;
+    public List<MaintenanceLaneSlot> Acquired { get; } = [];
+    public ValueTask<IMaintenanceLaneLease> AcquireAsync(MaintenanceLaneSlot slot, CancellationToken cancellationToken) {
+      Acquired.Add(slot);
+      return ValueTask.FromResult<IMaintenanceLaneLease>(new StubLease());
+    }
+    public void ReleaseOnRoleLoss() { }
+    private sealed class StubLease : IMaintenanceLaneLease {
+      private readonly StubDbConnection _connection = new();
+      public ValueTask<DbConnection> OpenAsync(CancellationToken cancellationToken) =>
+        ValueTask.FromResult<DbConnection>(_connection);
+      public ValueTask<bool> EndCycleAsync(bool heavyCycleEnded) => ValueTask.FromResult(false);
+      public ValueTask DisposeAsync() => _connection.DisposeAsync();
+    }
+    private sealed class StubDbConnection : DbConnection {
+      [System.Diagnostics.CodeAnalysis.AllowNull]
+      public override string ConnectionString { get; set; } = string.Empty;
+      public override string Database => string.Empty;
+      public override string DataSource => string.Empty;
+      public override string ServerVersion => string.Empty;
+      public override ConnectionState State => ConnectionState.Open;
+      public override void ChangeDatabase(string databaseName) { }
+      public override void Close() { }
+      public override void Open() { }
+      protected override DbTransaction BeginDbTransaction(IsolationLevel isolationLevel) => throw new NotSupportedException();
+      protected override DbCommand CreateDbCommand() => throw new NotSupportedException();
+    }
   }
 
   private sealed class CaptureLogger : ILogger<OriginReattributionWorker> {

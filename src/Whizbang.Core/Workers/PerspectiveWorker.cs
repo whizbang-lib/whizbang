@@ -4,6 +4,7 @@
 using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Diagnostics.CodeAnalysis;
+using System.Runtime.CompilerServices;
 using System.Text.Json;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
@@ -101,9 +102,10 @@ public partial class PerspectiveWorker(
   // When a run of transient database failures escalates to one Error, and its recovery line (#1986); null takes the
   // defaults.
   DatabaseFailureEscalationOptions? databaseFailureEscalation = null
-) : BackgroundService, Whizbang.Core.Startup.IStartAbandonedObserver {
+) : BackgroundService, Whizbang.Core.Startup.IStartAbandonedObserver, IPartitionHandoverParticipant {
 #pragma warning restore S107
   private const string METRIC_TAG_PERSPECTIVE_NAME = "perspective_name";
+  private const string METRIC_TAG_REASON = "reason";
 
   /// <summary>
   /// The detached lifecycle stages this worker started and that are still running. Its stop waits for them, so they finish
@@ -238,6 +240,10 @@ public partial class PerspectiveWorker(
 
   private readonly IPerspectiveSnapshotStore _snapshotStore = snapshotStore;
   private readonly PerspectiveRewindOptions _rewindOptions = rewindOptions.Value;
+  // #3256: the repair rewinds this instance runs at a time (PerspectiveRewindOptions.MaxConcurrentRepairRewinds); null for no bound.
+  private readonly SemaphoreSlim? _repairRewindSlots = rewindOptions.Value.MaxConcurrentRepairRewinds > 0
+    ? new SemaphoreSlim(rewindOptions.Value.MaxConcurrentRepairRewinds, rewindOptions.Value.MaxConcurrentRepairRewinds)
+    : null;
   // A second logger, deliberately on its own category so an operator can turn the startup scan's
   // chatter up or down without touching the worker's own level.
   [System.Diagnostics.CodeAnalysis.SuppressMessage("Minor Code Smell", "S6669:Logger fields should be named \"logger\"", Justification = "The name distinguishes this logger from the worker's own _logger; the rule assumes one logger per type.")]
@@ -307,7 +313,7 @@ public partial class PerspectiveWorker(
   /// same instance retrieved from
   /// <see cref="ConcurrentDictionary{TKey,TValue}.GetOrAdd(TKey,Func{TKey,TValue})"/>.
   /// </summary>
-  private sealed class StreamAffinityGateEntry(long createdUtcTicks) : IDisposable {
+  internal sealed class StreamAffinityGateEntry(long createdUtcTicks) : IDisposable {
     public readonly SemaphoreSlim Semaphore = new(1, 1);
     /// <summary>Worker-clock UTC ticks of the last acquire or release.</summary>
     public long LastActivityTicks = createdUtcTicks;
@@ -377,13 +383,19 @@ public partial class PerspectiveWorker(
   }
 
   /// <inheritdoc />
-  /// <remarks>Once the worker has stopped it waits for the detached lifecycle stages it started (#1721).</remarks>
+  /// <remarks>
+  /// Once the worker has stopped it waits, for as long as the host's shutdown timeout allows, for the detached lifecycle
+  /// stages (#1721) and the terminal stages of every batch (#3149) it started.
+  /// </remarks>
   public override async Task StopAsync(CancellationToken cancellationToken) {
     foreach (var wake in _collectiveHoldWakes.Values) {
       wake.Timer.Dispose();
     }
     _collectiveHoldWakes.Clear();
     await base.StopAsync(cancellationToken).ConfigureAwait(false);
+    // #2247: the loops have stopped, so the held models are flushed before the stages still running, the flush's own
+    // among them, are waited for.
+    await _stopWriteBehindAsync(cancellationToken).ConfigureAwait(false);
     await DetachedWork.DrainAsync(cancellationToken).ConfigureAwait(false);
   }
   private readonly LeaseRenewalWorkerOptions _leaseRenewalOptions = leaseRenewalOptions.Value;
@@ -407,6 +419,13 @@ public partial class PerspectiveWorker(
   // expectations per event so PostAllPerspectivesDetached fires once after ALL perspectives complete,
   // not once per batch cycle.
   private Dictionary<string, IReadOnlyList<string>>? _perspectivesPerEventType;
+
+  // #2620: the foreign event types this host's perspectives fan out (IPerspectiveFanOutRegistry), read once at startup.
+  // Their __collective__ rows are applied by the sink, as a collective's are, through ICollectiveDispatcher.
+  private HashSet<Type> _fanOutEventTypes = [];
+  // #2622: the fan-outs themselves, so the sink asks each one of an applied event's type to rewind the rows it reached late.
+  private IReadOnlyList<PerspectiveFanOutEntry> _fanOutEntries = [];
+  private HashSet<string> _fanOutEventTypeNames = new(StringComparer.Ordinal);
 
 
   // Cursor position cache for drain mode — eliminates redundant GetPerspectiveCursorAsync DB calls
@@ -593,6 +612,12 @@ public partial class PerspectiveWorker(
   /// attached to a listener that outlives the worker; removing it in this method's own <c>finally</c> leaves none.
   /// </remarks>
   protected override async Task ExecuteAsync(CancellationToken stoppingToken) {
+    // #2918: every model this worker loads, applies, snapshots and saves seals and opens its protected members with the
+    // service's keys; named once here, so every flow the worker starts inherits them.
+    using (var keysScope = _scopeFactory.CreateScope()) {
+      Whizbang.Core.DataProtection.ProtectedDocuments.Use(
+        Whizbang.Core.DataProtection.ProtectedPayloadLeases.From(keysScope.ServiceProvider));
+    }
     // Slice 7a: hook the perspective NOTIFY signal so we wake on every new
     // wh_perspective_events insert instead of polling at PollingIntervalMilliseconds.
     var listensForSignals = _perspectiveNotificationListener.IsConfigured;
@@ -737,47 +762,30 @@ public partial class PerspectiveWorker(
     var workReader = _perspectiveChannelWriter.Reader;
     var drainReader = _perspectiveDrainChannel.Reader;
     var drainBatcherOpts = _options.DrainBatcher;
+    // Every wake source of the loop, waited on together pass after pass with nothing left behind (#2613, #728): one
+    // pending wait per channel and one for the signal, carried across passes, and one idle timer the set stops whenever
+    // a channel or the signal wins. Racing both readers keeps drain mode from starving behind a quiet perspective
+    // channel (or the reverse). Only the NOTIFY listener sets the signal, so with none wired it never fires. The set
+    // lowers the signal on every wake, before the drain below looks for work, so a signal raised from there on wakes
+    // the next pass. Disposing the set when the loop ends releases every wait it made.
+    using var wakes = new Whizbang.Core.Async.WakeSet(_timeProvider, stoppingToken);
+    wakes.Add(workReader);
+    if (drainReader is not null) {
+      wakes.Add(drainReader);
+    }
+    wakes.Add(_perspectiveWake);
 
     while (!stoppingToken.IsCancellationRequested) {
-      // Block until either channel has work. WaitToReadAsync returns true when an item is
-      // available (or false when the channel is closed). We race both readers to avoid
-      // starving drain mode behind a quiet perspective channel (or vice versa). A timeout
-      // task keeps the database-readiness counter ticking even when no work arrives — the
-      // legacy poll loop did this naturally; the channel architecture needs it explicit.
-      var workWait = workReader.WaitToReadAsync(stoppingToken).AsTask();
-      var drainWait = drainReader is null
-        ? new TaskCompletionSource<bool>().Task // never completes — only workReader is consulted
-        : drainReader.WaitToReadAsync(stoppingToken).AsTask();
-      // Slice 7a — when the NOTIFY listener is wired, use the relaxed cadence
-      // (safety-net only); otherwise fall back to the legacy tight cadence so a
-      // NOTIFY outage doesn't introduce latency.
+      // Slice 7a: when the NOTIFY listener is wired, use the relaxed cadence (safety net only); otherwise the legacy
+      // tight cadence, so a NOTIFY outage adds no latency. The idle timeout keeps the database-readiness counter
+      // ticking when no work arrives, and runs on the worker's clock, so a test that owns the clock decides when it ends.
       var pollMs = !_perspectiveNotificationListener.IsConfigured
         ? _options.PollingIntervalMilliseconds
         : Math.Max(_options.PollingIntervalMilliseconds, _options.NotifyHealthyPollingIntervalMilliseconds);
-      // On the worker's clock, so the safety-net cadence is the injected TimeProvider's and a test that
-      // owns the clock decides when the next idle poll comes round.
-      var idleTimeout = Task.Delay(TimeSpan.FromMilliseconds(pollMs), _timeProvider, stoppingToken);
-      // WaitAsync returns the SAME pending task while a wait is outstanding, so an iteration that
-      // ends on a channel or the timeout leaves no extra waiter behind (#728). The signal is a level:
-      // a Set() that lands while the loop is busy stays raised until the Consume() below, so the next
-      // WhenAny returns at once even though the waiter it completed had already been abandoned.
-      var perspectiveSignal = _perspectiveNotificationListener.IsConfigured
-        ? _perspectiveWake.WaitAsync(stoppingToken)
-        : new TaskCompletionSource<bool>().Task;   // never completes when no listener
-
-      // The composite wake is awaited through AwaitConsumerWakeAsync so the "a canceled wait stops
-      // this loop" decision lives in one narrow member that a test can hold to it directly; see that
-      // method's remarks for why nothing reachable from here can make the await throw.
-      var awake = await AwaitConsumerWakeAsync(
-        Task.WhenAny(workWait, drainWait, idleTimeout, perspectiveSignal)).ConfigureAwait(false);
-
-      if (!awake || stoppingToken.IsCancellationRequested) {
+      var wake = await wakes.WaitAsync(TimeSpan.FromMilliseconds(pollMs)).ConfigureAwait(false);
+      if (wake.IsStopped || stoppingToken.IsCancellationRequested) {
         break;
       }
-
-      // Awake, and about to look: lower the signal before draining, so any signal raised from here
-      // on wakes the next iteration rather than being taken as already served by this one.
-      _perspectiveWake.Consume();
 
       // Drain whatever is currently queued on both channels (non-blocking after the wait).
       var workBatch = new List<PerspectiveWork>(_options.MaxStreamsPerBatch);
@@ -813,7 +821,7 @@ public partial class PerspectiveWorker(
       // processing of PerspectiveWork items.
       if (drainReader is not null && drainStreamIds.Count > 0
           && drainStreamIds.Count < drainBatcherOpts.MaxSize) {
-        await _accumulateDrainSignalsWithinWindowAsync(
+        await AccumulateDrainSignalsWithinWindowAsync(
           drainReader, drainStreamIds, drainBatcherOpts, _timeProvider, stoppingToken).ConfigureAwait(false);
       }
 
@@ -891,6 +899,12 @@ public partial class PerspectiveWorker(
   /// </summary>
   /// <remarks>
   /// <para>
+  /// The release ends this instance's ownership of the streams, owner included (#2545), so each goes to
+  /// the live instance its partition is assigned to: a sibling when the partition is assigned to one (a
+  /// stream this instance kept across a change of assignment), and this instance again when it is assigned
+  /// to it, which then claims it at its next poll with the attempt refunded rather than waiting out the lease.
+  /// </para>
+  /// <para>
   /// Best effort by design: a store that does not implement the release, and a release that fails
   /// against the same database that just failed, both leave the rows to their leases, which is what
   /// happened before this existed. Neither may raise out of the recovery path, because the recovery
@@ -939,7 +953,13 @@ public partial class PerspectiveWorker(
   /// to write its second signal into a 150 ms wall-clock race -- which a loaded runner loses. That
   /// test dequeued a green pull request from the merge queue.
   /// </param>
-  private static async Task _accumulateDrainSignalsWithinWindowAsync(
+  /// <remarks>
+  /// Each window's wait for a further stream runs on a token of its own that is canceled once the race is decided, so a
+  /// window closed by its deadline leaves no waiter on the channel; disposing the source alone would not release it
+  /// (#2613). Internal so that property can be held directly.
+  /// </remarks>
+  /// <tests>tests/Whizbang.Core.Component.Tests/Workers/WindowWaitReleaseTests.cs:PerspectiveWorkerDrainWindow_WindowsClosedByTheDeadline_LeaveNoWaitOnTheChannelAsync</tests>
+  internal static async Task AccumulateDrainSignalsWithinWindowAsync(
       System.Threading.Channels.ChannelReader<Guid> drainReader,
       List<Guid> drainStreamIds,
       SlidingWindowBatcherOptions opts,
@@ -958,20 +978,14 @@ public partial class PerspectiveWorker(
         return;
       }
 
-      using var waitCts = CancellationTokenSource.CreateLinkedTokenSource(stoppingToken);
-      // Delayed THROUGH the provider, the same way SlidingWindowBatcher does it, so a fake clock
-      // controls when the window closes instead of only what the elapsed arithmetic reads. Armed
-      // BEFORE the wait begins: a deadline created after it would be measured from whatever the
-      // clock reads by then, so time that passed in between would not count against the window.
-      var timerTask = Task.Delay(waitFor, timeProvider, waitCts.Token);
-      var arrivalTask = drainReader.WaitToReadAsync(waitCts.Token).AsTask();
-      var completed = await Task.WhenAny(arrivalTask, timerTask).ConfigureAwait(false);
-      await waitCts.CancelAsync();
+      // One wake set per window: the arrival wait and the window's deadline, on the injected clock so a fake clock
+      // decides when the window closes. The set arms the deadline BEFORE the wait begins, so time that passes while the
+      // wait is set up counts against the window, and disposing it releases the wait the deadline beat.
+      using var window = new Whizbang.Core.Async.WakeSet(timeProvider, stoppingToken);
+      window.Add(drainReader);
+      var wake = await window.WaitAsync(waitFor).ConfigureAwait(false);
 
-      if (stoppingToken.IsCancellationRequested) {
-        return;
-      }
-      if (completed == timerTask) {
+      if (stoppingToken.IsCancellationRequested || wake.IsTimeout) {
         return;
       }
 
@@ -1011,6 +1025,10 @@ public partial class PerspectiveWorker(
   /// </summary>
   private async Task<bool> _initializePerspectiveRegistryAsync() {
     await using var startupScope = _scopeFactory.CreateAsyncScope();
+    _fanOutEntries = startupScope.ServiceProvider.GetPerspectiveFanOutEntries();
+    _fanOutEventTypes = [.. _fanOutEntries.Select(e => e.EventType)];
+    _fanOutEventTypeNames = new(
+      _fanOutEventTypes.Select(t => EventTypeMatchingHelper.NormalizeTypeName(TypeNameFormatter.Format(t))), StringComparer.Ordinal);
     var registry = startupScope.ServiceProvider.GetService<IPerspectiveRunnerRegistry>();
     if (registry == null) {
       LogPerspectiveRegistryNotAvailableAtStartup(_logger);
@@ -1032,6 +1050,8 @@ public partial class PerspectiveWorker(
     }
 
     _perspectivesPerEventType = _buildPerspectivesPerEventTypeMap(registeredPerspectives);
+    // #2247: before anything is applied, the write-behind bounds are checked and its cache made.
+    _initWriteBehind(registeredPerspectives.Select(p => p.ClrTypeName));
     return true;
   }
 
@@ -1210,12 +1230,51 @@ public partial class PerspectiveWorker(
 
       var rewinds = new StartupRewindSet(rewindCursors);
       PerspectiveStartupScanLog.LogStartupRewindScanStarted(_startupScanLog, rewinds.StreamCount, rewinds.ScanTimeCount);
+      // #2811: a flag no queued work carries is rewound only once its trigger is queued. Carried here, so neither mode waits
+      // a maintenance interval for the flags found at startup, and the Blocking barrier below clears as they are rewound.
+      await _carryStartupRewindsAsync(workCoordinator, rewindCursors.Count, ct);
       // Background mode: the consumer loops pick them up and reads do not wait for them.
       return _rewindOptions.StartupRewindMode == RewindStartupMode.Blocking ? rewinds : null;
     } catch (Exception ex) when (ex is not OperationCanceledException and not ObjectDisposedException) {
       PerspectiveStartupScanLog.LogStartupRewindScanError(_startupScanLog, ex);
       return null;
     }
+  }
+
+  /// <summary>
+  /// #2811: carries the flags the startup scan found, in statements of
+  /// <see cref="PerspectiveRewindOptions.MaxFlaggedRewindsCarriedPerPass"/> cursors and no more statements than it takes to
+  /// carry every cursor found, stopping at a statement that carried less than its bound. A flag already carried by a
+  /// queued row is not carried again (the carry takes only flags with nothing pending). A carry that fails is logged and
+  /// leaves the flags to the maintenance pass; the scan's result stands.
+  /// </summary>
+  /// <docs>fundamentals/perspectives/rewind#a-flag-with-no-queued-work</docs>
+  /// <tests>tests/Whizbang.Core.Component.Tests/Workers/PerspectiveWorkerStartupRewindBarrierTests.cs:Blocking_TheFlagsTheScanFinds_AreCarried_InStatementsOfTheBound_NoMoreThanTheScanFoundAsync</tests>
+  /// <tests>tests/Whizbang.Core.Component.Tests/Workers/PerspectiveWorkerStartupRewindBarrierTests.cs:Background_TheFlagsTheScanFinds_AreCarried_StoppingAtAStatementShortOfTheBoundAsync</tests>
+  /// <tests>tests/Whizbang.Core.Component.Tests/Workers/PerspectiveWorkerStartupRewindBarrierTests.cs:Startup_ACarryThatThrows_IsLogged_AndTheBarrierStillWaitsOnTheScanTimeCursorsAsync</tests>
+  /// <tests>tests/Whizbang.Core.Component.Tests/Workers/PerspectiveWorkerStartupRewindBarrierTests.cs:Startup_CarriesNothing_WhenRewindsAreOff_OrTheBoundIsZeroAsync</tests>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/ReapedBodyBatchIsolationTests.FlaggedWithNoQueuedWork.cs:AFlagOnASettledStream_FoundByABlockingStartup_IsRewound_AndTheBarrierOpensWithItClearedAsync</tests>
+  private async Task _carryStartupRewindsAsync(IWorkCoordinator workCoordinator, int found, CancellationToken ct) {
+    long bound = _rewindOptions.MaxFlaggedRewindsCarriedPerPass;
+    if (!_rewindOptions.Enabled || bound <= 0) {
+      return;
+    }
+    var (carried, cleared) = (0, 0);
+    try {
+      for (long statements = 0; statements * bound < found; statements++) {
+        var carry = await workCoordinator.CarryFlaggedRewindsAsync(
+          (int)bound, _rewindOptions.FlaggedRewindCarryRetryInterval, ct).ConfigureAwait(false);
+        (carried, cleared) = (carried + carry.Carried, cleared + carry.Cleared);
+        if (carry.Carried + carry.Cleared < bound) {
+          break;
+        }
+      }
+    } catch (Exception ex) {
+      // Any failure, a stop included: the barrier wait that follows observes a stop itself, and the maintenance pass
+      // carries what this did not.
+      PerspectiveStartupScanLog.LogStartupRewindCarryFailed(_startupScanLog, ex);
+    }
+    FlaggedRewindCarryStep.Report(_startupScanLog, _metrics, new FlaggedRewindCarry(carried, cleared), "startup scan");
   }
 
   /// <summary>
@@ -1268,13 +1327,13 @@ public partial class PerspectiveWorker(
   /// </summary>
   /// <returns>True when the set cleared; false when the interval elapsed and a re-read is due.</returns>
   private async Task<bool> _clearedBeforeNextPollAsync(Task allCleared, TimeSpan poll, CancellationToken ct) {
-    using var delayCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
-    var delay = Task.Delay(poll, _timeProvider, delayCts.Token);
-    if (await Task.WhenAny(allCleared, delay).ConfigureAwait(false) == allCleared) {
-      await delayCts.CancelAsync().ConfigureAwait(false);
+    using var wakes = new Whizbang.Core.Async.WakeSet(_timeProvider, ct);
+    wakes.Add(allCleared);
+    await wakes.WaitAsync(poll).ConfigureAwait(false);
+    if (allCleared.IsCompleted) {
       return true;
     }
-    await delay.ConfigureAwait(false); // a stop surfaces here, as a cancellation
+    ct.ThrowIfCancellationRequested(); // a stop surfaces here, as a cancellation
     return false;
   }
 
@@ -1394,8 +1453,9 @@ public partial class PerspectiveWorker(
         // and that is the statement a sibling instance's schema DDL deadlocked. Its failure costs the
         // drained streams their leases and nothing else: the claimed per-event work that shares this
         // batch still runs below, and the loop that owns this batch keeps going either way.
+        // #2591: one signal per event, so a stream can be listed more than once; it is reported and released once.
         await _recoverFailedBatchAsync(
-          ex, [.. workBatch.PerspectiveStreamIds], cancellationToken).ConfigureAwait(false);
+          ex, [.. workBatch.PerspectiveStreamIds.Distinct()], cancellationToken).ConfigureAwait(false);
       }
       if (!drainAppliedGroups.IsEmpty) {
         groupedWork = [.. groupedWork.Where(g => !drainAppliedGroups.ContainsKey(g.Key))];
@@ -1428,7 +1488,7 @@ public partial class PerspectiveWorker(
     // preserved exactly as today (different streams → different per-stream workers); only
     // same-stream concurrency is serialized.
     var claimedBatch = new ClaimedBatchContext(batchActivity, effectiveParent, batchProcessedEvents, batchIsNewByEventId);
-    if (groupedWork.Exists(g => _writeModeOf(g.Key.PerspectiveName) == PerspectiveWriteMode.SetBased)) {
+    if (groupedWork.Exists(g => _isBatched(_writeModeOf(g.Key.PerspectiveName)))) {
       // #2246: the batch's set-based pairs are prepared together, written with one statement per table and shape, and
       // completed; every other pair runs the per-pair path inside the same batch.
       await _processClaimedGroupsSetBasedAsync(groupedWork, claimedBatch, cancellationToken).ConfigureAwait(false);
@@ -1460,28 +1520,8 @@ public partial class PerspectiveWorker(
         });
     }
 
-    if (!batchProcessedEvents.IsEmpty) {
-      var priorPostLifecycle = Interlocked.Exchange(ref _pendingPostLifecycle, null);
-      if (priorPostLifecycle is not null) {
-        try {
-          await priorPostLifecycle;
-        } catch (Exception ex) when (ex is not OperationCanceledException) {
-          LogPriorPostLifecycleFaulted(_logger, ex);
-        }
-      }
-      var bgProcessedEvents = batchProcessedEvents;
-      var bgGroupedWork = groupedWork;
-      var bgIsNew = batchIsNewByEventId;
-      var bgCoordinator = lifecycleCoordinator;
-      var bgCt = cancellationToken;
-      _pendingPostLifecycle = BackgroundStageDispatch.StartLongRunning(async () => {
-        await using var bgScope = _scopeFactory.CreateAsyncScope();
-        var bgReceptorInvoker = bgScope.ServiceProvider.GetService<IReceptorInvoker>();
-        await FirePostLifecycleDetachedAsync(
-          bgProcessedEvents, bgCoordinator, bgReceptorInvoker, bgGroupedWork,
-          bgScope.ServiceProvider, bgCt, bgIsNew);
-      }, cancellationToken);
-    }
+    await StartBatchPostLifecycleAsync(
+      batchProcessedEvents, groupedWork, batchIsNewByEventId, lifecycleCoordinator, cancellationToken).ConfigureAwait(false);
 
     _logBatchSummary([], [], workBatch);
     _metrics?.BatchesProcessed.Add(1);
@@ -1490,6 +1530,48 @@ public partial class PerspectiveWorker(
       LogDrainCycleComplete(_logger, !IsIdle, batchProcessedEvents.Count, batchSw.ElapsedMilliseconds);
     }
     OnBatchCycleComplete?.Invoke();
+  }
+
+  /// <summary>
+  /// Starts the batch-level post-lifecycle stages of the events a batch (or a write-behind flush, #2247) processed, after
+  /// the previous batch's have ended, so they keep the order the batches applied in.
+  /// </summary>
+  /// <remarks>
+  /// Every batch's stages are recorded in <see cref="DetachedWork"/>, which the stop drains (#3149). The one pending task
+  /// is not enough for that: drain consumers get here concurrently, so a batch that waited for the previous one stores its
+  /// task over that of a batch that started meanwhile, and a write-behind flush starts stages while the worker stops,
+  /// after the consumer loops have ended. Stages the stop did not wait for ran on into a disposed service provider.
+  /// </remarks>
+  /// <docs>fundamentals/lifecycle/lifecycle-stages#detached-stages-at-host-stop</docs>
+  /// <tests>tests/Whizbang.Core.Component.Tests/Workers/PerspectiveWorkerDrainModeLifecycleTests.StopWaits.cs:Stop_WaitsForTheTerminalStagesOfEveryBatch_NotOnlyTheLastStartedAsync</tests>
+  /// <tests>tests/Whizbang.Core.Component.Tests/Workers/PerspectiveWorkerDrainModeLifecycleTests.StopWaits.cs:Stop_WaitsForTerminalStagesStartedOutsideTheConsumerLoopsAsync</tests>
+  /// <tests>tests/Whizbang.Core.Component.Tests/Workers/PerspectiveWorkerDrainModeLifecycleTests.StopWaits.cs:Stop_WithATerminalStageThatOutlastsTheShutdownLimit_EndsAtTheLimitAsync</tests>
+  internal async Task StartBatchPostLifecycleAsync(
+      ConcurrentDictionary<Guid, (MessageEnvelope<IEvent> Envelope, Guid StreamId)> batchProcessedEvents,
+      List<IGrouping<(Guid StreamId, string PerspectiveName), PerspectiveWork>> groupedWork,
+      ConcurrentDictionary<Guid, bool> batchIsNewByEventId,
+      ILifecycleCoordinator? lifecycleCoordinator,
+      CancellationToken cancellationToken) {
+    if (batchProcessedEvents.IsEmpty) {
+      return;
+    }
+    var priorPostLifecycle = Interlocked.Exchange(ref _pendingPostLifecycle, null);
+    if (priorPostLifecycle is not null) {
+      try {
+        await priorPostLifecycle;
+      } catch (Exception ex) when (ex is not OperationCanceledException) {
+        LogPriorPostLifecycleFaulted(_logger, ex);
+      }
+    }
+    var stages = BackgroundStageDispatch.StartLongRunning(async () => {
+      await using var bgScope = _scopeFactory.CreateAsyncScope();
+      var bgReceptorInvoker = bgScope.ServiceProvider.GetService<IReceptorInvoker>();
+      await FirePostLifecycleDetachedAsync(
+        batchProcessedEvents, lifecycleCoordinator, bgReceptorInvoker, groupedWork,
+        bgScope.ServiceProvider, cancellationToken, batchIsNewByEventId);
+    }, cancellationToken);
+    DetachedWork.Track(stages);
+    _pendingPostLifecycle = stages;
   }
 
   /// <summary>
@@ -1681,7 +1763,7 @@ public partial class PerspectiveWorker(
   static partial void LogAwaitingAbandonedApplies(ILogger logger, int count);
 
   /// <summary>One affinity gate held by an apply in progress: who holds it, where it is, and for how long.</summary>
-  /// <docs>fundamentals/perspectives/drain-mode</docs>
+  /// <docs>operations/workers/perspective-worker#affinity-hold-watchdog</docs>
   public readonly record struct AffinityHold(Guid StreamId, string PerspectiveName, string Path, string Phase, TimeSpan Held);
 
   /// <summary>
@@ -1860,6 +1942,20 @@ public partial class PerspectiveWorker(
   /// </summary>
   private async Task<(int CompletionCount, int FailureCount)> _flushPendingCompletionsToChannelsAsync(
     CancellationToken ct) {
+    // #3008 (F3): a drain pair hands its completions over as it ends, beside the consumers' batch flushes; one flush at a
+    // time, so two never take the same pending entries and send them twice.
+    await _completionFlushGate.WaitAsync(ct).ConfigureAwait(false);
+    try {
+      return await _flushPendingCompletionsToChannelsUnderGateAsync(ct).ConfigureAwait(false);
+    } finally {
+      _completionFlushGate.Release();
+    }
+  }
+
+  private readonly SemaphoreSlim _completionFlushGate = new(1, 1);
+
+  private async Task<(int CompletionCount, int FailureCount)> _flushPendingCompletionsToChannelsUnderGateAsync(
+    CancellationToken ct) {
     var pendingCompletions = _completionStrategy.GetPendingCompletions();
     var pendingFailures = _completionStrategy.GetPendingFailures();
 
@@ -1888,7 +1984,7 @@ public partial class PerspectiveWorker(
   /// Full lifecycle chain: PrePerspective → RunWithEvents → PostPerspective → signal coordinator.
   /// PostAllPerspectives + PostLifecycle fire via FirePostLifecycleDetachedAsync after this returns.
   /// </summary>
-  /// <docs>fundamentals/perspectives/drain-mode</docs>
+  /// <docs>operations/workers/perspective-worker#the-perspective-work-pipeline</docs>
   /// <tests>tests/Whizbang.Core.Component.Tests/Workers/PerspectiveWorkerDrainModeLifecycleTests.cs</tests>
   private async Task _processDrainModeStreamsAsync(
       AsyncServiceScope scope,
@@ -1900,34 +1996,45 @@ public partial class PerspectiveWorker(
       CancellationToken cancellationToken) {
     var workCoordinator = scope.ServiceProvider.GetRequiredService<IWorkCoordinator>();
 
-    var fetchResult = await _tryFetchAndDeserializeDrainModeEventsAsync(
-      scope, workCoordinator, streamIds, lifecycleCoordinator, cancellationToken);
-    if (fetchResult is null) {
-      return;
+    // #3194: bracket the whole drain batch (fetch + cursor prefetch + apply) so claim cycles do not
+    // re-offer streams whose fetch/rewind/apply is already actively in flight on this instance.
+    foreach (var sid in streamIds) {
+      _perspectiveDrainChannel.MarkDraining(sid);
     }
-    var (typedEvents, rawByEventId) = fetchResult.Value;
+    try {
+      var fetchResult = await _tryFetchAndDeserializeDrainModeEventsAsync(
+        scope, workCoordinator, streamIds, lifecycleCoordinator, cancellationToken);
+      if (fetchResult is null) {
+        return;
+      }
+      var (typedEvents, rawByEventId) = fetchResult.Value;
 
-    var typeNameCache = _buildDrainModeTypeNameCache(typedEvents);
-    var eventsByStream = _groupAndDedupeDrainModeEventsByStream(typedEvents, rawByEventId);
+      var typeNameCache = _buildDrainModeTypeNameCache(typedEvents);
+      var eventsByStream = _groupAndDedupeDrainModeEventsByStream(typedEvents, rawByEventId);
 
-    var cursorsReadFor = await _prefetchMissingDrainModeCursorsAsync(scope, eventsByStream.Keys, cancellationToken);
+      var cursorsReadFor = await _prefetchMissingDrainModeCursorsAsync(scope, eventsByStream.Keys, cancellationToken);
 
-    var drainBatchContext = new DrainBatchContext(
-      rawByEventId, typeNameCache, batchProcessedEvents, batchIsNewByEventId, lifecycleCoordinator, appliedGroups, cursorsReadFor);
-    if (eventsByStream.Any(stream => _collectDrainModePerspectiveNames(stream.Value, typeNameCache)
-          .Any(name => _writeModeOf(name) == PerspectiveWriteMode.SetBased))) {
-      // #2246: the first lap of every stream is applied as one set-based batch; later laps run per pair.
-      await _processDrainModeStreamsSetBasedAsync(scope, workCoordinator, eventsByStream, drainBatchContext, cancellationToken).ConfigureAwait(false);
-      return;
+      var drainBatchContext = new DrainBatchContext(
+        rawByEventId, typeNameCache, batchProcessedEvents, batchIsNewByEventId, lifecycleCoordinator, appliedGroups, cursorsReadFor);
+      if (eventsByStream.Any(stream => _collectDrainModePerspectiveNames(stream.Value, typeNameCache)
+            .Any(name => _isBatched(_writeModeOf(name))))) {
+        // #2246: the first lap of every stream is applied as one set-based batch; later laps run per pair.
+        await _processDrainModeStreamsSetBasedAsync(scope, workCoordinator, eventsByStream, drainBatchContext, cancellationToken).ConfigureAwait(false);
+        return;
+      }
+      await Parallel.ForEachAsync(
+        eventsByStream,
+        new ParallelOptions {
+          MaxDegreeOfParallelism = _effectiveWidth(),
+          CancellationToken = cancellationToken
+        },
+        (streamGroup, ct) => new ValueTask(_processDrainModeStreamAsync(
+          scope, workCoordinator, streamGroup.Key, streamGroup.Value, drainBatchContext, ct)));
+    } finally {
+      foreach (var sid in streamIds) {
+        _perspectiveDrainChannel.MarkDrained(sid);
+      }
     }
-    await Parallel.ForEachAsync(
-      eventsByStream,
-      new ParallelOptions {
-        MaxDegreeOfParallelism = _effectiveWidth(),
-        CancellationToken = cancellationToken
-      },
-      (streamGroup, ct) => new ValueTask(_processDrainModeStreamAsync(
-        scope, workCoordinator, streamGroup.Key, streamGroup.Value, drainBatchContext, ct)));
   }
 
   /// <summary>
@@ -1971,7 +2078,7 @@ public partial class PerspectiveWorker(
             LogOrphanedPerspectiveRowsReaped(_logger, reaped);
             _deadLetterMetrics?.Added.Add(reaped,
               new KeyValuePair<string, object?>("source_table", DeadLetterSourceTable.PERSPECTIVE_EVENTS),
-              new KeyValuePair<string, object?>("reason", "PerspectiveSourceEventMissing"));
+              new KeyValuePair<string, object?>(METRIC_TAG_REASON, "PerspectiveSourceEventMissing"));
           }
         } catch (Exception ex) when (ex is not OperationCanceledException) {
 #pragma warning disable CA1848
@@ -1991,9 +2098,13 @@ public partial class PerspectiveWorker(
     // are both present; otherwise the row stays in wh_perspective_events and is
     // re-claimed by the orphan path as before (legacy v0.501 behavior).
     rawEvents = await FilterDeadLetteredAsync(rawEvents, cancellationToken).ConfigureAwait(false);
+    // #2591: a row the read returned without its event (a reaped body) is failed by name, alone; the rest go on.
+    rawEvents = await FailRowsReadWithoutTheirEventAsync(rawEvents, cancellationToken).ConfigureAwait(false);
     if (rawEvents.Count == 0) {
       return null;
     }
+    // #2601: a row leased again and again with no failure is one nothing runs; it is warned about and counted.
+    _warnRowsLeasedWithoutFailure(rawEvents);
 
     // #1759: a row in the cooldown cache was applied by an earlier session of its stream and is only waiting for its
     // completion to delete it; the cooldown partition below would discard it after parsing. Parse only the rest. Every
@@ -2006,7 +2117,14 @@ public partial class PerspectiveWorker(
     // Deserialize raw events into typed envelopes (AOT-safe). A row that cannot be read fails (#1983).
     var eventTypes = _eventTypeProvider.GetEventTypes();
     var rowErrors = new Dictionary<Guid, Exception>();
+    // #2850: the keys every protected row of the batch needs, resolved in one call and held for the read, so the store's own
+    // per-row entry finds each one cached.
+    var leases = Whizbang.Core.DataProtection.ProtectedPayloadLeases.From(scope.ServiceProvider);
+    await using var keys = await leases.PrefetchForStreamEventsAsync(rowsToParse, eventTypes, cancellationToken).ConfigureAwait(false);
     var typedEvents = _deserializeDrainRows(eventStore, rowsToParse, eventTypes, rowErrors);
+    // #2918: the keys every protected model the batch's perspectives load, apply, snapshot and save is sealed under, for
+    // the subjects its events name, resolved in one call before anything is applied, so no model waits for the key store.
+    await leases.PrefetchDocumentKeysAsync(typedEvents.Select(static e => (object?)e.Payload), cancellationToken).ConfigureAwait(false);
     await _failUnreadableDrainRowsAsync(
       rowsToParse, typedEvents, eventTypes, rowErrors,
       ConsumedMessageTypes.HandledCollectiveEventTypes(scope.ServiceProvider), cancellationToken).ConfigureAwait(false);
@@ -2015,6 +2133,9 @@ public partial class PerspectiveWorker(
       // No perspective here: concluding the rows nothing applies was all there was to do.
       return null;
     }
+    // #2601: a flagged cursor whose rows hold no event its perspective applies forms no pair below; it is rewound here.
+    await _rewindFlaggedPairsWithNothingToApplyAsync(workCoordinator, rowsToParse, typedEvents, _perspectivesPerEventType, cancellationToken)
+      .ConfigureAwait(false);
     if (typedEvents.Count == 0) {
 #pragma warning disable CA1848
       _logger.LogWarning("Drain mode: DeserializeStreamEvents returned 0 typed events from {RawCount} raw events", rowsToParse.Count);
@@ -2026,8 +2147,123 @@ public partial class PerspectiveWorker(
     // The same event can appear multiple times when multiple perspectives reference it
     // (get_stream_events joins perspective_events × event_store). Each row has a unique EventWorkId
     // that must be completed individually.
-    return (typedEvents, rawEvents.ToLookup(r => r.EventId));
+    var rawByEventId = rawEvents.ToLookup(r => r.EventId);
+    // #2933: each row's verdict against its perspective's cursor, carried to the runner on the event's envelope.
+    FollowsCursorOrder.Carry(typedEvents, rawByEventId);
+    return (typedEvents, rawByEventId);
   }
+
+  /// <summary>
+  /// Takes each fetched row whose event the read could not return (<see cref="StreamEventData.UnreadableReason"/>) out of
+  /// the batch, alone and by name, and returns the rest in their order (#2591):
+  /// </summary>
+  /// <remarks>
+  /// <list type="bullet">
+  /// <item><description>
+  /// <b>An ephemeral event whose body was reaped</b> (<see cref="StreamEventData.BODY_REAPED"/>) is dead-lettered on
+  /// first sight with <see cref="MessageFailureReason.EventBodyMissing"/>, and logged at Warning (EventId 84): the body
+  /// never comes back, so a retry would only be spent. When this worker has no dead-letter store, or the move fails, the
+  /// row is failed for the bounded retry instead (EventId 86), so it is never leased again with nothing recorded.
+  /// </description></item>
+  /// <item><description>
+  /// <b>Any other event without a body</b> (<see cref="StreamEventData.BODY_MISSING"/>) is failed through the failure
+  /// channel with <see cref="MessageFailureReason.EventBodyMissing"/> and logged at Error (EventId 85): a Sourced body is
+  /// never reaped, so its absence means something else is wrong. The database backs the retry off, and the pre-apply
+  /// dead-letter filter (<see cref="FilterDeadLetteredAsync"/>) moves the row once its failures pass
+  /// <see cref="PerspectiveWorkerOptions.MaxPerspectiveEventAttempts"/>.
+  /// </description></item>
+  /// </list>
+  /// Before, the read cast the missing body and threw, so the whole batch was lost, released, and leased again with the
+  /// same row in it: nothing was ever recorded against the row, and every batch it joined failed.
+  /// </remarks>
+  /// <docs>operations/workers/perspective-worker#unreadable-stored-events</docs>
+  /// <tests>tests/Whizbang.Core.Component.Tests/Workers/PerspectiveWorkerUnreadableFetchedRowTests.cs</tests>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/ReapedBodyBatchIsolationTests.cs:AReapedStreamSharingABatch_FailsOnlyItself_AndIsDeadLetteredOnFirstSightAsync</tests>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/ReapedBodyBatchIsolationTests.cs:AStreamMissingASourcedBody_FailsOnlyItself_IsRetriedBoundedly_AndIsDeadLetteredAtErrorAsync</tests>
+  internal async Task<List<StreamEventData>> FailRowsReadWithoutTheirEventAsync(
+      List<StreamEventData> rows, CancellationToken cancellationToken) {
+    List<StreamEventData>? readable = null;
+    for (var i = 0; i < rows.Count; i++) {
+      var row = rows[i];
+      if (row.UnreadableReason is null) {
+        readable?.Add(row);
+        continue;
+      }
+      readable ??= rows.GetRange(0, i);
+      var error = $"Perspective {row.PerspectiveName} cannot read event {row.EventId} (version {row.Version}, type {row.EventType}) "
+        + $"of stream {row.StreamId}: {row.UnreadableReason}";
+      if (string.Equals(row.UnreadableReason, StreamEventData.BODY_REAPED, StringComparison.Ordinal)) {
+        if (await _tryDeadLetterReapedRowAsync(row, error, cancellationToken).ConfigureAwait(false)) {
+          continue;
+        }
+      } else {
+        LogRowWithoutItsBody(_logger, row.PerspectiveName, row.StreamId, row.EventId, row.Version, row.EventType,
+          row.UnreadableReason, row.Failures);
+      }
+      await _parkLeasedRowsAsync([row.EventWorkId], error, MessageFailureReason.EventBodyMissing, cancellationToken).ConfigureAwait(false);
+    }
+    return readable ?? rows;
+  }
+
+  /// <summary>
+  /// Dead-letters a row whose ephemeral body was reaped, with the one dead-letter record and count. False, with a Warning
+  /// that says why, when this worker has no dead-letter store or the move fails: the caller then fails the row for retry.
+  /// </summary>
+  private async Task<bool> _tryDeadLetterReapedRowAsync(StreamEventData row, string error, CancellationToken cancellationToken) {
+    Exception? failure = null;
+    if (_deadLetterStore.IsConfigured) {
+      try {
+        await _deadLetterStore.MoveAsync(
+          deadLetterId: (Guid)Whizbang.Core.ValueObjects.TrackedGuid.New(),
+          sourceTable: DeadLetterSourceTable.PERSPECTIVE_EVENTS,
+          sourceId: row.EventWorkId,
+          failureReason: MessageFailureReason.EventBodyMissing,
+          errorText: error,
+          instanceId: _instanceProvider.InstanceId,
+          generation: _generationProvider.GetGeneration(),
+          ct: cancellationToken).ConfigureAwait(false);
+        _deadLetterMetrics?.Added.Add(1,
+          new KeyValuePair<string, object?>("source_table", DeadLetterSourceTable.PERSPECTIVE_EVENTS),
+          new KeyValuePair<string, object?>(METRIC_TAG_REASON, nameof(MessageFailureReason.EventBodyMissing)));
+        DeadLetterLog.MessageDeadLettered(_logger, _deadLetterLevel, exception: null, row.EventWorkId, row.EventType,
+          nameof(MessageFailureReason.EventBodyMissing), error);
+        LogReapedRowDeadLettered(_logger, row.PerspectiveName, row.StreamId, row.EventId, row.Version, row.EventType);
+        return true;
+      } catch (Exception ex) {
+        // Not swallowed: logged below with the exception, and the row is failed for retry by the caller.
+        failure = ex;
+      }
+    }
+    LogReapedRowNotDeadLettered(_logger, failure, row.PerspectiveName, row.StreamId, row.EventId, row.Version, row.EventType);
+    return false;
+  }
+
+  [System.Diagnostics.CodeAnalysis.SuppressMessage("Major Code Smell", "S107:Methods should not have too many parameters",
+    Justification = "A generated structured log message: each value is its own searchable property.")]
+  [LoggerMessage(EventId = 84, Level = LogLevel.Warning,
+    Message = "Perspective {PerspectiveName} cannot read event {EventId} (version {Version}, type {EventType}) of stream {StreamId}: "
+            + "the event is ephemeral and its body was reaped past its retention. The row is dead-lettered on first sight; "
+            + "the rest of the batch is applied")]
+  static partial void LogReapedRowDeadLettered(ILogger logger, string? perspectiveName, Guid streamId, Guid eventId, long? version,
+    string eventType);
+
+  [System.Diagnostics.CodeAnalysis.SuppressMessage("Major Code Smell", "S107:Methods should not have too many parameters",
+    Justification = "A generated structured log message: each value is its own searchable property.")]
+  [LoggerMessage(EventId = 85, Level = LogLevel.Error,
+    Message = "Perspective {PerspectiveName} cannot read event {EventId} (version {Version}, type {EventType}) of stream {StreamId}: "
+            + "{Reason}. Something other than the ephemeral reap deleted it. The row is failed alone (failures before this "
+            + "one: {Failures}) and dead-lettered once its failures pass MaxPerspectiveEventAttempts; the rest of the batch is applied")]
+  static partial void LogRowWithoutItsBody(ILogger logger, string? perspectiveName, Guid streamId, Guid eventId, long? version,
+    string eventType, string reason, int failures);
+
+  [System.Diagnostics.CodeAnalysis.SuppressMessage("Major Code Smell", "S107:Methods should not have too many parameters",
+    Justification = "A generated structured log message: each value is its own searchable property.")]
+  [LoggerMessage(EventId = 86, Level = LogLevel.Warning,
+    Message = "Perspective {PerspectiveName} cannot read event {EventId} (version {Version}, type {EventType}) of stream {StreamId}: "
+            + "the event is ephemeral and its body was reaped, but the row could not be dead-lettered (no dead-letter store "
+            + "is registered, or the move failed). It is failed for the bounded retry instead")]
+  static partial void LogReapedRowNotDeadLettered(ILogger logger, Exception? exception, string? perspectiveName, Guid streamId,
+    Guid eventId, long? version, string eventType);
 
   /// <summary>
   /// Reads the fetched rows into typed envelopes. When the read throws for the batch (a store or decorator that does not skip a row
@@ -2106,7 +2342,9 @@ public partial class PerspectiveWorker(
       }
       typeMap ??= EventTypeMatchingHelper.BuildTypeLookup(eventTypes);
       var resolvable = EventTypeMatchingHelper.TryResolveType(typeMap, row.EventType, out _);
+      // #2620: a fan-out's row is this service's work, so an unreadable one is failed like any other row.
       if (string.Equals(row.PerspectiveName, CollectiveRouting.SINK_PERSPECTIVE_NAME, StringComparison.Ordinal)
+          && !_fanOutEventTypeNames.Contains(EventTypeMatchingHelper.NormalizeTypeName(row.EventType))
           && !_collectiveHandledHere(row.EventType, resolvable, handledCollectiveTypes, ref handledCollective)) {
         (unhandled ??= []).Add(row);
         continue;
@@ -2262,7 +2500,7 @@ public partial class PerspectiveWorker(
             ct: cancellationToken).ConfigureAwait(false);
           _deadLetterMetrics?.Added.Add(1,
             new KeyValuePair<string, object?>("source_table", DeadLetterSourceTable.PERSPECTIVE_EVENTS),
-            new KeyValuePair<string, object?>("reason", "MaxAttemptsExceeded"));
+            new KeyValuePair<string, object?>(METRIC_TAG_REASON, "MaxAttemptsExceeded"));
           DeadLetterLog.MessageDeadLettered(_logger, _deadLetterLevel, exception: null, raw.EventWorkId, raw.EventType,
             nameof(Whizbang.Core.Messaging.MessageFailureReason.MaxAttemptsExceeded), errorText);
           // Row was DELETEd by move_to_dead_letters() inside the SQL function; do not
@@ -2308,7 +2546,8 @@ public partial class PerspectiveWorker(
       .GroupBy(e => rawByEventId[e.MessageId.Value].First().StreamId)
       .ToDictionary(
         g => g.Key,
-        g => g.DistinctBy(e => e.MessageId.Value).OrderByMessageId().ToList());
+        // #2551: each stream by the version each event carries, never by id.
+        g => StreamOrder.InStreamOrder(g.DistinctBy(e => e.MessageId.Value)));
   }
 
   /// <summary>
@@ -2362,6 +2601,10 @@ public partial class PerspectiveWorker(
     }
     cache.SetRewindRequest(cursor.StreamId, cursor.PerspectiveName,
       cursor.Status.HasFlag(PerspectiveProcessingStatus.RewindRequired) ? cursor.RewindTriggerEventId : null);
+    // #2788: the generation the drain compares each fetched row's with.
+    cache.SetGeneration(cursor.StreamId, cursor.PerspectiveName, cursor.Generation ?? 0);
+    // #2788: whether a rebuild of a strict perspective is rewriting the stream; the drain leaves a held pair.
+    cache.SetHeldByRebuild(cursor.StreamId, cursor.PerspectiveName, cursor.HeldByRebuild);
   }
 
   /// <summary>
@@ -2462,6 +2705,7 @@ public partial class PerspectiveWorker(
       Guid streamId,
       DrainBatchContext sharedContext,
       CancellationToken ct) {
+    _perspectiveDrainChannel.MarkDraining(streamId);
     // Create a fresh scope per refetch — the parent _processDrainModeStreamsAsync's scope
     // hosts the initial workCoordinator that handed events to ALL parallel streams; if N
     // streams' refetches share it we get Npgsql command-already-in-progress on the shared
@@ -2524,6 +2768,10 @@ public partial class PerspectiveWorker(
         perspectiveNames.Add(CollectiveRouting.SINK_PERSPECTIVE_NAME);
       } else {
         perspectiveNames.UnionWith(_perspectivesFor(typeNameCache, payload));
+        // #2620: a fanned-out event feeds its own stream's perspectives and, through the sink, the rows it targets.
+        if (_fanOutEventTypes.Contains(payload.GetType())) {
+          perspectiveNames.Add(CollectiveRouting.SINK_PERSPECTIVE_NAME);
+        }
       }
     }
     return perspectiveNames;
@@ -2536,7 +2784,7 @@ public partial class PerspectiveWorker(
   /// <remarks>
   /// PrePerspective receptor invocation is intentionally NOT done here. The generated
   /// IPerspectiveRunner (RunWithEventsAsync) fires PrePerspectiveDetached + PrePerspectiveInline
-  /// itself at the start of its processing loop (see PerspectiveRunnerTemplate.cs). Firing them
+  /// itself at the start of its processing loop (see PerspectiveRunnerBase.cs). Firing them
   /// here too would double-invoke every registered Pre* receptor.
   /// </remarks>
   private void _registerDrainModeLifecycleTracking(
@@ -2552,7 +2800,7 @@ public partial class PerspectiveWorker(
       // _processCollectiveSinkAsync reports its own cursor completion and never signals the lifecycle
       // coordinator, so registering tracking here would leave a dangling (or empty, instantly-firing)
       // gate entry. The sink owns its completion lifecycle.
-      if (envelope.Payload is ICollectiveEvent) {
+      if (envelope.Payload is ICollectiveEvent || _appliedOnlyByTheSink(envelope.Payload, typeNameCache)) {
         continue;
       }
 
@@ -2565,6 +2813,39 @@ public partial class PerspectiveWorker(
         lifecycleCoordinator.ExpectPerspectiveCompletions(envelope.MessageId.Value, expected);
       }
     }
+  }
+
+  /// <summary>
+  /// Whether only the sink applies this event here (#2620): a fan-out type no perspective of this service reads. Like a
+  /// collective's, its lifecycle is not tracked by the drain (the receive path already fired it, as for any received
+  /// event nothing here applies, ReceivedEventPostPerspectiveStages).
+  /// </summary>
+  private bool _appliedOnlyByTheSink(IEvent payload, Dictionary<Type, string> typeNameCache) =>
+    _fanOutEventTypes.Contains(payload.GetType()) && _perspectivesFor(typeNameCache, payload).Count == 0;
+
+  /// <summary>
+  /// The sink's form of a stored event (#2620): a collective as itself, a fan-out wrapped as a
+  /// <see cref="FanOutCollectiveEvent"/> of its stream and tenant, and null for an event the sink does not apply here.
+  /// A fan-out of an event with no tenant targets nothing, so it is null too.
+  /// </summary>
+  private MessageEnvelope<IEvent>? _asSinkEvent(MessageEnvelope<IEvent> envelope, Guid streamId) {
+    if (envelope.Payload is ICollectiveEvent) {
+      return envelope;
+    }
+    if (!_fanOutEventTypes.Contains(envelope.Payload.GetType())
+        || envelope.GetCurrentScope()?.Scope.TenantId is not { } tenantId) {
+      return null;
+    }
+    // A copy, so an envelope another path read (the drain hands its own perspectives the foreign event) keeps its payload.
+    return new MessageEnvelope<IEvent> {
+      MessageId = envelope.MessageId,
+      Payload = PerspectiveFanOutEntry.CollectiveEventFor(envelope.Payload, streamId, tenantId),
+      Hops = envelope.Hops,
+      DispatchContext = envelope.DispatchContext,
+      Flags = envelope.Flags,
+      LocalCommitSequence = envelope.LocalCommitSequence,
+      LocalStreamVersion = envelope.LocalStreamVersion,
+    };
   }
 
   /// <summary>
@@ -2639,7 +2920,7 @@ public partial class PerspectiveWorker(
     }
     _metrics?.ReadFailures.Add(1,
       new KeyValuePair<string, object?>(METRIC_TAG_PERSPECTIVE_NAME, perspectiveName),
-      new KeyValuePair<string, object?>("reason", Whizbang.Core.Perspectives.StoredFormUnreadable.REASON));
+      new KeyValuePair<string, object?>(METRIC_TAG_REASON, Whizbang.Core.Perspectives.StoredFormUnreadable.REASON));
 
     var error = $"Stored form unreadable at {path}: {unreadable.Detail}";
     await _parkLeasedRowsAsync(workIds, error, MessageFailureReason.SerializationError, ct).ConfigureAwait(false);
@@ -2746,10 +3027,11 @@ public partial class PerspectiveWorker(
       IReadOnlyList<MessageEnvelope<IEvent>> filteredEvents,
       ILookup<Guid, StreamEventData> rawByEventId,
       Guid? lastProcessedEventId,
-      long? lastProcessedCommitSequence) {
+      long? lastProcessedCommitSequence,
+      string? perspectiveName = null) {
     if (lastProcessedCommitSequence.HasValue) {
       return _findCursorInversionAnchorByCommitSequence(
-        filteredEvents, rawByEventId, lastProcessedCommitSequence.Value);
+        filteredEvents, rawByEventId, lastProcessedCommitSequence.Value, perspectiveName);
     }
     if (lastProcessedEventId.HasValue) {
       // Slice 26.18 — if any pending event is stamped, we can't reliably compare an
@@ -2773,11 +3055,18 @@ public partial class PerspectiveWorker(
   /// rewind. Events without a CommitSequence (stamper hasn't caught up) are SKIPPED — they're
   /// not yet stable for cursor comparison; if the caller has a commit_sequence cursor, that's
   /// authoritative (an unstamped event is newer than any stamped cursor by construction).
+  /// <para>
+  /// #2933: an event below the cursor by commit sequence that the fetch found after it in the stream's order (its origin's
+  /// order, the order a replay folds) is no inversion: applying it live is applying it in order. The fetch's verdict counts
+  /// only for <paramref name="perspectiveName"/>'s row, judged against the same cursor this worker holds.
+  /// </para>
   /// </summary>
+  /// <tests>tests/Whizbang.Core.Unit.Workers.Tests/Workers/CursorInversionDetectorTests.cs:AnEventTheFetchFoundAfterTheCursor_IsNoInversion_OnlyAgainstTheSameCursorAsync</tests>
   internal static Guid? _findCursorInversionAnchorByCommitSequence(
       IReadOnlyList<MessageEnvelope<IEvent>> events,
       ILookup<Guid, StreamEventData> rawByEventId,
-      long cachedCommitSequence) {
+      long cachedCommitSequence,
+      string? perspectiveName = null) {
     Guid? earliestEventId = null;
     long earliestSeq = long.MaxValue;
     foreach (var envelope in events) {
@@ -2791,7 +3080,9 @@ public partial class PerspectiveWorker(
       // (cursor-flush race: row applied but perspective_events delete still in flight).
       // That's an idempotent re-drain, not an inversion. The runner template's idempotency
       // filter handles it without a rewind.
-      if (seq < cachedCommitSequence && seq < earliestSeq) {
+      if (seq < cachedCommitSequence && seq < earliestSeq
+          && (perspectiveName is null
+              || !rawByEventId[msgId].Any(row => FollowsCursorOrder.FollowsTheCursor(row, perspectiveName, cachedCommitSequence)))) {
         earliestSeq = seq;
         earliestEventId = msgId;
       }
@@ -3105,6 +3396,7 @@ public partial class PerspectiveWorker(
       List<MessageEnvelope<IEvent>> filteredEvents,
       PerspectiveCursorCompletion result,
       DrainBatchContext batchContext,
+      ProcessingMode? processingMode,
       CancellationToken ct) {
     // Slice 26.17: mark cooldown FIRST, BEFORE cursor cache update. Invariant: if cursor
     // cache advances, cooldown must already contain the work_ids of the events applied to
@@ -3153,9 +3445,10 @@ public partial class PerspectiveWorker(
     // (compile-time or runtime), so skipping based on a startup-cached flag would miss
     // integration-test receptors registered later. ImmediateDetached is not fired here: a
     // perspective projects the event, it does not handle it (#1386).
+    var replayOpts = new LifecycleReplayOptions(processingMode);
     await _invokeLifecycleReceptorsForEventsAsync(
       filteredEvents, streamCtx, result.PerspectiveType, result.LastEventId,
-      LifecycleStage.PostPerspectiveInline, LifecycleReplayOptions.None, ct);
+      LifecycleStage.PostPerspectiveInline, replayOpts, ct);
 
     if (batchContext.LifecycleCoordinator is not null) {
       foreach (var envelope in filteredEvents) {
@@ -3165,7 +3458,27 @@ public partial class PerspectiveWorker(
   }
 
   /// <summary>
-  /// Enqueues one PerspectiveEventCompletion per (EventId, EventWorkId) raw row, then fires
+  /// The work rows a drain pair completes for the events it handled: its own perspective's rows, and a row that names no
+  /// perspective. A lap's pairs are formed from every perspective that applies its events and run in parallel, so a pair
+  /// that completed every row of an event completed another perspective's row too: a flagged rewind's trigger row was
+  /// completed by a pair that applied the event live, before the rewind ran, and a row whose own pair then failed was
+  /// completed with nothing applied.
+  /// </summary>
+  /// <param name="perspectiveName">The pair's perspective.</param>
+  /// <param name="handledEvents">The events the pair applied, or completed with nothing applied.</param>
+  /// <param name="rawByEventId">The batch's fetched rows, by event.</param>
+  /// <returns>The rows' work ids.</returns>
+  /// <tests>tests/Whizbang.Core.Unit.Workers.Tests/Workers/PerspectiveWorkerDrainCompletionWorkIdsTests.cs</tests>
+  internal static List<Guid> DrainCompletionWorkIds(
+      string perspectiveName, List<MessageEnvelope<IEvent>> handledEvents, ILookup<Guid, StreamEventData> rawByEventId) {
+    return [.. handledEvents
+      .SelectMany(envelope => rawByEventId[envelope.MessageId.Value])
+      .Where(raw => raw.PerspectiveName is null || string.Equals(raw.PerspectiveName, perspectiveName, StringComparison.Ordinal))
+      .Select(raw => raw.EventWorkId)];
+  }
+
+  /// <summary>
+  /// Enqueues one PerspectiveEventCompletion per raw row of the pair's perspective (<see cref="DrainCompletionWorkIds"/>), then fires
   /// OnPerspectiveEventProcessed when the stream produced any events. Splitting this off keeps
   /// the ordering of the original monolith's two "if Completed" blocks around ReportCompletion.
   /// </summary>
@@ -3174,12 +3487,10 @@ public partial class PerspectiveWorker(
       string perspectiveName,
       List<MessageEnvelope<IEvent>> filteredEvents,
       ILookup<Guid, StreamEventData> rawByEventId) {
-    foreach (var envelope in filteredEvents) {
-      foreach (var rawEvent in rawByEventId[envelope.MessageId.Value]) {
-        _pendingEventCompletions.Enqueue(new PerspectiveEventCompletion {
-          EventWorkId = rawEvent.EventWorkId
-        });
-      }
+    foreach (var workId in DrainCompletionWorkIds(perspectiveName, filteredEvents, rawByEventId)) {
+      _pendingEventCompletions.Enqueue(new PerspectiveEventCompletion {
+        EventWorkId = workId
+      });
     }
 
     if (filteredEvents.Count > 0) {
@@ -3563,6 +3874,7 @@ public partial class PerspectiveWorker(
           cancellationToken: cancellationToken)
           .ConfigureAwait(false);
         changes[envelope.MessageId.Value] = MessageChanges.ForCollective(dispatched.ChangedProperties);
+        await _rewindRowsAppliedLateAsync(scope, collectiveEvent, envelope.MessageId.Value, cancellationToken).ConfigureAwait(false);
       } catch (CollectiveApplyLockBusyException busy) when (!_options.CollectiveLockBusyCountsAsFailure) {
         // Busy, not failed (#964): another batch holds the apply lock for the same table and scope, and this one
         // waited out every renewal of its bounded wait. Nothing is wrong with the event, so no failure is reported
@@ -3622,6 +3934,42 @@ public partial class PerspectiveWorker(
     await _completeAppliedCollectivesAsync(
       scope, workCoordinator, streamId, new AppliedCollectives(applied, changes), completedWorkIds, reportCursor: true, cancellationToken)
       .ConfigureAwait(false);
+  }
+
+  /// <summary>
+  /// After a fan-out's apply commits (#2622), asks each fan-out of the event's type to rewind the rows the apply reached
+  /// that had already folded an own event committed after it, so each live row comes out as its replay. A failure here
+  /// is a sink failure, as a failed apply is: the retry resumes after what committed (#1969) and asks again.
+  /// A host whose driver registers no rewinds leaves every row as the apply left it.
+  /// </summary>
+  private async Task _rewindRowsAppliedLateAsync(
+      AsyncServiceScope scope, ICollectiveEvent applied, Guid eventId, CancellationToken cancellationToken) {
+    if (applied is not FanOutCollectiveEvent fanOut
+        || scope.ServiceProvider.GetService<IFanOutLateApplyRewinds>() is not { } rewinds) {
+      return;
+    }
+    var target = (FanOutScope)fanOut.Scope;
+    foreach (var entry in _fanOutEntries.Where(e => e.EventType == target.EventType)) {
+      await rewinds.RewindRowsAppliedLateAsync(entry, target.StreamId, target.TenantId, eventId, cancellationToken)
+        .ConfigureAwait(false);
+    }
+  }
+
+  /// <summary>
+  /// Signals each perspective a fanned-out event targets that the event is applied (#2637): once its set-based apply has
+  /// committed, every row it reaches holds it, so a sync wait on the perspective for the event completes, however many
+  /// rows it changed, none included. Marked applied and processed under each fan-out's perspective, as a perspective's
+  /// own completion marks the events it folded.
+  /// </summary>
+  private void _signalFanOutPerspectivesApplied(List<MessageEnvelope<IEvent>> applied) {
+    foreach (var envelope in applied.Where(static e => e.Payload is FanOutCollectiveEvent)) {
+      Guid[] eventId = [envelope.MessageId.Value];
+      var eventType = ((FanOutCollectiveEvent)envelope.Payload).Event.GetType();
+      foreach (var perspectiveName in _fanOutEntries.Where(e => e.EventType == eventType).Select(e => e.PerspectiveName).Distinct(StringComparer.Ordinal)) {
+        _syncEventTracker.MarkApplied(eventId, perspectiveName);
+        _syncEventTracker.MarkProcessedByPerspective(eventId, perspectiveName);
+      }
+    }
   }
 
   /// <summary>Whether the collective sink can run; logs what is missing when it cannot.</summary>
@@ -3816,6 +4164,9 @@ public partial class PerspectiveWorker(
     // production death spiral (re-dispatch loop → ~95% table bloat → lock convoy).
     _completeCollectiveSinkWorkRows(workIds);
 
+    // #2637: a fanned-out event's apply is the targeted perspectives' too, so a sync wait on one of them is answered here.
+    _signalFanOutPerspectivesApplied(applied);
+
     // The apply is now durably complete. A collective event has no per-stream runner, so it never reaches
     // the normal PostAllPerspectives gate — but the apply finishing IS its "all perspectives complete"
     // moment. Run each applied event through the PostAllPerspectives + PostLifecycle lifecycle so
@@ -3823,7 +4174,10 @@ public partial class PerspectiveWorker(
     // on the collective event is processed. Without this, a UI waiting on a completion tag never learns the
     // set-based apply finished (the "Template Activating" toast hang). Only applied collectives get here, so we
     // never signal completion for an apply that did not happen.
-    await _fireCollectivePostApplyLifecycleAsync(scope, streamId, applied, changes, cancellationToken)
+    // #2620: a fan-out's lifecycle belongs to its own stream's perspectives (or to the receive path when none reads it
+    // here); only a collective's apply is its "all perspectives complete" moment.
+    await _fireCollectivePostApplyLifecycleAsync(
+      scope, streamId, [.. applied.Where(e => e.Payload is not FanOutCollectiveEvent)], changes, cancellationToken)
       .ConfigureAwait(false);
   }
 
@@ -3864,7 +4218,7 @@ public partial class PerspectiveWorker(
     var events = await eventStore.GetEventsBetweenPolymorphicAsync(
       streamId, lastProcessedEventId, Guid.Empty, typeProvider.GetEventTypes(), cancellationToken)
       .ConfigureAwait(false);
-    return new CollectiveSinkBatch([.. events.Where(e => e.Payload is ICollectiveEvent)], sinkWorkIds);
+    return new CollectiveSinkBatch([.. events.Select(e => _asSinkEvent(e, streamId)).OfType<MessageEnvelope<IEvent>>()], sinkWorkIds);
   }
 
   /// <summary>
@@ -3937,10 +4291,7 @@ public partial class PerspectiveWorker(
     }
 
     var raw = await workCoordinator.FetchEventsByIdsAsync([.. head.Select(e => e.EventId)], cancellationToken).ConfigureAwait(false);
-    var byId = new Dictionary<Guid, MessageEnvelope<IEvent>>();
-    foreach (var envelope in eventStore.DeserializeStreamEvents(raw, typeProvider.GetEventTypes()).Where(e => e.Payload is ICollectiveEvent)) {
-      byId.TryAdd(envelope.MessageId.Value, envelope);
-    }
+    var byId = _sinkEventsById(eventStore.DeserializeStreamEvents(raw, typeProvider.GetEventTypes()), streamId);
     var envelopes = new List<MessageEnvelope<IEvent>>(head.Count);
     var workIdByEventId = new Dictionary<Guid, Guid>(head.Count);
     foreach (var entry in head) {
@@ -3961,6 +4312,61 @@ public partial class PerspectiveWorker(
     }
     return new CollectiveSinkBatch(envelopes, completed, workIdByEventId, queuedEventIds);
   }
+
+  /// <summary>
+  /// The queued events the sink applies, by id, in their sink form (<see cref="_asSinkEvent"/>). A queued row for an event
+  /// this build neither applies as a collective nor fans out (#2619: a fan-out a newer release declares, met by an
+  /// instance that overrode its stand-down, or one since removed) is completed with the rest, as before, but never
+  /// silently: it is counted and named.
+  /// </summary>
+  private Dictionary<Guid, MessageEnvelope<IEvent>> _sinkEventsById(List<MessageEnvelope<IEvent>> events, Guid streamId) {
+    var byId = new Dictionary<Guid, MessageEnvelope<IEvent>>();
+    List<MessageEnvelope<IEvent>>? notHere = null;
+    foreach (var envelope in events) {
+      if (_asSinkEvent(envelope, streamId) is { } sinkEvent) {
+        byId.TryAdd(sinkEvent.MessageId.Value, sinkEvent);
+      } else if (!_fanOutEventTypes.Contains(envelope.Payload.GetType())) {
+        (notHere ??= []).Add(envelope);
+      }
+    }
+    if (notHere is not null) {
+      _reportSinkEventsNotAppliedHere(streamId, notHere);
+    }
+    return byId;
+  }
+
+  /// <summary>
+  /// Counts and names the queued sink events this build does not apply (#2619), once per event type per run, on
+  /// <c>whizbang.collectives.unhandled</c>.
+  /// </summary>
+  /// <docs>operations/workers/perspective-worker#fan-out-events</docs>
+  private void _reportSinkEventsNotAppliedHere(Guid streamId, List<MessageEnvelope<IEvent>> notHere) {
+    _compositeMetrics?.CollectivesUnhandled.Add(notHere.Count);
+    foreach (var byType in notHere.GroupBy(e => TypeNameFormatter.Format(e.Payload.GetType()), StringComparer.Ordinal)) {
+      LogSinkEventsNotAppliedHere(_logger, _instanceProvider.ServiceName, byType.Key, byType.Count(), streamId);
+    }
+  }
+
+  [LoggerMessage(EventId = 96, Level = LogLevel.Debug,
+    Message = "Perspective {PerspectiveName} on stream {StreamId} is being rebuilt, which holds its cursor; its events are left "
+            + "for the next lease, read again once the rebuild releases the stream or its hold lapses")]
+  static partial void LogPairHeldByRebuild(ILogger logger, string perspectiveName, Guid streamId);
+
+  [LoggerMessage(EventId = 98, Level = LogLevel.Information,
+    Message = "Perspective {PerspectiveName} on stream {StreamId}: the write was fenced, since the partition's ownership moved on "
+            + "after its work was claimed; nothing was written and the current owner applies the work")]
+  static partial void LogDrainPairFenced(ILogger logger, string perspectiveName, Guid streamId);
+
+  [LoggerMessage(EventId = 97, Level = LogLevel.Debug,
+    Message = "Perspective {PerspectiveName} on stream {StreamId} wrote nothing: its cursor moved on since it was read (a rewind "
+            + "or a rebuild was asked for meanwhile). Its events are left for the next lease, which reads the cursor again")]
+  static partial void LogPairLeftForMovedCursor(ILogger logger, string perspectiveName, Guid streamId);
+
+  [LoggerMessage(EventId = 95, Level = LogLevel.Warning,
+    Message = "Service {ServiceName} neither applies {EventType} as a collective nor fans it out: completed {Count} queued "
+            + "__collective__ row(s) on stream {StreamId} without applying them. An instance of an older release that "
+            + "overrode its stand-down, or a fan-out removed since the rows were queued, leaves rows like these")]
+  static partial void LogSinkEventsNotAppliedHere(ILogger logger, string serviceName, string eventType, int count, Guid streamId);
 
   /// <summary>
   /// A sink stream's queue as one run sees it (#1524): its rows in apply order (the whole queue, or at least its head),
@@ -4237,7 +4643,7 @@ public partial class PerspectiveWorker(
                 AttemptNumber = 1
               };
               // Detached: fire-and-forget with own DI scope
-              _fireDetachedStage(envelope, LifecycleStage.PrePerspectiveDetached, context, cancellationToken);
+              _fireDetachedStage(envelope, LifecycleStage.PrePerspectiveDetached, context);
               // Inline: blocks pipeline
               await receptorInvoker.InvokeAsync(envelope, LifecycleStage.PrePerspectiveInline,
                 context with { CurrentStage = LifecycleStage.PrePerspectiveInline }, cancellationToken);
@@ -4585,7 +4991,9 @@ public partial class PerspectiveWorker(
     // completion's last event, as the range read below returns them.
     List<MessageEnvelope<IEvent>> processedEvents = [];
     if (shouldLoadEvents && prefetched is { } batchRead) {
-      processedEvents = [.. batchRead.Upcoming.Where(e => e.MessageId.Value.CompareTo(result.LastEventId) <= 0)];
+      // #2551: the prefix of the stream, in stream order, through the completion's last event; never an id range.
+      var through = batchRead.Upcoming.FindIndex(e => e.MessageId.Value == result.LastEventId);
+      processedEvents = batchRead.Upcoming.GetRange(0, through + 1);
     } else if (shouldLoadEvents) {
       processedEvents = await _loadProcessedEventsAsync(eventStore!, streamId, perspectiveName, lastProcessedEventId, result.LastEventId, cancellationToken);
     }
@@ -4662,12 +5070,20 @@ public partial class PerspectiveWorker(
   /// </summary>
   private readonly record struct PostPerspectiveLifecycleOptions(
     bool EnableLifecycleSpans,
-    ProcessingMode? ProcessingMode);
+    ProcessingMode? ProcessingMode,
+    IReadOnlyDictionary<Guid, bool>? IsNewByEventId = null);
+
+  private static bool _isNewEvent(IReadOnlyDictionary<Guid, bool>? isNewByEventId, Guid eventId) =>
+    isNewByEventId is null
+    || !isNewByEventId.TryGetValue(eventId, out var isNew)
+    || isNew;
 
   /// <summary>
   /// Phase 3d: Invokes PostPerspective lifecycle receptors and processes tags.
   /// PostPerspective fires PER PERSPECTIVE via direct invoker (not coordinator).
   /// </summary>
+  /// <docs>fundamentals/perspectives/rewind</docs>
+  /// <tests>tests/Whizbang.Core.Component.Tests/Workers/PerspectiveWorkerDeepPathReplayTests.cs:Worker_RewindWithReplayReader_AlreadyProcessedEventInProcessedSet_SuppressesTagsAndMarksNotNewAsync</tests>
   private async Task _invokePostPerspectiveLifecycleAsync(
       List<MessageEnvelope<IEvent>> processedEvents,
       IReceptorInvoker? receptorInvoker,
@@ -4682,24 +5098,13 @@ public partial class PerspectiveWorker(
       if (processedEvents.Count > 0 && receptorInvoker is not null) {
         LogInvokingPostPerspectiveInline(_logger, processedEvents.Count, streamCtx.PerspectiveName, streamCtx.StreamId);
 
-        var replayOpts = new LifecycleReplayOptions(options.ProcessingMode);
+        var replayOpts = new LifecycleReplayOptions(options.ProcessingMode, options.IsNewByEventId);
         await _invokeLifecycleReceptorsForEventsAsync(
           processedEvents, streamCtx, result.PerspectiveType, result.LastEventId,
           LifecycleStage.PostPerspectiveInline, replayOpts, cancellationToken);
         LogPostPerspectiveInlineCompleted(_logger);
 
-        // Process tags at PostPerspectiveInline (per-perspective, with scope context)
-        var tagProcessor = streamCtx.ScopedProvider.GetService<IMessageTagProcessor>();
-        if (tagProcessor is not null) {
-          foreach (var envelope in processedEvents) {
-            var eventPayload = envelope.Payload;
-            var eventType = eventPayload.GetType();
-            var extractedScope = EnvelopeContextExtractor.ExtractScope(envelope.Hops);
-            await tagProcessor.ProcessTagsAsync(
-              eventPayload, eventType, LifecycleStage.PostPerspectiveInline,
-              extractedScope, cancellationToken).ConfigureAwait(false);
-          }
-        }
+        await _processPostPerspectiveTagsAsync(processedEvents, streamCtx, options, cancellationToken).ConfigureAwait(false);
       } else {
         if (processedEvents.Count == 0) {
           LogSkippingPostPerspectiveInlineNoEvents(_logger);
@@ -4708,6 +5113,44 @@ public partial class PerspectiveWorker(
           LogSkippingPostPerspectiveInlineNoInvoker(_logger);
         }
       }
+    }
+  }
+
+  /// <summary>
+  /// Returns <see langword="true"/> when tag processing at <see cref="LifecycleStage.PostPerspectiveInline"/>
+  /// should be skipped because the event was already processed prior to a replay or rebuild (#3129).
+  /// </summary>
+  /// <docs>fundamentals/messages/message-tags#when-tag-processing-is-skipped</docs>
+  /// <tests>tests/Whizbang.Core.Component.Tests/Workers/PerspectiveWorkerDeepPathReplayTests.cs:ShouldSkipPostPerspectiveTags_RespectsProcessingModeAndIsNewAsync</tests>
+  internal static bool ShouldSkipPostPerspectiveTags(
+      ProcessingMode? processingMode,
+      IReadOnlyDictionary<Guid, bool>? isNewByEventId,
+      Guid eventId) =>
+    processingMode is ProcessingMode.Replay or ProcessingMode.Rebuild
+    && !_isNewEvent(isNewByEventId, eventId);
+
+  private static async Task _processPostPerspectiveTagsAsync(
+      List<MessageEnvelope<IEvent>> processedEvents,
+      PerspectiveStreamContext streamCtx,
+      PostPerspectiveLifecycleOptions options,
+      CancellationToken cancellationToken) {
+    // Process tags at PostPerspectiveInline (per-perspective, with scope context).
+    // Already-processed events re-traversed during Replay or Rebuild must not re-fire tag hooks (#3129).
+    var tagProcessor = streamCtx.ScopedProvider.GetService<IMessageTagProcessor>();
+    if (tagProcessor is null) {
+      return;
+    }
+
+    foreach (var envelope in processedEvents) {
+      if (ShouldSkipPostPerspectiveTags(options.ProcessingMode, options.IsNewByEventId, envelope.MessageId.Value)) {
+        continue;
+      }
+      var eventPayload = envelope.Payload;
+      var eventType = eventPayload.GetType();
+      var extractedScope = EnvelopeContextExtractor.ExtractScope(envelope.Hops);
+      await tagProcessor.ProcessTagsAsync(
+        eventPayload, eventType, LifecycleStage.PostPerspectiveInline,
+        extractedScope, cancellationToken).ConfigureAwait(false);
     }
   }
 
@@ -4776,7 +5219,7 @@ public partial class PerspectiveWorker(
 
     if (lifecycleCoordinator is not null) {
       await _firePostLifecycleWithCoordinatorAsync(
-        batchProcessedEvents, lifecycleCoordinator, groupedWork, scopedProvider, cancellationToken);
+        batchProcessedEvents, lifecycleCoordinator, groupedWork, scopedProvider, batchIsNewByEventId, cancellationToken);
     } else if (receptorInvoker is not null) {
       await _firePostLifecycleFallbackAsync(
         batchProcessedEvents, receptorInvoker, scopedProvider, DetachedWork.Track, batchIsNewByEventId, cancellationToken);
@@ -4792,6 +5235,7 @@ public partial class PerspectiveWorker(
       ILifecycleCoordinator lifecycleCoordinator,
       List<IGrouping<(Guid StreamId, string PerspectiveName), PerspectiveWork>> groupedWork,
       IServiceProvider scopedProvider,
+      IReadOnlyDictionary<Guid, bool>? batchIsNewByEventId,
       CancellationToken cancellationToken) {
 
     // Register expected perspectives for each event using the FULL registry map.
@@ -4829,7 +5273,8 @@ public partial class PerspectiveWorker(
 
     try {
       foreach (var (eventId, (envelope, _)) in batchProcessedEvents) {
-        await _fireTerminalStagesAndEndAsync(eventId, envelope, lifecycleCoordinator, scopedProvider, cancellationToken);
+        await _fireTerminalStagesAndEndAsync(
+          eventId, envelope, lifecycleCoordinator, scopedProvider, _isNewEvent(batchIsNewByEventId, eventId), cancellationToken);
       }
     } catch (OperationCanceledException) {
       // Canceled mid-batch: every event whose gate is open ends here too. Nothing in memory finishes its stages
@@ -4840,6 +5285,11 @@ public partial class PerspectiveWorker(
       throw;
     }
   }
+
+  // #2769: the trackings whose terminal stages a batch has claimed (see _fireTerminalStagesAndEndAsync). Keyed weakly
+  // by the tracking itself, so a claim ends with its tracking and nothing has to remove it.
+  private readonly ConditionalWeakTable<ILifecycleTracking, object> _terminalStageOwners = [];
+  private static readonly object _terminalStageClaim = new();
 
   /// <summary>
   /// The events a batch can fire: tracked, with every expected perspective reported. An untracked event has no
@@ -4861,23 +5311,41 @@ public partial class PerspectiveWorker(
   /// <tests>tests/Whizbang.Core.Component.Tests/Workers/PerspectiveWorkerDrainModeLifecycleTests.TrackingEnds.cs:DrainMode_APostAllPerspectivesReceptorThatThrows_StillEndsItsEventsTrackingAsync</tests>
   /// <tests>tests/Whizbang.Core.Component.Tests/Workers/PerspectiveWorkerDrainModeLifecycleTests.TrackingEnds.cs:FirePostLifecycle_CanceledMidBatch_EndsEveryReadyEventsTrackingAsync</tests>
   /// <tests>tests/Whizbang.Core.Component.Tests/Workers/PerspectiveWorkerDrainModeLifecycleTests.TrackingEnds.cs:FirePostLifecycle_AnEventWhoseTrackingEnded_IsNeitherRegisteredNorFiredAgainAsync</tests>
+  /// <tests>tests/Whizbang.Core.Component.Tests/Workers/PerspectiveWorkerDrainModeLifecycleTests.TrackingEnds.cs:FirePostLifecycle_TwoBatchesWithTheSameReadyEvent_OnlyOneRunsItsTerminalStagesAsync</tests>
   private async Task _fireTerminalStagesAndEndAsync(
       Guid eventId,
       MessageEnvelope<IEvent> envelope,
       ILifecycleCoordinator lifecycleCoordinator,
       IServiceProvider scopedProvider,
+      bool isNewEvent,
       CancellationToken cancellationToken) {
     // WhenAll gate: PostAllPerspectives fires only when all perspectives signaled complete. Not complete yet: the
-    // entry stays for a later batch, and its stage guard keeps PostAllPerspectivesDetached to exactly once.
-    if (!_isReadyToFire(eventId, lifecycleCoordinator)) {
+    // entry stays for a later batch, and its stage guard keeps PostAllPerspectivesDetached to exactly once. The
+    // tracking (created during PrePerspective via BeginTracking) is read once: re-reading it after an await could find
+    // it ended by another batch (#2769).
+    var tracking = lifecycleCoordinator.GetTracking(LifecycleTrackingPath.Perspective, eventId);
+    if (tracking is null || !lifecycleCoordinator.AreAllPerspectivesComplete(eventId)) {
       return;
+    }
+
+    // #2769: drain consumers run batches concurrently, and two can carry the same event, each having projected a
+    // different perspective of it. The stage guard keeps each stage to one firing, but not the stages in order: a
+    // second batch would run PostLifecycle while the first is still inside PostAllPerspectivesInline, and end the
+    // tracking under it. The first batch to claim this tracking owns its terminal stages and its end; the claim lives
+    // as long as the tracking, so a batch still holding the event after the owner ended it cannot claim it again.
+    if (!_terminalStageOwners.TryAdd(tracking, _terminalStageClaim)) {
+      return;
+    }
+
+    if (tracking is LifecycleTrackingState trackingState) {
+      trackingState.IsNewEvent = isNewEvent;
+      if (!isNewEvent) {
+        trackingState.ProcessingMode = ProcessingMode.Replay;
+      }
     }
 
     try {
       await _establishSecurityContextAsync(envelope, scopedProvider, cancellationToken);
-
-      // The tracking was created during PrePerspective via BeginTracking
-      var tracking = lifecycleCoordinator.GetTracking(LifecycleTrackingPath.Perspective, eventId)!;
       // PostAllPerspectives: fires once per event after ALL perspectives complete (new stage)
       await tracking.AdvanceToAsync(LifecycleStage.PostAllPerspectivesDetached, scopedProvider, cancellationToken);
       await tracking.AdvanceToAsync(LifecycleStage.PostAllPerspectivesInline, scopedProvider, cancellationToken);
@@ -4942,12 +5410,18 @@ public partial class PerspectiveWorker(
   /// <summary>
   /// Fires a Detached lifecycle stage as fire-and-forget with its own DI scope.
   /// </summary>
+  /// <remarks>
+  /// The stage outlives the batch that starts it, so it never runs on the batch's token; only the host stopping ends
+  /// it, and the task is started without a token so a stage the stop ends is still logged (#2661).
+  /// </remarks>
   private void _fireDetachedStage(
       MessageEnvelope<IEvent> envelope, LifecycleStage stage,
-      LifecycleExecutionContext context, CancellationToken ct) {
+      LifecycleExecutionContext context) {
     var task = Task.Run(async () => {
+      var ct = CancellationToken.None;
       try {
         await using var scope = _scopeFactory.CreateAsyncScope();
+        ct = DetachedStageCancellation.HostStopping(scope.ServiceProvider);
         await _establishSecurityContextAsync(envelope, scope.ServiceProvider, ct);
         var invoker = scope.ServiceProvider.GetService<IReceptorInvoker>();
         if (invoker is null) {
@@ -4956,11 +5430,11 @@ public partial class PerspectiveWorker(
         var ctx = context with { CurrentStage = stage };
         await invoker.InvokeAsync(envelope, stage, ctx, ct);
       } catch (OperationCanceledException) when (ct.IsCancellationRequested) {
-        // Graceful shutdown
+        LogDetachedStageStopped(_logger, stage, envelope.MessageId.Value);
       } catch (Exception ex) {
         LogDetachedStageError(_logger, ex, stage, envelope.MessageId.Value);
       }
-    }, ct);
+    }, CancellationToken.None);
     DetachedWork.Track(task);
   }
 
@@ -4986,17 +5460,26 @@ public partial class PerspectiveWorker(
       IServiceScopeFactory scopeFactory, MessageEnvelope<IEvent> envelope,
       LifecycleStage stage, LifecycleExecutionContext context) {
     return Task.Run(async () => {
+      var ct = CancellationToken.None;
       try {
         await using var scope = scopeFactory.CreateAsyncScope();
-        await _establishSecurityContextAsync(envelope, scope.ServiceProvider, default);
+        ct = DetachedStageCancellation.HostStopping(scope.ServiceProvider);
+        await _establishSecurityContextAsync(envelope, scope.ServiceProvider, ct);
         var invoker = scope.ServiceProvider.GetService<IReceptorInvoker>();
         if (invoker is null) {
           return;
         }
         var ctx = context with { CurrentStage = stage };
-        await invoker.InvokeAsync(envelope, stage, ctx, default);
-      } catch (OperationCanceledException) {
-        // Graceful shutdown
+        await invoker.InvokeAsync(envelope, stage, ctx, ct);
+      } catch (OperationCanceledException) when (ct.IsCancellationRequested) {
+        // The host's stop ran out the detached stages' grace period with this one still running (#2683)
+        using var logScope = scopeFactory.CreateScope();
+        ILogger stopLogger = logScope.ServiceProvider.GetLoggerOrNullLogger<PerspectiveWorker>();
+        LogDetachedStageStopped(stopLogger, stage, envelope.MessageId.Value);
+      } catch (OperationCanceledException ex) {
+        // Its token was not canceled, so this cancellation is the receptor's own: the stage did not finish (#2661)
+        using var logScope = scopeFactory.CreateScope();
+        LogDetachedStageCanceled(logScope.ServiceProvider.GetLoggerOrNullLogger<PerspectiveWorker>(), ex, stage, envelope.MessageId.Value);
       } catch (Exception ex) {
         // Errors normally surface via receptor telemetry, but a throw BEFORE telemetry (DI scope /
         // security-context failure) would fail the detached stage invisibly. Resolve a logger from a
@@ -5011,6 +5494,12 @@ public partial class PerspectiveWorker(
 
   [LoggerMessage(Level = LogLevel.Error, Message = "Detached lifecycle stage {Stage} failed for message {MessageId}")]
   private static partial void LogDetachedStageError(ILogger logger, Exception ex, LifecycleStage stage, Guid? messageId);
+
+  [LoggerMessage(Level = LogLevel.Warning, Message = "Detached lifecycle stage {Stage} for message {MessageId} was canceled by its receptor before it finished")]
+  private static partial void LogDetachedStageCanceled(ILogger logger, Exception ex, LifecycleStage stage, Guid messageId);
+
+  [LoggerMessage(Level = LogLevel.Information, Message = "Detached lifecycle stage {Stage} for message {MessageId} did not finish: the host is stopping")]
+  private static partial void LogDetachedStageStopped(ILogger logger, LifecycleStage stage, Guid messageId);
 
   /// <summary>
   /// Logs a summary of perspective processing activity for the batch.
@@ -5139,9 +5628,8 @@ public partial class PerspectiveWorker(
   /// through lifecycle receptor invocation without inflating the parameter list.
   /// </summary>
   private readonly record struct LifecycleReplayOptions(
-    ProcessingMode? ProcessingMode) {
-    public static LifecycleReplayOptions None => default;
-  }
+    ProcessingMode? ProcessingMode,
+    IReadOnlyDictionary<Guid, bool>? IsNewByEventId = null);
 
   /// <summary>
   /// Invokes lifecycle receptors for the given events at the specified stage.
@@ -5165,9 +5653,6 @@ public partial class PerspectiveWorker(
     }
 
     try {
-      // Invoke receptors for each event. Every event reaching this path is new (live processing,
-      // trigger events, freshly-arrived post-rewind events); replayed already-processed events
-      // carry their per-event flag through the batch path (batchIsNewByEventId) instead.
       foreach (var envelope in processedEvents) {
         var context = new LifecycleExecutionContext {
           CurrentStage = stage,
@@ -5177,7 +5662,7 @@ public partial class PerspectiveWorker(
           MessageSource = MessageSource.Local,
           AttemptNumber = 1,
           ProcessingMode = replayOptions.ProcessingMode,
-          IsNewEvent = true
+          IsNewEvent = _isNewEvent(replayOptions.IsNewByEventId, envelope.MessageId.Value)
         };
 
         await _establishSecurityContextAsync(envelope, streamCtx.ScopedProvider, cancellationToken);
@@ -5270,6 +5755,13 @@ public partial class PerspectiveWorker(
   }
 
   // LoggerMessage definitions
+  [LoggerMessage(Level = LogLevel.Debug,
+    Message = "Repair rewind of {PerspectiveName} stream {StreamId} (trigger {TriggerEventId}) left for a later claim: "
+      + "{MaxConcurrentRepairRewinds} repair rewind(s) already run on this instance "
+      + "(Whizbang:Perspectives:Rewind:MaxConcurrentRepairRewinds), and live work comes first (#3256)")]
+  private static partial void LogRepairRewindDeferred(ILogger logger, string perspectiveName, Guid streamId, Guid triggerEventId,
+    int maxConcurrentRepairRewinds);
+
   [LoggerMessage(
     EventId = 1,
     Level = LogLevel.Information,
@@ -5290,28 +5782,6 @@ public partial class PerspectiveWorker(
     Message = "Initial perspective cursor processing complete"
   )]
   static partial void LogInitialCheckpointProcessingComplete(ILogger logger);
-
-  /// <summary>
-  /// Awaits the channel-consumer loop's composite wake and reports whether the loop should run
-  /// another cycle: <c>false</c> means the wait ended in cancellation and the loop must stop.
-  /// </summary>
-  /// <remarks>
-  /// Internal rather than private so the cancellation contract can be asserted directly. The loop
-  /// hands this a <see cref="Task.WhenAny(Task[])"/> over its four wake sources, and that task
-  /// always ends in <see cref="TaskStatus.RanToCompletion"/> — a canceled or faulted source is
-  /// simply the one it reports — so no composition the loop can build makes this await throw. The
-  /// guard stays because a wait that does end canceled has to stop the loop cleanly; letting the
-  /// exception out instead tears the consumer task down with nobody watching, and the batch the
-  /// loop was about to take never gets taken.
-  /// </remarks>
-  internal static async Task<bool> AwaitConsumerWakeAsync(Task wake) {
-    try {
-      await wake.ConfigureAwait(false);
-      return true;
-    } catch (OperationCanceledException) {
-      return false;
-    }
-  }
 
   /// <summary>The event id of a batch lost to a database failure that passes of its own accord.</summary>
   internal const int TRANSIENT_BATCH_FAILURE_EVENT_ID = 67;
@@ -5837,6 +6307,39 @@ public partial class PerspectiveWorker(
     Message = "Drain cycle complete: drainMode={DrainModeActive} eventsProcessed={EventsProcessed} cycleDurationMs={CycleDurationMs}"
   )]
   static partial void LogDrainCycleComplete(ILogger logger, bool drainModeActive, int eventsProcessed, long cycleDurationMs);
+
+  // Declared here with every other log method of this class, not beside its caller in PerspectiveWorker.ClaimedGroups.cs:
+  // the net10.0 logging generator orders two declarations of one class differently from build to build (#2484).
+  [LoggerMessage(EventId = 82, Level = LogLevel.Warning,
+    Message = "The claimed batch's one read of its {PairCount} set-based pair(s) failed; each pair reads its own cursor and events")]
+  static partial void LogClaimedBatchReadFailed(ILogger logger, Exception exception, int pairCount);
+
+  // Called from PerspectiveWorker.WriteBehind.cs; declared here for the same reason (#2484).
+  [LoggerMessage(EventId = 90, Level = LogLevel.Warning,
+    Message = "Write-behind perspective flush failed; the batches it held were released unwritten and replay from their checkpoints")]
+  static partial void LogWriteBehindFlushFailed(ILogger logger, Exception exception);
+
+  [LoggerMessage(EventId = 91, Level = LogLevel.Warning,
+    Message = "Write-behind model of {PerspectiveName} on stream {StreamId} outlived its lease and is dropped unwritten; its {BatchCount} held batch(es) replay from the checkpoint wherever the stream is claimed next")]
+  static partial void LogWriteBehindDropped(ILogger logger, string perspectiveName, Guid streamId, int batchCount);
+
+  [LoggerMessage(EventId = 92, Level = LogLevel.Debug,
+    Message = "Write-behind model of {PerspectiveName} on stream {StreamId} was fenced: its partition's ownership moved on, so it is dropped unwritten and its {BatchCount} held batch(es) are replayed by the current owner")]
+  static partial void LogWriteBehindFenced(ILogger logger, string perspectiveName, Guid streamId, int batchCount);
+
+  // Called from PerspectiveWorker.FlaggedRewinds.cs; declared here for the same reason (#2484).
+  [LoggerMessage(EventId = 93, Level = LogLevel.Information,
+    Message = "Cursor for stream {StreamId} / perspective {PerspectiveName} is flagged for a rewind (trigger {TriggerEventId}) and "
+            + "its {RowCount} queued row(s) hold no event it applies: rewinding from the stored trigger (#2601)")]
+  private static partial void LogFlaggedRewindWithNothingToApply(
+    ILogger logger, Guid streamId, string perspectiveName, Guid triggerEventId, int rowCount);
+
+  // Called from PerspectiveWorker.LeasedWithoutFailure.cs; declared here for the same reason (#2484).
+  [LoggerMessage(EventId = 94, Level = LogLevel.Warning,
+    Message = "Perspective {PerspectiveName} row for stream {StreamId}, event {EventId}, has been leased {Attempts} times with "
+            + "no failure recorded: nothing applies, fails or completes it, so the dead-letter bound never sees it. Warned "
+            + "once per row (#2601)")]
+  private static partial void LogRowLeasedWithoutFailure(ILogger logger, string? perspectiveName, Guid streamId, Guid eventId, int attempts);
 }
 
 /// <summary>
@@ -5876,6 +6379,13 @@ internal static partial class PerspectiveStartupScanLog {
     Message = "Startup rewind scan: no streams require rewind"
   )]
   internal static partial void LogStartupRewindScanClean(ILogger logger);
+
+  [LoggerMessage(
+    EventId = 96,
+    Level = LogLevel.Warning,
+    Message = "Startup rewind scan could not queue the work that carries the flags it found; the maintenance pass carries them (#2811)"
+  )]
+  internal static partial void LogStartupRewindCarryFailed(ILogger logger, Exception exception);
 
   [LoggerMessage(
     EventId = 56,
@@ -5937,6 +6447,37 @@ public class PerspectiveWorkerOptions {
   /// </para>
   /// </remarks>
   public int? MaxPerspectiveEventAttempts { get; set; } = 10;
+
+  /// <summary>
+  /// #2601: the leases after which a queued perspective row with no failure recorded is warned about, once per row and
+  /// process, and counted on <c>whizbang.perspective.rows_leased_without_failure</c>. <c>null</c> turns the warning off.
+  /// </summary>
+  /// <remarks>
+  /// A lease that ends in an apply completes the row, and one that ends in a failure counts toward
+  /// <see cref="MaxPerspectiveEventAttempts"/>. A row leased again and again with neither is one nothing runs, which the
+  /// dead-letter bound never sees. Default <c>25</c>: well past the leases a busy backlog or a rolling deploy charges a
+  /// healthy row. Bound from <c>Whizbang:Workers:Perspective:LeasedWithoutFailureWarningAttempts</c>.
+  /// </remarks>
+  /// <docs>operations/workers/perspective-worker#rows-leased-without-a-failure</docs>
+  public int? LeasedWithoutFailureWarningAttempts { get; set; } = DEFAULT_LEASED_WITHOUT_FAILURE_WARNING_ATTEMPTS;
+
+  /// <summary>The default <see cref="LeasedWithoutFailureWarningAttempts"/>.</summary>
+  public const int DEFAULT_LEASED_WITHOUT_FAILURE_WARNING_ATTEMPTS = 25;
+
+  /// <summary>
+  /// #2601: the maintenance step that removes the cursors, queued rows and snapshots of a perspective no service runs any
+  /// more. Bound from <c>Whizbang:Workers:Perspective:UnregisteredPerspectiveCleanup</c>.
+  /// </summary>
+  /// <docs>fundamentals/perspectives/rewind#perspectives-no-longer-registered</docs>
+  public UnregisteredPerspectiveCleanupOptions UnregisteredPerspectiveCleanup { get; set; } = new();
+
+  /// <summary>
+  /// #2810, TRANSITIONAL (removed before 1.0): the one-time catch-up pass that rewinds read models applied in an order other
+  /// than the replay order. Bound from <c>Whizbang:Workers:Perspective:ReplayOrderCatchUp</c>; declares by default, capped per pass.
+  /// </summary>
+  /// <docs>fundamentals/perspectives/rewind#replay-order-catch-up</docs>
+  // Transitional (#2810): remove before 1.0.
+  public ReplayOrderCatchUpOptions ReplayOrderCatchUp { get; set; } = new();
 
   /// <summary>
   /// Whether a collective that did not get its apply lock counts as a failed apply (#964). Default <c>false</c>.
@@ -6022,11 +6563,32 @@ public class PerspectiveWorkerOptions {
   /// prepares every (stream, perspective) pair of a batch and writes the batch's rows with a few set-based statements
   /// per table; <see cref="PerspectiveWriteMode.PerStream"/> writes each pair on its own, as before set-based writes. A
   /// perspective overrides it with <see cref="PerspectiveWriteModeAttribute"/>; a perspective with no generated runner
-  /// is always written per stream.
+  /// is always written per stream. A rebuild in place follows the same mode for each batch of streams it reads (#2522).
   /// </summary>
   /// <docs>fundamentals/perspectives/write-modes#selection</docs>
   /// <tests>tests/Whizbang.Core.Unit.Perspectives.Tests/Perspectives/PerspectiveWriteModesTests.cs:WorkerOptions_DefaultToSetBasedAsync</tests>
+  /// <tests>tests/Whizbang.Core.Unit.Perspectives.Tests/Perspectives/PerspectiveRebuilderBatchedWriteTests.cs:Rebuild_InPlace_OfAServiceThatWritesPerStream_WritesEachRowOnItsOwnAsync</tests>
   public PerspectiveWriteMode WriteMode { get; set; } = PerspectiveWriteMode.SetBased;
+
+  /// <summary>
+  /// What the service's perspective rows promise about the order their events were folded in when a writer asks for a
+  /// rewind while the worker applies the stream (#2788). <see cref="PerspectiveOrderGuarantee.RepairsAfter"/>, the
+  /// default, lets a row show arrival order until the rewind repairs it, at no extra cost;
+  /// <see cref="PerspectiveOrderGuarantee.NeverShowsStaleOrder"/> fences every row write by the cursor's generation.
+  /// A perspective overrides it with <see cref="PerspectiveOrderGuaranteeAttribute"/>.
+  /// </summary>
+  /// <docs>fundamentals/perspectives/rewind#order-guarantee</docs>
+  /// <tests>tests/Whizbang.Core.Unit.Perspectives.Tests/Perspectives/PerspectiveOrderGuaranteeTests.cs:WorkerOptions_DefaultToRepairsAfterAsync</tests>
+  public PerspectiveOrderGuarantee OrderGuarantee { get; set; } = PerspectiveOrderGuarantee.RepairsAfter;
+
+  /// <summary>
+  /// The bounds of the write-behind model cache (#2247), bound from <c>Whizbang:Workers:Perspective:WriteBehind</c>.
+  /// Required (<see cref="PerspectiveWriteBehindOptions.MaxModels"/> and <see cref="PerspectiveWriteBehindOptions.MaxBytes"/>)
+  /// whenever any perspective writes behind; the worker does not start without them.
+  /// </summary>
+  /// <docs>fundamentals/perspectives/write-modes#write-behind</docs>
+  /// <tests>tests/Whizbang.Core.Unit.Perspectives.Tests/Perspectives/PerspectiveWriteBehindOptionsTests.cs</tests>
+  public PerspectiveWriteBehindOptions WriteBehind { get; set; } = new();
 
   /// <summary>
   /// Slice 17: number of parallel consumer loops running on the channel reader. Each loop
@@ -6098,7 +6660,7 @@ public class PerspectiveWorkerOptions {
   /// separate apply cycle. With 300 ms the window almost always coalesces all 46
   /// into one apply pass.
   /// </remarks>
-  /// <docs>fundamentals/perspectives/drain-mode#sliding-window</docs>
+  /// <docs>operations/workers/perspective-worker#sliding-window-drain-batching</docs>
   public SlidingWindowBatcherOptions DrainBatcher { get; set; } = new() {
     SlidingWindow = TimeSpan.FromMilliseconds(300),
     MaxWait = TimeSpan.FromSeconds(3),

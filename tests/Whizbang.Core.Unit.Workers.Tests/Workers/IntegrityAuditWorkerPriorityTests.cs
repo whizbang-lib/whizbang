@@ -53,6 +53,25 @@ public class IntegrityAuditWorkerPriorityTests {
       .Because("a rebuild replays history behind live projections; everything its handler emits inherits this number");
   }
 
+  /// <summary>
+  /// #2724: the repair is recorded in the operations ledger as the integrity audit's, so the audit (and an operator) can
+  /// tell its own repairs from an operator's rebuilds.
+  /// </summary>
+  [Test]
+  public async Task LocalGaps_TheRepair_IsRequestedAsTheIntegrityAuditsAsync() {
+    var coordinator = new AuditCoordinator {
+      Gaps = [new PerspectiveCoverageGap { StreamId = TrackedGuid.New().Value, PerspectiveName = "OrdersPerspective", EventCount = 7 }]
+    };
+    var rebuilds = new CaptureRebuildHandler();
+    var worker = _buildWorker(coordinator, new CaptureDispatcher(), new CaptureTransport(),
+      new StreamIntegrityOptions { RepairMode = IntegrityRepairMode.AutoRepairCapped, MaxAutoRebuildsPerAudit = 1 },
+      rebuilds: rebuilds);
+
+    await worker.RunAuditOnceAsync(CancellationToken.None);
+
+    await Assert.That(rebuilds.Requests.Single().Request.RequestedBy).IsEqualTo(Whizbang.Core.Operations.OperationRequesters.INTEGRITY_AUDIT);
+  }
+
   [Test]
   public async Task KnownOrigins_TheManifestRequestIsBackgroundAsync() {
     var tracker = new IntegrityGapTracker();

@@ -28,6 +28,16 @@ public sealed class EphemeralOptions {
   /// <tests>tests/Whizbang.Core.Unit.Workers.Tests/Workers/RetentionSettingsBindingTests.cs:EphemeralRetention_BindsFromItsEnvironmentVariablesAsync</tests>
   public int? RewindGraceSeconds { get; set; }
 
+  /// <summary>
+  /// The most ephemeral pointers each reap scan reads in one call (#2916): the scan for the bodies about to be reaped
+  /// and the scan for the pairs owed a snapshot each read a batch from a cursor of their own, so one call costs the same
+  /// however many pointers are stored. Publishes <c>wh_settings.ephemeral_reap_scan_batch_size</c>; the database default
+  /// is 10000. Unset (<see langword="null"/>) leaves the stored value alone; at least 1 when set.
+  /// </summary>
+  /// <docs>fundamentals/events/ephemeral-events#the-reap-scans-read-in-batches</docs>
+  /// <tests>tests/Whizbang.Core.Unit.Workers.Tests/Workers/RetentionSettingsBridgeTests.cs</tests>
+  public int? ReapScanBatchSize { get; set; }
+
   /// <summary>The opt-in prune of ancient ephemeral pointers, under <c>Whizbang:Ephemeral:PointerPrune</c>.</summary>
   /// <docs>operations/configuration/configuration-reference#database-side-settings</docs>
   /// <tests>tests/Whizbang.Core.Unit.Workers.Tests/Workers/RetentionSettingsBindingTests.cs:EphemeralRetention_BindsFromItsEnvironmentVariablesAsync</tests>
@@ -44,8 +54,8 @@ public sealed class EphemeralOptions {
   public EphemeralBlockerReportOptions BlockerReport { get; set; } = new();
 
   /// <summary>
-  /// The retention of the framework's own rewind and rebuild events, under <c>Whizbang:Ephemeral:SystemEvents</c>
-  /// (#2320). Default 30 days.
+  /// The retention of the framework's own rewind, rebuild and coverage gap events, under <c>Whizbang:Ephemeral:SystemEvents</c>
+  /// (#2320). Default 14 days (#2585).
   /// </summary>
   /// <docs>fundamentals/events/ephemeral-events#framework-system-events</docs>
   /// <tests>tests/Whizbang.Core.Tests/Events/System/SystemEventRetentionTests.cs:SystemEventsTtl_BindsFromConfigurationAsync</tests>

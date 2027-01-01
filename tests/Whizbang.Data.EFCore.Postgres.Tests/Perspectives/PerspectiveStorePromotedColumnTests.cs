@@ -1,0 +1,71 @@
+// Copyright (c) whizbang-lib contributors.
+// SPDX-License-Identifier: MIT
+
+using Npgsql;
+using TUnit.Assertions;
+using TUnit.Assertions.Extensions;
+using TUnit.Core;
+using Whizbang.Core.Lenses;
+using Whizbang.Core.Perspectives;
+
+namespace Whizbang.Data.EFCore.Postgres.Tests.Perspectives;
+
+/// <summary>
+/// A row written through <see cref="IPerspectiveStore{TModel}"/> by anything other than a perspective's runner (a seed, a
+/// migration, a test) fills its promoted columns as the runner does (#3179): a filter on a promoted column finds it, and
+/// a Split model's document leaves the promoted fields out. Before, those writes left the columns NULL.
+/// </summary>
+/// <code-under-test>src/Whizbang.Data.EFCore.Postgres/BaseUpsertStrategy.cs</code-under-test>
+/// <code-under-test>src/Whizbang.Data.EFCore.Postgres/EFCorePostgresPerspectiveStore.cs</code-under-test>
+[Category("Shard2")]
+public class PerspectiveStorePromotedColumnTests : EFCoreTestBase {
+  private const string TABLE_NAME = "wh_per_split_reload__store";
+
+  /// <summary>One plain write of the store, named for the test's display.</summary>
+  public sealed record StoreWrite(string Name, Func<IPerspectiveStore<SplitReloadModel>, Guid, SplitReloadModel, Task> Write) {
+    /// <inheritdoc />
+    public override string ToString() => Name;
+  }
+
+  /// <summary>Each plain write of the store, which before #3179 wrote no promoted column.</summary>
+  public static IEnumerable<Func<StoreWrite>> Writes() {
+    yield return () => new("UpsertAsync", static (store, id, model) => store.UpsertAsync(id, model));
+    yield return () => new("UpsertAsync(scope)", static (store, id, model) => store.UpsertAsync(id, model, new PerspectiveScope()));
+    yield return () => new("UpsertAsync(scope, force)", static (store, id, model) => store.UpsertAsync(id, model, new PerspectiveScope(), true));
+    yield return () => new("UpsertAsync(metadata)", static (store, id, model) =>
+      store.UpsertAsync(id, model, new PerspectiveScope(), false, new PerspectiveMetadata()));
+    yield return () => new("UpsertAsync(version)", static (store, id, model) =>
+      store.UpsertAsync(id, model, new PerspectiveScope(), false, new PerspectiveMetadata(), PerspectiveRowVersion.Unchecked));
+    yield return () => new("TryUpsertAsync", static (store, id, model) =>
+      store.TryUpsertAsync(id, model, new PerspectiveScope(), false, new PerspectiveMetadata(), PerspectiveRowVersion.Unchecked));
+    yield return () => new("UpsertByPartitionKeyAsync", static (store, id, model) => store.UpsertByPartitionKeyAsync(id, model));
+    yield return () => new("UpsertByPartitionKeyAsync(scope)", static (store, id, model) => store.UpsertByPartitionKeyAsync(id, model, new PerspectiveScope()));
+    yield return () => new("UpsertByPartitionKeyAsync(scope, force)", static (store, id, model) =>
+      store.UpsertByPartitionKeyAsync(id, model, new PerspectiveScope(), true));
+  }
+
+  [Test]
+  [MethodDataSource(nameof(Writes))]
+  public async Task AWriteOutsideTheRunner_FillsThePromotedColumns_SoAFilterOnOneFindsTheRowAsync(
+      StoreWrite write) {
+    var id = Guid.CreateVersion7();
+    var status = "open-" + id.ToString("N");
+
+    await using (var context = CreateDbContext()) {
+      IPerspectiveStore<SplitReloadModel> store = new EFCorePostgresPerspectiveStore<SplitReloadModel>(context, TABLE_NAME);
+      await write.Write(store, id, new SplitReloadModel { Id = id, Status = status, Priority = 7, Note = "n" });
+      await store.FlushAsync();
+    }
+
+    await using var connection = new NpgsqlConnection(ConnectionString);
+    await connection.OpenAsync();
+    await using var command = new NpgsqlCommand(
+      $"SELECT id, priority, (data ->> 'Status') IS NULL FROM {TABLE_NAME} WHERE status = @status", connection);
+    command.Parameters.AddWithValue("status", status);
+    await using var reader = await command.ExecuteReaderAsync();
+    await Assert.That(await reader.ReadAsync()).IsTrue().Because($"{write.Name} wrote the promoted column the filter reads");
+    await Assert.That(reader.GetGuid(0)).IsEqualTo(id);
+    await Assert.That(reader.GetInt32(1)).IsEqualTo(7);
+    await Assert.That(reader.GetBoolean(2)).IsTrue().Because("a Split model's document leaves its promoted fields to their columns");
+  }
+}

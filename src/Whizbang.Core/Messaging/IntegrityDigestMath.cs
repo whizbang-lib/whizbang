@@ -34,7 +34,19 @@ public static class IntegrityDigestMath {
   /// <summary>True when either side's bucket changed inside the settle window — the table-driven
   /// equivalent of the recompute's created-at settle filter: an in-flight delivery must never
   /// read as divergence. Null update times (recomputed rows) never skip.</summary>
+  /// <remarks>
+  /// #2676: the update times are stamped by the database's clock and the floor is read from this host's, and the two
+  /// disagree by milliseconds to seconds. Inside a positive window that only moves its edge a little; with no window
+  /// (zero or negative) it made a bucket a database clock running ahead had stamped read as "after now", so it was
+  /// skipped and its divergence never recorded. No window holds nothing back, whatever stamped the bucket.
+  /// </remarks>
+  /// <docs>resilience/stream-integrity#settle-window-two-clocks</docs>
+  /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/IntegrityDigestMathBranchCoverageTests.cs:IsInsideSettle_NoWindow_OriginStampedAheadOfThisClock_IsOutsideAsync</tests>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/TwoServiceSettleClockSkewTests.cs:Audit_NoSettleWindow_ABucketTheOriginsClockStampedAhead_IsStillComparedAsync</tests>
   public static bool IsInsideSettle(DateTimeOffset? originUpdatedAt, DateTimeOffset? localUpdatedAt, TimeSpan settle) {
+    if (settle <= TimeSpan.Zero) {
+      return false;
+    }
     var floor = DateTimeOffset.UtcNow - settle;
     return originUpdatedAt > floor || localUpdatedAt > floor;
   }
@@ -122,6 +134,49 @@ public static class IntegrityDigestMath {
     return id == Guid.Empty ? null : id;
   }
 
+  /// <summary>
+  /// #2927: a fold with part of its events left out: the digests XORed (a fold is its events' XOR, so XOR removes them),
+  /// the count less theirs, the id lanes XORed when both are known. Null when nothing is left: the part was the whole
+  /// fold. The part must be events the fold counted (the caller folds them by the same rule over the same range).
+  /// </summary>
+  /// <param name="fold">The fold, or null when it holds nothing.</param>
+  /// <param name="part">The events to leave out.</param>
+  /// <returns>The fold without them, or null when none is left.</returns>
+  /// <docs>resilience/stream-integrity#a-cut-that-carried-nothing-is-announced</docs>
+  /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/HeldWithoutOriginSequenceTests.cs</tests>
+  public static StreamDigest? Without(StreamDigest? fold, StreamDigest part) {
+    ArgumentNullException.ThrowIfNull(part);
+    if (fold is null) {
+      return null;
+    }
+    var count = fold.EventCount - part.EventCount;
+    return count <= 0
+      ? null
+      : fold with {
+        DigestLo = fold.DigestLo ^ part.DigestLo,
+        DigestHi = fold.DigestHi ^ part.DigestHi,
+        EventCount = count,
+        IdLo = fold.IdLo ^ part.IdLo,
+        IdHi = fold.IdHi ^ part.IdHi,
+      };
+  }
+
+  /// <summary>
+  /// #3052: what separates this service's fold of a bucket from the origin's: each hash lane XORed, and the origin's count
+  /// minus this service's. A side that holds nothing folds as zero.
+  /// </summary>
+  /// <param name="origin">The origin's fold.</param>
+  /// <param name="local">This service's fold, or null when it holds nothing there.</param>
+  /// <returns>The two lanes' difference and the count's.</returns>
+  /// <docs>resilience/stream-integrity#an-event-the-origin-purged-is-a-recorded-loss</docs>
+  /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/IntegrityDigestMathBranchCoverageTests.cs:Difference_IsEachLaneXoredAndTheCountsDifference_ANothingHeldSideFoldingAsZeroAsync</tests>
+  public static (long Lo, long Hi, long Count) Difference(StreamDigest origin, StreamDigest? local) {
+    ArgumentNullException.ThrowIfNull(origin);
+    return local is null
+      ? (origin.DigestLo, origin.DigestHi, origin.EventCount)
+      : (origin.DigestLo ^ local.DigestLo, origin.DigestHi ^ local.DigestHi, (long)origin.EventCount - local.EventCount);
+  }
+
   /// <summary>XOR of two id lanes, null when either is unknown; a side that holds no events folds as zero.</summary>
   private static long? _xorLane(StreamDigest? placed, long? placedLane, long? sequencelessLane) =>
     (placed is null ? 0L : placedLane) ^ sequencelessLane;
@@ -153,3 +208,48 @@ public enum HeldWindowVerdict {
 /// <param name="Held">The placed fold, combined with the sequence-less fold when one is held; null when nothing is.</param>
 /// <docs>resilience/stream-integrity#events-held-without-an-origin-sequence</docs>
 public readonly record struct HeldWindowPlacement(HeldWindowVerdict Verdict, StreamDigest? Held);
+
+/// <summary>
+/// #3071, #3075: what the held-subset search did for one (tenant, type) bucket of a one-epoch window.
+/// </summary>
+/// <param name="TenantScope">The bucket's tenant ('' when none).</param>
+/// <param name="EventType">The bucket's type.</param>
+/// <param name="Outcome"><c>placed</c>, <c>no-match</c>, <c>ambiguous</c>, <c>candidates-over-cap</c>,
+/// <c>subset-size-over-cap</c>, <c>combinations-over-cap</c>, <c>search-over-bound</c> (#3243), <c>not-one-epoch</c> or
+/// <c>no-deficit</c>.</param>
+/// <param name="Placed">The events placed; 0 unless the outcome is <c>placed</c>.</param>
+/// <param name="Candidates">The bucket's held events the search could place (#3243); 0 when the window was not one epoch.</param>
+/// <param name="Deficit">The events the epoch lacked (#3243); null when the window was not one epoch.</param>
+/// <param name="Excluded">Of <paramref name="Placed"/>, the events an operator had excluded as unknown to the origin that the
+/// digest proved it still counts in the epoch (#3321): they stay excluded, and come out of the origin's answer there.</param>
+/// <docs>resilience/stream-integrity#a-seal-never-passes-an-event-nobody-settled</docs>
+public readonly record struct HeldSubsetOutcome(string TenantScope, string EventType, string Outcome, int Placed, int Candidates = 0,
+  int? Deficit = null, int Excluded = 0) {
+  /// <summary>The outcome of a search by digest that stopped at <see cref="OriginPositionFillOptions.HeldSubsetMaxPairs"/> (#3243).</summary>
+  public const string SEARCH_OVER_BOUND = "search-over-bound";
+}
+
+/// <summary>
+/// #3266: one (tenant, type) bucket of a one-epoch window that this service holds more of than the origin folded: positioned
+/// events the origin may have lost, which the audit asks it about (<see cref="IWorkCoordinator.IntegrityRecordSurplusAsync"/>).
+/// </summary>
+/// <param name="TenantScope">The bucket's tenant; null or '' when none.</param>
+/// <param name="EventType">The bucket's type.</param>
+/// <param name="OriginCount">The events the origin folded in the epoch.</param>
+/// <param name="HeldCount">The events this service folds there.</param>
+/// <docs>resilience/stream-integrity#an-event-the-origin-lost</docs>
+public readonly record struct SurplusBucket(string? TenantScope, string EventType, long OriginCount, long HeldCount);
+
+/// <summary>#3266: what recording one surplus bucket's events to ask the origin about did.</summary>
+/// <param name="TenantScope">The bucket's tenant ('' when none).</param>
+/// <param name="EventType">The bucket's type.</param>
+/// <param name="Outcome"><c>asked</c> (its events are recorded to ask about), <c>unchanged</c> (recorded before at the same
+/// counts), <see cref="OVER_BOUND"/>, <c>not-positioned</c> (its positioned events in the epoch are no more than the origin
+/// folded, so the surplus is in none of them), <c>no-surplus</c> or <c>not-one-epoch</c>.</param>
+/// <param name="Recorded">The events this call recorded to ask about.</param>
+/// <docs>resilience/stream-integrity#an-event-the-origin-lost</docs>
+public readonly record struct SurplusAskOutcome(string TenantScope, string EventType, string Outcome, int Recorded) {
+  /// <summary>The outcome of a bucket holding more events in the epoch than
+  /// <see cref="OriginPositionFillOptions.SurplusAskMaxEventsPerBucket"/>: none is recorded.</summary>
+  public const string OVER_BOUND = "over-bound";
+}

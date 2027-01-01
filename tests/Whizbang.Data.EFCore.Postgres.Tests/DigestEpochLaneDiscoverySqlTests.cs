@@ -40,7 +40,7 @@ namespace Whizbang.Data.EFCore.Postgres.Tests;
 /// <docs>resilience/stream-integrity</docs>
 [Category("Integration")]
 [Category("Shard2")]
-public class DigestEpochLaneDiscoverySqlTests : EFCoreTestBase {
+public partial class DigestEpochLaneDiscoverySqlTests : EFCoreTestBase {
   private const string ZERO = "00000000-0000-0000-0000-000000000000";
   private const string LANE_A = "0a000000-0000-0000-0000-00000000000a";
   private const string LANE_B = "0b000000-0000-0000-0000-00000000000b";
@@ -57,9 +57,29 @@ public class DigestEpochLaneDiscoverySqlTests : EFCoreTestBase {
   /// </summary>
   private const long NOTHING_TO_CLOSE_CEILING = 300;
 
+  /// <summary>
+  /// A connection to this test's own database, with autovacuum off on the event store before anything is seeded. The
+  /// block counts these tests measure assume the heap as the seed left it: a vacuum sets the visibility map, after which
+  /// a range read can be answered from its index alone (an epoch's question then read 29 blocks instead of hundreds), so
+  /// a vacuum that autovacuum happened to start during a test changed what it measured.
+  /// </summary>
   private async Task<NpgsqlConnection> _openAsync() {
     var conn = new NpgsqlConnection(ConnectionString);
     await conn.OpenAsync();
+    await _execAsync(conn, """
+      DO $$
+      DECLARE r regclass;
+      BEGIN
+        FOR r IN
+          SELECT c.oid::regclass FROM pg_class c
+          WHERE c.relkind = 'r'
+            AND (c.oid = 'wh_event_store'::regclass
+                 OR c.oid IN (SELECT relid FROM pg_partition_tree('wh_event_store'::regclass)))
+        LOOP
+          EXECUTE format('ALTER TABLE %s SET (autovacuum_enabled = false)', r);
+        END LOOP;
+      END $$;
+      """);
     return conn;
   }
 

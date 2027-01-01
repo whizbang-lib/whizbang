@@ -51,12 +51,14 @@ public partial class DapperWorkCoordinator {
       await using var __scope = await CoordinatorConnectionScope.AcquireAsync(_connectionString, cancellationToken);
       var connection = __scope.Attributed;
       var prefix = await _prefixAsync(connection, cancellationToken);
+      // #2937: the fold says in its own response whether it queued a doorbell; the ring runs only when it did.
+      using var doorbells = DoorbellRinger.Watch(__scope.Connection);
       await using (var transaction = await connection.BeginTransactionAsync(cancellationToken).ConfigureAwait(false)) {
         await CoalesceSql.StoreCompositeAndCompleteSinglesAsync(
           transaction, prefix, json, DateTime.UtcNow, partitionCount, ids, cancellationToken).ConfigureAwait(false);
         await transaction.CommitAsync(cancellationToken).ConfigureAwait(false);
       }
-      await DoorbellRinger.RingAsync(__scope.Connection, prefix + DoorbellRinger.FUNCTION_NAME, _logger, cancellationToken);
+      await doorbells.RingIfQueuedAsync(prefix + DoorbellRinger.FUNCTION_NAME, _logger, cancellationToken);
     }, logger: _logger, cancellationToken: cancellationToken);
   }
 

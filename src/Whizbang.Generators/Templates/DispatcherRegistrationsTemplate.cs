@@ -150,7 +150,7 @@ namespace Whizbang.Core.Generated {
     public static IServiceCollection AddWhizbangLifecycleMessageDeserializer(this IServiceCollection services) {
       services.AddSingleton<ILifecycleMessageDeserializer>(sp => {
         var jsonOptions = sp.GetService<JsonSerializerOptions>();
-        return new JsonLifecycleMessageDeserializer(jsonOptions);
+        return new JsonLifecycleMessageDeserializer(jsonOptions, sp.GetService<global::Whizbang.Core.DataProtection.ProtectedPayloadLeases>());
       });
       return services;
     }

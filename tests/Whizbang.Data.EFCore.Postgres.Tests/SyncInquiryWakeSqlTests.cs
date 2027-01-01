@@ -8,6 +8,7 @@ using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
 using TUnit.Core;
 using Whizbang.Data.Postgres;
+using Whizbang.Tests.PostgresNotifications;
 
 namespace Whizbang.Data.EFCore.Postgres.Tests;
 
@@ -64,11 +65,13 @@ public class SyncInquiryWakeSqlTests : EFCoreTestBase {
     await listenConn.OpenAsync();
     var notifications = new List<string>();
     var firstNotification = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
-    listenConn.Notification += (_, args) => {
-      notifications.Add(args.Payload);
-      firstNotification.TrySetResult(args.Payload);
-    };
     var channel = $"wh_work_i_{ownerInstanceId}";
+    listenConn.Notification += (_, args) => {
+      if (args.Channel == channel) {
+        notifications.Add(args.Payload);
+        firstNotification.TrySetResult(args.Payload);
+      }
+    };
     await using (var listen = listenConn.CreateCommand()) {
       listen.CommandText = $"LISTEN \"{channel}\"";
       await listen.ExecuteNonQueryAsync();
@@ -90,18 +93,10 @@ public class SyncInquiryWakeSqlTests : EFCoreTestBase {
     // held returns at once trusting the holder to drain, so a raw holder can strand a doorbell (#1344).
     _ = await DoorbellRinger.RingAsync(fireConn, DoorbellRinger.FUNCTION_NAME, null, CancellationToken.None);
 
-    // Drive notification delivery on the listener side. Npgsql delivers notifications
-    // only when the connection is read from. Use a cancellable WaitAsync so the call
-    // returns cleanly once the notification arrives (or the timeout fires) — leaving
-    // WaitAsync dangling in "Waiting" state breaks subsequent test runs with
-    // NpgsqlOperationInProgressException.
-    using var waitCts = new CancellationTokenSource(TimeSpan.FromSeconds(5));
-    var waitTask = Task.Run(async () => {
-      try { await listenConn.WaitAsync(waitCts.Token); } catch (OperationCanceledException) { /* cancellation is the expected way out */ }
-    });
-    await Task.WhenAny(firstNotification.Task, Task.Delay(TimeSpan.FromSeconds(5)));
-    await waitCts.CancelAsync();
-    await waitTask;
+    // Npgsql delivers notifications only while the connection reads; the wait returns at the first on the
+    // channel, or at its deadline, and never leaves the connection mid-read.
+    _ = await PgNotificationWait.TryWaitAsync(
+      listenConn, TimeSpan.FromSeconds(15), CancellationToken.None, match: args => args.Channel == channel);
 
     await Assert.That(firstNotification.Task.IsCompleted).IsTrue()
       .Because($"complete_perspective must emit pg_notify('{channel}', 'perspective') so sync awaiters wake within the LISTEN tick.");

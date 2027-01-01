@@ -36,7 +36,6 @@ namespace Whizbang.Data.Dapper.Postgres.Tests;
 /// <code-under-test>src/Whizbang.Data.Dapper.Postgres/DapperWorkCoordinator.TableMaintenance.cs</code-under-test>
 /// <code-under-test>src/Whizbang.Data.Postgres/TableMaintenanceSql.cs</code-under-test>
 [Category("Integration")]
-[NotInParallel("DapperTableMaintenance")]
 public class DapperTableMaintenanceTests : PostgresTestBase {
   private const string PKEY = "wh_active_streams_pkey";
   private static readonly string[] _workTables = ["wh_outbox", "wh_inbox", "wh_perspective_events", "wh_message_deduplication"];
@@ -155,6 +154,27 @@ public class DapperTableMaintenanceTests : PostgresTestBase {
       await Assert.That(async () => await coordinator.RewriteTableAsync(bad)).Throws<ArgumentException>()
         .Because($"'{bad}' must never reach interpolated DDL");
     }
+  }
+
+  /// <summary>
+  /// #3368: the rewrite reports the dead rows it had to keep, as on EF Core. The transaction opened before the update
+  /// could still read the old row version, so <c>VACUUM FULL</c> copies it; the transaction is ended only after the check.
+  /// </summary>
+  [Test]
+  public async Task RewriteTable_ReportsTheDeadRowsAnOlderTransactionHoldsAsync() {
+    var coordinator = _coordinator();
+    await using var older = new NpgsqlConnection(ConnectionString);
+    await older.OpenAsync();
+    await using var transaction = await older.BeginTransactionAsync(System.Data.IsolationLevel.RepeatableRead);
+    await using (var snapshot = new NpgsqlCommand("SELECT 1", older, transaction)) {
+      await snapshot.ExecuteScalarAsync();
+    }
+    await _executeAsync("UPDATE wh_settings SET updated_at = now() WHERE setting_key = 'table_rewrite_min_rows'");
+
+    var result = await coordinator.RewriteTableWithResultAsync("wh_settings");
+    await transaction.RollbackAsync();
+
+    await Assert.That(result.UnremovableDeadRows).IsGreaterThan(0L);
   }
 
   [Test]

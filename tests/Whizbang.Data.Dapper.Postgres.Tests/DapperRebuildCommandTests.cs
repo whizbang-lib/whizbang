@@ -11,7 +11,10 @@ using TUnit.Core;
 using Whizbang.Core;
 using Whizbang.Core.Commands.System;
 using Whizbang.Core.Messaging;
+using Whizbang.Core.Observability;
+using Whizbang.Core.Operations;
 using Whizbang.Core.Perspectives;
+using Whizbang.Core.Startup;
 using Whizbang.Data.Postgres;
 
 namespace Whizbang.Data.Dapper.Postgres.Tests;
@@ -71,7 +74,8 @@ public class DapperRebuildCommandTests : PostgresTestBase {
     foreach (var services in new[] { perspectiveEntries, schemaSql }) {
       await Assert.That(_hostedCount<RebuildCommandReceptorRegistrar>(services)).IsEqualTo(1)
         .Because("both registration overloads handle the rebuild command");
-      await Assert.That(_hostedCount<RebuildBackgroundWorker>(services)).IsEqualTo(1);
+      await Assert.That(_hostedCount<StartupStageGatedService<RebuildBackgroundWorker>>(services)).IsEqualTo(1)
+        .Because("the worker claims from the operations ledger, so it starts with the workers that take work");
     }
   }
 
@@ -86,6 +90,7 @@ public class DapperRebuildCommandTests : PostgresTestBase {
     services.AddSingleton<IReceptorRegistry>(registry);
     services.AddSingleton<IPerspectiveRunnerRegistry>(new OnePerspective());
     services.AddSingleton<IPerspectiveRebuilder>(new ThrowingRebuilder());
+    services.AddSingleton<IServiceInstanceProvider>(new ServiceInstanceProvider(Guid.CreateVersion7(), "test", "test-host", 1));
     await using var provider = services.BuildServiceProvider();
 
     var registrar = provider.GetServices<IHostedService>().OfType<RebuildCommandReceptorRegistrar>().Single();
@@ -93,12 +98,16 @@ public class DapperRebuildCommandTests : PostgresTestBase {
     await Assert.That(registry.Registered.Select(r => r.Stage)).IsEquivalentTo(
       [LifecycleStage.LocalImmediateInline, LifecycleStage.PreOutboxInline, LifecycleStage.PostInboxInline]);
 
+    var requestId = Guid.CreateVersion7();
     await registry.Registered[0].Receptor.HandleAsync(new RebuildPerspectiveCommand(
-      [OnePerspective.NAME], RebuildMode.BlueGreen));
+      [OnePerspective.NAME], RebuildMode.BlueGreen, RequestId: requestId));
 
-    await Assert.That(provider.GetRequiredService<RebuildBackgroundQueue>().Pending).IsEqualTo(1)
+    var operation = await provider.GetRequiredService<IOperationLedger>().ReadOperationAsync(
+      OperationIds.ForRebuild(requestId, OnePerspective.NAME), CancellationToken.None);
+    await Assert.That(operation).IsNotNull()
       .Because("the command reaches the receptor on this driver too, and a whole-perspective blue-green rebuild is queued "
-             + "to the background worker rather than run on the handler");
+             + "in the operations ledger for the background worker rather than run on the handler");
+    await Assert.That(operation!.State).IsEqualTo(OperationState.Requested);
   }
 
   private static int _hostedCount<T>(IServiceCollection services) where T : IHostedService =>

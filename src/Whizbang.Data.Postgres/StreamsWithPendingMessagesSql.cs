@@ -47,7 +47,7 @@ public static class StreamsWithPendingMessagesSql {
   /// <param name="cancellationToken">Cancels the query.</param>
   /// <returns>The subset of <paramref name="streamIds"/> with such a message waiting.</returns>
   public static async Task<IReadOnlySet<Guid>> ExecuteAsync(
-      NpgsqlCommand command, string schema,
+      WhizbangNpgsqlCommand command, string schema,
       IReadOnlyList<Guid> streamIds, IReadOnlyList<string> messageTypeNames,
       CancellationToken cancellationToken) {
     ArgumentNullException.ThrowIfNull(command);

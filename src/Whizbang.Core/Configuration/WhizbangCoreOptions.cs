@@ -96,6 +96,16 @@ public sealed class WhizbangCoreOptions {
   public bool AutoRegisterAspNetHosting { get; set; } = true;
 
   /// <summary>
+  /// When <see langword="true"/> (the default, turnkey), <see cref="ServiceCollectionExtensions.AddWhizbang"/> runs the
+  /// registration of every storage provider package that is loaded (#2502), such as Whizbang.Storage.AzureBlob: each of
+  /// its features activates when its configuration names an account. Set to <see langword="false"/> to keep a loaded
+  /// package inactive, and register what you want from it yourself.
+  /// </summary>
+  /// <docs>fundamentals/storage/azure-blob#opting-out</docs>
+  /// <tests>tests/Whizbang.Core.Component.Tests/Configuration/StorageProviderTurnkeyTests.cs:AddWhizbang_RunsEveryLoadedStorageProvider_UnlessTheHostOptsOutAsync</tests>
+  public bool AutoRegisterStorageProviders { get; set; } = true;
+
+  /// <summary>
   /// Validate at startup that every registered type's constructor can be satisfied. Default true.
   /// </summary>
   /// <remarks>
@@ -188,6 +198,20 @@ public sealed class WhizbangCoreOptions {
   public QueryScope DefaultQueryScope { get; set; } = QueryScope.Tenant;
 
   /// <summary>
+  /// The engine that runs request-composed queries over perspective rows (#3166, #3177). One setting for every feature it
+  /// governs; there are no per-feature switches. Default: <see cref="Querying.QueryEngine.WhizbangSql"/>.
+  /// </summary>
+  /// <remarks>
+  /// Today it governs GraphQL filtering, sorting, paging and projection on generated lens fields:
+  /// <see cref="Querying.QueryEngine.WhizbangSql"/> translates them to SQL and runs them on the connection directly, which
+  /// runs under native AOT; <see cref="Querying.QueryEngine.EFCore"/> composes them as LINQ for Entity Framework Core, as
+  /// before. Read once, when the GraphQL schema is built. Bound from <c>Whizbang:Core:QueryEngine</c>.
+  /// </remarks>
+  /// <docs>apis/graphql/query-engines</docs>
+  /// <tests>tests/Whizbang.Core.Unit.Perspectives.Tests/Querying/PerspectiveScopePredicateTests.cs:TheEngineSwitch_DefaultsToTheWhizbangSqlEngineAsync</tests>
+  public Querying.QueryEngine QueryEngine { get; set; } = Querying.QueryEngine.WhizbangSql;
+
+  /// <summary>
   /// Gets or sets whether the Whizbang ASCII art banner is printed to console on startup.
   /// The version log line ("Whizbang v{Version} initialized") always prints regardless.
   /// Default: true.
@@ -249,6 +273,53 @@ public sealed class WhizbangCoreOptions {
   /// </summary>
   /// <docs>fundamentals/messages/payload-size-limit</docs>
   public double MessagePayloadWarningRatio { get; set; } = 0.8;
+
+  /// <summary>
+  /// The sequence integrity of an outgoing event whose type declares none and whose dispatch sets none. Default
+  /// <see cref="Messaging.SequenceIntegrity.Bounded"/>. Bound from <c>Whizbang:Core:SequenceIntegrity</c>.
+  /// </summary>
+  /// <remarks>
+  /// An event published before the commit-order stamper reaches it carries no origin position, and a receiver can then
+  /// order it only approximately. A bounded hold waits for the stamp, which normally lands within milliseconds and wakes
+  /// the outbox at once, and publishes anyway once <see cref="SequenceHoldTime"/> passes.
+  /// </remarks>
+  /// <docs>fundamentals/messaging/sequence-integrity#the-configured-default</docs>
+  public Messaging.SequenceIntegrity SequenceIntegrity { get; set; } = Messaging.SequenceIntegrity.Bounded;
+
+  /// <summary>
+  /// The longest a <see cref="Messaging.SequenceIntegrity.Bounded"/> event is held for its stamp when neither its type
+  /// nor its dispatch names a hold time. Default 1 second. Bound from <c>Whizbang:Core:SequenceHoldTime</c>.
+  /// </summary>
+  /// <docs>fundamentals/messaging/sequence-integrity#the-configured-default</docs>
+  public TimeSpan SequenceHoldTime { get; set; } = TimeSpan.FromSeconds(1);
+
+  /// <summary>
+  /// The age past which the oldest outbox message held for its stamp is logged as a warning. Default 1 minute. Bound
+  /// from <c>Whizbang:Core:SequenceHoldWarningAge</c>.
+  /// </summary>
+  /// <docs>fundamentals/messaging/sequence-integrity#watching-held-messages</docs>
+  public TimeSpan SequenceHoldWarningAge { get; set; } = TimeSpan.FromMinutes(1);
+
+  /// <summary>
+  /// How often each instance measures the age of the oldest outbox message it holds for its stamp. Default 15 seconds;
+  /// zero or less turns the measurement off. Bound from <c>Whizbang:Core:SequenceHoldSampleInterval</c>.
+  /// </summary>
+  /// <docs>fundamentals/messaging/sequence-integrity#watching-held-messages</docs>
+  public TimeSpan SequenceHoldSampleInterval { get; set; } = TimeSpan.FromSeconds(15);
+
+  /// <summary>
+  /// The longest a received order-critical event (<see cref="Messaging.SequenceIntegrity.UntilStamped"/>) waits for its
+  /// stream's previous published event when the transport delivered the two out of order and this service consumes the
+  /// predecessor's type, unless the event's type names its own (<c>[SequenceIntegrity(GapWaitMilliseconds = ...)]</c>).
+  /// Default 30 seconds; zero or less turns the wait off. Bound from <c>Whizbang:Core:SequenceGapWait</c>.
+  /// </summary>
+  /// <remarks>
+  /// At the bound the event proceeds, and the read model is corrected by the rewind a late event triggers, so a lost,
+  /// at-most-once or filtered predecessor never stalls the stream (#1627).
+  /// </remarks>
+  /// <docs>fundamentals/messaging/sequence-integrity#ordered-delivery</docs>
+  /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/SequenceGapWaitPolicyTests.cs:OutOfTheBox_AnEventWaitsThirtySecondsForAConsumedPredecessorAsync</tests>
+  public TimeSpan SequenceGapWait { get; set; } = TimeSpan.FromSeconds(30);
 }
 
 /// <summary>

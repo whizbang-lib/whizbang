@@ -13,6 +13,7 @@ using Whizbang.Core.Notifications.AppSignals;
 using Whizbang.Core.Observability;
 using Whizbang.Core.Signals;
 using Whizbang.Data.Postgres.Notifications;
+using Whizbang.Tests.PostgresNotifications;
 
 namespace Whizbang.Data.EFCore.Postgres.Tests.BranchCoverage.DataPostgres;
 
@@ -97,10 +98,9 @@ public class SignalChannelPublishBranchTests : EFCoreTestBase {
       NullLogger<PostgresSignalTransport>.Instance);
 
     await appChannel.PublishTopicAsync(topic, null!, transaction: null, cancellationToken);
-    while (!received.Task.IsCompleted) {
-      // Blocks until the server delivers an asynchronous message; the handler above runs inside it.
-      await listener.WaitAsync(cancellationToken);
-    }
+    // The handler above runs inside the wait, while the server delivers the notification.
+    _ = await PgNotificationWait.ExpectAsync(listener, TimeSpan.FromSeconds(15), $"the payloadless publish on {channel}",
+      cancellationToken, match: e => e.Channel == channel);
 
     await Assert.That(await received.Task).IsEqualTo(string.Empty);
   }

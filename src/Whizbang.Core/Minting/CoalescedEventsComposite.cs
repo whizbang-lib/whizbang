@@ -56,11 +56,47 @@ public sealed class CoalescedEventsComposite
   /// <summary>Each folded single's ORIGINAL stream id, parallel to <see cref="InnerPayloads"/> (#596). Empty on composites minted by older builds — children then inherit the composite's stream.</summary>
   public List<Guid> InnerStreamIds { get; init; } = [];
 
+  /// <summary>
+  /// Each folded single's position in the producer's commit lane, parallel to <see cref="InnerPayloads"/> (#1628): the
+  /// <c>SourceCommitSequence</c> a direct delivery of the single carries. A null entry is a single with no position
+  /// (not stored as an event, not yet stamped, or forwarded from another origin). Null on a composite minted by an older
+  /// build: its children then carry the composite's own sequence, as before.
+  /// </summary>
+  /// <docs>fundamentals/messages/message-tags#coalescing</docs>
+  /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/CoalescedChildOriginSequenceTests.cs:TryExpand_CoalescedComposite_EachChildCarriesItsOwnSinglesSequenceAsync</tests>
+  /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/CoalescedChildOriginSequenceTests.cs:OlderProducersComposite_ReadsWithNoSequences_AndChildrenCarryTheCompositesAsync</tests>
+  public List<long?>? InnerCommitSequences { get; init; }
+
+  /// <summary>
+  /// #2800: each folded single's stream version at the producer, parallel to <see cref="InnerPayloads"/>: the
+  /// <c>SourceStreamVersion</c> a direct delivery of the single carries, present whether or not it was stamped. A null
+  /// entry is a single with no version (not stored as an event, or forwarded from another origin). Null on a composite
+  /// minted by an older build: its children then carry no version, as before.
+  /// </summary>
+  /// <docs>fundamentals/messages/message-tags#coalescing</docs>
+  /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/CoalescedChildOriginVersionTests.cs</tests>
+  public List<long?>? InnerStreamVersions { get; init; }
+
+  /// <summary>
+  /// #2832: each folded single's derivation fingerprint, parallel to <see cref="InnerPayloads"/>: the fingerprint its
+  /// stored envelope carries, so a child is compared like a direct delivery of its single. A null entry is a single whose
+  /// id was minted. Null on a composite minted by an older build: its children then carry none and dedup as before.
+  /// </summary>
+  /// <docs>fundamentals/dispatcher/message-cascade#a-collision-is-refused</docs>
+  /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/CoalescedChildOriginVersionTests.cs:BuildDefaultComposite_CarriesEachSinglesDerivationFingerprintInFoldOrderAsync</tests>
+  public List<int?>? InnerDerivationFingerprints { get; init; }
+
   IReadOnlyList<JsonElement> IRawInnerComposite.InnerPayloads => InnerPayloads;
 
   IReadOnlyList<string> IRawInnerComposite.InnerTypeNames => InnerTypeNames;
 
   IReadOnlyList<Guid> IIdentityPreservingComposite.InnerEventIds => InnerEventIds;
+
+  IReadOnlyList<long?>? IIdentityPreservingComposite.InnerCommitSequences => InnerCommitSequences;
+
+  IReadOnlyList<long?>? IIdentityPreservingComposite.InnerStreamVersions => InnerStreamVersions;
+
+  IReadOnlyList<int?>? IIdentityPreservingComposite.InnerDerivationFingerprints => InnerDerivationFingerprints;
 
   IReadOnlyList<Guid>? IRawInnerComposite.InnerStreamIds => InnerStreamIds.Count > 0 ? InnerStreamIds : null;
 }

@@ -15,6 +15,12 @@ $script:TestProcessCrashPatterns = @(
   'Test host process crashed'
   # The runtime's own report of a stack overflow, printed before it kills the process.
   '^\s*Stack overflow\.'
+  # The platform's hang dump (#2402) firing: the module made no progress, is dumped and then killed, and every
+  # test still queued never runs (#2731).
+  "^\s*Hang dump timeout of '[^']+' expired"
+  # The runtime aborting the process on an exception nothing caught (exit 134 on Linux and macOS), as when taking
+  # the hang dump itself throws (#2731).
+  '^\s*Unhandled exception\.'
 )
 
 # Microsoft.Testing.Platform's exit code for "the test host process exited non-gracefully".

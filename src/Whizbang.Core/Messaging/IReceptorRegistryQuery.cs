@@ -20,7 +20,7 @@ namespace Whizbang.Core.Messaging;
 /// patterns where many inbox events flow through with no local handler.
 /// </remarks>
 /// <docs>fundamentals/receptors/receptors</docs>
-public interface IReceptorRegistryQuery : IConsumerRegistry {
+public interface IReceptorRegistryQuery : IConsumerRegistry, IAuthorRegistry {
   /// <summary>True when at least one receptor is registered for the given lifecycle
   /// stage + message type.</summary>
   bool HasReceptors(LifecycleStage stage, string messageType);

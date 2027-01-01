@@ -21,7 +21,7 @@ namespace Whizbang.Data.EFCore.Postgres.Tests.Migrations;
 /// <tests>src/Whizbang.Data.Postgres/EnumColumnRewriteSql.cs</tests>
 [Category("Integration")]
 [Category("Shard1")]
-public class EnumColumnRewriteTests : IAsyncDisposable {
+public class EnumColumnRewriteTests {
   private const long LOCK_ID = 987654322;
   private const int TIMEOUT_SECONDS = 30;
   private static readonly (string Name, string Value)[] _stage = [("Draft", "0"), ("Open", "1"), ("Closed", "2")];
@@ -42,11 +42,10 @@ public class EnumColumnRewriteTests : IAsyncDisposable {
   }
 
   [After(Test)]
-  public async ValueTask DisposeAsync() {
+  public async Task TeardownAsync() {
     if (_databaseName is not null) {
       await PerTestDatabaseFactory.DropAsync(_databaseName);
     }
-    GC.SuppressFinalize(this);
   }
 
   private static (string Name, string Sql) _rewrite() =>
@@ -200,6 +199,24 @@ public class EnumColumnRewriteTests : IAsyncDisposable {
     await Assert.That(() => EnumColumnRewriteSql.Build("public", "t", "c", "E", "INTEGER", [("A'", "1")])).Throws<ArgumentException>();
     await Assert.That(() => EnumColumnRewriteSql.Build("public", "t", "c", "E", "INTEGER; x", _stage)).Throws<ArgumentException>();
     await Assert.That(() => EnumColumnRewriteSql.BuildFlags("public", "t", "c", "E", "INTEGER", [("A", "1; drop")])).Throws<ArgumentException>();
+  }
+
+  /// <summary>
+  /// Issue #2670: a promoted enumeration whose column name is a reserved word is converted like any other.
+  /// </summary>
+  [Test]
+  public async Task AColumnNamedByAReservedWord_IsConvertedAsync() {
+    await _executeAsync("""
+      CREATE TABLE wh_per_keyword (id int PRIMARY KEY, "order" text);
+      INSERT INTO wh_per_keyword VALUES (1, 'Open'), (2, 'Closed'), (3, NULL);
+      """);
+
+    await CanonicalTemporalRewritePhase.ApplyAsync(() => new NpgsqlConnection(_connectionString), LOCK_ID,
+      [("enum-column:wh_per_keyword.order", EnumColumnRewriteSql.Build("public", "wh_per_keyword", "order", "Stage", "INTEGER", _stage))],
+      TIMEOUT_SECONDS, logger: null);
+
+    await Assert.That(await _scalarAsync("SELECT string_agg(coalesce(\"order\"::text, 'null'), ',' ORDER BY id) FROM wh_per_keyword"))
+      .IsEqualTo("1,2,null");
   }
 
   [Test]

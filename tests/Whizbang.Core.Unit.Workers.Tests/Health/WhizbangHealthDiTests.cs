@@ -62,7 +62,8 @@ public class WhizbangHealthDiTests {
     clock.Advance(provider.GetRequiredService<WhizbangHealthOptions>().SourceTimeout);
     var result = await evaluation;
 
-    await Assert.That(result.Components.Single().State).IsEqualTo(ComponentState.Faulted);
+    await Assert.That(result.Components.Single().State).IsEqualTo(ComponentState.Degraded)
+      .Because("the deadline elapsed on the registered clock, and an unanswered source is Degraded inside its fault window");
   }
 
   private sealed class ArmCountingClock : FakeTimeProvider {

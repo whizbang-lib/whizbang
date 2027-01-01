@@ -29,12 +29,31 @@ public class MessageEnvelope<TMessage> : IMessageEnvelope<TMessage> {
 
   /// <summary>
   /// Context describing how this message was dispatched (mode + source).
-  /// Required for new envelopes. Deserialization of v1 envelopes uses <see cref="MessageDispatchContext.Default"/>.
+  /// Required for new envelopes. An envelope with no dispatch context (a v1 envelope, or an occurrence the temporal
+  /// engine fires) has the v1 context, Outbox from Local, the original cascade behavior. The setter keeps it when it
+  /// is given null: the .NET 10 System.Text.Json source generator assigns every required member again after the
+  /// constructor, from the same arguments, so an absent "dc" reached here as null over the constructor's default
+  /// and every receptor stage that reads the dispatch mode threw (#3276).
   /// </summary>
   /// <docs>fundamentals/dispatcher/routing#dispatch-context</docs>
   /// <tests>tests/Whizbang.Core.Tests/Observability/MessageEnvelopeVersionTests.cs</tests>
+  /// <tests>tests/Whizbang.Core.Tests/Observability/MessageEnvelopeVersionTests.cs:V1Envelope_RequiredMembersReassignedFromAbsentArguments_KeepsTheDefaultDispatchContextAsync</tests>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/ScheduleOccurrenceIdSqlTests.cs:AScheduledFire_IsReadByTheOutboxDrain_WithTheV1DispatchContextAsync</tests>
   [JsonPropertyName("dc")]
-  public required MessageDispatchContext DispatchContext { get; init; }
+  public required MessageDispatchContext DispatchContext {
+    get => _dispatchContext;
+    init => _dispatchContext = value ?? _v1DispatchContext;
+  }
+
+  // Assigned by the required setter on every construction path; the v1 context until then.
+  private readonly MessageDispatchContext _dispatchContext = _v1DispatchContext;
+
+  // One instance for every v1 envelope: the context is an immutable record (init-only members), so sharing it shares
+  // no state, and an envelope does not allocate a context only for the setter to replace it.
+  private static readonly MessageDispatchContext _v1DispatchContext = new() {
+    Mode = Dispatch.DispatchModes.Outbox,
+    Source = Messaging.MessageSource.Local
+  };
 
   /// <summary>
   /// Unique identifier for this specific message.
@@ -82,7 +101,12 @@ public class MessageEnvelope<TMessage> : IMessageEnvelope<TMessage> {
   /// </remarks>
   /// <docs>fundamentals/receptors/exactly-once-firing</docs>
   [JsonPropertyName("rin")]
-  public List<ReceptorInvocationRecord>? ReceptorInvocations { get; set; }
+  public List<ReceptorInvocationRecord>? ReceptorInvocations {
+    get => Volatile.Read(ref _receptorInvocations);
+    set => Volatile.Write(ref _receptorInvocations, value);
+  }
+
+  private List<ReceptorInvocationRecord>? _receptorInvocations;
 
   /// <summary>
   /// Slice 26 — service_id of the service that originated this event in its event store.
@@ -105,6 +129,63 @@ public class MessageEnvelope<TMessage> : IMessageEnvelope<TMessage> {
   public long SourceCommitSequence { get; init; }
 
   /// <summary>
+  /// The version the origin's store appended this event at in its stream (#2800): the event's position in its stream at
+  /// <see cref="SourceServiceId"/>, assigned in the transaction that appended it and so known before the commit-order
+  /// stamper reaches the row. Every event a producer of this release publishes carries it, whatever its
+  /// <see cref="Messaging.SequenceIntegrity"/>: an event published before its stamp (<see cref="SourceCommitSequence"/>
+  /// zero) is still placed in its origin's order by it. Null for an event from an older producer, or a message that is
+  /// not an event; omitted from the wire when null, so such a wire reads as before.
+  /// </summary>
+  /// <docs>fundamentals/event-store/version-ordering#the-precedence</docs>
+  /// <tests>tests/Whizbang.Core.Tests/Observability/EnvelopeOriginVersionWireTests.cs</tests>
+  [JsonPropertyName("sver")]
+  [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+  public long? SourceStreamVersion { get; init; }
+
+  /// <summary>
+  /// #2832: a fingerprint of the inputs this message's id was derived from, so a store that finds the id already written
+  /// can tell a retry of the same emission from a different emission that derived the same id. Stamped where the
+  /// envelope is serialized for storage or the wire, from the derivation the dispatcher recorded (see
+  /// <c>DerivationFingerprints</c>); null for a minted id, a carried one, or an older producer, and omitted from the
+  /// wire when null, so such a wire reads as before.
+  /// </summary>
+  /// <docs>fundamentals/dispatcher/message-cascade#a-collision-is-refused</docs>
+  /// <tests>tests/Whizbang.Core.Tests/Observability/EnvelopeDerivationFingerprintWireTests.cs</tests>
+  [JsonPropertyName("dfp")]
+  [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+  public int? DerivationFingerprint { get; init; }
+
+  /// <summary>
+  /// #3216: for an ordinary composite, each child's commit sequence at <see cref="SourceServiceId"/>, by the child's
+  /// ordinal in the composite (zero where the child has none: a null inner, a child the origin had not stamped yet, or one
+  /// it does not hold). A composite has no row in its origin's event store, so it carries no position of its own; its
+  /// children do, under the ids every receiver derives for them, and the drain reads them back so a receiver stores each
+  /// child at its origin's position. Null for every other message and for a composite from an older producer, and omitted
+  /// from the wire when null, so such a wire reads as before. Settable, as the drain stamps it on the envelope it rebuilds
+  /// for the wire once the store has answered.
+  /// </summary>
+  /// <docs>fundamentals/messaging/composite-events#each-child-carries-its-origin-position</docs>
+  /// <tests>tests/Whizbang.Core.Tests/Observability/EnvelopeInnerSourcePositionsWireTests.cs</tests>
+  [JsonPropertyName("iseq")]
+  [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+  public List<long>? InnerSourceCommitSequences { get; set; }
+
+  /// <summary>
+  /// #3216: for an ordinary composite, the version each child was appended at in its stream at
+  /// <see cref="SourceServiceId"/>, by ordinal (zero where the child has none); see <see cref="InnerSourceCommitSequences"/>.
+  /// Known from the append, so it places a child its origin had not stamped yet. Omitted from the wire when null.
+  /// </summary>
+  /// <docs>fundamentals/messaging/composite-events#each-child-carries-its-origin-position</docs>
+  /// <tests>tests/Whizbang.Core.Tests/Observability/EnvelopeInnerSourcePositionsWireTests.cs</tests>
+  [JsonPropertyName("iver")]
+  [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+  public List<long>? InnerSourceStreamVersions { get; set; }
+
+  IReadOnlyList<long>? IMessageEnvelope.InnerSourceCommitSequences => InnerSourceCommitSequences;
+
+  IReadOnlyList<long>? IMessageEnvelope.InnerSourceStreamVersions => InnerSourceStreamVersions;
+
+  /// <summary>
   /// Slice 26 — optional causality reference. Populated when this event was emitted
   /// in response to another event (e.g., a handler reacted to an upstream event and
   /// emitted a new one). Forensic only; NOT consulted by cursor logic — projection
@@ -121,6 +202,29 @@ public class MessageEnvelope<TMessage> : IMessageEnvelope<TMessage> {
   /// <docs>fundamentals/work-coordinator/commit-sequence</docs>
   [JsonPropertyName("cbseq")]
   public long? CausedByCommitSequence { get; init; }
+
+  /// <summary>
+  /// For an order-critical event (<see cref="Messaging.SequenceIntegrity.UntilStamped"/>), the commit sequence its
+  /// producer stamped on the previous event of its stream that went out carrying its own sequence; null for every
+  /// other event (#1627). A receiver that consumes <see cref="PredecessorType"/> holds this event, for a bounded time,
+  /// until an event of <see cref="SourceServiceId"/> at this position has arrived. Omitted from the wire when null, so
+  /// the normal flow carries nothing new, and a wire without it (an older producer) reads as the normal flow.
+  /// </summary>
+  /// <docs>fundamentals/messaging/sequence-integrity#ordered-delivery</docs>
+  /// <tests>tests/Whizbang.Core.Tests/Observability/EnvelopePredecessorWireTests.cs</tests>
+  [JsonPropertyName("pseq")]
+  [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+  public long? PredecessorCommitSequence { get; init; }
+
+  /// <summary>
+  /// The type of the event <see cref="PredecessorCommitSequence"/> names, in the assembly-qualified wire form; null when
+  /// it names none (#1627). Omitted from the wire when null.
+  /// </summary>
+  /// <docs>fundamentals/messaging/sequence-integrity#ordered-delivery</docs>
+  /// <tests>tests/Whizbang.Core.Tests/Observability/EnvelopePredecessorWireTests.cs</tests>
+  [JsonPropertyName("ptyp")]
+  [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+  public string? PredecessorType { get; init; }
 
   /// <summary>
   /// The <c>wh_event_store.commit_sequence</c> value stamped by THIS database's stamper when
@@ -159,6 +263,17 @@ public class MessageEnvelope<TMessage> : IMessageEnvelope<TMessage> {
   /// <tests>tests/Whizbang.Core.Unit.Perspectives.Tests/Perspectives/FirstEventInStreamTests.cs:TheInMemoryStore_MarksOnlyTheStreamsFirstEventAsync</tests>
   [System.Text.Json.Serialization.JsonIgnore]
   public bool IsFirstInLocalStream { get; set; }
+
+  /// <summary>
+  /// Per perspective, the commit sequence of the cursor's event this event follows in the stream's order although it was
+  /// stored below it (#2933), as the drain fetch judged it (<c>StreamEventData.FollowsCursorAt</c>); null when no
+  /// perspective's fetch did. The perspective runner applies such an event, neither dropping it as applied nor rewinding
+  /// for it, only when the value is the commit sequence its row records. NOT serialized, derived at read time.
+  /// </summary>
+  /// <docs>fundamentals/perspectives/rewind#after-the-cursor-in-its-origins-order</docs>
+  /// <tests>tests/Whizbang.Core.Unit.Perspectives.Tests/Perspectives/FollowsCursorOrderTests.cs</tests>
+  [System.Text.Json.Serialization.JsonIgnore]
+  internal IReadOnlyDictionary<string, long>? FollowsCursorAt { get; set; }
 
   /// <inheritdoc />
   [System.Text.Json.Serialization.JsonIgnore]
@@ -212,6 +327,17 @@ public class MessageEnvelope<TMessage> : IMessageEnvelope<TMessage> {
   internal long? PayloadLimitOverride { get; set; }
 
   /// <summary>
+  /// The dispatch's own sequence integrity (<c>DispatchOptions.WithSequenceIntegrity</c>), carried from the dispatch
+  /// call to the point where the outbox row is built. Never serialized: the setting is the origin's.
+  /// </summary>
+  [JsonIgnore]
+  internal Messaging.SequenceIntegrity? SequenceIntegrityOverride { get; set; }
+
+  /// <summary>The dispatch's own bounded hold time, carried as <see cref="SequenceIntegrityOverride"/> is.</summary>
+  [JsonIgnore]
+  internal TimeSpan? SequenceHoldTimeOverride { get; set; }
+
+  /// <summary>
   /// Parameterless constructor for object initializer syntax.
   /// </summary>
   public MessageEnvelope() {
@@ -233,12 +359,9 @@ public class MessageEnvelope<TMessage> : IMessageEnvelope<TMessage> {
     Payload = payload;
     Hops = hops;
     Version = version;
-    // v1 envelopes (pre-DispatchContext) default to Outbox/Local — the original cascade behavior.
+    // v1 envelopes (pre-DispatchContext) take the v1 context; the setter supplies it for a null.
     // Explicit fallback tests: tests/Whizbang.Core.Tests/Observability/MessageEnvelopeVersionTests.cs
-    DispatchContext = dispatchContext ?? new MessageDispatchContext {
-      Mode = Dispatch.DispatchModes.Outbox,
-      Source = Messaging.MessageSource.Local
-    };
+    DispatchContext = dispatchContext!;
   }
 
   /// <summary>
@@ -258,6 +381,9 @@ public class MessageEnvelope<TMessage> : IMessageEnvelope<TMessage> {
     SourceCommitSequence = source.SourceCommitSequence,
     CausedByServiceId = source.CausedByServiceId,
     CausedByCommitSequence = source.CausedByCommitSequence,
+    PredecessorCommitSequence = source.PredecessorCommitSequence,
+    PredecessorType = source.PredecessorType,
+    SourceStreamVersion = source.SourceStreamVersion,
     LocalCommitSequence = source.LocalCommitSequence,
     LocalStreamVersion = source.LocalStreamVersion,
     Flags = source.Flags,
@@ -266,6 +392,8 @@ public class MessageEnvelope<TMessage> : IMessageEnvelope<TMessage> {
     Repaired = source.Repaired,
     Priority = source.Priority,
     PayloadLimitOverride = source.PayloadLimitOverride,
+    SequenceIntegrityOverride = source.SequenceIntegrityOverride,
+    SequenceHoldTimeOverride = source.SequenceHoldTimeOverride,
   };
 
   /// <summary>
@@ -283,9 +411,10 @@ public class MessageEnvelope<TMessage> : IMessageEnvelope<TMessage> {
   /// Returns <see cref="ReceptorInvocations"/>, allocating and assigning an empty list
   /// if it is currently null. Used by <see cref="Messaging.EnvelopeReceptorDedupStore"/>.
   /// </summary>
-  public List<ReceptorInvocationRecord> GetOrCreateReceptorInvocations() {
-    return ReceptorInvocations ??= [];
-  }
+  public List<ReceptorInvocationRecord> GetOrCreateReceptorInvocations() =>
+    ReceptorInvocationLog.GetOrCreate(ref _receptorInvocations, _newReceptorInvocations);
+
+  private static readonly Func<List<ReceptorInvocationRecord>> _newReceptorInvocations = static () => [];
 
   /// <summary>
   /// Gets the current topic by walking backwards through current message hops until a non-null value is found.

@@ -116,20 +116,26 @@ public partial class DapperWorkCoordinator {
   }
 
   /// <inheritdoc />
+  public async Task<double?> RewriteTableAsync(string tableName, CancellationToken cancellationToken = default) =>
+    (await RewriteTableWithResultAsync(tableName, cancellationToken).ConfigureAwait(false)).BloatRatio;
+
+  /// <inheritdoc />
   /// <remarks>
   /// <c>VACUUM FULL</c> cannot be parameterized and cannot run in a transaction, so the name is checked against the
   /// framework's naming rule and the statement runs on the coordinator's own connection outside any transaction, and only
   /// for a table the coordinator's role owns: Postgres warns and skips a table it does not, so that is reported instead.
   /// </remarks>
-  public Task<double?> RewriteTableAsync(string tableName, CancellationToken cancellationToken = default) {
+  /// <tests>tests/Whizbang.Data.Dapper.Postgres.Tests/DapperTableMaintenanceTests.cs:RewriteTable_ReportsTheDeadRowsAnOlderTransactionHoldsAsync</tests>
+  public Task<TableRewriteResult> RewriteTableWithResultAsync(string tableName, CancellationToken cancellationToken = default) {
     TableMaintenanceSql.RequireFrameworkTable(tableName);
     return _withGatedConnectionAsync(async (connection, prefix) => {
       var qualified = prefix + tableName;
       if (await _notOwnedAsync(connection, qualified, tableName, cancellationToken).ConfigureAwait(false)) {
-        return null;
+        return default;
       }
-      await TableMaintenanceSql.VacuumFullAndAnalyzeAsync(connection, qualified, cancellationToken).ConfigureAwait(false);
-      return await TableMaintenanceSql.MeasureRatioAsync(connection, tableName, _schema, cancellationToken).ConfigureAwait(false);
+      var unremovable = await TableMaintenanceSql.VacuumFullAndAnalyzeAsync(connection, qualified, cancellationToken).ConfigureAwait(false);
+      var ratio = await TableMaintenanceSql.MeasureRatioAsync(connection, tableName, _schema, cancellationToken).ConfigureAwait(false);
+      return new TableRewriteResult(ratio, unremovable);
     }, cancellationToken);
   }
 
@@ -200,21 +206,32 @@ public partial class DapperWorkCoordinator {
   /// <c>DROP INDEX CONCURRENTLY</c> cannot run in a transaction, so it runs on the coordinator's connection outside any,
   /// and only once the catalog has said the name is an invalid index on a queue table the coordinator's role owns.
   /// </remarks>
-  public Task<bool> DropInvalidQueueIndexAsync(string indexName, CancellationToken cancellationToken = default) {
+  public Task<bool> DropInvalidQueueIndexAsync(string indexName, CancellationToken cancellationToken = default) =>
+    DropInvalidQueueIndexAsync(indexName, QueueIndexRebuild.DefaultLockTimeout, cancellationToken);
+
+  /// <inheritdoc />
+  /// <remarks>Each lock the drop waits for is bounded by <paramref name="lockTimeout"/> (#2611).</remarks>
+  public Task<bool> DropInvalidQueueIndexAsync(string indexName, TimeSpan lockTimeout, CancellationToken cancellationToken = default) {
     ArgumentException.ThrowIfNullOrWhiteSpace(indexName);
     return _onQueueIndexAsync(indexName, wantValid: false, QueueIndexSql.DROPPED, refused: false,
-      TableMaintenanceSql.DropIndexConcurrentlyAsync, cancellationToken);
+      (conn, qualified, ct) => TableMaintenanceSql.DropIndexConcurrentlyAsync(conn, qualified, lockTimeout, ct), cancellationToken);
   }
 
   /// <inheritdoc />
   /// <remarks>
-  /// <c>REINDEX INDEX CONCURRENTLY</c> runs as <see cref="DropInvalidQueueIndexAsync"/> does, only on a valid index on a
-  /// queue table the coordinator's role owns.
+  /// <c>REINDEX INDEX CONCURRENTLY</c> runs as <see cref="DropInvalidQueueIndexAsync(string, CancellationToken)"/> does,
+  /// only on a valid index on a queue table the coordinator's role owns, bounded by the default lock timeout.
   /// </remarks>
-  public Task<long?> ReindexQueueIndexAsync(string indexName, CancellationToken cancellationToken = default) {
+  public async Task<long?> ReindexQueueIndexAsync(string indexName, CancellationToken cancellationToken = default) =>
+    (await RebuildQueueIndexAsync(indexName, QueueIndexRebuild.DefaultLockTimeout, cancellationToken).ConfigureAwait(false)).SizeAfterBytes;
+
+  /// <inheritdoc />
+  /// <remarks>Each lock the rebuild waits for is bounded by <paramref name="lockTimeout"/> (#2611).</remarks>
+  public Task<QueueIndexRebuild> RebuildQueueIndexAsync(
+      string indexName, TimeSpan lockTimeout, CancellationToken cancellationToken = default) {
     ArgumentException.ThrowIfNullOrWhiteSpace(indexName);
-    return _onQueueIndexAsync(indexName, wantValid: true, QueueIndexSql.REBUILT, refused: null,
-      TableMaintenanceSql.ReindexConcurrentlyAsync, cancellationToken);
+    return _onQueueIndexAsync(indexName, wantValid: true, QueueIndexSql.REBUILT, refused: new QueueIndexRebuild(null),
+      (conn, qualified, ct) => TableMaintenanceSql.ReindexConcurrentlyAsync(conn, qualified, lockTimeout, ct), cancellationToken);
   }
 
   /// <summary>
@@ -264,10 +281,4 @@ public partial class DapperWorkCoordinator {
     var prefix = await _prefixAsync(__scope.Connection, cancellationToken);
     return await work(__scope.Connection, prefix).ConfigureAwait(false);
   }
-
-  [LoggerMessage(Level = LogLevel.Warning, Message = "Table {Table} was not rewritten: {Reason}")]
-  static partial void LogTableNotRewritten(ILogger logger, string table, string reason);
-
-  [LoggerMessage(Level = LogLevel.Warning, Message = "Index {Index} was not {Action}: {Reason}")]
-  static partial void LogQueueIndexNotTouched(ILogger logger, string index, string action, string reason);
 }

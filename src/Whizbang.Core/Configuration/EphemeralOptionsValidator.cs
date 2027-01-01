@@ -22,6 +22,10 @@ public sealed class EphemeralOptionsValidator : IValidateOptions<EphemeralOption
     if (ttl <= TimeSpan.Zero || ttl.TotalSeconds > int.MaxValue) {
       failures.Add($"Whizbang:Ephemeral:SystemEvents:Ttl must be greater than zero and at most {int.MaxValue} seconds; it is {ttl}.");
     }
+    var budget = options.PointerPrune?.CycleBudget;
+    if (budget <= TimeSpan.Zero || budget > TimeSpan.FromDays(1)) {
+      failures.Add($"Whizbang:Ephemeral:PointerPrune:CycleBudget must be greater than zero and at most one day; it is {budget}.");
+    }
     return failures.Count == 0 ? ValidateOptionsResult.Success : ValidateOptionsResult.Fail(failures);
   }
 }

@@ -3,6 +3,7 @@
 
 using System.Reflection;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.Extensions.DependencyInjection;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
@@ -44,7 +45,8 @@ public class DbContextNotificationConnectionStringFallbackCoverageTests {
   [Test]
   public async Task GetSearchPath_CalledTwice_SecondCallReturnsTheCachedSchemaAsync() {
     var services = new ServiceCollection();
-    services.AddDbContext<SchemaTestDbContext>(o => o.UseNpgsql("Host=schema-cache.local;Database=db"));
+    // EF Core fails the 21st provider a process builds; ignore it so this result never depends on what shares the shard (#2748).
+    services.AddDbContext<SchemaTestDbContext>(o => o.UseNpgsql("Host=schema-cache.local;Database=db").ConfigureWarnings(w => w.Ignore(CoreEventId.ManyServiceProvidersCreatedWarning)));
     await using var sp = services.BuildServiceProvider();
     var fallback = new DbContextNotificationConnectionStringFallback(sp, typeof(SchemaTestDbContext));
 

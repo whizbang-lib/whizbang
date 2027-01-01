@@ -3,6 +3,7 @@
 
 using System.Text.Json;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Diagnostics;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
 using TUnit.Core;
@@ -45,8 +46,10 @@ public class BaseUpsertStrategyProviderGuardTests {
 
   [Test]
   public async Task Upsert_OnANonNpgsqlProvider_FallsBackToTheEntityFrameworkPathAndPersistsAsync() {
+    // EF Core fails the 21st provider a process builds; ignore it so this result never depends on what shares the shard (#2748).
     var options = new DbContextOptionsBuilder<ProbeDbContext>()
       .UseInMemoryDatabase($"probe-{Guid.CreateVersion7()}")
+      .ConfigureWarnings(w => w.Ignore(CoreEventId.ManyServiceProvidersCreatedWarning))
       .Options;
     await using var context = new ProbeDbContext(options);
     var id = Guid.CreateVersion7();

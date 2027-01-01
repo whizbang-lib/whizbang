@@ -67,12 +67,12 @@ public class ModelActionTests {
   }
 
   [Test]
-  public async Task ModelAction_HasFourValuesAsync() {
+  public async Task ModelAction_HasFiveValuesAsync() {
     // Arrange
     var values = Enum.GetValues<ModelAction>();
 
-    // Assert - should have exactly None, Delete, Purge, Resurrect
-    await Assert.That(values.Length).IsEqualTo(4);
+    // Assert - should have exactly None, Delete, Purge, Resurrect, Undelete (#3063)
+    await Assert.That(values.Length).IsEqualTo(5);
   }
 
   // The documented example (ModelAction's <example>): an action is returned through the interface-declared

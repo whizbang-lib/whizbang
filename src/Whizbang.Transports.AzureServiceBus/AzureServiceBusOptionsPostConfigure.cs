@@ -54,6 +54,7 @@ internal sealed class AzureServiceBusOptionsPostConfigure(IConfiguration? config
     _bindBool(section, "EnableReceiveLivenessWatchdog", v => options.EnableReceiveLivenessWatchdog = v);
     _bindTimeSpan(section, "ReceiveLivenessProbeInterval", v => options.ReceiveLivenessProbeInterval = v);
     _bindTimeSpan(section, "ReceiveLivenessSilenceThreshold", v => options.ReceiveLivenessSilenceThreshold = v);
+    _bindTimeSpan(section, "ReceiveLivenessStallConfirmation", v => options.ReceiveLivenessStallConfirmation = v);
     _bindInt(section, "InitialRetryAttempts", v => options.InitialRetryAttempts = v);
     _bindTimeSpan(section, "InitialRetryDelay", v => options.InitialRetryDelay = v);
     _bindTimeSpan(section, "MaxRetryDelay", v => options.MaxRetryDelay = v);
@@ -64,6 +65,8 @@ internal sealed class AzureServiceBusOptionsPostConfigure(IConfiguration? config
     _bindBool(section, "EnableAdaptiveAcceptors", v => options.EnableAdaptiveAcceptors = v);
     _bindInt(section, "AcceptorFloor", v => options.AcceptorFloor = v);
     _bindTimeSpan(section, "AcceptorEvaluationInterval", v => options.AcceptorEvaluationInterval = v);
+    _bindTimeSpan(section, "AcceptorShrinkHoldTime", v => options.AcceptorShrinkHoldTime = v);
+    _bindInt(section, "AcceptorOrphanBudget", v => options.AcceptorOrphanBudget = v);
   }
 
   private static void _bindTimeSpan(IConfigurationSection section, string key, Action<TimeSpan> apply) {

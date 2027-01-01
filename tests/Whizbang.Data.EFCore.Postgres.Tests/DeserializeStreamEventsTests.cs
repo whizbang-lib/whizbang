@@ -3,6 +3,7 @@
 
 using System.Text.Json;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.Extensions.Logging;
 using TUnit.Assertions.Extensions;
 using TUnit.Core;
@@ -159,8 +160,10 @@ public class DeserializeStreamEventsTests {
     // type. The corrupt row forces a JsonException inside the deserialize; the good row must survive.
     var jsonOptions = _createJsonOptions();
     var logger = new CapturingLogger<EFCoreEventStore<MinimalTestDbContext>>();
+    // EF Core fails the 21st provider a process builds; ignore it so this result never depends on what shares the shard (#2748).
     var options = new DbContextOptionsBuilder<MinimalTestDbContext>()
       .UseInMemoryDatabase($"deser-log-{Guid.NewGuid():N}")
+      .ConfigureWarnings(w => w.Ignore(CoreEventId.ManyServiceProvidersCreatedWarning))
       .Options;
     var context = new MinimalTestDbContext(options);
     var eventStore = new EFCoreEventStore<MinimalTestDbContext>(context, jsonOptions, logger);
@@ -215,8 +218,10 @@ public class DeserializeStreamEventsTests {
   }
 
   private static EFCoreEventStore<MinimalTestDbContext> _createEventStore() {
+    // EF Core fails the 21st provider a process builds; ignore it so this result never depends on what shares the shard (#2748).
     var options = new DbContextOptionsBuilder<MinimalTestDbContext>()
       .UseInMemoryDatabase($"deser-test-{Guid.NewGuid():N}")
+      .ConfigureWarnings(w => w.Ignore(CoreEventId.ManyServiceProvidersCreatedWarning))
       .Options;
     var context = new MinimalTestDbContext(options);
     return new EFCoreEventStore<MinimalTestDbContext>(context, _createJsonOptions());

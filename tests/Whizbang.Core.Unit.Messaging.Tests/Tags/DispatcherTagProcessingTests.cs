@@ -54,15 +54,29 @@ public class DispatcherTagProcessingTests {
     public Type? LastMessageType { get; private set; }
     public LifecycleStage? LastStage { get; private set; }
     public IScopeContext? LastScope { get; private set; }
-    public List<(object Message, Type MessageType, LifecycleStage Stage)> AllInvocations { get; } = [];
+    // The dispatcher's detached lifecycle stages run after the dispatch returns and report to this same processor, so
+    // calls arrive from more than one thread: every write and read takes the lock, or a concurrent Add loses a record.
+    private readonly Lock _gate = new();
+    private readonly List<(object Message, Type MessageType, LifecycleStage Stage)> _invocations = [];
+
+    /// <summary>A snapshot of every call so far, in arrival order.</summary>
+    public IReadOnlyList<(object Message, Type MessageType, LifecycleStage Stage)> AllInvocations {
+      get {
+        lock (_gate) {
+          return [.. _invocations];
+        }
+      }
+    }
 
     public void Reset() {
-      InvocationCount = 0;
-      LastMessage = null;
-      LastMessageType = null;
-      LastStage = null;
-      LastScope = null;
-      AllInvocations.Clear();
+      lock (_gate) {
+        InvocationCount = 0;
+        LastMessage = null;
+        LastMessageType = null;
+        LastStage = null;
+        LastScope = null;
+        _invocations.Clear();
+      }
     }
 
     public ValueTask ProcessTagsAsync(
@@ -71,12 +85,14 @@ public class DispatcherTagProcessingTests {
         LifecycleStage stage,
         IScopeContext? scope = null,
         CancellationToken ct = default) {
-      InvocationCount++;
-      LastMessage = message;
-      LastMessageType = messageType;
-      LastStage = stage;
-      LastScope = scope;
-      AllInvocations.Add((message, messageType, stage));
+      lock (_gate) {
+        InvocationCount++;
+        LastMessage = message;
+        LastMessageType = messageType;
+        LastStage = stage;
+        LastScope = scope;
+        _invocations.Add((message, messageType, stage));
+      }
       return ValueTask.CompletedTask;
     }
   }

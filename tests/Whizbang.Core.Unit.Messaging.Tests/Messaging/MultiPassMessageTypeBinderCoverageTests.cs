@@ -8,7 +8,7 @@ namespace Whizbang.Core.Tests.Messaging;
 /// <summary>
 /// Coverage-round-23 targeted tests for <see cref="MultiPassMessageTypeBinder"/>'s pass-2
 /// (assembly-simple-name) recovery branch and the bracket-depth-aware full-name extraction
-/// that pass 3's loaded-assembly scan depends on. The main suite
+/// that pass 3's registry lookup depends on. The main suite
 /// (MultiPassMessageTypeBinderTests) exercises passes 1 and 3 on clean input but never
 /// forces pass 2 to actually win, never falls through pass 2 to pass 3, and never feeds
 /// <c>_extractTypeFullName</c> a bracketed or comma-less name.
@@ -24,11 +24,11 @@ public class MultiPassMessageTypeBinderCoverageTests {
   [Test]
   public async Task BindWithDiagnostics_MalformedVersionSegment_RecoversViaPass2Async() {
     var binder = new MultiPassMessageTypeBinder();
-    var name = "System.String, System.Private.CoreLib, Version=not-a-version";
+    var name = "Whizbang.Core.Tests.Messaging.BinderProbeCommand, Whizbang.Core.Unit.Messaging.Tests, Version=not-a-version";
 
     var (type, pass) = binder.BindWithDiagnostics(name);
 
-    await Assert.That(type).IsEqualTo(typeof(string))
+    await Assert.That(type).IsEqualTo(typeof(BinderProbeCommand))
       .Because("pass 2 must resolve the type once the unparseable version metadata is stripped");
     await Assert.That(pass).IsEqualTo(MessageTypeBinderPass.AssemblySimpleName)
       .Because("the hit must come from the metadata-stripped retry, not the raw strong name");
@@ -41,12 +41,12 @@ public class MultiPassMessageTypeBinderCoverageTests {
   [Test]
   public async Task BindWithDiagnostics_VersionMetadataPresentButAssemblyMissing_FallsThroughPass2ToPass3Async() {
     var binder = new MultiPassMessageTypeBinder();
-    var name = "System.String, NonExistentAssemblyName, Version=1.0.0.0";
+    var name = "Whizbang.Core.Tests.Messaging.BinderProbeCommand, NonExistentAssemblyName, Version=1.0.0.0";
 
     var (type, pass) = binder.BindWithDiagnostics(name);
 
-    await Assert.That(type).IsEqualTo(typeof(string))
-      .Because("pass 3's FullName scan across loaded assemblies must still find the type");
+    await Assert.That(type).IsEqualTo(typeof(BinderProbeCommand))
+      .Because("pass 3's full-name lookup across the registered names must still find the type");
     await Assert.That(pass).IsEqualTo(MessageTypeBinderPass.TypeFullNameAcrossAssemblies)
       .Because("both pass 1 and pass 2 miss on the bogus assembly name, so pass 3 must be the one that wins");
   }
@@ -54,7 +54,7 @@ public class MultiPassMessageTypeBinderCoverageTests {
   // Pass 3's FullName extraction must treat a comma inside [[...]] generic-argument
   // brackets as part of the name, not as the assembly-name separator - otherwise a generic
   // message type's extracted FullName gets truncated mid-argument and pass 3 searches for
-  // the wrong string, silently failing to resolve a type that IS loaded.
+  // the wrong string, silently failing to resolve a type that IS registered.
   [Test]
   public async Task BindWithDiagnostics_GenericLookingNameWithNoMatch_TracksBracketDepthAsync() {
     var binder = new MultiPassMessageTypeBinder();
@@ -63,13 +63,13 @@ public class MultiPassMessageTypeBinderCoverageTests {
     var (type, pass) = binder.BindWithDiagnostics(name);
 
     await Assert.That(type).IsNull()
-      .Because("no loaded assembly defines a type with this fabricated generic FullName");
+      .Because("no registered name has a type with this fabricated generic FullName");
     await Assert.That(pass).IsEqualTo(MessageTypeBinderPass.Miss)
       .Because("all three passes must miss cleanly for a name that was never a real type");
   }
 
   // A bare type name with no assembly qualifier and no comma anywhere must still reach
-  // pass 3's FullName scan by falling through to the whole-string return, instead of
+  // pass 3's full-name lookup by falling through to the whole-string return, instead of
   // throwing or leaving fullName null - otherwise a stripped-down or malformed envelope
   // type name would crash the binder instead of degrading to a reported miss.
   [Test]
@@ -80,19 +80,14 @@ public class MultiPassMessageTypeBinderCoverageTests {
     var (type, pass) = binder.BindWithDiagnostics(name);
 
     await Assert.That(type).IsNull()
-      .Because("this bare name matches no type in the executing assembly, System.Private.CoreLib, or any other loaded assembly");
+      .Because("this bare name matches no registered type");
     await Assert.That(pass).IsEqualTo(MessageTypeBinderPass.Miss)
       .Because("all three passes must miss cleanly rather than throwing on a comma-less name");
   }
 
-  // Pass 3 hands each loaded assembly a FullName carved out of the same untrusted header, and
-  // Assembly.GetType has the identical caveat Type.GetType does: throwOnError:false suppresses
-  // the type not being found, not the name failing to parse. A generic whose NESTED argument
-  // carries a malformed assembly segment survives passes 1 and 2 (both of which reject the whole
-  // string) and reaches pass 3 with that garbage still embedded, so the very first assembly in
-  // the scan throws. Without the guard, one unparseable name aborts the scan across every
-  // remaining assembly -- turning a message that should be reported as a miss and dead-lettered
-  // into an exception out of the deserializer, on every redelivery, forever.
+  // Pass 3 is handed a full name carved out of an untrusted header. A generic whose NESTED argument carries a
+  // malformed assembly segment survives passes 1 and 2 and reaches pass 3 with that garbage still embedded; it must
+  // come back as a reported miss the caller can dead-letter, never as an exception, on every redelivery.
   [Test]
   public async Task BindWithDiagnostics_MalformedAssemblySegmentInsideAGenericArgument_MissesInsteadOfThrowingAsync() {
     var binder = new MultiPassMessageTypeBinder();
@@ -105,32 +100,20 @@ public class MultiPassMessageTypeBinderCoverageTests {
     var (type, pass) = binder.BindWithDiagnostics(name);
 
     await Assert.That(type).IsNull()
-      .Because("no loaded assembly defines this fabricated generic, so no pass can produce a type");
+      .Because("no registered name has this fabricated generic, so no pass can produce a type");
     await Assert.That(pass).IsEqualTo(MessageTypeBinderPass.Miss)
       .Because("a malformed nested assembly name must degrade to a reported miss the caller can "
-             + "dead-letter, not an exception thrown out of pass 3's assembly scan");
+             + "dead-letter, not an exception thrown out of pass 3");
   }
 
-  // Each failure a lookup raises for a name it cannot resolve is a miss, not a throw; anything else is a
-  // real fault the binder must not swallow. Only FileLoadException is reachable from a header in a test
-  // (above); the other two come from the deployment, so the shared predicate is checked directly.
+  // A bare full name with no assembly part is what pass 3 looks up whole: a registered type is found by it.
   [Test]
-  [Arguments("file-load")]
-  [Arguments("bad-image")]
-  [Arguments("argument")]
-  public async Task IsUnresolvableName_EachLookupFailure_IsUnresolvableAsync(string kind) {
-    Exception ex = kind switch {
-      "file-load" => new FileLoadException("unloadable assembly segment"),
-      "bad-image" => new BadImageFormatException("assembly built for another architecture"),
-      _ => new ArgumentException("names nothing loadable"),
-    };
+  public async Task BindWithDiagnostics_ARegisteredFullNameWithNoAssemblyQualifier_HitsPass3Async() {
+    var binder = new MultiPassMessageTypeBinder();
 
-    await Assert.That(MultiPassMessageTypeBinder.IsUnresolvableName(ex)).IsTrue();
-  }
+    var (type, pass) = binder.BindWithDiagnostics("Whizbang.Core.Tests.Messaging.BinderProbeCommand");
 
-  [Test]
-  public async Task IsUnresolvableName_AnyOtherFailure_IsNotAMissAsync() {
-    await Assert.That(MultiPassMessageTypeBinder.IsUnresolvableName(new InvalidOperationException("a real fault"))).IsFalse()
-      .Because("only a name the lookup cannot resolve is a miss; any other exception is a defect that must surface");
+    await Assert.That(type).IsEqualTo(typeof(BinderProbeCommand));
+    await Assert.That(pass).IsEqualTo(MessageTypeBinderPass.TypeFullNameAcrossAssemblies);
   }
 }

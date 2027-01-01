@@ -13,6 +13,14 @@ on:
         type: string
         required: false
         default: '"ubuntu-latest"'
+      runner-plan-attempt:
+        description: >-
+          The run attempt the runs-on plan was made in (the picker's attempt output). The job takes runs-on only in that
+          attempt, so a job re-run without the picker ("re-run failed jobs") runs on ubuntu-latest rather than on labels
+          chosen for an earlier attempt, which may name machines that have since left the pool (#1880). Empty: ubuntu-latest.
+        type: string
+        required: false
+        default: ''
       version:
         description: 'Version to stamp into assemblies (from GitVersion). If empty, uses Directory.Build.props default.'
         required: false
@@ -46,12 +54,25 @@ on:
           The target frameworks the tests were built for, as a JSON array: ["net10.0","net11.0"] on a release build,
           ["net11.0"] otherwise. Each suite runs one leg per framework (#2427).
         value: ${{ jobs.build.outputs.test-frameworks }}
+      release-test-frameworks:
+        description: >-
+          The target frameworks of a test project that targets every release framework on every branch, as a JSON
+          array: WhizbangReleaseTargetFrameworks in Directory.Build.props, ["net10.0","net11.0"]. The EF Core suite does
+          (#3167): net10.0 resolves EF Core 10 and net11.0 EF Core 11, so a suite leg that selects only such projects
+          runs one leg per framework in this list, on a development build too.
+        value: ${{ jobs.build.outputs.release-test-frameworks }}
       sample-test-frameworks:
         description: >-
           The target frameworks the sample tests were built for, as a JSON array: samples/ECommerce/Directory.Build.props
           pins its own, ["net11.0"] on every branch. A suite leg that selects only sample tests runs one leg per
           framework in this list instead (#2427).
         value: ${{ jobs.build.outputs.sample-test-frameworks }}
+      coverage-framework:
+        description: >-
+          The one target framework coverage is measured on: WhizbangDevelopmentTargetFramework in Directory.Build.props,
+          net11.0. A suite's leg on any other framework runs its tests without collecting coverage, so Quality, Sonar
+          and Codecov read one compilation of the library (#2135).
+        value: ${{ jobs.build.outputs.coverage-framework }}
 
 env:
   DOTNET_VERSION: '10.0.x'
@@ -66,13 +87,15 @@ permissions:
 jobs:
   build:
     name: Compile and hash
-    runs-on: ${{ fromJSON(inputs.runs-on || '"ubuntu-latest"') }}
+    runs-on: ${{ fromJSON(inputs.runner-plan-attempt == github.run_attempt && inputs.runs-on || '"ubuntu-latest"') }}
     # With the analyzers on (any caller but CI) they roughly double the solution build on a hosted
     # runner (16 minutes observed); the artifact upload follows it.
     timeout-minutes: 50
     outputs:
       test-frameworks: ${{ steps.frameworks.outputs.test-frameworks }}
       sample-test-frameworks: ${{ steps.frameworks.outputs.sample-test-frameworks }}
+      release-test-frameworks: ${{ steps.frameworks.outputs.release-test-frameworks }}
+      coverage-framework: ${{ steps.frameworks.outputs.coverage-framework }}
 
     steps:
       - name: Checkout
@@ -88,10 +111,13 @@ jobs:
 
       # Directory.Build.props decides the frameworks from the branch (WhizbangReleaseBuild), as Run-Tests.ps1 reads
       # them, so the suites split into the same frameworks this build compiles. The samples' own props pin theirs.
+      # Coverage is measured on the development framework alone (coverage-framework, #2135). A test project that targets
+      # every release framework on every branch (the EF Core suite, #3167) is tested on each (release-test-frameworks).
       - name: Name the frameworks the tests target
         id: frameworks
         shell: pwsh
         run: |
+          # Step outputs: test-frameworks, sample-test-frameworks, release-test-frameworks, coverage-framework
           foreach ($output in @(
               @{ Name = 'test-frameworks'; Props = 'Directory.Build.props' },
               @{ Name = 'sample-test-frameworks'; Props = 'samples/ECommerce/Directory.Build.props' })) {
@@ -103,6 +129,16 @@ jobs:
             Write-Host "$($output.Name): $json"
             "$($output.Name)=$json" >> $env:GITHUB_OUTPUT
           }
+          $release = @(((dotnet msbuild Directory.Build.props -getProperty:WhizbangReleaseTargetFrameworks) | Out-String).Trim() -split ';' |
+              ForEach-Object { $_.Trim() } | Where-Object { $_ })
+          if ($release.Count -eq 0) { throw 'Could not read WhizbangReleaseTargetFrameworks from Directory.Build.props.' }
+          $json = ConvertTo-Json -Compress -InputObject $release
+          Write-Host "release-test-frameworks: $json"
+          "release-test-frameworks=$json" >> $env:GITHUB_OUTPUT
+          $coverage = ((dotnet msbuild Directory.Build.props -getProperty:WhizbangDevelopmentTargetFramework) | Out-String).Trim()
+          if (-not $coverage) { throw 'Could not read WhizbangDevelopmentTargetFramework from Directory.Build.props.' }
+          Write-Host "coverage-framework: $coverage"
+          "coverage-framework=$coverage" >> $env:GITHUB_OUTPUT
 
       - name: Cache NuGet packages
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -187,16 +223,22 @@ jobs:
       - name: Upload Build Artifacts
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          # Test jobs execute test modules directly from bin/ (Run-Tests.ps1 -NoBuild uses
-          # --test-modules, no MSBuild), so only PACKABLE projects (src/ + tools/: CLI,
-          # Migrate) need obj/ intermediates for pack's dotnet pack --no-build.
-          # Test/sample/benchmark intermediates are dead weight in the artifact.
+          # Pack is the only job that downloads this artifact: every test suite downloads its own slice
+          # (below). So it holds only the PACKABLE projects (src/ + tools/: CLI, Migrate), their bin/ and the
+          # obj/ intermediates pack's dotnet pack --no-build reads. Test, sample and benchmark output made it
+          # about 4.7 GB, and on a slow storage account its download outlasted the Pack job (#2784).
+          # The reference assemblies (obj/Release/<tfm>/ref) stay: package validation compares each library's
+          # public API through them, and without them every library stopped on MSB4018 and nothing was compared
+          # (#2605). refint is only the compiler's incremental-build input, so it is still left out.
+          # PackageValidation.Tests.ps1 (script-tests) fails if ref is excluded again. The generator packages also carry
+          # each generator's baseline Roslyn build, from bin/RoslynBaseline (#2989).
           name: build-${{ github.run_id }}
           path: |
-            **/bin/Release
+            src/**/bin/Release
+            src/**/bin/RoslynBaseline/Release
+            tools/**/bin/Release
             src/**/obj/Release
             tools/**/obj/Release
-            !**/obj/Release/**/ref/**
             !**/obj/Release/**/refint/**
           # A release branch's build is repacked for its beta and rc prereleases
           # (release-prerelease.yml), so it lives as long as the release PR might stay open.

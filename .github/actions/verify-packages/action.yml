@@ -83,3 +83,12 @@ runs:
           exit 1
         fi
         echo "All ${#EXPECTED[@]} packages present at $VERSION, and nothing else."
+
+    # Both Roslyn builds of every analyzer and generator, each in the analyzer folder of its Roslyn (#2989): a package
+    # that drops one, or packs the latest build where the baseline belongs, fails here rather than on a consumer's
+    # older SDK. Test-AnalyzerPackageLayout.Tests.ps1 (script-tests) locks this step.
+    - name: Verify the analyzer builds in each package
+      shell: bash
+      env:
+        PKG_DIR: ${{ inputs.path }}
+      run: pwsh -NoProfile -File "${{ github.action_path }}/../../scripts/Test-AnalyzerPackageLayout.ps1" -Path "$PKG_DIR"

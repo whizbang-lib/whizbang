@@ -38,6 +38,8 @@ public sealed class CompositeMetrics {
       description: "Children dropped at expansion because this consumer has no subscription for their type");
     ChildrenRefused = meter.CreatePassiveCounter<long>("whizbang.composites.children_refused",
       description: "Children refused by the consumer's expansion budget");
+    ChildrenReturnedOwn = meter.CreatePassiveCounter<long>("whizbang.composites.children_returned_own",
+      description: "Children refused at expansion as this service's own events attributed to another service (#3246)");
     DeadLettered = meter.CreatePassiveCounter<long>("whizbang.composites.dead_lettered",
       description: "Composite rows moved to the dead-letter store instead of being expanded");
     CommitFailures = meter.CreatePassiveCounter<long>("whizbang.composites.commit_failures",
@@ -68,6 +70,13 @@ public sealed class CompositeMetrics {
 
   /// <summary>Children refused by the expansion budget.</summary>
   public PassiveCounter<long> ChildrenRefused { get; }
+
+  /// <summary>
+  /// Children refused at expansion because they are events of a type this service owns, attributed to another service: this
+  /// service's own events, delivered back (#3246, <see cref="Messaging.ReturnedOwnEvents"/>).
+  /// </summary>
+  /// <docs>operations/observability/metrics#composites-and-collectives</docs>
+  public PassiveCounter<long> ChildrenReturnedOwn { get; }
 
   /// <summary>Composite rows dead-lettered.</summary>
   public PassiveCounter<long> DeadLettered { get; }

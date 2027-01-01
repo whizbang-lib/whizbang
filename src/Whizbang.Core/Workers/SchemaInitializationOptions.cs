@@ -48,6 +48,16 @@ public sealed class SchemaInitializationOptions {
   public TimeSpan InitRetryDelay { get; set; } = TimeSpan.FromSeconds(30);
 
   /// <summary>
+  /// The largest bound a run of failed initialization attempts reaches (#2915). Each retry waits a full-jitter draw
+  /// under a bound that doubles from <see cref="InitRetryDelay"/> up to this, at least the refusal floor for a refused
+  /// connection, so a fleet that failed together does not retry together. A value below <see cref="InitRetryDelay"/>
+  /// is refused by the validator. Default five minutes. Bound from <c>Whizbang:SchemaInitialization:InitRetryMaxDelay</c>.
+  /// </summary>
+  /// <docs>data/turnkey-initialization</docs>
+  /// <tests>tests/Whizbang.Core.Component.Tests/Schema/SchemaInitializationRetryBackoffTests.cs</tests>
+  public TimeSpan InitRetryMaxDelay { get; set; } = TimeSpan.FromMinutes(5);
+
+  /// <summary>
   /// How long a dispatch made before the migration completes waits for it (#1877). A send, publish or local
   /// invoke that arrives while <see cref="ISchemaReadyGate"/> is closed is deferred until the gate opens, then
   /// runs; the caller's cancellation token still applies. When the wait exceeds this limit the dispatch fails

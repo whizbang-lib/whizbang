@@ -96,7 +96,7 @@ public class PhysicalJsonbColumnGenerationTests {
     var result = GeneratorTestHelper.RunGenerator<PerspectiveSchemaGenerator>(MODEL);
     var schema = GeneratorTestHelper.GetGeneratedSource(result, "PerspectiveSchemas.g.sql.cs") ?? "";
 
-    await Assert.That(schema).Contains($"{column} jsonb", StringComparison.Ordinal);
+    await Assert.That(schema).Contains($"\"\"{column}\"\" jsonb", StringComparison.Ordinal);
   }
 
   [Test]
@@ -105,11 +105,11 @@ public class PhysicalJsonbColumnGenerationTests {
     var result = GeneratorTestHelper.RunGenerator<PerspectiveSchemaGenerator>(MODEL);
     var schema = GeneratorTestHelper.GetGeneratedSource(result, "PerspectiveSchemas.g.sql.cs") ?? "";
 
-    await Assert.That(schema).Contains("declared text", StringComparison.Ordinal)
+    await Assert.That(schema).Contains("\"\"declared\"\" text", StringComparison.Ordinal)
       .Because("a declared column type is the author's decision and always wins.");
-    await Assert.That(schema).Contains("weights REAL[]", StringComparison.Ordinal)
+    await Assert.That(schema).Contains("\"\"weights\"\" REAL[]", StringComparison.Ordinal)
       .Because("an array of reals has a native column type of its own.");
-    await Assert.That(schema).Contains("window TEXT", StringComparison.Ordinal)
+    await Assert.That(schema).Contains("\"\"window\"\" TEXT", StringComparison.Ordinal)
       .Because("a framework value type is a scalar, not an object.");
   }
 
@@ -126,7 +126,7 @@ public class PhysicalJsonbColumnGenerationTests {
     var result = await GeneratorTestHelpers.RunServiceRegistrationGeneratorAsync(_containmentModel);
     var sql = result.GeneratedSources.First(s => s.HintName.Contains("SchemaExtensions", StringComparison.Ordinal)).SourceText.ToString();
 
-    await Assert.That(sql).Contains("USING gin (grid_filter jsonb_path_ops)", StringComparison.Ordinal);
+    await Assert.That(sql).Contains("USING gin (\"\"grid_filter\"\" jsonb_path_ops)", StringComparison.Ordinal);
     await Assert.That(sql).Contains("grid_filter_gin", StringComparison.Ordinal);
   }
 
@@ -135,7 +135,7 @@ public class PhysicalJsonbColumnGenerationTests {
     var result = GeneratorTestHelper.RunGenerator<PerspectiveSchemaGenerator>(_containmentModel);
     var schema = GeneratorTestHelper.GetGeneratedSource(result, "PerspectiveSchemas.g.sql.cs") ?? "";
 
-    await Assert.That(schema).Contains("USING gin (grid_filter jsonb_path_ops)", StringComparison.Ordinal);
+    await Assert.That(schema).Contains("USING gin (\"\"grid_filter\"\" jsonb_path_ops)", StringComparison.Ordinal);
   }
 
   [Test]
@@ -144,9 +144,9 @@ public class PhysicalJsonbColumnGenerationTests {
     var result = await GeneratorTestHelpers.RunServiceRegistrationGeneratorAsync(MODEL);
     var sql = result.GeneratedSources.First(s => s.HintName.Contains("SchemaExtensions", StringComparison.Ordinal)).SourceText.ToString();
 
-    await Assert.That(sql).Contains("ADD COLUMN IF NOT EXISTS grid_filter jsonb;", StringComparison.Ordinal);
-    await Assert.That(sql).Contains("ADD COLUMN IF NOT EXISTS labels jsonb;", StringComparison.Ordinal);
-    await Assert.That(sql).Contains("ADD COLUMN IF NOT EXISTS stamp TIMESTAMPTZ;", StringComparison.Ordinal);
+    await Assert.That(sql).Contains("ADD COLUMN IF NOT EXISTS \"\"grid_filter\"\" jsonb;", StringComparison.Ordinal);
+    await Assert.That(sql).Contains("ADD COLUMN IF NOT EXISTS \"\"labels\"\" jsonb;", StringComparison.Ordinal);
+    await Assert.That(sql).Contains("ADD COLUMN IF NOT EXISTS \"\"stamp\"\" TIMESTAMPTZ;", StringComparison.Ordinal);
   }
 
   [Test]

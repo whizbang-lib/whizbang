@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 using Whizbang.Core;
 using Whizbang.Core.Configuration;
@@ -24,6 +25,7 @@ namespace Whizbang.Data.EFCore.Postgres;
 /// <typeparam name="TDbContext">The DbContext type</typeparam>
 /// <docs>fundamentals/lenses/lens-query-factory</docs>
 /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/EFCoreLensQueryFactoryTests.cs</tests>
+/// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/AbandonedLensReadTests.cs</tests>
 public sealed class EFCoreLensQueryFactory<TDbContext> : ILensQueryFactory
     where TDbContext : DbContext {
 
@@ -31,7 +33,13 @@ public sealed class EFCoreLensQueryFactory<TDbContext> : ILensQueryFactory
   private readonly IReadOnlyDictionary<Type, string> _tableNames;
   private readonly IScopeContextAccessor _scopeContextAccessor;
   private readonly IOptions<WhizbangCoreOptions> _whizbangOptions;
-  private bool _disposed;
+  private readonly OwnedLensContext _owned;
+
+  /// <summary>
+  /// Where a failure to release the DbContext is reported, as a warning (#3271). The generated registration sets it; a
+  /// factory with none throws the failure out of its disposal.
+  /// </summary>
+  public ILoggerFactory? LoggerFactory { get => _owned.LoggerFactory; init => _owned.LoggerFactory = value; }
 
   /// <summary>
   /// Creates a new factory instance with a DbContext from the pool.
@@ -55,6 +63,7 @@ public sealed class EFCoreLensQueryFactory<TDbContext> : ILensQueryFactory
     _scopeContextAccessor = scopeContextAccessor;
     ArgumentNullException.ThrowIfNull(whizbangOptions);
     _whizbangOptions = whizbangOptions;
+    _owned = new OwnedLensContext(_context, typeof(EFCoreLensQueryFactory<TDbContext>));
   }
 
   /// <summary>
@@ -69,7 +78,7 @@ public sealed class EFCoreLensQueryFactory<TDbContext> : ILensQueryFactory
   /// <exception cref="ObjectDisposedException">When called after the factory is disposed</exception>
   /// <exception cref="KeyNotFoundException">When the model type is not registered</exception>
   public ILensQuery<TModel> GetQuery<TModel>() where TModel : class {
-    ObjectDisposedException.ThrowIf(_disposed, this);
+    ObjectDisposedException.ThrowIf(_owned.IsDisposed, this);
 
     if (!_tableNames.TryGetValue(typeof(TModel), out var tableName)) {
       throw new KeyNotFoundException(
@@ -85,18 +94,8 @@ public sealed class EFCoreLensQueryFactory<TDbContext> : ILensQueryFactory
   /// Prefer <see cref="DisposeAsync"/> when possible.
   /// Safe to call multiple times.
   /// </summary>
-  public void Dispose() {
-    if (!_disposed) {
-      _context.Dispose();
-      _disposed = true;
-    }
-  }
+  public void Dispose() => _owned.Dispose();
 
   /// <inheritdoc/>
-  public async ValueTask DisposeAsync() {
-    if (!_disposed) {
-      await _context.DisposeAsync();
-      _disposed = true;
-    }
-  }
+  public ValueTask DisposeAsync() => _owned.DisposeAsync();
 }

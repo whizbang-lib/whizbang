@@ -41,8 +41,10 @@ public static class DatabaseAvailabilityMiddlewareExtensions {
     // mapping time, which happens after this Use but before the middleware is constructed.
     var gate = app.ApplicationServices.GetRequiredService<ISchemaReadyGate>();
     var dynamicExemptions = app.ApplicationServices.GetService<WhizbangAvailabilityExemptions>();
+    // #2712: the operating state, when registered: a mutation is refused while new commands are not accepted.
+    var operatingState = app.ApplicationServices.GetService<Whizbang.Core.OperatingMode.IOperatingState>();
     return app.Use(next => {
-      var middleware = new DatabaseAvailabilityMiddleware(next, gate, exemptPaths, mode, dynamicExemptions);
+      var middleware = new DatabaseAvailabilityMiddleware(next, gate, exemptPaths, mode, dynamicExemptions, operatingState);
       return middleware.InvokeAsync;
     });
   }

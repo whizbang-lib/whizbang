@@ -264,48 +264,156 @@ public class SagaApplyHelperTests {
       .Because("the first failure is the one that happened — a replay must not restamp it");
   }
 
-  // ── TrackAbandoned ───────────────────────────────────────────────────
+  // ── TrackStalled / TrackAbandoned (#2693) ───────────────────────────
 
-  /// <summary>The watchdog's decision reaches the perspective, so the sweep stops re-arming the saga.</summary>
-  /// <remarks>
-  /// No item is involved, which is what distinguishes this from the three above: nothing failed and
-  /// nothing completed. A perspective that does not apply the event leaves the saga merely incomplete,
-  /// and the stranded-saga sweep re-arms it and publishes its abandonment again once per interval.
-  /// </remarks>
+  /// <summary>The watchdog's stall reaches the perspective, once, from an open run; no item is involved.</summary>
+  /// <param name="from">The status the run held.</param>
+  /// <param name="records">Whether the stall is recorded.</param>
   [Test]
-  public async Task TrackAbandoned_AnInFlightSaga_RecordsItAsync() {
-    var saga = new BaseSagaModel { Status = SagaStatus.Running, TotalItems = 10, CompletedItems = 3 };
+  [Arguments(SagaStatus.Running, true)]
+  [Arguments(SagaStatus.Stalled, false)]
+  [Arguments(SagaStatus.Completed, false)]
+  public async Task TrackStalled_RecordsTheStallFromAnOpenRunOnlyAsync(SagaStatus from, bool records) {
+    var saga = new BaseSagaModel { Status = from, TotalItems = 10, CompletedItems = 3 };
 
-    var recorded = SagaApplyHelper.TrackAbandoned(saga, _ts);
+    var recorded = SagaApplyHelper.TrackStalled(saga, _ts);
 
-    await Assert.That(recorded).IsTrue();
-    await Assert.That(saga.Status).IsEqualTo(SagaStatus.Abandoned);
-    await Assert.That(saga.UpdatedAt).IsEqualTo(_ts)
-      .Because("the timestamp is the watchdog's, from the event, not the moment the apply ran");
-    await Assert.That(saga.CompletedItems).IsEqualTo(3)
-      .Because("no item is involved -- abandoning the saga neither completes nor fails one");
+    await Assert.That(recorded).IsEqualTo(records);
+    await Assert.That(saga.Status).IsEqualTo(records ? SagaStatus.Stalled : from);
+    await Assert.That(saga.CompletedItems).IsEqualTo(3).Because("a stall neither completes nor fails an item");
+    await Assert.That(() => SagaApplyHelper.TrackStalled(null!, _ts)).Throws<ArgumentNullException>();
   }
 
-  /// <summary>A re-applied abandonment records nothing, which is what makes the apply idempotent.</summary>
+  /// <summary>
+  /// A run's abandonment reaches the perspective from an open or stalled run, once, at the abandonment's time; a run
+  /// that already ended keeps its ending.
+  /// </summary>
+  /// <param name="from">The status the run held.</param>
+  /// <param name="records">Whether the abandonment is recorded.</param>
   [Test]
-  public async Task TrackAbandoned_Twice_RecordsItOnceAsync() {
-    var saga = new BaseSagaModel { Status = SagaStatus.Running };
-    SagaApplyHelper.TrackAbandoned(saga, _ts);
+  [Arguments(SagaStatus.Running, true)]
+  [Arguments(SagaStatus.Stalled, true)]
+  [Arguments(SagaStatus.Abandoned, false)]
+  [Arguments(SagaStatus.Canceled, false)]
+  public async Task TrackAbandoned_RecordsTheAbandonmentFromAnOpenOrStalledRunOnlyAsync(SagaStatus from, bool records) {
+    var saga = new BaseSagaModel { Status = from, UpdatedAt = _ts };
 
-    var again = SagaApplyHelper.TrackAbandoned(saga, _ts.AddHours(1));
+    var recorded = SagaApplyHelper.TrackAbandoned(saga, new SagaAbandonedEvent { StreamId = _sagaId, AbandonedAt = _ts.AddDays(2) });
 
-    await Assert.That(again).IsFalse()
-      .Because("the caller learns this apply was not the one that recorded it, and can stay quiet");
-    await Assert.That(saga.UpdatedAt).IsEqualTo(_ts)
-      .Because("a no-op must not move the timestamp, or every sweep would look like activity");
+    await Assert.That(recorded).IsEqualTo(records);
+    await Assert.That(saga.Status).IsEqualTo(records ? SagaStatus.Abandoned : from);
+    await Assert.That(saga.UpdatedAt).IsEqualTo(records ? _ts.AddDays(2) : _ts);
   }
 
   [Test]
-  public async Task TrackAbandoned_WithNoSaga_SaysWhichArgumentAsync() {
-    // The helpers are called from generated Apply methods; a null here is a wiring mistake, and it
-    // should read as one rather than as a NullReferenceException from inside the model.
-    await Assert.That(() => SagaApplyHelper.TrackAbandoned(null!, _ts))
-      .Throws<ArgumentNullException>();
+  public async Task TrackAbandoned_WithNoSagaOrEvent_SaysWhichArgumentAsync() {
+    await Assert.That(() => SagaApplyHelper.TrackAbandoned(null!, new SagaAbandonedEvent())).Throws<ArgumentNullException>();
+    await Assert.That(() => SagaApplyHelper.TrackAbandoned(new BaseSagaModel(), null!)).Throws<ArgumentNullException>();
   }
 
+  // ── TrackClosed (#2690) ──────────────────────────────────────────────
+
+  /// <summary>
+  /// Reclaiming a closed run truncates its stream to the closing event, so a rebuild of its projection
+  /// folds that one event alone: it must reconstruct the same closed row the live chain of events built.
+  /// </summary>
+  /// <docs>fundamentals/sagas/closing-the-books#design-closing-event-is-the-books</docs>
+  [Test]
+  public async Task ProjectionRebuiltFromTheClosingEventAlone_EqualsTheLiveClosedRowAsync() {
+    var entityId = Guid.Parse("22222222-2222-2222-2222-222222222222");
+    var closing = new SagaClosedEvent {
+      SagaName = SAGA_NAME,
+      StreamId = _sagaId,
+      EntityId = entityId,
+      FinalStatus = SagaStatus.CompletedWithFailures,
+      Outcome = SagaOutcome.Rollback,
+      Reason = "The run reached the end with some items failed.",
+      InitiatedAt = _ts,
+      FinalAt = _ts.AddMinutes(4),
+      ClosedAt = _ts.AddMinutes(5),
+      TotalItems = 3,
+      CompletedItems = 2,
+      FailedItems = 1,
+    };
+    var live = new BaseSagaModel { Id = _sagaId, SagaName = SAGA_NAME, EntityId = entityId, TotalItems = 3, CreatedAt = _ts, UpdatedAt = _ts };
+    var items = new List<SagaItemModel>();
+    live.MarkRunningIfPending(_ts.AddMinutes(1));
+    SagaApplyHelper.TrackCompleted(live, items, _sagaId, SAGA_NAME, "a", _ts.AddMinutes(2));
+    SagaApplyHelper.TrackFailed(live, items, _sagaId, SAGA_NAME, "b", "boom", _ts.AddMinutes(3));
+    SagaApplyHelper.TrackCompleted(live, items, _sagaId, SAGA_NAME, "c", _ts.AddMinutes(4));
+    live.CompletionEventDispatched = true;
+    SagaApplyHelper.TrackOutcome(live, SagaOutcome.Rollback, _ts.AddMinutes(4));
+    var liveClosed = SagaApplyHelper.TrackClosed(live, closing);
+
+    var rebuilt = new BaseSagaModel();
+    var rebuiltClosed = SagaApplyHelper.TrackClosed(rebuilt, closing);
+
+    await Assert.That(liveClosed).IsTrue();
+    await Assert.That(rebuiltClosed).IsTrue();
+    await Assert.That(_row(rebuilt)).IsEqualTo(_row(live));
+    await Assert.That(rebuilt.ClosedAt).IsEqualTo((DateTimeOffset?)_ts.AddMinutes(5));
+    // Both rows pass through the same apply, so the comparison above cannot see a field the apply gets wrong: the
+    // rebuilt row is also held to the closing event's own record, field by field.
+    await Assert.That(_row(rebuilt)).IsEqualTo((object)(
+      _sagaId, SAGA_NAME, (Guid?)entityId, SagaStatus.CompletedWithFailures,
+      (3, 2, 1),
+      true, (SagaOutcome?)SagaOutcome.Rollback,
+      (_ts, (DateTimeOffset?)_ts.AddMinutes(4), (DateTimeOffset?)_ts.AddMinutes(5), _ts.AddMinutes(5))));
+  }
+
+  /// <summary>A re-applied closing event changes nothing, so the apply is idempotent.</summary>
+  [Test]
+  public async Task TrackClosed_Twice_RecordsItOnceAsync() {
+    var saga = new BaseSagaModel();
+    SagaApplyHelper.TrackClosed(saga, new SagaClosedEvent { StreamId = _sagaId, ClosedAt = _ts, FinalStatus = SagaStatus.Completed });
+
+    var again = SagaApplyHelper.TrackClosed(saga, new SagaClosedEvent { StreamId = _sagaId, ClosedAt = _ts.AddDays(1), FinalStatus = SagaStatus.Failed });
+
+    await Assert.That(again).IsFalse();
+    await Assert.That(saga.ClosedAt).IsEqualTo((DateTimeOffset?)_ts);
+    await Assert.That(saga.Status).IsEqualTo(SagaStatus.Completed);
+  }
+
+  /// <summary>
+  /// A cancel records the run as canceled, from an open or stalled status, once; a run that already ended keeps its
+  /// ending.
+  /// </summary>
+  /// <param name="from">The status the run held.</param>
+  /// <param name="records">Whether the cancel is recorded.</param>
+  [Test]
+  [Arguments(SagaStatus.Pending, true)]
+  [Arguments(SagaStatus.Running, true)]
+  [Arguments(SagaStatus.Stalled, true)]
+  [Arguments(SagaStatus.Abandoned, true)]
+  [Arguments(SagaStatus.Completed, false)]
+  [Arguments(SagaStatus.Canceled, false)]
+  public async Task TrackCanceled_RecordsTheCancelFromAnOpenRunOnlyAsync(SagaStatus from, bool records) {
+    var saga = new BaseSagaModel { Status = from, UpdatedAt = _ts };
+
+    var recorded = SagaApplyHelper.TrackCanceled(saga, new SagaCanceledEvent { StreamId = _sagaId, RequestedAt = _ts.AddMinutes(1), Reason = "stop" });
+
+    await Assert.That(recorded).IsEqualTo(records);
+    await Assert.That(saga.Status).IsEqualTo(records ? SagaStatus.Canceled : from);
+    await Assert.That(saga.UpdatedAt).IsEqualTo(records ? _ts.AddMinutes(1) : _ts)
+      .Because("the cancel's time is the run's last change, which the quiet period is measured from");
+  }
+
+  [Test]
+  public async Task TrackCanceled_WithNoSagaOrEvent_SaysWhichArgumentAsync() {
+    await Assert.That(() => SagaApplyHelper.TrackCanceled(null!, new SagaCanceledEvent())).Throws<ArgumentNullException>();
+    await Assert.That(() => SagaApplyHelper.TrackCanceled(new BaseSagaModel(), null!)).Throws<ArgumentNullException>();
+  }
+
+  [Test]
+  public async Task TrackClosed_WithNoSagaOrEvent_SaysWhichArgumentAsync() {
+    await Assert.That(() => SagaApplyHelper.TrackClosed(null!, new SagaClosedEvent())).Throws<ArgumentNullException>();
+    await Assert.That(() => SagaApplyHelper.TrackClosed(new BaseSagaModel(), null!)).Throws<ArgumentNullException>();
+  }
+
+  /// <summary>The run-level fields a closed row carries, the ones the closing event records.</summary>
+  private static object _row(BaseSagaModel s) => (
+    s.Id, s.SagaName, s.EntityId, s.Status,
+    (s.TotalItems, s.CompletedItems, s.FailedItems),
+    s.CompletionEventDispatched, s.Outcome,
+    (s.CreatedAt, s.CompletedAt, s.ClosedAt, s.UpdatedAt));
 }

@@ -37,14 +37,20 @@ public class SplitDocumentRegistryTests {
     public ProjectionProbeModel Data { get; set; } = new();
   }
 
-  private static readonly Expression<Func<PerspectiveRow<ProjectionProbeModel>, ProjectionProbeModel>> _projection =
-    r => SplitDocumentRegistry.WithColumns(r.Data, new object?[] { EF.Property<string?>(r, "status") });
+  /// <summary>The columns the probe's projection reads, as generated code reads them into an anonymous object.</summary>
+  public sealed record ProbeColumns(string? Status);
+
+  private static readonly Expression<Func<PerspectiveRow<ProjectionProbeModel>, ProbeColumns>> _columns =
+    r => new ProbeColumns(EF.Property<string?>(r, "status"));
+
+  private static readonly LambdaExpression _projection;
 
   static SplitDocumentRegistryTests() {
-    SplitDocumentRegistry.Register<ProjectionProbeModel>(_projection, (data, columns) => {
-      data.Status = (string?)columns[0];
+    SplitDocumentRegistry.Register(_columns, (data, columns) => {
+      data.Status = columns.Status;
       return data;
     });
+    SplitDocumentRegistry.TryGetProjection(typeof(ProjectionProbeModel), out _projection);
   }
 
   private static IQueryable<PerspectiveRow<ProjectionProbeModel>> _rows() =>
@@ -116,23 +122,52 @@ public class SplitDocumentRegistryTests {
   }
 
   [Test]
+  public async Task Register_BuildsTheProjection_TheDocumentWithTheColumnsReadBesideItAsync() {
+    var projection = (Expression<Func<PerspectiveRow<ProjectionProbeModel>, ProjectionProbeModel>>)_projection;
+    var call = (MethodCallExpression)projection.Body;
+
+    await Assert.That(projection.Parameters.Single()).IsSameReferenceAs(_columns.Parameters[0])
+      .Because("the projection is over the columns' own row, so the columns' body reads the projection's row");
+    await Assert.That(call.Method.Name).IsEqualTo(nameof(SplitDocumentRegistry.WithColumns));
+    await Assert.That(call.Method.GetGenericArguments()).IsEquivalentTo([typeof(ProjectionProbeModel), typeof(ProbeColumns)]);
+    var data = (MemberExpression)call.Arguments[0];
+    await Assert.That(data.Member.Name).IsEqualTo("Data");
+    await Assert.That(data.Expression).IsSameReferenceAs(_columns.Parameters[0]);
+    await Assert.That(call.Arguments[1]).IsSameReferenceAs(_columns.Body)
+      .Because("the columns are one object whose members EF Core reads as columns of their own, never an array (#2663)");
+  }
+
+  [Test]
   public async Task WithColumns_CopiesTheColumnsIntoARegisteredModel_AndLeavesAnyOtherAsItIsAsync() {
     var document = new ProjectionProbeModel { Note = "document" };
     var other = new UnregisteredProbeModel { Status = "kept" };
 
-    var filled = SplitDocumentRegistry.WithColumns(document, ["from-column"]);
+    var filled = SplitDocumentRegistry.WithColumns(document, new ProbeColumns("from-column"));
 
     await Assert.That(filled.Status).IsEqualTo("from-column");
     await Assert.That(filled.Note).IsEqualTo("document");
-    await Assert.That(SplitDocumentRegistry.WithColumns(other, ["ignored"]).Status).IsEqualTo("kept");
-    await Assert.That(SplitDocumentRegistry.WithColumns<ProjectionProbeModel>(null, ["ignored"])).IsNull()
+    await Assert.That(SplitDocumentRegistry.WithColumns(other, new ProbeColumns("ignored")).Status).IsEqualTo("kept");
+    await Assert.That(SplitDocumentRegistry.WithColumns<ProjectionProbeModel, ProbeColumns>(null, new ProbeColumns("ignored"))).IsNull()
       .Because("a row whose document is null has nothing to copy into");
   }
 
   [Test]
-  public async Task Register_RequiresAProjectionAndACopyAsync() {
-    await Assert.That(() => SplitDocumentRegistry.Register<UnregisteredProbeModel>(null!, (d, _) => d)).Throws<ArgumentNullException>();
-    await Assert.That(() => SplitDocumentRegistry.Register<UnregisteredProbeModel>(r => r.Data, null!)).Throws<ArgumentNullException>();
+  public async Task WithColumns_OfAnotherShapeThanTheRegisteredColumns_LeavesTheDocumentAsItIsAsync() {
+    var document = new ProjectionProbeModel { Status = "document" };
+
+    var result = SplitDocumentRegistry.WithColumns(document, "not the registered columns");
+
+    await Assert.That(result).IsSameReferenceAs(document);
+    await Assert.That(result.Status).IsEqualTo("document")
+      .Because("the copy is typed by the columns it was registered with, so other columns are not copied");
+  }
+
+  [Test]
+  public async Task Register_RequiresTheColumnsAndACopyAsync() {
+    await Assert.That(() => SplitDocumentRegistry.Register<UnregisteredProbeModel, ProbeColumns>(null!, (d, _) => d))
+      .Throws<ArgumentNullException>();
+    await Assert.That(() => SplitDocumentRegistry.Register<UnregisteredProbeModel, ProbeColumns>(r => new ProbeColumns(null), null!))
+      .Throws<ArgumentNullException>();
   }
 
   [Test]

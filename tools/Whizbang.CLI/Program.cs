@@ -3,6 +3,7 @@
 
 using System.Globalization;
 using Whizbang.CLI.Audit;
+using Whizbang.CLI.Central;
 using Whizbang.Core.Diagnostics;
 using Whizbang.Data.Dapper.Sqlite.Schema;
 using Whizbang.Data.Postgres.Schema;
@@ -12,7 +13,7 @@ using Whizbang.Migrate.Commands;
 const string version = "0.1.0";
 
 // Show branded banner with tool info (not in front of a JSON report, which must parse on its own)
-if (!AuditCommand.SuppressesBanner(args)) {
+if (!AuditCommand.SuppressesBanner(args) && !CentralCommand.SuppressesBanner(args)) {
   WhizbangBanner.PrintHeader("Whizbang CLI", version);
 }
 
@@ -36,6 +37,7 @@ try {
     "streams" => await _handleStreamsCommandAsync(args),
     "redeliver" => await _handleRedeliverCommandAsync(args),
     "audit" => await AuditCommand.RunAsync(args[1..], Console.Out, Console.Error),
+    "central" => await CentralCommand.RunAsync(args[1..], Console.Out, Console.Error),
     _ => throw new InvalidOperationException($"Unknown command: {args[0]}")
   };
 } catch (Exception ex) {
@@ -137,6 +139,12 @@ async Task<int> _handleStreamsCommandAsync(string[] commandArgs) {
     _showStreamsHelp();
     return commandArgs.Length < 2 ? 1 : 0;
   }
+  if (string.Equals(commandArgs[1], "settle-start", StringComparison.OrdinalIgnoreCase)) {
+    return await _settleStreamStartAsync(commandArgs);
+  }
+  if (string.Equals(commandArgs[1], "unsettled-starts", StringComparison.OrdinalIgnoreCase)) {
+    return await _listUnsettledStreamStartsAsync(commandArgs);
+  }
   if (!string.Equals(commandArgs[1], "purge", StringComparison.OrdinalIgnoreCase)) {
     throw new InvalidOperationException($"Unknown streams subcommand: {commandArgs[1]}");
   }
@@ -184,6 +192,54 @@ async Task<int> _handleStreamsCommandAsync(string[] commandArgs) {
   return 0;
 }
 
+async Task<int> _settleStreamStartAsync(string[] commandArgs) {
+  // Usage: whizbang streams settle-start --connection <cs> [--schema <schema>] --stream <id>
+  //        (--truncated-through <n> | --not-truncated) --reason <text> [--requested-by <name>]
+  // #3044: records an operator's decision about a stream start neither the upgrade nor the origin could settle.
+  var connectionString = _option(commandArgs, "--connection", "-c");
+  var reason = _option(commandArgs, "--reason", "-r");
+  var stream = _option(commandArgs, "--stream", "--stream");
+  var through = _option(commandArgs, "--truncated-through", "-t");
+  var notTruncated = commandArgs.Contains("--not-truncated");
+  if (string.IsNullOrWhiteSpace(connectionString) || string.IsNullOrWhiteSpace(reason) || stream is null
+      || (through is null) == !notTruncated) {
+    Console.WriteLine("❌ Error: --connection, --stream, --reason and one of --truncated-through or --not-truncated are required");
+    Console.WriteLine();
+    _showStreamsHelp();
+    return 1;
+  }
+  var floor = notTruncated ? 0L : long.Parse(through!, CultureInfo.InvariantCulture);
+  var requestedBy = _option(commandArgs, "--requested-by", "-u") ?? Environment.UserName;
+  await using var connection = new Npgsql.NpgsqlConnection(connectionString);
+  await connection.OpenAsync();
+  var outcome = await Whizbang.Data.Postgres.PostgresStreamStartSettler.SettleAsync(
+    connection, _option(commandArgs, "--schema", "-s") ?? "public", Guid.Parse(stream, CultureInfo.InvariantCulture), floor,
+    $"{reason} (requested by {requestedBy})");
+  Console.WriteLine(floor == 0
+    ? $"✅ Stream {stream}: {outcome}, not truncated; repair is asked again for what it lost"
+    : $"✅ Stream {stream}: {outcome}, truncated through version {floor}");
+  return 0;
+}
+
+async Task<int> _listUnsettledStreamStartsAsync(string[] commandArgs) {
+  // Usage: whizbang streams unsettled-starts --connection <cs> [--schema <schema>] [--limit <n>]
+  var connectionString = _option(commandArgs, "--connection", "-c");
+  if (string.IsNullOrWhiteSpace(connectionString)) {
+    Console.WriteLine("❌ Error: --connection is required");
+    return 1;
+  }
+  var limit = _option(commandArgs, "--limit", "-l") is { } text ? int.Parse(text, CultureInfo.InvariantCulture) : 100;
+  await using var connection = new Npgsql.NpgsqlConnection(connectionString);
+  await connection.OpenAsync();
+  var starts = await Whizbang.Data.Postgres.PostgresStreamStartSettler.ListUnsettledAsync(
+    connection, _option(commandArgs, "--schema", "-s") ?? "public", limit);
+  foreach (var start in starts) {
+    Console.WriteLine($"{start.StreamId}  origin {start.OriginServiceId}  held from {start.LowestVersion}  {start.UnsettledReason ?? "not answered yet"}");
+  }
+  Console.WriteLine($"{starts.Count} stream start(s) open");
+  return 0;
+}
+
 IEnumerable<string> _options(string[] commandArgs, string name) {
   for (var i = 2; i < commandArgs.Length - 1; i++) {
     if (commandArgs[i] == name) {
@@ -196,6 +252,13 @@ void _showStreamsHelp() {
   Console.WriteLine("Stream Commands");
   Console.WriteLine();
   Console.WriteLine("Usage: whizbang streams purge [options]");
+  Console.WriteLine("       whizbang streams unsettled-starts -c <connection> [-s <schema>] [-l <limit>]");
+  Console.WriteLine("       whizbang streams settle-start -c <connection> [-s <schema>] --stream <id>");
+  Console.WriteLine("                                     (--truncated-through <n> | --not-truncated) -r <reason> [-u <name>]");
+  Console.WriteLine();
+  Console.WriteLine("unsettled-starts lists the streams held from above version 1 whose start neither the upgrade nor the");
+  Console.WriteLine("origin could settle; settle-start records the decision for one: truncated through a version, or not");
+  Console.WriteLine("truncated, which asks repair again for what the stream lost.");
   Console.WriteLine();
   Console.WriteLine("Removes durable streams that should never have existed from one service's store: events, every");
   Console.WriteLine("perspective's rows, perspective work, cursors and snapshots, outbox, inbox and deduplication entries.");
@@ -615,7 +678,7 @@ async Task<int> _generateSchemaAsync(string[] commandArgs) {
     Console.WriteLine("  database: postgres | sqlite");
     Console.WriteLine("Options:");
     Console.WriteLine("  --output, -o <path>    Output file path");
-    Console.WriteLine("  --prefix <prefix>      Infrastructure table prefix (default: wb_)");
+    Console.WriteLine($"  --prefix <prefix>      Infrastructure table prefix (default: {new SchemaConfiguration().InfrastructurePrefix})");
     return 1;
   }
 
@@ -678,11 +741,11 @@ async Task<int> _generateSchemaAsync(string[] commandArgs) {
   Console.WriteLine("✓ Schema generated successfully!");
   Console.WriteLine();
   Console.WriteLine("Schema includes:");
-  Console.WriteLine("  - wb_inbox (message deduplication)");
-  Console.WriteLine("  - wb_outbox (transactional messaging)");
-  Console.WriteLine("  - wb_event_store (event sourcing)");
-  Console.WriteLine("  - wb_request_response (async request/response)");
-  Console.WriteLine("  - wb_sequences (distributed sequences)");
+  Console.WriteLine($"  - {config.InfrastructurePrefix}inbox (message deduplication)");
+  Console.WriteLine($"  - {config.InfrastructurePrefix}outbox (transactional messaging)");
+  Console.WriteLine($"  - {config.InfrastructurePrefix}event_store (event sourcing)");
+  Console.WriteLine($"  - {config.InfrastructurePrefix}request_response (async request/response)");
+  Console.WriteLine($"  - {config.InfrastructurePrefix}sequences (distributed sequences)");
   Console.WriteLine();
 
   return 0;
@@ -757,6 +820,7 @@ void _showHelp() {
   Console.WriteLine("  streams         Purge durable streams from a service's store (dry run, audited)");
   Console.WriteLine("  redeliver       Ask an origin service to republish the stored events of a list of streams");
   Console.WriteLine("  audit           Check the Whizbang packages a project uses against published security advisories");
+  Console.WriteLine("  central         Enroll services with the central service: key pairs, enrollment, revocation");
   Console.WriteLine();
   Console.WriteLine("Options:");
   Console.WriteLine("  --help, -h      Show this help message");

@@ -2,6 +2,9 @@
   <PropertyGroup>
     <TargetFramework>net11.0</TargetFramework>
     <LangVersion>latest</LangVersion>
+    <!-- Guid interception is on by default (#2528); the generated interceptors live in this namespace. A NuGet consumer
+         gets this from the package's props; these samples reference the generator as a project, so they set it. -->
+    <InterceptorsNamespaces>$(InterceptorsNamespaces);Whizbang.Generators.Generated</InterceptorsNamespaces>
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
 
@@ -28,10 +31,9 @@
     <EnableAotAnalyzer>true</EnableAotAnalyzer>
     <EnableTrimAnalyzer>true</EnableTrimAnalyzer>
 
-    <!-- Don't treat AOT warnings as errors for samples (EF Core InMemory limitations) -->
-    <!-- Suppress IL warnings from EF Core InMemory and configuration binding -->
-    <!-- <WarningsAsErrors>$(WarningsAsErrors);IL2026;IL2046;IL2075;IL3050</WarningsAsErrors> -->
-    <NoWarn>$(NoWarn);IL2026;IL3050;IL2057</NoWarn>
+    <!-- No sample-wide suppression of the trim and AOT warnings (#3117): a sample service is what a consumer copies,
+         and CI publishes it with native AOT every night (samples-aot.yml), so its warnings are real. One that cannot be fixed yet
+         is suppressed at its site, naming its issue. -->
 
     <!-- Transport Provider Selection for Multi-Transport Support -->
     <!-- Usage: dotnet build /p:TransportProvider=RabbitMQ -->
@@ -41,11 +43,33 @@
     <DefineConstants Condition="'$(TransportProvider)' == 'AzureServiceBus'">AZURESERVICEBUS</DefineConstants>
   </PropertyGroup>
 
+  <!-- Native AOT publish of the samples (#3117). CI's samples-aot workflow publishes every runnable sample with
+       -p:WhizbangSamplesPublishAot=true, never -p:PublishAot=true: a global PublishAot reaches every project the
+       sample references, the netstandard2.0 source generators among them, and fails there (NETSDK1207). Set here,
+       PublishAot stays on the sample projects. Off by default, so an ordinary build and the committed lock files
+       do not carry the native compiler packages. -->
+  <PropertyGroup Condition="'$(WhizbangSamplesPublishAot)' == 'true'">
+    <PublishAot>true</PublishAot>
+  </PropertyGroup>
+
+  <!-- Test projects are never published with native AOT, and test infrastructure may use reflection on purpose
+       (Npgsql's EnableDynamicJson, EF Core's design-time paths), so the trim and AOT warnings stay off there. -->
+  <PropertyGroup Condition="$(MSBuildProjectName.Contains('Test'))">
+    <NoWarn>$(NoWarn);IL2026;IL3050;IL2057</NoWarn>
+  </PropertyGroup>
+
   <!-- Hang dumps (#2402) and crash dumps (#2446), as in the root Directory.Build.props: every test module a suite
        runs accepts Run-Tests.ps1 -HangDumpTimeout's and -CrashDumpType's options. This file does not import the parent props, so it is repeated here. -->
   <ItemGroup Condition="'$(WhizbangTestType)' != '' and '$(WhizbangTestType)' != 'Benchmark'">
     <PackageReference Include="Microsoft.Testing.Extensions.CrashDump" />
     <PackageReference Include="Microsoft.Testing.Extensions.HangDump" />
+  </ItemGroup>
+
+  <!-- The default test timeout (#2733), as in the root Directory.Build.props, which this file does not import. -->
+  <ItemGroup Condition="'$(WhizbangTestType)' != '' and '$(WhizbangTestType)' != 'Benchmark'">
+    <Compile Include="$(MSBuildThisFileDirectory)../../tests/DefaultTestTimeout.cs" Link="DefaultTestTimeout.cs" />
+    <!-- The least hook timeout (#3306): no hook gives up before the container starts it waits on report their own failure. -->
+    <Compile Include="$(MSBuildThisFileDirectory)../../tests/DefaultHookTimeout.cs" Link="DefaultHookTimeout.cs" />
   </ItemGroup>
 
   <!-- Analyzers. This file does not import the parent Directory.Build.props, so the root's analyzer

@@ -54,4 +54,11 @@ public sealed record CutsAwaitingSeal {
 
   /// <summary>Per task, the streams held, at most the cap.</summary>
   public IReadOnlyDictionary<string, PendingRows> Tasks { get; init; } = new Dictionary<string, PendingRows>(StringComparer.Ordinal);
+
+  /// <summary>
+  /// #2667: per origin, the streams that origin's seal holds, at most the cap. A stream held only by a lane's open epoch
+  /// or by a consumer's seal names no origin, so the per-origin counts may add up to less than the per-task ones.
+  /// </summary>
+  /// <docs>resilience/stream-integrity#integrity-instruments</docs>
+  public IReadOnlyDictionary<Guid, PendingRows> Origins { get; init; } = new Dictionary<Guid, PendingRows>();
 }

@@ -35,6 +35,7 @@ public class IntegrityDeliveryCoordinatorDefaultsTests {
     var conflicts = await coordinator.RecordIntegrityDomainClaimsAsync(
       Guid.Parse("0a000000-0000-0000-0000-000000000001"), "orders-svc", null, ["app.orders"]);
     var claims = await coordinator.GetIntegrityDomainClaimsAsync();
+    var firstHops = await coordinator.GetFirstHopOriginsAsync([Guid.Parse("0a000000-0000-0000-0000-000000000002")]);
     var window = await coordinator.GetOriginReattributionWindowAsync("fingerprint", 100);
     var result = await coordinator.ReattributeOriginsAsync(new OriginReattributionBatch {
       AfterCommitSequence = 0,
@@ -43,6 +44,7 @@ public class IntegrityDeliveryCoordinatorDefaultsTests {
 
     await Assert.That(conflicts).IsEmpty();
     await Assert.That(claims).IsEmpty().Because("a store that keeps no claims knows no owner, so every type is taken at its origin's word");
+    await Assert.That(firstHops).IsEmpty().Because("a store that keeps no origins names no first-hop origin (#2867)");
     await Assert.That(window).IsNull().Because("null tells the re-attribution worker the store cannot walk, so it stops");
     await Assert.That(result).IsNull();
   }

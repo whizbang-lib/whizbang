@@ -8,6 +8,7 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
+using Microsoft.Extensions.Time.Testing;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
 using TUnit.Core;
@@ -137,6 +138,162 @@ public class InboxDispatchWorkerReceptorDenialTests {
     await Assert.That(h.DeadLetters.Moves).IsEmpty();
   }
 
+  /// <summary>
+  /// #1390 (D10): a command whose lock resolves to Wait and is held is parked on the lock in place of its completion: its
+  /// receptors do not run, nothing is committed, and its claim is released; a free key lets it run.
+  /// </summary>
+  [Test]
+  public async Task Dispatch_AWaitCommandWhoseLockIsHeld_IsParked_AndAFreeOneRunsAsync() {
+    var time = new FakeTimeProvider(DateTimeOffset.UnixEpoch);
+    var store = new Whizbang.Core.Locks.InMemoryNamedLockStore(time) { CanPark = true };
+    var named = new Whizbang.Core.Locks.NamedLocks(store, new Whizbang.Core.Locks.LockOptions(), time, static () => (Guid)TrackedGuid.New(), () => null,
+      new NoLockEvents(), NullLogger<Whizbang.Core.Locks.NamedLocks>.Instance);
+    _ = await named.AcquireAsync<InboxWaitLock>("held", (Guid)TrackedGuid.New());
+    var heldInvoker = new AdmissionInvoker(InterceptorResult.Allowed);
+    var held = new Harness(heldInvoker, namedLocks: named);
+    var freeInvoker = new AdmissionInvoker(InterceptorResult.Allowed);
+    var free = new Harness(freeInvoker, namedLocks: named);
+    var parkedWork = _lockedWork("held");
+
+    await held.Worker.ProcessOneInnerAsync(parkedWork, CancellationToken.None);
+    await free.Worker.ProcessOneInnerAsync(_lockedWork("free"), CancellationToken.None);
+
+    await Assert.That(heldInvoker.Invocations).IsEqualTo(0);
+    await Assert.That(held.Commits.All).IsEmpty();
+    await Assert.That(held.Inbox.Released).Contains(parkedWork.MessageId);
+    await Assert.That((await store.WaitersAsync(Whizbang.Core.Locks.LockFilter.All, default)).Single().MessageId).IsEqualTo(parkedWork.MessageId);
+    await Assert.That(freeInvoker.Invocations).IsGreaterThan(0);
+  }
+
+  private static InboxWork _lockedWork(string key) {
+    var messageId = (Guid)TrackedGuid.New();
+    return _work() with {
+      MessageId = messageId,
+      Envelope = new MessageEnvelope<JsonElement> {
+        MessageId = MessageId.From(messageId),
+        Payload = JsonElement.Parse($$"""{"Key":"{{key}}","OperationId":"{{TrackedGuid.New()}}"}"""),
+        Hops = [],
+        DispatchContext = new MessageDispatchContext { Mode = DispatchModes.Local, Source = MessageSource.Inbox },
+      },
+      MessageType = TypeNameFormatter.Format(typeof(InboxLockProbeCommand)),
+    };
+  }
+
+  private sealed class NoLockEvents : Whizbang.Core.Locks.ILockEventSink {
+    public ValueTask PublishAsync(Whizbang.Core.Locks.ILockEvent lockEvent, CancellationToken cancellationToken) => ValueTask.CompletedTask;
+  }
+
+  /// <summary>The lock tables in memory: records each park.</summary>
+  private sealed class ParkingLockStore : Whizbang.Core.Locks.ILockStore {
+    public bool Parks { get; set; } = true;
+    public ConcurrentQueue<(Guid MessageId, string? LockKey)> Parked { get; } = new();
+
+    public Task<long> AcquireHoldAsync(string lockName, string scopeKey, string lockKey, Whizbang.Core.Locks.LockHolderKind holderKind,
+        Guid instanceId, CancellationToken cancellationToken) => Task.FromResult(1L);
+
+    public Task<bool> ReleaseAsync(long token, string reason, string actor, CancellationToken cancellationToken) => Task.FromResult(true);
+
+    public Task<bool> ForceReleaseAsync(long token, string actor, string reason, CancellationToken cancellationToken) => Task.FromResult(true);
+
+    public Task<bool> ParkInboxMessageAsync(Guid messageId, string? lockName, string? lockKey, Whizbang.Core.Locks.LockHolderKind? holdAs,
+        Guid instanceId, CancellationToken cancellationToken) {
+      Parked.Enqueue((messageId, lockKey));
+      return Task.FromResult(Parks);
+    }
+
+    public Task<IReadOnlyList<Guid>> RedispatchParkedAsync(int maxRuns, CancellationToken cancellationToken) =>
+      Task.FromResult<IReadOnlyList<Guid>>([]);
+
+    public Task<Whizbang.Core.Locks.ParkedMessages> ParkedAsync(CancellationToken cancellationToken) =>
+      Task.FromResult(Whizbang.Core.Locks.ParkedMessages.None);
+
+    public Task<IReadOnlyList<Whizbang.Core.Locks.LockHolding>> ListHoldingsAsync(string? lockName, CancellationToken cancellationToken) =>
+      Task.FromResult<IReadOnlyList<Whizbang.Core.Locks.LockHolding>>([]);
+  }
+
+  private static (Whizbang.Core.OperatingMode.OperatingModeLocks Locks, ParkingLockStore Store) _locks() {
+    var store = new ParkingLockStore();
+    var engine = new Whizbang.Core.OperatingMode.OperatingStateEngine(
+      new OptionsMonitorOf(new Whizbang.Core.OperatingMode.OperatingModeOptions()), [], null, null, [], null, null, null, null, null, null);
+    return (new Whizbang.Core.OperatingMode.OperatingModeLocks(store, engine, static () => (Guid)TrackedGuid.New(), () => null, new FakeTimeProvider(DateTimeOffset.UnixEpoch),
+      NullLogger<Whizbang.Core.OperatingMode.OperatingModeLocks>.Instance, null), store);
+  }
+
+  private sealed class OptionsMonitorOf(Whizbang.Core.OperatingMode.OperatingModeOptions value)
+      : IOptionsMonitor<Whizbang.Core.OperatingMode.OperatingModeOptions> {
+    public Whizbang.Core.OperatingMode.OperatingModeOptions CurrentValue { get; } = value;
+    public Whizbang.Core.OperatingMode.OperatingModeOptions Get(string? name) => CurrentValue;
+    public IDisposable? OnChange(Action<Whizbang.Core.OperatingMode.OperatingModeOptions, string?> listener) => null;
+  }
+
+  [Test]
+  public async Task Dispatch_HeldCapability_ParksTheMessage_WithNoFailureCompletionOrDeadLetterAsync() {
+    var (locks, store) = _locks();
+    var invoker = new AdmissionInvoker(InterceptorResult.Deny(DeniedAction.Throw, "held") with { HeldCapability = "billing.email" });
+    var h = new Harness(invoker, locks: locks);
+    var work = _work();
+
+    await h.Worker.ProcessOneInnerAsync(work, CancellationToken.None);
+
+    await Assert.That(store.Parked.Single()).IsEqualTo((work.MessageId, (string?)"billing.email"));
+    await Assert.That(h.Failures.All).IsEmpty().Because("a parked message spends no attempt");
+    await Assert.That(h.Commits.All).IsEmpty().Because("the park replaces the completion");
+    await Assert.That(h.DeadLetters.Moves).IsEmpty().Because("a hold is not a failure");
+    await Assert.That(h.Inbox.Released).Contains(work.MessageId);
+    await Assert.That(invoker.Invocations).IsEqualTo(0);
+    await Assert.That(locks.HasParked(work.StreamId)).IsTrue();
+  }
+
+  [Test]
+  public async Task Dispatch_AMessageOfAParkedStream_ParksBehindIt_BeforeAnyReceptorIsAskedAsync() {
+    var (locks, store) = _locks();
+    var invoker = new AdmissionInvoker(InterceptorResult.Allowed);
+    var h = new Harness(invoker, locks: locks);
+    var first = _work();
+    _ = await locks.ParkAsync(first.MessageId, "billing.email", first.StreamId, CancellationToken.None);
+    var later = _work() with { StreamId = first.StreamId };
+
+    await h.Worker.ProcessOneInnerAsync(later, CancellationToken.None);
+
+    await Assert.That(store.Parked.Last()).IsEqualTo((later.MessageId, (string?)null));
+    await Assert.That(invoker.AdmissionStages).IsEmpty().Because("it parks before any receptor is asked about");
+    await Assert.That(h.Commits.All).IsEmpty();
+    await Assert.That(h.Failures.All).IsEmpty();
+  }
+
+  [Test]
+  public async Task Dispatch_AStateOnlyDeliveryOfAParkedStream_IsNotParked_ItRunsNoReceptorAnywayAsync() {
+    var (locks, store) = _locks();
+    var h = new Harness(new AdmissionInvoker(InterceptorResult.Allowed), locks: locks);
+    var first = _work();
+    _ = await locks.ParkAsync(first.MessageId, "billing.email", first.StreamId, CancellationToken.None);
+    var backfill = _work() with { StreamId = first.StreamId };
+    ((MessageEnvelope<JsonElement>)backfill.Envelope).StateOnly = true;
+
+    await h.Worker.ProcessOneInnerAsync(backfill, CancellationToken.None);
+
+    await Assert.That(store.Parked.Select(p => p.MessageId)).DoesNotContain(backfill.MessageId);
+    await Assert.That(h.Commits.All).IsNotEmpty().Because("a state-only delivery stores its state as usual");
+  }
+
+  [Test]
+  public async Task Dispatch_HeldCapability_ThatCannotPark_FailsTheAttemptAsBeforeAsync() {
+    var held = InterceptorResult.Deny(DeniedAction.Throw, "held") with { HeldCapability = "billing.email" };
+
+    // No locks registered (no database driver): the attempt fails for the retry policy.
+    var withoutLocks = new Harness(new AdmissionInvoker(held));
+    await withoutLocks.Worker.ProcessOneInnerAsync(_work(), CancellationToken.None);
+    await Assert.That(withoutLocks.Failures.All).Count().IsEqualTo(1);
+
+    // The row was gone when it came to park: the same.
+    var (locks, store) = _locks();
+    store.Parks = false;
+    var refused = new Harness(new AdmissionInvoker(held), locks: locks);
+    await refused.Worker.ProcessOneInnerAsync(_work(), CancellationToken.None);
+    await Assert.That(refused.Failures.All).Count().IsEqualTo(1);
+    await Assert.That(refused.Commits.All).IsEmpty();
+  }
+
   private static InboxWork _work() {
     var messageId = (Guid)TrackedGuid.New();
     return new InboxWork {
@@ -182,9 +339,16 @@ public class InboxDispatchWorkerReceptorDenialTests {
     public ReleasingInboxChannelWriter Inbox { get; } = new();
     public InboxDispatchWorker Worker { get; }
 
-    public Harness(IReceptorInvoker invoker, IDeadLetterStore? deadLetters = null) {
+    public Harness(IReceptorInvoker invoker, IDeadLetterStore? deadLetters = null, Whizbang.Core.OperatingMode.OperatingModeLocks? locks = null,
+        Whizbang.Core.Locks.NamedLocks? namedLocks = null) {
       var services = new ServiceCollection();
       services.AddSingleton(invoker);
+      if (locks is not null) {
+        services.AddSingleton(locks);
+      }
+      if (namedLocks is not null) {
+        services.AddSingleton(namedLocks);
+      }
       var sp = services.BuildServiceProvider();
       Worker = new InboxDispatchWorker(
         scopeFactory: sp.GetRequiredService<IServiceScopeFactory>(),
@@ -200,10 +364,11 @@ public class InboxDispatchWorkerReceptorDenialTests {
         leaseHandleOptions: Options.Create(new LeaseHandleOptions()),
         leaseRenewalOptions: Options.Create(new LeaseRenewalWorkerOptions()),
         receptorRegistry: new PermissiveReceptorRegistryQuery(),
-        discardPolicy: new MessageDiscardPolicy(new PermissiveReceptorRegistryQuery(), NullLogger<MessageDiscardPolicy>.Instance, new System.Diagnostics.Metrics.Meter("test"), Options.Create(new RoutingOptions()), new EventMarkerResolver(NullMessageTypeCatalog.Instance)),
+        discardPolicy: new MessageDiscardPolicy(new PermissiveReceptorRegistryQuery(), NullLogger<MessageDiscardPolicy>.Instance, new System.Diagnostics.Metrics.Meter("test"), Options.Create(new RoutingOptions()), new EventMarkerResolver(NullMessageTypeCatalog.Instance), global::Microsoft.Extensions.Options.Options.Create(new global::Whizbang.Core.Messaging.RetiredEventTypesOptions()), global::Whizbang.Core.NullMessageTypeCatalog.Instance),
         runtimeReceptorRegistry: NullReceptorRegistry.Instance,
         deadLetterStore: deadLetters ?? DeadLetters,
-        generationProvider: new DefaultGenerationProvider());
+        generationProvider: new DefaultGenerationProvider(),
+        claimOptions: Options.Create(new ClaimWorkerOptions()));
     }
   }
 
@@ -257,3 +422,12 @@ public class InboxDispatchWorkerReceptorDenialTests {
 
 /// <summary>The inbox message the receptor denial tests deliver (outside the class for source generator discovery).</summary>
 public record InboxDenialProbeEvent([property: StreamId] Guid Id) : IEvent;
+
+/// <summary>A lock a queued command waits for (#1390).</summary>
+[Whizbang.Core.Locks.LockDefinition("inbox-wait", Order = 1, Scope = Whizbang.Core.Locks.LockScope.Global,
+  OnContention = Whizbang.Core.Locks.LockContention.Wait, WaitTimeout = "00:01:00")]
+public sealed partial class InboxWaitLock;
+
+/// <summary>An inbox command that takes <see cref="InboxWaitLock"/>.</summary>
+[Whizbang.Core.Locks.TakesLock<InboxWaitLock>(Key = nameof(Key), OperationId = nameof(OperationId))]
+public record InboxLockProbeCommand(string Key, Guid OperationId) : ICommand;

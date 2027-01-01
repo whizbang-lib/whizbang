@@ -41,15 +41,19 @@ public sealed class DapperManagedSchemaReconcileStep(
   public string Name => "managed-schema-objects";
 
   /// <inheritdoc />
-  public async Task RunAsync(IServiceProvider services, CancellationToken cancellationToken) {
+  public Task RunAsync(MaintenanceRunContext context) {
+    ArgumentNullException.ThrowIfNull(context);
+    return _runStepAsync(context.Services, context.CancellationToken);
+  }
+
+  private async Task _runStepAsync(IServiceProvider services, CancellationToken cancellationToken) {
     ArgumentNullException.ThrowIfNull(services);
     var settings = ManagedSchemaSettings.Read(services.GetService<IConfiguration>());
     if (settings.Mode == ReconcileMode.Off) {
       return;
     }
 
-    await using var connection = new NpgsqlConnection(connectionString);
-    await connection.OpenAsync(cancellationToken).ConfigureAwait(false);
+    await using var connection = await DapperConnections.OpenAsync(connectionString, cancellationToken).ConfigureAwait(false);
     var schema = await DapperCoordinatorSchema.ResolveAsync(connectionString, connection, cancellationToken).ConfigureAwait(false);
 
     var key = ManagedSchemaHostPass.ClaimKey(schema, timeProvider.GetUtcNow());

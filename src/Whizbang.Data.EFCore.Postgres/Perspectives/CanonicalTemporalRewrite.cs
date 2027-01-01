@@ -90,7 +90,7 @@ public static class CanonicalTemporalRewrite {
       if (!entityType.ClrType.IsGenericType || entityType.ClrType.GetGenericTypeDefinition() != typeof(PerspectiveRow<>)) {
         continue;
       }
-      var table = entityType.GetTableName();
+      var table = PerspectiveRowTables.TableOf(entityType);
       if (table is null) {
         continue;
       }

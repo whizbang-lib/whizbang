@@ -3,6 +3,7 @@
 
 using System.Text.Json;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.EntityFrameworkCore.Metadata;
 using Microsoft.EntityFrameworkCore.Storage.ValueConversion;
 using Npgsql;
@@ -134,9 +135,11 @@ public class CanonicalTemporalConventionTests {
   }
 
   /// <summary>The context as a generated registration configures it: the functions extension and nothing else.</summary>
+  // EF Core fails the 21st provider a process builds; ignore it so this result never depends on what shares the shard (#2748).
   private static ConventionContext _context(string connectionString) =>
     new(new DbContextOptionsBuilder<ConventionContext>()
       .UseNpgsql(connectionString, npgsql => npgsql.UseWhizbangFunctions())
+      .ConfigureWarnings(w => w.Ignore(CoreEventId.ManyServiceProvidersCreatedWarning))
       .Options);
 
   /// <summary>Every temporal property of a complex type, with its converter, keyed by path.</summary>
@@ -209,13 +212,13 @@ public class CanonicalTemporalConventionTests {
     }
 
     var expected = new Dictionary<string, Type> {
-      ["Data.OccurredAt"] = typeof(CanonicalTemporalJsonReaderWriters.Instant),
-      ["Data.RecordedAt"] = typeof(CanonicalTemporalJsonReaderWriters.OffsetInstant),
-      ["Data.Window.Opens"] = typeof(CanonicalTemporalJsonReaderWriters.TimeOfDay),
-      ["Data.Window.Length"] = typeof(CanonicalTemporalJsonReaderWriters.Duration),
-      ["Data.Occurrences.Day"] = typeof(CanonicalTemporalJsonReaderWriters.Day),
-      ["Data.Occurrences.MaybeAt"] = typeof(CanonicalTemporalJsonReaderWriters.Instant),
-      ["Metadata.Timestamp"] = typeof(CanonicalTemporalJsonReaderWriters.Instant),
+      ["Data.OccurredAt"] = typeof(CanonicalInstantJsonReaderWriter),
+      ["Data.RecordedAt"] = typeof(CanonicalOffsetInstantJsonReaderWriter),
+      ["Data.Window.Opens"] = typeof(CanonicalTimeOfDayJsonReaderWriter),
+      ["Data.Window.Length"] = typeof(CanonicalDurationJsonReaderWriter),
+      ["Data.Occurrences.Day"] = typeof(CanonicalDayJsonReaderWriter),
+      ["Data.Occurrences.MaybeAt"] = typeof(CanonicalInstantJsonReaderWriter),
+      ["Metadata.Timestamp"] = typeof(CanonicalInstantJsonReaderWriter),
     };
     foreach (var (path, reader) in expected) {
       await Assert.That(readers.GetValueOrDefault(path)).IsEqualTo(reader)
@@ -242,11 +245,11 @@ public class CanonicalTemporalConventionTests {
     var elements = _elementReaders(context.Model, typeof(PerspectiveRow<ElementModel>));
 
     await Assert.That(elements.GetValueOrDefault("Data.AccessedAt"))
-      .IsEqualTo(typeof(CanonicalTemporalJsonReaderWriters.OffsetInstant))
+      .IsEqualTo(typeof(CanonicalOffsetInstantJsonReaderWriter))
       .Because("the writer stored each element as epoch microseconds, so the element has to be read as "
         + "one; the provider's reader expects a rendering and refuses a number");
     await Assert.That(elements.GetValueOrDefault("Data.Holidays"))
-      .IsEqualTo(typeof(CanonicalTemporalJsonReaderWriters.Day))
+      .IsEqualTo(typeof(CanonicalDayJsonReaderWriter))
       .Because("the gap is about the element's kind, not about one kind: every temporal kind can be the "
         + "element of a collection");
   }
@@ -281,8 +284,10 @@ public class CanonicalTemporalConventionTests {
   /// </remarks>
   [Test]
   public async Task AGeneratedContextConvertsWithoutTheOptionsExtensionAsync() {
+    // EF Core fails the 21st provider a process builds; ignore it so this result never depends on what shares the shard (#2748).
     await using var context = new WorkCoordinationDbContext(new DbContextOptionsBuilder<WorkCoordinationDbContext>()
       .UseNpgsql("Host=localhost;Database=probe;Username=u;Password=p")
+      .ConfigureWarnings(w => w.Ignore(CoreEventId.ManyServiceProvidersCreatedWarning))
       .Options);
 
     var row = context.Model.FindEntityType(typeof(PerspectiveRow<Order>))!;
@@ -292,7 +297,7 @@ public class CanonicalTemporalConventionTests {
     await Assert.That(timestamp.GetValueConverter()?.ProviderClrType).IsEqualTo(typeof(long))
       .Because("the writer stored a number, and a context that maps the row has to read one");
     await Assert.That(timestamp.GetJsonValueReaderWriter()?.GetType())
-      .IsEqualTo(typeof(CanonicalTemporalJsonReaderWriters.Instant))
+      .IsEqualTo(typeof(CanonicalInstantJsonReaderWriter))
       .Because("the reader is the serializer's, on this path too, whatever options the context was built with");
   }
 
@@ -312,8 +317,10 @@ public class CanonicalTemporalConventionTests {
   [Test]
   public async Task ATemporalCollectionElementIsConvertedOnTheModelBuilderPathAsync() {
     // No functions extension: the plugin is absent, so only Apply(ModelBuilder) runs.
+    // EF Core fails the 21st provider a process builds; ignore it so this result never depends on what shares the shard (#2748).
     await using var context = new ElementApplyContext(new DbContextOptionsBuilder<ElementApplyContext>()
       .UseNpgsql("Host=localhost;Database=probe;Username=u;Password=p")
+      .ConfigureWarnings(w => w.Ignore(CoreEventId.ManyServiceProvidersCreatedWarning))
       .Options);
 
     var data = context.Model.FindEntityType(typeof(PerspectiveRow<ElementModel>))!
@@ -322,7 +329,7 @@ public class CanonicalTemporalConventionTests {
     var labels = data.FindProperty(nameof(ElementModel.Labels))!;
 
     await Assert.That(accessedAt.GetElementType()?.GetJsonValueReaderWriter()?.GetType())
-      .IsEqualTo(typeof(CanonicalTemporalJsonReaderWriters.OffsetInstant))
+      .IsEqualTo(typeof(CanonicalOffsetInstantJsonReaderWriter))
       .Because("a context that applies the walk itself has to reach a collection element, or the same "
         + "row reads on one path and not the other");
     await Assert.That(accessedAt.GetElementType()?.GetValueConverter()?.ProviderClrType)
@@ -332,7 +339,7 @@ public class CanonicalTemporalConventionTests {
     // the walk did not claim it, so the assertion is on which reader is there rather than on whether one
     // is — asserting null passed on the conventional walk only because nothing had run there yet.
     await Assert.That(labels.GetElementType()?.GetJsonValueReaderWriter()?.GetType())
-      .IsNotEqualTo(typeof(CanonicalTemporalJsonReaderWriters.OffsetInstant))
+      .IsNotEqualTo(typeof(CanonicalOffsetInstantJsonReaderWriter))
       .Because("a collection of strings is not temporal, and a canonical reader would read its elements "
         + "as epoch microseconds");
     await Assert.That(labels.GetElementType()?.GetValueConverter()).IsNull()
@@ -347,11 +354,11 @@ public class CanonicalTemporalConventionTests {
   [Test]
   public async Task AReaderWriterConstructsItselfFromItsInstanceAsync() {
     Microsoft.EntityFrameworkCore.Storage.Json.JsonValueReaderWriter[] instances = [
-      CanonicalTemporalJsonReaderWriters.Instant.Instance,
-      CanonicalTemporalJsonReaderWriters.OffsetInstant.Instance,
-      CanonicalTemporalJsonReaderWriters.Day.Instance,
-      CanonicalTemporalJsonReaderWriters.TimeOfDay.Instance,
-      CanonicalTemporalJsonReaderWriters.Duration.Instance,
+      CanonicalInstantJsonReaderWriter.Instance,
+      CanonicalOffsetInstantJsonReaderWriter.Instance,
+      CanonicalDayJsonReaderWriter.Instance,
+      CanonicalTimeOfDayJsonReaderWriter.Instance,
+      CanonicalDurationJsonReaderWriter.Instance,
     ];
     foreach (var instance in instances) {
       // EF9100: the constructor expression is marked experimental; compiled models read it, so it
@@ -367,7 +374,7 @@ public class CanonicalTemporalConventionTests {
 
     await Assert.That(CanonicalTemporalJsonReaderWriters.TypeFor(null)).IsNull();
     await Assert.That(CanonicalTemporalJsonReaderWriters.TypeFor(StoredTemporalKind.Day))
-      .IsEqualTo(typeof(CanonicalTemporalJsonReaderWriters.Day));
+      .IsEqualTo(typeof(CanonicalDayJsonReaderWriter));
   }
 
   /// <summary>The canonical reader/writer on each temporal collection's element, keyed by path.</summary>

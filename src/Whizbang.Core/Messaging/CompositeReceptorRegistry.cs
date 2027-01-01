@@ -78,6 +78,16 @@ public sealed class CompositeReceptorRegistry : IReceptorRegistry {
   /// <inheritdoc />
   public bool HasAnyRuntimeReceptors(string messageType) => _runtimeHome.HasAnyRuntimeReceptors(messageType);
 
+  /// <inheritdoc />
+  /// <remarks>Runtime registrations live in the first contribution, so its list is the composite's.</remarks>
+  public IReadOnlyCollection<Type> GetRuntimeMessageTypes() => _runtimeHome.GetRuntimeMessageTypes();
+
+  /// <inheritdoc />
+  public event Action? RuntimeRegistrationsChanged {
+    add => _runtimeHome.RuntimeRegistrationsChanged += value;
+    remove => _runtimeHome.RuntimeRegistrationsChanged -= value;
+  }
+
   private ReceptorInfo[] _latestFirst(Type messageType, LifecycleStage stage) {
     // Dropped only across contributions: within one registry two receptors may share an id (one class registered
     // at run time for two instances, say), and that registry's answer stands as it gave it.

@@ -1,4 +1,4 @@
-<Project Sdk="Aspire.AppHost.Sdk/13.6.5">
+<Project Sdk="Aspire.AppHost.Sdk/17.0.0">
 
   <PropertyGroup>
     <!-- No lock file: the Aspire hosting packages this project restores are platform-specific
@@ -20,10 +20,13 @@
          GHSA-hv8m-jj95-wg3x). Referenced directly so Central Package Management forces the
          patched version (2.5.303 also fixes GHSA-qhrr-8q5h-9q3h). Remove once Aspire.Hosting/StreamJsonRpc flow a patched MessagePack. -->
     <PackageReference Include="MessagePack" />
+    <!-- Security pin: YamlDotNet arrives transitively via Aspire.Hosting -> KubernetesClient. 18.1.0 carries
+         GHSA-r5w3-c3gf-w53h (high); pin the patched 18.1.2. Remove once Aspire.Hosting/KubernetesClient asks for it. -->
+    <PackageReference Include="YamlDotNet" />
   </ItemGroup>
 
   <!-- NOTE: Azure Service Bus Emulator references removed -->
-  <!-- Service Bus is now managed directly via DirectServiceBusEmulatorFixture (docker-compose) -->
+  <!-- Service Bus is now managed directly by the tests, via ServiceBusEmulatorHost (docker compose) -->
   <!-- to avoid Aspire's OOM issues with emulator orchestration on ARM64 -->
 
 </Project>

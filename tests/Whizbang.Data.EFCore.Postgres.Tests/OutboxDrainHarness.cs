@@ -28,7 +28,9 @@ internal static class OutboxDrainHarness {
   public static readonly TimeSpan SignalTimeout = TimeSpan.FromSeconds(30);
 
   /// <summary>
-  /// Registers the instance and leases the row to it, as the claim does before the drainer sees it.
+  /// Registers the instance and leases the row to it, as the claim does before the drainer sees it, and stamps the
+  /// commit sequences the commit-order stamper would have stamped by then, so an event held for its stamp (#2542, the
+  /// default bounded hold) is released as it is in a running service.
   /// </summary>
   public static async Task LeaseAsync(string connectionString, IServiceInstanceProvider instance, Guid messageId) {
     await using var connection = new NpgsqlConnection(connectionString);
@@ -53,6 +55,9 @@ internal static class OutboxDrainHarness {
     lease.Parameters.AddWithValue("inst", instance.InstanceId);
     lease.Parameters.AddWithValue("msg", messageId);
     await lease.ExecuteNonQueryAsync();
+    await using var stamp = connection.CreateCommand();
+    stamp.CommandText = "SELECT stamp_pending_commit_sequences(1000)";
+    _ = await stamp.ExecuteScalarAsync();
   }
 
   /// <summary>
@@ -80,8 +85,21 @@ internal static class OutboxDrainHarness {
   /// As <see cref="DrainAsync"/>, returning what the fake transport was handed to publish: the wire
   /// envelope the drain worker built, which is what a receiving service's inbox gets.
   /// </summary>
-  public static async Task<IReadOnlyList<OutboxWork>> DrainAndCaptureAsync(
-      IServiceProvider serviceProvider, JsonSerializerOptions jsonOptions, bool bulkPublish, Guid messageId, Guid streamId) {
+  public static Task<IReadOnlyList<OutboxWork>> DrainAndCaptureAsync(
+      IServiceProvider serviceProvider, JsonSerializerOptions jsonOptions, bool bulkPublish, Guid messageId, Guid streamId) =>
+    _drainAndCaptureAsync(serviceProvider, jsonOptions, bulkPublish, [messageId], [streamId]);
+
+  /// <summary>
+  /// As <see cref="DrainAndCaptureAsync"/> for several leased rows on several streams: every stream is offered to the
+  /// worker and the drain waits for each row's completion (#2959, a service's outbox drained for a test of three).
+  /// </summary>
+  public static Task<IReadOnlyList<OutboxWork>> DrainAllAndCaptureAsync(
+      IServiceProvider serviceProvider, JsonSerializerOptions jsonOptions, IReadOnlyList<Guid> messageIds, IReadOnlyList<Guid> streamIds) =>
+    _drainAndCaptureAsync(serviceProvider, jsonOptions, bulkPublish: false, messageIds, streamIds);
+
+  private static async Task<IReadOnlyList<OutboxWork>> _drainAndCaptureAsync(
+      IServiceProvider serviceProvider, JsonSerializerOptions jsonOptions, bool bulkPublish, IReadOnlyList<Guid> messageIds,
+      IReadOnlyList<Guid> streamIds) {
     var drainChannel = new FakeOutboxDrainChannel();
     var completion = new SignalingCompletionChannel();
     var failure = new RecordingFailureChannel();
@@ -110,8 +128,12 @@ internal static class OutboxDrainHarness {
     using var cts = new CancellationTokenSource();
     try {
       await worker.StartAsync(cts.Token);
-      await drainChannel.WriteAsync(streamId, cts.Token);
-      await completion.WaitForAsync(messageId).WaitAsync(SignalTimeout);
+      foreach (var streamId in streamIds) {
+        await drainChannel.WriteAsync(streamId, cts.Token);
+      }
+      foreach (var messageId in messageIds) {
+        await completion.WaitForAsync(messageId).WaitAsync(SignalTimeout);
+      }
       await Assert.That(failure.All).IsEmpty()
         .Because("the row must reach its stages; a failure here (a missing security context, say) means nothing was tested");
       return [.. publish.Published];

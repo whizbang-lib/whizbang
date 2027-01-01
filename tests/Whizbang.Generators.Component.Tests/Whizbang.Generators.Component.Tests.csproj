@@ -4,7 +4,7 @@
     <IsPackable>false</IsPackable>
     <IsTestProject>true</IsTestProject>
     <WhizbangTestTags>Component</WhizbangTestTags>
-    <!-- Component: generator tests that read and write the real file system (temporary docs folders and code-docs maps), in one process with no external infrastructure. The unit tests stay in Whizbang.Generators.Tests (docs/TEST-PROJECTS.md). -->
+    <!-- Component: generator tests that read and write the real file system (temporary docs folders and code-docs maps) or run generated code on a thread of their own, in one process with no external infrastructure. The unit tests stay in Whizbang.Generators.Tests (docs/TEST-PROJECTS.md). -->
     <WhizbangTestType>Component</WhizbangTestType>
     <!-- Enable viewing generated files -->
     <EmitCompilerGeneratedFiles>true</EmitCompilerGeneratedFiles>
@@ -13,6 +13,9 @@
     <TestingPlatformCaptureOutput>false</TestingPlatformCaptureOutput>
     <!-- Suppress CA1707: Test method names use underscores for readability (Given_When_Then pattern) -->
     <NoWarn>$(NoWarn);CA1707</NoWarn>
+    <!-- Drives the generators in process: the net10.0 build a release adds tests their baseline Roslyn build under the
+         baseline Roslyn, and the net11.0 build tests the latest (#2989, Directory.Build.targets). -->
+    <WhizbangRoslynFollowsFramework>true</WhizbangRoslynFollowsFramework>
   </PropertyGroup>
   <ItemGroup>
     <!-- Exclude generated files from compilation -->

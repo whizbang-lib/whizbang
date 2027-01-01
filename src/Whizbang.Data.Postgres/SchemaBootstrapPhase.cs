@@ -268,7 +268,7 @@ public static class SchemaBootstrapPhase {
         // Catalog-checked (#1636): one transaction applies the whole closure, so an ADD COLUMN or CREATE INDEX that
         // took its lock with nothing to do held it across every table after it, while the instances already running
         // used those tables.
-        await using var command = new NpgsqlCommand(CatalogCheckedDdl.Guard(sql), connection) {
+        await using var command = new WhizbangNpgsqlCommand(CatalogCheckedDdl.Guard(sql), connection) {
           CommandTimeout = commandTimeoutSeconds,
         };
         await command.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
@@ -277,7 +277,7 @@ public static class SchemaBootstrapPhase {
       // Recorded in the same transaction as the scripts, so the record exists exactly when the
       // closure it names does. The table is part of the closure (migration 000's region).
       Step = CLOSURE_RECORD;
-      await using (var record = new NpgsqlCommand(
+      await using (var record = new WhizbangNpgsqlCommand(
           $"INSERT INTO {_quoteIdentifier(schema)}.wh_bootstrap_closure (closure_hash) VALUES ($1) ON CONFLICT DO NOTHING",
           connection)) {
         record.Parameters.AddWithValue(closure.Hash);
@@ -314,7 +314,7 @@ public static class SchemaBootstrapPhase {
         return RecordedClosure.None;
       }
       var table = $"{_quoteIdentifier(schema)}.wh_bootstrap_closure";
-      await using var recorded = new NpgsqlCommand(
+      await using var recorded = new WhizbangNpgsqlCommand(
         $"SELECT CASE WHEN EXISTS (SELECT 1 FROM {table} WHERE closure_hash = $1) THEN {(int)RecordedClosure.Current} "
         + $"WHEN EXISTS (SELECT 1 FROM {table} WHERE closure_hash = $2) THEN {(int)RecordedClosure.Legacy} "
         + $"ELSE {(int)RecordedClosure.None} END",
@@ -333,7 +333,7 @@ public static class SchemaBootstrapPhase {
     /// </remarks>
     private static async Task _lockAsync(
         NpgsqlConnection connection, long lockId, int commandTimeoutSeconds, CancellationToken cancellationToken) {
-      await using var command = new NpgsqlCommand("SELECT pg_advisory_xact_lock($1)", connection) {
+      await using var command = new WhizbangNpgsqlCommand("SELECT pg_advisory_xact_lock($1)", connection) {
         CommandTimeout = commandTimeoutSeconds,
       };
       command.Parameters.AddWithValue(lockId);
@@ -376,7 +376,7 @@ public static class SchemaBootstrapPhase {
           return;
         }
 
-        await using (var record = new NpgsqlCommand(
+        await using (var record = new WhizbangNpgsqlCommand(
             $"INSERT INTO {_quoteIdentifier(schema)}.wh_bootstrap_closure (closure_hash) VALUES ($1) ON CONFLICT DO NOTHING",
             connection)) {
           record.Parameters.AddWithValue(closure.Hash);
@@ -402,7 +402,7 @@ public static class SchemaBootstrapPhase {
     /// </remarks>
     private static async Task<bool> _tryLockAsync(
         NpgsqlConnection connection, long lockId, CancellationToken cancellationToken) {
-      await using var command = new NpgsqlCommand("SELECT pg_try_advisory_xact_lock($1)", connection);
+      await using var command = new WhizbangNpgsqlCommand("SELECT pg_try_advisory_xact_lock($1)", connection);
       command.Parameters.AddWithValue(lockId);
       return BooleanScalar.Read(await command.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false), "schema bootstrap lock");
     }
@@ -462,7 +462,7 @@ public static class SchemaBootstrapPhase {
     var target = _targetSchema(schema);
 
     // Counted, not tested one by one: (relname) is unique within a schema, and so is (proname, argument types).
-    await using var command = new NpgsqlCommand(
+    await using var command = new WhizbangNpgsqlCommand(
       """
       SELECT (SELECT count(*) FROM pg_catalog.pg_class AS c
                 JOIN pg_catalog.pg_namespace AS n ON n.oid = c.relnamespace
@@ -525,7 +525,7 @@ public static class SchemaBootstrapPhase {
 
     await using var connection = connectionFactory();
     await connection.OpenAsync(cancellationToken);
-    await using var command = new NpgsqlCommand(
+    await using var command = new WhizbangNpgsqlCommand(
       $"SELECT {_quoteIdentifier(target)}.register_instance_heartbeat("
       + "$1, $2, $3, $4, NULL::jsonb, now(), now() + make_interval(secs => $5))", connection);
     command.Parameters.AddWithValue(instance.InstanceId);
@@ -539,7 +539,7 @@ public static class SchemaBootstrapPhase {
     // registration records the phase it registers in, Preflight's, through the one recorder of the phase, and only where
     // the row records none: a registration never overwrites a recorded phase. The generated initializer then writes the
     // stage held until this row existed, with its phase and the library version, as that transition's one update.
-    await using var record = new NpgsqlCommand(
+    await using var record = new WhizbangNpgsqlCommand(
       $"SELECT {_quoteIdentifier(target)}.wh_record_instance_transition($1, NULL, NULL, $2, NULL) "
       + $"FROM {_quoteIdentifier(target)}.wh_service_instances WHERE instance_id = $1 AND lifecycle_phase IS NULL",
       connection);
@@ -577,7 +577,7 @@ public static class SchemaBootstrapPhase {
 
     await using var connection = connectionFactory();
     await connection.OpenAsync(cancellationToken);
-    await using (var probe = new NpgsqlCommand(
+    await using (var probe = new WhizbangNpgsqlCommand(
       "SELECT EXISTS (SELECT 1 FROM pg_attribute WHERE attrelid = to_regclass($1) AND attname = 'incompatibility_override' "
       + "AND NOT attisdropped)", connection)) {
       probe.Parameters.AddWithValue(target + ".wh_service_instances");
@@ -585,7 +585,7 @@ public static class SchemaBootstrapPhase {
         return false;
       }
     }
-    await using var command = new NpgsqlCommand(
+    await using var command = new WhizbangNpgsqlCommand(
       $"UPDATE {target}.wh_service_instances SET incompatibility_override = $2 WHERE instance_id = $1", connection);
     command.Parameters.AddWithValue(instanceId);
     command.Parameters.AddWithValue(reason);

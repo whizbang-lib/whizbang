@@ -84,6 +84,18 @@ public class BaseSagaModel {
   /// <summary>Wall-clock when the saga reached a terminal status.</summary>
   public DateTimeOffset? CompletedAt { get; set; }
 
+  /// <summary>
+  /// When the run's books closed: set from its <see cref="SagaClosedEvent"/> by
+  /// <see cref="Helpers.SagaApplyHelper.TrackClosed"/>, <see langword="null"/> while the run is open.
+  /// </summary>
+  /// <remarks>
+  /// Mirrors the run's retained closed claim. Recovery reads it first because it already loads the
+  /// projection; the claim is the authority when the projection has not caught up or no loader is wired.
+  /// </remarks>
+  /// <docs>fundamentals/sagas/closing-the-books#the-closed-marker</docs>
+  /// <tests>tests/Whizbang.Sagas.Tests/SagaApplyHelperTests.cs:ProjectionRebuiltFromTheClosingEventAlone_EqualsTheLiveClosedRowAsync</tests>
+  public DateTimeOffset? ClosedAt { get; set; }
+
   // ── Hooks (lazy init for pre-Rule-17 row backward compat) ────────────
 
   private List<SagaHookExecution>? _hooks;
@@ -169,31 +181,109 @@ public class BaseSagaModel {
   }
 
   /// <summary>
-  /// Records that the watchdog abandoned this saga. Returns <c>true</c> iff the transition fired.
+  /// Records that the watchdog stalled this run: its stall limit was reached with nothing left to resolve. Returns
+  /// <c>true</c> iff the transition fired.
   /// </summary>
   /// <remarks>
   /// <para>
-  /// Called from the perspective that applies <c>SagaCompletionAbandonedEvent</c>, as
-  /// <see cref="TryComplete"/> and <see cref="TryFailFast"/> are called for their events. Without it
-  /// the abandonment lived only in the published event: the saga stayed incomplete, the stranded
-  /// sweep re-armed it once per interval, and it published its abandonment again every time.
+  /// Called from the perspective that applies <c>SagaCompletionStalledEvent</c>. Without it the stall lived only in the
+  /// published event: the run stayed merely incomplete, and a sweep that cannot read the stall claim re-armed it once
+  /// per interval. A stall is not final: the run may still be re-driven, canceled, or abandoned at its deadline.
   /// </para>
   /// <para>
-  /// Guarded to the two states a saga can be abandoned from. An already-terminal saga is left as it
-  /// is -- abandoning a completed saga would lose the completion, and abandoning an abandoned one is
-  /// the repeat this exists to stop. That guard is also what makes the transition idempotent, so a
-  /// re-applied event records nothing new.
+  /// Guarded to the two states a run can stall from. A run that already ended keeps its ending, and a re-applied event
+  /// records nothing new.
   /// </para>
   /// </remarks>
-  /// <param name="timestamp">When the watchdog gave up.</param>
+  /// <param name="timestamp">When the watchdog gave up waiting.</param>
   /// <returns>Whether this call was the one that recorded it.</returns>
-  public bool TryAbandon(DateTimeOffset timestamp) {
+  /// <docs>fundamentals/sagas/closing-the-books#stalled-runs</docs>
+  /// <tests>tests/Whizbang.Sagas.Tests/SagaApplyHelperTests.cs:TrackStalled_RecordsTheStallFromAnOpenRunOnlyAsync</tests>
+  public bool TryStall(DateTimeOffset timestamp) {
     if (Status is not (SagaStatus.Pending or SagaStatus.Running)) {
+      return false;
+    }
+
+    Status = SagaStatus.Stalled;
+    UpdatedAt = timestamp;
+    return true;
+  }
+
+  /// <summary>
+  /// Records that the run reached its abandon timeframe with no outcome. Returns <c>true</c> iff the transition fired.
+  /// </summary>
+  /// <remarks>
+  /// Guarded to the statuses a run can be abandoned from: open (<see cref="SagaStatus.Pending"/>,
+  /// <see cref="SagaStatus.Running"/>) or stalled (<see cref="SagaStatus.Stalled"/>). A run that already ended keeps its
+  /// ending, and a re-applied abandonment records nothing new. The abandonment's time becomes the run's last change,
+  /// which its quiet period is measured from when no item repository is wired.
+  /// </remarks>
+  /// <param name="timestamp">When the run was abandoned.</param>
+  /// <returns>Whether this call was the one that recorded it.</returns>
+  /// <docs>fundamentals/sagas/closing-the-books#abandon-timeframe</docs>
+  /// <tests>tests/Whizbang.Sagas.Tests/SagaApplyHelperTests.cs:TrackAbandoned_RecordsTheAbandonmentFromAnOpenOrStalledRunOnlyAsync</tests>
+  public bool TryAbandon(DateTimeOffset timestamp) {
+    if (Status is not (SagaStatus.Pending or SagaStatus.Running or SagaStatus.Stalled)) {
       return false;
     }
 
     Status = SagaStatus.Abandoned;
     UpdatedAt = timestamp;
+    return true;
+  }
+
+  /// <summary>
+  /// Records that a caller canceled the run. Returns <c>true</c> iff the transition fired.
+  /// </summary>
+  /// <remarks>
+  /// Guarded to the statuses a run can be canceled from: open (<see cref="SagaStatus.Pending"/>,
+  /// <see cref="SagaStatus.Running"/>) or stalled by the watchdog (<see cref="SagaStatus.Stalled"/>, or
+  /// <see cref="SagaStatus.Abandoned"/> as an earlier release recorded a stall). A run that already ended keeps its
+  /// ending, and a re-applied cancel records nothing new. The cancel's time becomes the run's
+  /// last change, which a canceled run's quiet period is measured from when no item repository is wired.
+  /// </remarks>
+  /// <param name="timestamp">When the cancel was asked for.</param>
+  /// <returns>Whether this call was the one that recorded it.</returns>
+  /// <docs>fundamentals/sagas/closing-the-books#canceling-a-run</docs>
+  /// <tests>tests/Whizbang.Sagas.Tests/SagaApplyHelperTests.cs:TrackCanceled_RecordsTheCancelFromAnOpenRunOnlyAsync</tests>
+  public bool TryCancel(DateTimeOffset timestamp) {
+    if (Status is not (SagaStatus.Pending or SagaStatus.Running or SagaStatus.Stalled or SagaStatus.Abandoned)) {
+      return false;
+    }
+
+    Status = SagaStatus.Canceled;
+    UpdatedAt = timestamp;
+    return true;
+  }
+
+  /// <summary>
+  /// Records the run's books from its closing event, once: everything a closed row carries, so a rebuild
+  /// that folds the closing event alone (after the run's progress was reclaimed) yields the same closed row
+  /// the live chain of events built.
+  /// </summary>
+  /// <param name="closed">The run's closing event.</param>
+  /// <returns><see langword="false"/> when the run was already closed, and nothing changed.</returns>
+  /// <docs>fundamentals/sagas/closing-the-books#the-closing-event</docs>
+  /// <tests>tests/Whizbang.Sagas.Tests/SagaApplyHelperTests.cs:ProjectionRebuiltFromTheClosingEventAlone_EqualsTheLiveClosedRowAsync</tests>
+  /// <tests>tests/Whizbang.Sagas.Tests/SagaApplyHelperTests.cs:TrackClosed_Twice_RecordsItOnceAsync</tests>
+  public bool TryClose(SagaClosedEvent closed) {
+    ArgumentNullException.ThrowIfNull(closed);
+    if (ClosedAt is not null) {
+      return false;
+    }
+    Id = closed.StreamId;
+    SagaName = closed.SagaName;
+    EntityId = closed.EntityId;
+    Status = closed.FinalStatus;
+    TotalItems = closed.TotalItems;
+    CompletedItems = closed.CompletedItems;
+    FailedItems = closed.FailedItems;
+    CompletionEventDispatched = true;
+    Outcome = closed.Outcome;
+    CreatedAt = closed.InitiatedAt ?? CreatedAt;
+    CompletedAt = closed.FinalAt;
+    ClosedAt = closed.ClosedAt;
+    UpdatedAt = closed.ClosedAt;
     return true;
   }
 

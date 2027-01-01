@@ -45,6 +45,11 @@ public sealed class CollectiveApplyReach {
   /// <summary>Whether the collective's work row is still pending: queued, mid-apply, or recovered from a dead letter.</summary>
   public bool Queued { get; }
 
+  /// <summary>Whether the handler <paramref name="entryKey"/> names has an apply record for the collective (#3028).</summary>
+  /// <param name="entryKey">The handler.</param>
+  /// <returns>True when its apply is recorded.</returns>
+  internal bool Records(string entryKey) => _entries.ContainsKey(entryKey);
+
   /// <summary>Whether the live row <paramref name="rowId"/> holds, or will never receive, the collective through the
   /// handler <paramref name="entryKey"/>, so a replay of the row folds it.</summary>
   /// <param name="entryKey">The handler's <see cref="Whizbang.Core.Perspectives.CollectiveApplyEntry.EntryKey"/>.</param>
@@ -52,12 +57,27 @@ public sealed class CollectiveApplyReach {
   /// <returns>True when the replay folds the collective into the row through the handler.</returns>
   public bool Reaches(string entryKey, Guid rowId) {
     if (_entries.TryGetValue(entryKey, out var entry)) {
-      return entry.Completed
-        || (entry.Through is Guid through
-            && string.CompareOrdinal(rowId.ToString("D"), through.ToString("D")) <= 0);
+      return Passed(entry.Completed, entry.Through, rowId);
     }
     return !(Queued || _nothingElseApplied);
   }
+
+  /// <summary>
+  /// Whether an apply has passed the record <paramref name="rowId"/> (#3156): it completed, or the record's id sorts at
+  /// or below <paramref name="throughId"/>, the greatest id its committed batches reached, in uuid order. Uuid order is the
+  /// order of the ids' text, the order the sink's batches take the rows in; never the order of the bytes .NET lays an id
+  /// out in (<see cref="Guid.ToByteArray()"/>, its first three fields little-endian). The one C# implementation of the rule; SQL asks
+  /// <c>wh_collective_apply_passed</c>, and <c>CollectiveApplyPassedGuardTests</c> fails on any other.
+  /// </summary>
+  /// <param name="completed">Whether every batch of the apply committed.</param>
+  /// <param name="throughId">The greatest record id the apply reached, or null when it reached none.</param>
+  /// <param name="rowId">The record.</param>
+  /// <returns>True when the apply has passed the record.</returns>
+  /// <docs>fundamentals/messaging/collective-events#absences</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/Collective/CollectiveApplyPassedAgreementTests.cs:ThePassedRule_InTheReachTheCatchUpAndTheDeparture_AgreesOverGeneratedRecordsAsync</tests>
+  internal static bool Passed(bool completed, Guid? throughId, Guid rowId) =>
+    completed
+    || (throughId is Guid through && string.CompareOrdinal(rowId.ToString("D"), through.ToString("D")) <= 0);
 
   /// <summary>Reads the reach of each of <paramref name="eventIds"/> that has a record or a pending work row.</summary>
   /// <param name="database">The service's database.</param>
@@ -70,7 +90,7 @@ public sealed class CollectiveApplyReach {
     ArgumentNullException.ThrowIfNull(eventIds);
     var rows = new List<(Guid EventId, string? EntryKey, Guid? Through, bool Completed, bool Abandoned, bool Queued)>();
     await using (var connection = await database.Open(cancellationToken).ConfigureAwait(false)) {
-      await using var command = new NpgsqlCommand(
+      await using var command = new WhizbangNpgsqlCommand(
         "SELECT out_event_id, out_entry_key, out_through_id, out_completed, out_abandoned, out_queued FROM "
         + PgIdentifier.Qualify(database.Schema, "wh_collective_apply_reach") + "(@ids)", connection);
       command.Parameters.Add(new NpgsqlParameter("ids", NpgsqlDbType.Array | NpgsqlDbType.Uuid) { Value = eventIds.ToArray() });

@@ -34,6 +34,15 @@ public sealed record PerspectiveStorageReport(
   IReadOnlyList<string> ManualTables, IReadOnlyList<TableStorageChange> Applied, IReadOnlyList<string> Failed) {
   /// <summary>A reconcile that read or did nothing.</summary>
   public static PerspectiveStorageReport Empty { get; } = new([], [], []);
+
+  /// <summary>A reconcile that could not read the catalog or the setting, said at Warning; nothing is known about the tables.</summary>
+  public static PerspectiveStorageReport Unread { get; } = new([], [], []) { WasUnread = true };
+
+  /// <summary>Whether the reconcile could not read what it needed (#2596), so it did not finish.</summary>
+  public bool WasUnread { get; init; }
+
+  /// <summary>Whether every declared table is in line or managed by hand: read, and nothing left for the next start.</summary>
+  public bool Completed => !WasUnread && Failed.Count == 0;
 }
 
 /// <summary>
@@ -134,7 +143,9 @@ public static partial class PerspectiveStorageParameters {
   public static IReadOnlyList<string> ManualTables(string? setting) =>
     setting is null
       ? []
-      : [.. setting.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)];
+      // An operator names the read model (#2773); its rows, and the settings, are its store's.
+      : [.. setting.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+          .Select(Whizbang.Core.Perspectives.PerspectiveStoreNames.Of)];
 
   /// <summary>What a table needs to match its declaration, or null when it already does.</summary>
   /// <param name="declared">The table's declaration.</param>
@@ -212,7 +223,7 @@ public static partial class PerspectiveStorageParameters {
       return new PerspectiveStorageReport(manual, applied, failed);
     } catch (Exception ex) when (ex is not OperationCanceledException) {
       LogReconcileFailed(logger, schema, ex.Message);
-      return PerspectiveStorageReport.Empty;
+      return PerspectiveStorageReport.Unread;
     }
   }
 
@@ -233,7 +244,7 @@ public static partial class PerspectiveStorageParameters {
   private static async Task<Dictionary<string, (List<string> Options, bool HasPages)>> _readHeldAsync(
       NpgsqlConnection connection, string schema, IReadOnlyList<TableStorageDeclaration> declarations,
       CancellationToken cancellationToken) {
-    await using var command = new NpgsqlCommand("""
+    await using var command = new WhizbangNpgsqlCommand("""
       SELECT c.relname, coalesce(c.reloptions, ARRAY[]::text[]),
              coalesce(array(SELECT 'toast.' || o FROM unnest(t.reloptions) o), ARRAY[]::text[]),
              pg_relation_size(c.oid) > 0
@@ -253,7 +264,7 @@ public static partial class PerspectiveStorageParameters {
   }
 
   private static async Task<string?> _readSettingAsync(NpgsqlConnection connection, string quotedSchema, CancellationToken cancellationToken) {
-    await using var command = new NpgsqlCommand(
+    await using var command = new WhizbangNpgsqlCommand(
       $"SELECT setting_value FROM {quotedSchema}.wh_settings WHERE setting_key = @key", connection);
     command.Parameters.AddWithValue("key", MANUAL_TABLES_SETTING);
     return await command.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false) as string;
@@ -275,13 +286,13 @@ public static partial class PerspectiveStorageParameters {
     await using var transaction = await connection.BeginTransactionAsync(cancellationToken).ConfigureAwait(false);
     try {
       foreach (var sql in statements) {
-        await using var command = new NpgsqlCommand(sql, connection, transaction);
+        await using var command = new WhizbangNpgsqlCommand(sql, connection, transaction);
         await command.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
       }
       if (queuesRewrite) {
         // The request names the bare table, as the rewriter lists the tables it measures, and says what the fillfactor
         // was and is, so a decrease is honored with one rewrite whatever the table's bloat (#2300).
-        await using var request = new NpgsqlCommand(
+        await using var request = new WhizbangNpgsqlCommand(
           $"SELECT {quotedSchema}.wh_request_fillfactor_rewrite(@table, @from::integer, @to::integer)", connection, transaction);
         request.Parameters.AddWithValue("table", change.Table);
         request.Parameters.AddWithValue("from", _fillFactor(held.FirstOrDefault(h => h.StartsWith(FILLFACTOR + "=", StringComparison.Ordinal))));

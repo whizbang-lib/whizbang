@@ -61,9 +61,12 @@ public class DispatcherPublishOnceTests {
 
     public List<string> AttemptedKeys { get; } = [];
 
+    public Dictionary<string, Guid> Holders { get; } = new(StringComparer.Ordinal);
+
     public Task<bool> TryClaimAsync(string claimKey, Guid claimedByEventId, CancellationToken cancellationToken) {
       lock (_lock) {
         AttemptedKeys.Add(claimKey);
+        Holders.TryAdd(claimKey, claimedByEventId);
         // HashSet.Add returns true if the value was not already present —
         // matches the ON CONFLICT DO NOTHING returning-affected-rows contract.
         var won = _claimed.Add(claimKey);
@@ -135,6 +138,24 @@ public class DispatcherPublishOnceTests {
     await Assert.That(FireCount).IsEqualTo(1)
       .Because("Winning the claim must proceed to PublishAsync, which invokes the in-process receptor exactly once.");
     await Assert.That(store.AttemptedKeys).Contains("saga-completed:abc");
+  }
+
+  /// <summary>
+  /// A caller that names its emission records that name as the claim's holder, so a caller that loses the
+  /// key can later read which emission won it.
+  /// </summary>
+  [Test]
+  public async Task PublishOnceAsync_WithAHolder_ClaimsUnderThatHolderAsync() {
+    var store = new InMemoryClaimedEmissionStore();
+    var dispatcher = _createDispatcher(store);
+    var holder = Guid.CreateVersion7();
+
+    var won = await dispatcher.PublishOnceAsync("saga-completed:held", new PublishOnceTestEvent(Guid.NewGuid()), holder);
+
+    await Assert.That(won).IsTrue();
+    await Assert.That(store.Holders["saga-completed:held"]).IsEqualTo(holder)
+      .Because("the holder is what GetClaimedByAsync reads back; a fresh id in its place names nothing");
+    await Assert.That(FireCount).IsEqualTo(1);
   }
 
   // ── A failed publish gives its claim back (#1414) ─────────────────────

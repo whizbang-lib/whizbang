@@ -4,6 +4,7 @@
 using System.Diagnostics.CodeAnalysis;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Diagnostics;
+using Microsoft.EntityFrameworkCore.Query;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
 using TUnit.Core;
@@ -99,11 +100,16 @@ public class ContainmentSqlRewriterTests {
     }
   }
 
+  /// <summary>Counts this fixture's compilations: the proof each containment mode compiles its own query.</summary>
+  private static readonly QueryCompilationCounter _compilations = new();
+
   private static readonly DbContextOptions<ReshapeDbContext> _options =
     new DbContextOptionsBuilder<ReshapeDbContext>()
       .UseNpgsql(UNUSED_CONNECTION)
       .UseWhizbangContainmentReshape()
       .ConfigureWarnings(w => w.Ignore(CoreEventId.ManyServiceProvidersCreatedWarning))
+      .AddInterceptors(_compilations)
+      .ReplaceService<ICompiledQueryCacheKeyGenerator, CompiledQueryPerContainmentMode>()
       .Options;
 
   private static ReshapeDbContext _newContext() => new(_options);
@@ -257,13 +263,13 @@ public class ContainmentSqlRewriterTests {
   [Test]
   [Arguments(ContainmentMode.Off, 8001)]
   [Arguments(ContainmentMode.ExpressionTree, 8002)]
-  public async Task ItActsOnlyWhenSelectedAsync(ContainmentMode mode, int distinctValue) {
+  public async Task ItActsOnlyWhenSelectedAsync(ContainmentMode mode, int rank) {
     JsonbContainmentSwitch.SetMode(mode);
 
     // The tree rewriter is not registered on this context, so nothing should compile to containment
     // under either of these modes: under Off because nothing is in force, and under ExpressionTree
     // because the mechanism that mode selects is not present here.
-    await Assert.That(_sql(rows => rows.Where(r => r.Data.Rank == distinctValue)))
+    await Assert.That(_sql(rows => rows.Where(r => r.Data.Rank == rank)))
       .DoesNotContain("@>", StringComparison.Ordinal)
       .Because("both mechanisms acting would compile one filter twice");
   }
@@ -326,4 +332,15 @@ public class ContainmentSqlRewriterTests {
       .Because("registering through the untyped builder has to put the reshape in force, or the "
         + "overload every application actually calls does nothing");
   }
+
+  /// <summary>
+  /// Each containment mode this fixture selects compiles its own query, rather than being served the query another mode
+  /// compiled, so each mode's cases assert that mode's SQL.
+  /// </summary>
+  [Test]
+  public async Task EachContainmentMode_CompilesItsOwnQueryAsync() =>
+    await ContainmentModeIsolationAssert.EachModeCompilesItsOwnQueryAsync(_compilations, _ => {
+      using var db = new ReshapeDbContext(_options);
+      return db.Set<PerspectiveRow<ReshapeModel>>().Where(r => r.Version == 4141).Take(41).ToQueryString();
+    }, [ContainmentMode.Off, ContainmentMode.ExpressionTree, ContainmentMode.TranslatedTree]);
 }

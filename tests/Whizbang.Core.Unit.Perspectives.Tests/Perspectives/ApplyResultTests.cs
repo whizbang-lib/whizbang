@@ -54,6 +54,24 @@ public class ApplyResultTests {
   }
 
   [Test]
+  public async Task ApplyResult_Undelete_ReturnsNullModelWithUndeleteActionAsync() {
+    var result = ApplyResult<TestModel>.Undelete();
+
+    await Assert.That(result.Model).IsNull();
+    await Assert.That(result.Action).IsEqualTo(ModelAction.Undelete);
+  }
+
+  [Test]
+  public async Task ApplyResult_UndeleteWithModel_ReturnsModelWithUndeleteActionAsync() {
+    var model = new TestModel { Name = "Restored" };
+
+    var result = ApplyResult<TestModel>.Undelete(model);
+
+    await Assert.That(result.Model).IsSameReferenceAs(model);
+    await Assert.That(result.Action).IsEqualTo(ModelAction.Undelete);
+  }
+
+  [Test]
   public async Task ApplyResult_Resurrect_ReturnsModelWithResurrectActionAsync() {
     // Arrange
     var model = new TestModel { Name = "Reopened" };

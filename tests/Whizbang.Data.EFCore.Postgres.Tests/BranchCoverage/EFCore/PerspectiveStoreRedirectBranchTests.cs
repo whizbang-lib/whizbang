@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Diagnostics;
 using Npgsql;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
@@ -67,7 +68,8 @@ public class PerspectiveStoreRedirectBranchTests : EFCoreTestBase {
 
   [Test]
   public async Task Purge_OnANonRelationalProvider_RemovesThroughTheChangeTrackerAsync() {
-    var options = new DbContextOptionsBuilder<TestDbContext>().UseInMemoryDatabase(Guid.NewGuid().ToString()).Options;
+    // EF Core fails the 21st provider a process builds; ignore it so this result never depends on what shares the shard (#2748).
+    var options = new DbContextOptionsBuilder<TestDbContext>().UseInMemoryDatabase(Guid.NewGuid().ToString()).ConfigureWarnings(w => w.Ignore(CoreEventId.ManyServiceProvidersCreatedWarning)).Options;
     await using var context = new TestDbContext(options);
     var store = new EFCorePostgresPerspectiveStore<StoreTestModel>(context, "test_perspective", new InMemoryUpsertStrategy());
     var key = Guid.CreateVersion7();

@@ -3,6 +3,7 @@
 
 using System.Linq.Expressions;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using Npgsql;
@@ -42,7 +43,7 @@ namespace Whizbang.Data.EFCore.Postgres.Tests.Perspectives;
 [Category("Integration")]
 [Category("Shard4")]
 public class PerspectiveRowVersionIntegrationTests : EFCoreTestBase {
-  private const string TABLE = "wh_per_action_test";
+  private const string TABLE = "wh_per_action_test__store";
 
   // A fixed event time: these tests read versions and metadata back, so nothing depends on the clock, and a
   // real-clock read would make the stored metadata differ from run to run.
@@ -335,17 +336,28 @@ public class PerspectiveRowVersionIntegrationTests : EFCoreTestBase {
     await Assert.That((await _rowAsync(id)).Data.Name).IsEqualTo("newer");
   }
 
+  /// <summary>
+  /// A versioned row skips, quietly, an event its stream holds before the row's own (#3153: by stream version; the earlier
+  /// event carries the higher id, so ordering on ids would have written it).
+  /// </summary>
   [Test]
-  public async Task Upsert_OnTheCurrentVersion_ForAVersionedTarget_WithAnOlderEvent_IsSkippedQuietlyAsync() {
+  public async Task Upsert_OnTheCurrentVersion_ForAVersionedTarget_WithAnEarlierStreamEvent_IsSkippedQuietlyAsync() {
     var id = Guid.CreateVersion7();
+    const string earlierInTheStream = "019f0001-0000-7aaa-8000-000000000001";
+    const string rowsOwn = "019f0000-0000-7aaa-8000-000000000001";
     await using var context = CreateDbContext();
-    var store = new EFCorePostgresPerspectiveStore<VersionedItem>(context, "wh_per_versioned_item");
+    foreach (var (eventId, version) in new[] { (earlierInTheStream, 1), (rowsOwn, 2) }) {
+      _ = await context.Database.ExecuteSqlRawAsync(
+        "INSERT INTO wh_event_store (event_id, stream_id, aggregate_id, aggregate_type, event_type, version) "
+        + "VALUES ({0}, {1}, {1}, 'Tests', 'Tests.Event, Tests', {2})", Guid.Parse(eventId), id, version);
+    }
+    var store = new EFCorePostgresPerspectiveStore<VersionedItem>(context, "wh_per_versioned_item__store");
     await store.UpsertAsync(id, new VersionedItem { Id = id, State = "Completed", Value = 2 }, new PerspectiveScope(), false,
-      _meta(eventId: "019f0001-0000-7aaa-8000-000000000001"), PerspectiveRowVersion.Absent);
+      _meta(eventId: rowsOwn), PerspectiveRowVersion.Absent);
     var read = await store.ReadForApplyAsync(id);
 
     await store.UpsertAsync(id, new VersionedItem { Id = id, State = "Running", Value = 1 }, new PerspectiveScope(), false,
-      _meta(eventId: "019f0000-0000-7aaa-8000-000000000001"), read.Version);
+      _meta(eventId: earlierInTheStream), read.Version);
 
     await using var verify = CreateDbContext();
     var row = await verify.Set<PerspectiveRow<VersionedItem>>().AsNoTracking().SingleAsync(r => r.Id == id);
@@ -373,8 +385,10 @@ public class PerspectiveRowVersionIntegrationTests : EFCoreTestBase {
 
   [Test]
   public async Task Upsert_WithACheckedVersion_OnANonPostgresProvider_IsNotCheckedAsync() {
+    // EF Core fails the 21st provider a process builds; ignore it so this result never depends on what shares the shard (#2748).
     var options = new DbContextOptionsBuilder<InMemoryRowContext>()
       .UseInMemoryDatabase($"row-version-{Guid.NewGuid():N}")
+      .ConfigureWarnings(w => w.Ignore(CoreEventId.ManyServiceProvidersCreatedWarning))
       .Options;
     await using var context = new InMemoryRowContext(options);
     var store = new EFCorePostgresPerspectiveStore<ActionTestModel>(context, TABLE);
@@ -445,7 +459,7 @@ public class PerspectiveRowVersionIntegrationTests : EFCoreTestBase {
       [], new HashSet<string>(StringComparer.Ordinal), [], BumpVersion: false, [], ReplaceWhere: null);
     await EFCoreCollectiveAdapter<ActionTestModel>.ExecuteAsync(
       context, new RenameSpec(s => s.SetProperty(m => m.Name, name)), r => r.Data.Id == id, plan,
-      CollectiveApplyOptions.Default, "tenant:row-version", Guid.CreateVersion7(), entryKey: "RenameHandler.Rename:ActionTestModel");
+      CollectiveDefaults.BuiltIn(), "tenant:row-version", Guid.CreateVersion7(), entryKey: "RenameHandler.Rename:ActionTestModel");
   }
 
   /// <summary>A non-Postgres context: the store must degrade to unchecked rather than issue Postgres SQL.</summary>

@@ -6,6 +6,7 @@
 using System.Diagnostics.CodeAnalysis;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 using Whizbang.Core.Configuration;
 using Whizbang.Core.Lenses;
@@ -87,7 +88,7 @@ public static class EFCoreInfrastructureRegistration {
       var context = factory.CreateDbContext();
       var scopeContextAccessor = sp.GetRequiredService<IScopeContextAccessor>();
       var whizbangOptions = sp.GetRequiredService<IOptions<WhizbangCoreOptions>>();
-      return new EFCorePostgresLensQuery<T1, T2>(context, tableNames, scopeContextAccessor, whizbangOptions);
+      return new EFCorePostgresLensQuery<T1, T2>(context, tableNames, scopeContextAccessor, whizbangOptions) { LoggerFactory = sp.GetService<ILoggerFactory>() };
     });
   }
 
@@ -116,7 +117,7 @@ public static class EFCoreInfrastructureRegistration {
       var context = factory.CreateDbContext();
       var scopeContextAccessor = sp.GetRequiredService<IScopeContextAccessor>();
       var whizbangOptions = sp.GetRequiredService<IOptions<WhizbangCoreOptions>>();
-      return new EFCorePostgresLensQuery<T1, T2, T3>(context, tableNames, scopeContextAccessor, whizbangOptions);
+      return new EFCorePostgresLensQuery<T1, T2, T3>(context, tableNames, scopeContextAccessor, whizbangOptions) { LoggerFactory = sp.GetService<ILoggerFactory>() };
     });
   }
 }

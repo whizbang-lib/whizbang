@@ -1,6 +1,7 @@
 // Copyright (c) whizbang-lib contributors.
 // SPDX-License-Identifier: MIT
 
+using System.Data;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using Whizbang.Core.Data;
@@ -20,8 +21,7 @@ namespace Whizbang.Data.Dapper.Postgres;
 /// <tests>src/Whizbang.Testing/Contracts/RequestResponseStoreContractTests.cs:SaveResponseAsync_BeforeSaveRequest_ShouldNotCauseProblemAsync</tests>
 public class DapperPostgresRequestResponseStore(
   IDbConnectionFactory connectionFactory,
-  IDbExecutor executor,
-  JsonSerializerOptions jsonOptions) : DapperRequestResponseStoreBase(connectionFactory, executor, jsonOptions) {
+  JsonSerializerOptions jsonOptions) : DapperRequestResponseStoreBase(connectionFactory, jsonOptions) {
   /// <summary>
   /// Returns the PostgreSQL-specific SQL for saving a request record with UPSERT logic.
   /// </summary>
@@ -68,4 +68,13 @@ public class DapperPostgresRequestResponseStore(
   protected override string GetCleanupExpiredSql() => @"
     DELETE FROM wh_request_response
     WHERE expires_at < @Now";
+
+  // upstream-workaround: DapperLib/DapperAOT#251
+  // #3150: the base's statements run as PostgresStatements, on the framework's command (#3019); Dapper.AOT cannot
+  // generate a cancellable call with this class's SQL.
+
+  /// <inheritdoc />
+  /// <tests>tests/Whizbang.Data.Dapper.Postgres.Tests/DapperPostgresRequestResponseStoreTests.cs</tests>
+  protected override DbStatement CreateStatement(IDbConnection connection, string sql, IDbTransaction? transaction = null) =>
+    PostgresStatement.On(connection, sql, transaction);
 }

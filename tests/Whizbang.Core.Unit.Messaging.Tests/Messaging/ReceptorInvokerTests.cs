@@ -1489,6 +1489,13 @@ public class ReceptorInvokerTests {
     public string Value { get; init; } = string.Empty;
   }
 
+  /// <summary>An event with a stream id, for the same-event sync: the receptor waits for its own event to be applied.</summary>
+  private sealed record TestEventWithStreamId : IEvent {
+    [StreamId]
+    public Guid StreamId { get; init; }
+    public string Value { get; init; } = string.Empty;
+  }
+
   /// <summary>
   /// Test implementation of IStreamIdExtractor that returns a configured StreamId.
   /// </summary>
@@ -1996,13 +2003,13 @@ public class ReceptorInvokerTests {
         TimeoutMs: 5000,
         FireBehavior: SyncFireBehavior.FireOnSuccess);
 
-    registry.RegisterReceptorWithSyncAttributes<TestMessageWithStreamId>(
+    registry.RegisterReceptorWithSyncAttributes<TestEventWithStreamId>(
         "SameEventReceptor",
         LifecycleStage.PostInboxInline,
         [syncAttr]);
 
     var invoker = new ReceptorInvoker(registry, scopedProvider, null, syncAwaiter);
-    var message = new TestMessageWithStreamId { Value = "test", StreamId = streamId };
+    var message = new TestEventWithStreamId { Value = "test", StreamId = streamId };
 
     // Create a lifecycle context with an EventId (the event being processed)
     var lifecycleContext = new LifecycleExecutionContext {
@@ -2018,6 +2025,38 @@ public class ReceptorInvokerTests {
     await Assert.That(syncAwaiter.WaitForStreamCalls).Count().IsGreaterThan(0);
     var call = syncAwaiter.WaitForStreamCalls[0];
     await Assert.That(call.EventIdToAwait).IsEqualTo(eventId);
+  }
+
+  /// <summary>
+  /// #2640: a command's receptor with no event types listed never waits for the command's own id. No perspective applies a
+  /// command, so that wait could only time out; the stream's tracked events are waited for instead.
+  /// </summary>
+  [Test]
+  public async Task InvokeAsync_CommandSync_WithoutEventTypes_DoesNotWaitForTheCommandsOwnIdAsync() {
+    var registry = new TestReceptorRegistry(new InvocationTracker());
+    var streamId = Guid.NewGuid();
+    var services = new ServiceCollection();
+    services.AddSingleton<IStreamIdExtractor>(new TestStreamIdExtractor(streamId));
+    var scopedProvider = services.BuildServiceProvider().CreateScope().ServiceProvider;
+    var syncAwaiter = new StreamIdTrackingSyncAwaiter();
+    var syncAttr = new ReceptorSyncAttributeInfo(
+        PerspectiveType: typeof(TestPerspective),
+        EventTypes: null,
+        TimeoutMs: 5000,
+        FireBehavior: SyncFireBehavior.FireOnSuccess);
+    registry.RegisterReceptorWithSyncAttributes<TestMessageWithStreamId>("CommandReceptor", LifecycleStage.PostInboxInline, [syncAttr]);
+    var invoker = new ReceptorInvoker(registry, scopedProvider, null, syncAwaiter);
+    var lifecycleContext = new LifecycleExecutionContext {
+      CurrentStage = LifecycleStage.PostInboxInline,
+      EventId = Guid.NewGuid(),
+      StreamId = streamId
+    };
+
+    await invoker.InvokeAsync(
+      _wrapInEnvelope(new TestMessageWithStreamId { Value = "test", StreamId = streamId }), LifecycleStage.PostInboxInline, lifecycleContext);
+
+    await Assert.That(syncAwaiter.WaitForStreamCalls).Count().IsEqualTo(1);
+    await Assert.That(syncAwaiter.WaitForStreamCalls[0].EventIdToAwait).IsNull();
   }
 
   /// <summary>
@@ -2046,13 +2085,13 @@ public class ReceptorInvokerTests {
         TimeoutMs: 5000,
         FireBehavior: SyncFireBehavior.FireOnSuccess);
 
-    registry.RegisterReceptorWithSyncAttributes<TestMessageWithStreamId>(
+    registry.RegisterReceptorWithSyncAttributes<TestEventWithStreamId>(
         "EmptyEventTypesReceptor",
         LifecycleStage.PostInboxInline,
         [syncAttr]);
 
     var invoker = new ReceptorInvoker(registry, scopedProvider, null, syncAwaiter);
-    var message = new TestMessageWithStreamId { Value = "test", StreamId = streamId };
+    var message = new TestEventWithStreamId { Value = "test", StreamId = streamId };
 
     var lifecycleContext = new LifecycleExecutionContext {
       CurrentStage = LifecycleStage.PostInboxInline,

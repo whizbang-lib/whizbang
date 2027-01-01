@@ -86,6 +86,24 @@ public class WorkTableVacuumTests : EFCoreTestBase {
     await _assertEachVacuumedAsync(afterFirst, await _vacuumCountsAsync(cancellationToken), by: 1);
   }
 
+  [Test]
+  [Timeout(120000)]
+  public async Task AVacuumIsRemembered_WhenTheStatisticsAreLostAsync(CancellationToken cancellationToken) {
+    // #2914: crash recovery resets the cumulative statistics, last_vacuum with them, so every database vacuumed all its
+    // work tables again after a crash. The framework records its own vacuums, and that record survives the reset.
+    await using var context = CreateDbContext();
+    var coordinator = new EFCoreWorkCoordinator<WorkCoordinationDbContext>(context, JsonContextRegistry.CreateCombinedOptions());
+    _ = await coordinator.VacuumWorkTablesAsync(TimeSpan.Zero, cancellationToken);
+    await _execAsync("SELECT pg_stat_reset()");
+    var afterReset = await _vacuumCountsAsync(cancellationToken);
+
+    var skipped = await coordinator.VacuumWorkTablesAsync(TimeSpan.FromMinutes(10), cancellationToken);
+
+    await Assert.That(skipped.All(o => !o.Vacuumed && o.RecentlyVacuumed)).IsTrue()
+      .Because("the statistics forgot the vacuum a moment ago; the framework's own record did not");
+    await _assertEachVacuumedAsync(afterReset, await _vacuumCountsAsync(cancellationToken), by: 0);
+  }
+
   /// <summary>
   /// Under a data-only application role: with <c>-init</c> configured the init connection, which owns the
   /// tables, vacuums them; without it nothing is vacuumed and each table comes back with the reason, naming

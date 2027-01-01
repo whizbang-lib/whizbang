@@ -474,14 +474,26 @@ public class DeadLetterRecoveryWorkerTests {
 
     public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period) {
       ManualTimer timer;
-      int ordinal;
       lock (_gate) {
         timer = new ManualTimer(this, callback, state, dueTime == Timeout.InfiniteTimeSpan ? null : _now + dueTime);
         _timers.Add(timer);
+      }
+      if (dueTime != Timeout.InfiniteTimeSpan) {
+        _armed();
+      }
+      return timer;
+    }
+
+    /// <summary>
+    /// Counts one armed wait: a timer made or re-armed with a due time. A loop that re-arms one timer each pass (a wake
+    /// set) is counted the same as one that makes a delay each pass.
+    /// </summary>
+    private void _armed() {
+      int ordinal;
+      lock (_gate) {
         ordinal = ++_timerCount;
       }
       _registered.GetOrAdd(ordinal, _ => new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)).TrySetResult();
-      return timer;
     }
 
     /// <summary>Moves the clock forward and fires every armed timer that is now due, once each.</summary>
@@ -509,6 +521,9 @@ public class DeadLetterRecoveryWorkerTests {
       lock (_gate) {
         timer.Due = dueTime == Timeout.InfiniteTimeSpan ? null : _now + dueTime;
         timer.Fired = false;
+      }
+      if (dueTime != Timeout.InfiniteTimeSpan) {
+        _armed();
       }
     }
 
@@ -1738,4 +1753,17 @@ public class DeadLetterRecoveryWorkerTests {
     await worker.StopAsync(CancellationToken.None);
   }
 
+  /// <summary>
+  /// #3080: a store written before canary campaigns could be listed and closed implements neither, and the interface's
+  /// defaults answer for it: it lists none, which keeps the worker on the campaigns it started itself, and it closes none,
+  /// so the worker never logs a campaign as abandoned that the store did not close.
+  /// </summary>
+  [Test]
+  public async Task AStoreThatCannotListOrCloseCampaigns_ListsNone_AndClosesNoneAsync() {
+    IDeadLetterRecoveryService store = new FakeRecoveryService();
+
+    await Assert.That(await store.ListUnresolvedCampaignsAsync()).IsNull();
+    await Assert.That(await store.AbandonCampaignAsync("fp-abc123def45678", "gen-1")).IsFalse()
+      .Because("a store that cannot close a campaign closed none");
+  }
 }

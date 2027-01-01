@@ -98,6 +98,24 @@ public class StreamLifecycleOptionsBinderTests {
     await Assert.That(edges.SweepBatchSize).IsEqualTo(1);
   }
 
+  /// <summary>#3355: how long a run stream with no closed claim must be quiet before its events are asked whether it ended.</summary>
+  [Test]
+  public async Task EndedRunGrace_DefaultsToSevenDays_Binds_AndRefusesWhatCannotBeUsedAsync() {
+    const string key = "Whizbang:StreamLifecycle:EndedRunGrace";
+    var unset = new StreamLifecycleOptions();
+    var set = new StreamLifecycleOptions();
+
+    ArchiveOptionsBinder.Bind(_config(), unset);
+    ArchiveOptionsBinder.Bind(_config((key, "2.00:00:00")), set);
+
+    await Assert.That(unset.EndedRunGrace).IsEqualTo(TimeSpan.FromDays(7));
+    await Assert.That(set.EndedRunGrace).IsEqualTo(TimeSpan.FromDays(2));
+    foreach (var refused in new[] { "soon", "00:00:00", "-1.00:00:00" }) {
+      await Assert.That(() => ArchiveOptionsBinder.Bind(_config((key, refused)), new StreamLifecycleOptions()))
+        .Throws<InvalidOperationException>().WithMessageContaining(key);
+    }
+  }
+
   [Test]
   [Arguments("Whizbang:StreamLifecycle:FinalizeGrace", "soon")]
   [Arguments("Whizbang:StreamLifecycle:FinalizeGrace", "-00:00:01")]
@@ -108,6 +126,60 @@ public class StreamLifecycleOptionsBinderTests {
       .Throws<InvalidOperationException>();
 
     await Assert.That(thrown!.Message).Contains(key);
+    await Assert.That(thrown.Message).Contains(value);
+  }
+
+  [Test]
+  public async Task MaxRestoresForWaitingAppends_DefaultsToThree_AndBindsAWholeNumberOfOneOrMoreAsync() {
+    var unset = new StreamLifecycleOptions();
+    ArchiveOptionsBinder.Bind(_config(), unset);
+    var set = new StreamLifecycleOptions();
+    ArchiveOptionsBinder.Bind(_config(("Whizbang:StreamLifecycle:MaxRestoresForWaitingAppends", "5")), set);
+    var edge = new StreamLifecycleOptions();
+    ArchiveOptionsBinder.Bind(_config(("Whizbang:StreamLifecycle:MaxRestoresForWaitingAppends", "1")), edge);
+
+    await Assert.That(unset.MaxRestoresForWaitingAppends).IsEqualTo(3);
+    await Assert.That(set.MaxRestoresForWaitingAppends).IsEqualTo(5);
+    await Assert.That(edge.MaxRestoresForWaitingAppends).IsEqualTo(1);
+  }
+
+  [Test]
+  [Arguments("0")]
+  [Arguments("-1")]
+  [Arguments("many")]
+  public async Task MaxRestoresForWaitingAppends_ThatCannotBeUsed_IsRefusedNamingTheKeyAsync(string value) {
+    var thrown = await Assert.That(() => ArchiveOptionsBinder.Bind(
+        _config(("Whizbang:StreamLifecycle:MaxRestoresForWaitingAppends", value)), new StreamLifecycleOptions()))
+      .Throws<InvalidOperationException>();
+
+    await Assert.That(thrown!.Message).Contains("Whizbang:StreamLifecycle:MaxRestoresForWaitingAppends");
+    await Assert.That(thrown.Message).Contains(value);
+  }
+
+  [Test]
+  public async Task MaxStreamsInFlight_DefaultsToEight_AndBindsAWholeNumberOfOneOrMoreAsync() {
+    var unset = new StreamLifecycleOptions();
+    ArchiveOptionsBinder.Bind(_config(), unset);
+    var set = new StreamLifecycleOptions();
+    ArchiveOptionsBinder.Bind(_config(("Whizbang:StreamLifecycle:MaxStreamsInFlight", "16")), set);
+    var edge = new StreamLifecycleOptions();
+    ArchiveOptionsBinder.Bind(_config(("Whizbang:StreamLifecycle:MaxStreamsInFlight", "1")), edge);
+
+    await Assert.That(unset.MaxStreamsInFlight).IsEqualTo(8);
+    await Assert.That(set.MaxStreamsInFlight).IsEqualTo(16);
+    await Assert.That(edge.MaxStreamsInFlight).IsEqualTo(1);
+  }
+
+  [Test]
+  [Arguments("0")]
+  [Arguments("-1")]
+  [Arguments("many")]
+  public async Task MaxStreamsInFlight_ThatCannotBeUsed_IsRefusedNamingTheKeyAsync(string value) {
+    var thrown = await Assert.That(() => ArchiveOptionsBinder.Bind(
+        _config(("Whizbang:StreamLifecycle:MaxStreamsInFlight", value)), new StreamLifecycleOptions()))
+      .Throws<InvalidOperationException>();
+
+    await Assert.That(thrown!.Message).Contains("Whizbang:StreamLifecycle:MaxStreamsInFlight");
     await Assert.That(thrown.Message).Contains(value);
   }
 
@@ -264,6 +336,8 @@ public class StreamLifecycleOptionsBinderTests {
         ("Whizbang:StreamLifecycle:Types:Shop.Ledger:Action", "CloseBooks"),
         ("Whizbang:StreamLifecycle:Types:Shop.Order:Action", "Purge")));
       services.AddWhizbangWorkers();
+      // A closed book's sealed predecessor is archived, so the driver's archive store is there (#2503).
+      services.AddSingleton<IArchiveStore>(new TableLikeStore());
       if (withHandler) {
         services.AddSingleton<Whizbang.Core.Lifecycle.IBookClosingHandler>(new NoBooks());
       }
@@ -287,6 +361,81 @@ public class StreamLifecycleOptionsBinderTests {
     await Assert.That(failure!.Message).Contains("Shop.Ledger");
     await Assert.That(failure.Message).Contains(nameof(Whizbang.Core.Lifecycle.IBookClosingHandler));
     await Assert.That(failure.Message).DoesNotContain("Shop.Order");
+  }
+
+  [Test]
+  public async Task Registration_AnArchivingPolicy_WithNoArchiveStore_OrAnObjectStoreNothingWritesThrough_FailsTheStartAsync() {
+    // #2503: the start fails naming the missing piece, rather than the first archive.
+    static string? start(IArchiveStore? store, bool objectStore, params (string Key, string Value)[] policy) {
+      var services = new ServiceCollection();
+      services.AddSingleton(_config(policy));
+      services.AddWhizbangWorkers();
+      services.AddSingleton<Whizbang.Core.Lifecycle.IBookClosingHandler>(new NoBooks());
+      if (store is not null) {
+        services.AddSingleton(store);
+      }
+      if (objectStore) {
+        services.AddWhizbangArchiveObjectStore(_ => new ArchiveObjectStoreSelection(new NoObjects(), "code"));
+      }
+      using var provider = services.BuildServiceProvider();
+      try {
+        provider.GetRequiredService<IStartupValidator>().Validate();
+        return null;
+      } catch (Exception ex) when (ex is OptionsValidationException or AggregateException) {
+        return ex.Message;
+      }
+    }
+    (string, string)[] archives = [
+      ("Whizbang:StreamLifecycle:Types:Shop.Order:IdleTtl", "30.00:00:00"),
+      ("Whizbang:StreamLifecycle:Types:Shop.Ledger:Action", "CloseBooks"),
+      ("Whizbang:StreamLifecycle:Types:Shop.Cart:MaxAge", "1.00:00:00"),
+      ("Whizbang:StreamLifecycle:Types:Shop.Cart:Action", "Purge"),
+      ("Whizbang:StreamLifecycle:Types:Shop.Note:AppendToArchived", "AutoRestore")];
+
+    var noStore = start(store: null, objectStore: false, archives);
+    var nothingWritesThrough = start(new TableLikeStore(), objectStore: true, archives);
+
+    await Assert.That(noStore).IsNotNull().Because("a driver with no archive coordinator (SQLite) cannot archive");
+    await Assert.That(noStore!).Contains("Shop.Ledger, Shop.Order").And.Contains(nameof(IArchiveStore)).And.Contains("SQLite");
+    await Assert.That(noStore).DoesNotContain("Shop.Cart").And.DoesNotContain("Shop.Note")
+      .Because("a type that purges, or that sets no trigger, never archives");
+    await Assert.That(nothingWritesThrough).IsNotNull()
+      .Because("an object store the driver's archive store does not write through would never receive an archive");
+    await Assert.That(nothingWritesThrough!).Contains(nameof(IArchiveObjectCoordinator)).And.Contains("container 'archive'");
+    await Assert.That(start(new TableLikeStore(), objectStore: false, archives)).IsNull().Because("the driver's table store archives");
+    await Assert.That(start(new CoordinatorLikeStore(), objectStore: true, archives)).IsNull().Because("the coordinator writes through the object store");
+    await Assert.That(start(store: null, objectStore: true, ("Whizbang:StreamLifecycle:Types:Shop.Cart:IdleTtl", "1.00:00:00"),
+      ("Whizbang:StreamLifecycle:Types:Shop.Cart:Action", "Compact"))).IsNull().Because("nothing archives, so nothing is missing");
+  }
+
+  private sealed class TableLikeStore : IArchiveStore {
+    public Task<ArchiveWriteResult> WriteAsync(ArchiveBatch batch, CancellationToken cancellationToken = default) => throw new NotSupportedException();
+    public IAsyncEnumerable<Whizbang.Core.Messaging.ArchivedEvent> ReadAsync(Guid streamId, long fromVersion = 0, CancellationToken cancellationToken = default) => throw new NotSupportedException();
+    public Task<ArchiveRestoreResult> RestoreAsync(Guid streamId, CancellationToken cancellationToken = default) => throw new NotSupportedException();
+    public Task<long> DeleteAsync(Guid streamId, CancellationToken cancellationToken = default) => throw new NotSupportedException();
+  }
+
+  private sealed class CoordinatorLikeStore : IArchiveObjectCoordinator {
+    public IArchiveObjectStore Objects { get; } = new NoObjects();
+    public ArchiveLocation ConfiguredLocation => Objects.Location;
+    public Task<long> RepointLocationAsync(long fromLocationId, CancellationToken cancellationToken = default) => throw new NotSupportedException();
+    public Task<int> DeleteQueuedObjectsAsync(int maxObjects, CancellationToken cancellationToken = default) => throw new NotSupportedException();
+    public Task<int> SweepOrphanedObjectsAsync(CancellationToken cancellationToken = default) => throw new NotSupportedException();
+    public Task<int> SweepOrphanedObjectsIfDueAsync(CancellationToken cancellationToken = default) => throw new NotSupportedException();
+    public Task<ArchiveWriteResult> WriteAsync(ArchiveBatch batch, CancellationToken cancellationToken = default) => throw new NotSupportedException();
+    public IAsyncEnumerable<Whizbang.Core.Messaging.ArchivedEvent> ReadAsync(Guid streamId, long fromVersion = 0, CancellationToken cancellationToken = default) => throw new NotSupportedException();
+    public Task<ArchiveRestoreResult> RestoreAsync(Guid streamId, CancellationToken cancellationToken = default) => throw new NotSupportedException();
+    public Task<long> DeleteAsync(Guid streamId, CancellationToken cancellationToken = default) => throw new NotSupportedException();
+  }
+
+  private sealed class NoObjects : IArchiveObjectStore {
+    public ArchiveLocation Location { get; } = new("test", "https://account.example", "default", "archive");
+    public ArchiveObjectStoreSettings Settings { get; } = new();
+    public Task PrepareAsync(CancellationToken cancellationToken = default) => Task.CompletedTask;
+    public Task<bool> PutAsync(string path, ReadOnlyMemory<byte> content, CancellationToken cancellationToken = default) => Task.FromResult(true);
+    public Task<byte[]> GetAsync(string path, CancellationToken cancellationToken = default) => Task.FromResult(Array.Empty<byte>());
+    public Task<bool> DeleteAsync(string path, CancellationToken cancellationToken = default) => Task.FromResult(false);
+    public IAsyncEnumerable<ArchiveObjectInfo> ListAsync(CancellationToken cancellationToken = default) => AsyncEnumerable.Empty<ArchiveObjectInfo>();
   }
 
   private sealed class NoBooks : Whizbang.Core.Lifecycle.IBookClosingHandler {

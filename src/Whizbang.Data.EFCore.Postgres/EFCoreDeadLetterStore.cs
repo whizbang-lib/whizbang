@@ -5,6 +5,7 @@ using System.Diagnostics.CodeAnalysis;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging;
 using Whizbang.Core.Messaging;
+using Whizbang.Data.Postgres;
 // WorkCoordinatorGate lives in Whizbang.Core.Messaging — using-directive covers it.
 
 namespace Whizbang.Data.EFCore.Postgres;
@@ -55,7 +56,7 @@ public sealed class EFCoreDeadLetterStore<TDbContext>(
     if (conn.State != System.Data.ConnectionState.Open) {
       await conn.OpenAsync(ct).ConfigureAwait(false);
     }
-    await using var cmd = conn.CreateCommand();
+    await using var cmd = conn.CreateWhizbangCommand();
     cmd.CommandText = $"SELECT {_fn("move_to_dead_letters")}(@dlq, @tbl, @src, @reason, @err, @inst, @gen)";
     cmd.Parameters.Add(new Npgsql.NpgsqlParameter("dlq", NpgsqlTypes.NpgsqlDbType.Uuid) { Value = deadLetterId });
     cmd.Parameters.Add(new Npgsql.NpgsqlParameter("tbl", NpgsqlTypes.NpgsqlDbType.Text) { Value = sourceTable });

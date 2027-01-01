@@ -11,7 +11,7 @@ namespace Whizbang.Testing.Workers;
 /// behavior the worker had when no registry was supplied at all, which was to gate nothing and discard
 /// nothing. A real host gets the generated registry through <c>AddWhizbang()</c> instead.
 /// </summary>
-/// <docs>testing/multi-service-harness</docs>
+/// <docs>operations/testing/multi-service-harness</docs>
 public sealed class PermissiveReceptorRegistryQuery : IReceptorRegistryQuery {
   /// <inheritdoc />
   public bool HasReceptors(LifecycleStage stage, string messageType) => true;

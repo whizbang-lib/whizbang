@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Diagnostics;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
 using TUnit.Core;
@@ -43,8 +44,9 @@ public class ConstructorGuardBranchTests {
     await Assert.That(query).IsNotNull();
   }
 
+  // EF Core fails the 21st provider a process builds; ignore it so this result never depends on what shares the shard (#2748).
   private static BareContext _context() =>
-    new(new DbContextOptionsBuilder<BareContext>().UseNpgsql("Host=localhost;Database=never_opened").Options);
+    new(new DbContextOptionsBuilder<BareContext>().UseNpgsql("Host=localhost;Database=never_opened").ConfigureWarnings(w => w.Ignore(CoreEventId.ManyServiceProvidersCreatedWarning)).Options);
 
   /// <summary>A DbContext that maps nothing and is never opened.</summary>
   public sealed class BareContext(DbContextOptions<BareContext> options) : DbContext(options);

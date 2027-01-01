@@ -43,13 +43,13 @@ public sealed class SagaItemStreamIdDeriver : ISagaItemStreamIdDeriver {
   /// </summary>
   /// <remarks>
   /// Options a service built itself carry the framework default namespace unless set, and reading them as the host's
-  /// would move a service whose host configured a namespace onto streams it never wrote. Those, and no options at all,
-  /// keep the process-wide namespace the framework always used.
+  /// would move a service whose host configured a namespace onto streams it never wrote. Those keep the process-wide
+  /// namespace the framework always used.
   /// </remarks>
-  /// <param name="options">The options the saga service was given, if any.</param>
+  /// <param name="options">The options the saga service was given.</param>
   /// <returns>The deriver for the service's per-item stream ids.</returns>
   /// <tests>tests/Whizbang.Sagas.Tests/SagaItemStreamIdDeriverTests.cs:For_OptionsAContainerRegistered_DeriveUnderThoseOptionsAsync</tests>
-  /// <tests>tests/Whizbang.Sagas.Tests/SagaItemStreamIdDeriverTests.cs:For_OptionsNotRegisteredByAContainer_OrNone_UseTheProcessWideNamespaceAsync</tests>
-  internal static ISagaItemStreamIdDeriver For(SagaOptions? options) =>
-    options is { RegisteredWithHost: true } ? new SagaItemStreamIdDeriver(options) : ProcessWide;
+  /// <tests>tests/Whizbang.Sagas.Tests/SagaItemStreamIdDeriverTests.cs:For_OptionsNotRegisteredByAContainer_UseTheProcessWideNamespaceAsync</tests>
+  internal static ISagaItemStreamIdDeriver For(SagaOptions options) =>
+    options.RegisteredWithHost ? new SagaItemStreamIdDeriver(options) : ProcessWide;
 }

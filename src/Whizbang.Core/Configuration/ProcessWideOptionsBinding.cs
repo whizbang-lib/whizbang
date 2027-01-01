@@ -122,6 +122,22 @@ internal static class ProcessWideOptionsBinding {
 #pragma warning restore IL2026
       }));
 
+    services.AddOptions<PerspectiveSoftDeleteOptions>();
+    services.AddSingleton<IConfigureOptions<PerspectiveSoftDeleteOptions>>(sp =>
+      new ConfigureOptions<PerspectiveSoftDeleteOptions>(options => {
+#pragma warning disable IL2026 // intercepted: the binder source generator compiles this call to typed assignments (BindingExtensions.g.cs); format's analyzer pass does not see the generator's suppressor
+        Section(sp, "Whizbang:Perspectives:SoftDelete").Bind(options);
+#pragma warning restore IL2026
+      }));
+
+    services.AddOptions<PerspectiveRebuildOptions>();
+    services.AddSingleton<IConfigureOptions<PerspectiveRebuildOptions>>(sp =>
+      new ConfigureOptions<PerspectiveRebuildOptions>(options => {
+#pragma warning disable IL2026 // intercepted: the binder source generator compiles this call to typed assignments (BindingExtensions.g.cs); format's analyzer pass does not see the generator's suppressor
+        Section(sp, "Whizbang:Perspectives:Rebuild").Bind(options);
+#pragma warning restore IL2026
+      }));
+
     services.AddOptions<PerspectiveStreamLockOptions>();
     services.AddSingleton<IConfigureOptions<PerspectiveStreamLockOptions>>(sp =>
       new ConfigureOptions<PerspectiveStreamLockOptions>(options => {
@@ -141,6 +157,19 @@ internal static class ProcessWideOptionsBinding {
     AddDeadLetterLogging(services);
     AddDatabaseFailureEscalation(services);
     AddEventStoreMetadata(services);
+    AddRetiredEventTypes(services);
+
+    // #3028 addendum A.3: the consumer's collective defaults, layer 2. A key present in Whizbang:Collectives overrides what
+    // code set before AddWhizbang(); a Configure<CollectiveDefaults> after it has the last word. Enums bind by name.
+    // Validated when the host starts, so a bad Whizbang:Collectives fails fast rather than at the first collective apply.
+    services.AddOptions<CollectiveDefaults>().ValidateOnStart();
+    services.TryAddEnumerable(ServiceDescriptor.Singleton<IValidateOptions<CollectiveDefaults>, CollectiveDefaultsValidator>());
+    services.AddSingleton<IConfigureOptions<CollectiveDefaults>>(sp =>
+      new ConfigureOptions<CollectiveDefaults>(options => {
+#pragma warning disable IL2026 // intercepted: the binder source generator compiles this call to typed assignments (BindingExtensions.g.cs); format's analyzer pass does not see the generator's suppressor
+        Section(sp, CollectiveDefaults.SECTION).Bind(options);
+#pragma warning restore IL2026
+      }));
 
     services.AddOptions<SupersedingOptions>();
     services.AddSingleton<IConfigureOptions<SupersedingOptions>>(sp =>
@@ -188,6 +217,29 @@ internal static class ProcessWideOptionsBinding {
     services.TryAddEnumerable(ServiceDescriptor.Singleton<IConfigureOptions<EventStoreMetadataOptions>, EventStoreMetadataBinding>());
   }
 
+  /// <summary>
+  /// Registers <see cref="RetiredEventTypesOptions"/>, bound from <c>Whizbang:EventStore:RetiredTypes</c> and validated
+  /// when the host starts (#2329). Idempotent: the binding and the validator are each registered once however often this
+  /// runs, so <see cref="RetiredEventTypesOptions.Names"/>, a list the binder appends to, is bound once.
+  /// </summary>
+  /// <docs>fundamentals/events/retired-event-types#declaring-a-retired-type</docs>
+  /// <tests>tests/Whizbang.Core.Tests/Configuration/ProcessWideOptionsBindingTests.cs:RetiredEventTypes_BindFromTheirSection_AndValidateAtStartupAsync</tests>
+  internal static void AddRetiredEventTypes(IServiceCollection services) {
+    services.AddOptions<RetiredEventTypesOptions>().ValidateOnStart();
+    services.TryAddEnumerable(ServiceDescriptor.Singleton<IValidateOptions<RetiredEventTypesOptions>, RetiredEventTypesOptionsValidator>());
+    services.TryAddEnumerable(ServiceDescriptor.Singleton<IConfigureOptions<RetiredEventTypesOptions>, RetiredEventTypesBinding>());
+  }
+
+  /// <summary>Applies <c>Whizbang:EventStore:RetiredTypes</c> to <see cref="RetiredEventTypesOptions"/>.</summary>
+  /// <param name="services">The provider the host's configuration is read from.</param>
+  private sealed class RetiredEventTypesBinding(IServiceProvider services) : IConfigureOptions<RetiredEventTypesOptions> {
+    public void Configure(RetiredEventTypesOptions options) {
+#pragma warning disable IL2026 // intercepted: the binder source generator compiles this call to typed assignments (BindingExtensions.g.cs); format's analyzer pass does not see the generator's suppressor
+      Section(services, RetiredEventTypesOptions.SECTION).Bind(options);
+#pragma warning restore IL2026
+    }
+  }
+
   /// <summary>Applies <c>Whizbang:EventStore:Metadata</c> to <see cref="EventStoreMetadataOptions"/>.</summary>
   /// <param name="services">The provider the host's configuration is read from.</param>
   private sealed class EventStoreMetadataBinding(IServiceProvider services) : IConfigureOptions<EventStoreMetadataOptions> {
@@ -223,6 +275,31 @@ internal static class ProcessWideOptionsBinding {
     // The workers take the bound, validated instance itself, not IOptions<T>: an optional interface parameter is what
     // WHIZ501 reports, and the plain instance resolves here for every type-activated worker.
     services.TryAddSingleton(sp => sp.GetRequiredService<IOptions<DatabaseFailureEscalationOptions>>().Value);
+  }
+
+  /// <summary>
+  /// Registers the instance's shared <see cref="IDatabaseAvailability"/> and its <see cref="DatabaseAvailabilityOptions"/>,
+  /// bound from <c>Whizbang:DatabaseAvailability</c> and validated when first read (#2915). Idempotent; a host's own
+  /// state is left in place.
+  /// </summary>
+  /// <docs>fundamentals/workers/transient-database-failures#database-unavailable</docs>
+  /// <tests>tests/Whizbang.Core.Tests/Notifications/DatabaseAvailabilityWiringTests.cs</tests>
+  internal static void AddDatabaseAvailability(IServiceCollection services) {
+    services.AddOptions<DatabaseAvailabilityOptions>();
+    services.TryAddEnumerable(ServiceDescriptor.Singleton<IValidateOptions<DatabaseAvailabilityOptions>, DatabaseAvailabilityOptionsValidator>());
+    services.TryAddEnumerable(ServiceDescriptor.Singleton<IConfigureOptions<DatabaseAvailabilityOptions>, DatabaseAvailabilityBinding>());
+    services.TryAddSingleton<IDatabaseAvailability>(sp => new DatabaseAvailability(
+      sp.GetRequiredService<IOptions<DatabaseAvailabilityOptions>>().Value, sp.GetService<TimeProvider>() ?? TimeProvider.System));
+  }
+
+  /// <summary>Applies <c>Whizbang:DatabaseAvailability</c> to <see cref="DatabaseAvailabilityOptions"/>.</summary>
+  /// <param name="services">The provider the host's configuration is read from.</param>
+  private sealed class DatabaseAvailabilityBinding(IServiceProvider services) : IConfigureOptions<DatabaseAvailabilityOptions> {
+    public void Configure(DatabaseAvailabilityOptions options) {
+#pragma warning disable IL2026 // intercepted: the binder source generator compiles this call to typed assignments (BindingExtensions.g.cs); format's analyzer pass does not see the generator's suppressor
+      Section(services, DatabaseAvailabilityOptions.SECTION).Bind(options);
+#pragma warning restore IL2026
+    }
   }
 
   /// <summary>Applies <c>Whizbang:DatabaseFailureEscalation</c> to <see cref="DatabaseFailureEscalationOptions"/>.</summary>
@@ -274,6 +351,9 @@ internal static class ProcessWideOptionsBinding {
     if (section.SourceTimeout is { } timeout) {
       options.SourceTimeout = timeout;
     }
+    if (section.FaultAfter is { } faultAfter) {
+      options.FaultAfter = faultAfter;
+    }
     foreach (var (component, policy) in section.Components) {
       options.Components[component] = _healthPolicy(policy, $"Whizbang:Health:Components:{component}");
     }
@@ -324,18 +404,30 @@ internal sealed class CoreConfigurationSection {
   public bool? EnableTagProcessing { get; set; }
   public TagProcessingMode? TagProcessingMode { get; set; }
   public Lenses.QueryScope? DefaultQueryScope { get; set; }
+  public Querying.QueryEngine? QueryEngine { get; set; }
   public EmptyStreamIdPolicy? EmptyStreamIdPolicy { get; set; }
   public long? MaxMessagePayloadBytes { get; set; }
   public double? MessagePayloadWarningRatio { get; set; }
+  public Messaging.SequenceIntegrity? SequenceIntegrity { get; set; }
+  public TimeSpan? SequenceHoldTime { get; set; }
+  public TimeSpan? SequenceHoldWarningAge { get; set; }
+  public TimeSpan? SequenceHoldSampleInterval { get; set; }
+  public TimeSpan? SequenceGapWait { get; set; }
 
   public void ApplyTo(WhizbangCoreOptions options) {
     options.ShutdownDeregistrationTimeout = ShutdownDeregistrationTimeout ?? options.ShutdownDeregistrationTimeout;
     options.EnableTagProcessing = EnableTagProcessing ?? options.EnableTagProcessing;
     options.TagProcessingMode = TagProcessingMode ?? options.TagProcessingMode;
     options.DefaultQueryScope = DefaultQueryScope ?? options.DefaultQueryScope;
+    options.QueryEngine = QueryEngine ?? options.QueryEngine;
     options.EmptyStreamIdPolicy = EmptyStreamIdPolicy ?? options.EmptyStreamIdPolicy;
     options.MaxMessagePayloadBytes = MaxMessagePayloadBytes ?? options.MaxMessagePayloadBytes;
     options.MessagePayloadWarningRatio = MessagePayloadWarningRatio ?? options.MessagePayloadWarningRatio;
+    options.SequenceIntegrity = SequenceIntegrity ?? options.SequenceIntegrity;
+    options.SequenceHoldTime = SequenceHoldTime ?? options.SequenceHoldTime;
+    options.SequenceHoldWarningAge = SequenceHoldWarningAge ?? options.SequenceHoldWarningAge;
+    options.SequenceHoldSampleInterval = SequenceHoldSampleInterval ?? options.SequenceHoldSampleInterval;
+    options.SequenceGapWait = SequenceGapWait ?? options.SequenceGapWait;
   }
 }
 
@@ -343,5 +435,6 @@ internal sealed class CoreConfigurationSection {
 internal sealed class HealthConfigurationSection {
   public string? Default { get; set; }
   public TimeSpan? SourceTimeout { get; set; }
+  public TimeSpan? FaultAfter { get; set; }
   public Dictionary<string, string> Components { get; } = new(StringComparer.Ordinal);
 }

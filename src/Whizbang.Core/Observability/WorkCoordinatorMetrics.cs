@@ -25,6 +25,9 @@ public sealed class WorkCoordinatorMetrics {
   /// <summary>Tag on <see cref="OutboxFlushFailedMessages"/>: where the messages went, <see cref="OUTCOME_DEAD_LETTERED"/> or <see cref="OUTCOME_NOT_RECORDED"/>.</summary>
   public const string OUTCOME_TAG = "outcome";
 
+  /// <summary>Tag on <see cref="QueueStatisticsRefreshSkips"/>: the queue table whose statistics were not refreshed.</summary>
+  public const string TABLE_TAG = "table";
+
   /// <summary>The messages were written to the dead-letter table, from where recovery stores them again.</summary>
   public const string OUTCOME_DEAD_LETTERED = "dead_lettered";
 
@@ -146,6 +149,89 @@ public sealed class WorkCoordinatorMetrics {
   /// <tests>tests/Whizbang.Core.Unit.Workers.Tests/Workers/BatchBufferTests.cs:ACallerHoldingATransactionOpen_GoesPastTheLimit_UpToTheCeiling_AndIsNamedAsync</tests>
   public PassiveCounter<long> BatchBufferCeilingOvershoots { get; }
 
+  /// <summary>Tag on <see cref="FencedWrites"/>: what was fenced (an outbox completion, a handler commit, a cursor, ...).</summary>
+  public const string KIND_TAG = "kind";
+
+  /// <summary>
+  /// Writes that landed nowhere because the partition epoch they were made under is no longer the partition's (#2556):
+  /// the partition's ownership moved on while this instance worked, so the result stays for the current owner. Tagged
+  /// <see cref="KIND_TAG"/>. Expected around a rebalance; sustained non-zero outside one means an instance keeps working
+  /// partitions it no longer owns.
+  /// </summary>
+  /// <docs>fundamentals/work-coordinator/partition-assignment#fencing</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/CoordinatorOwnershipNoticesTests.cs:AFencedWrite_IsCountedByKind_AndLoggedAsync</tests>
+  public PassiveCounter<long> FencedWrites { get; }
+
+  /// <summary>Tag on <see cref="DerivedIdCollisions"/>: the store that refused the message.</summary>
+  public const string STORE_TAG = "store";
+
+  /// <summary>
+  /// Messages refused because their derived id is already stored for a different emission (#2832).
+  /// </summary>
+  public PassiveCounter<long> DerivedIdCollisions { get; }
+
+  /// <summary>
+  /// Claims that claimed nothing because no valid partition map was published (#2554): in map mode an instance claims
+  /// only through the published map, and waits while there is none. Every such claim is counted; the warning is written
+  /// once per streak.
+  /// </summary>
+  /// <docs>fundamentals/work-coordinator/partition-assignment#ownership-by-map</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/CoordinatorOwnershipNoticesTests.cs:AClaimWithNoValidMap_IsCounted_AndWarnedOncePerStreakAsync</tests>
+  public PassiveCounter<long> PartitionMapUnavailableClaims { get; }
+
+  /// <summary>
+  /// Queue tables whose stale planner statistics a claim could not refresh (#2611), tagged <see cref="TABLE_TAG"/> and
+  /// <see cref="REASON_TAG"/>: <c>lock_not_available</c> when another session held a lock that conflicts with ANALYZE (a
+  /// concurrent index build, or a transaction that locked the table), <c>lock_timeout</c> when a lock wait passed the
+  /// refresh's short backstop, <c>failed</c> when ANALYZE raised an error. Counted once per back-off: the table is then left
+  /// alone for a bounded interval, so each count is one stretch of claims planned on stale statistics.
+  /// </summary>
+  /// <docs>operations/observability/metrics#queue-statistics-refresh</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/ClaimWorkStaleStatisticsTests.cs:ClaimWork_WhileTheRefreshCannotAnalyze_NeverWaits_CountsTheSkip_AndWarnsOncePerBackoffAsync</tests>
+  public PassiveCounter<long> QueueStatisticsRefreshSkips { get; }
+
+  // 1 while the claims of this process find no valid partition map, so the warning is written once per streak.
+  private int _partitionMapUnavailable;
+
+  /// <summary>
+  /// Perspective claims that ran without their stream-order indexes (#3155): <c>idx_perspective_stream_order</c> or
+  /// <c>idx_perspective_stream_probe</c> missing or not valid. Such a claim still takes each stream's work in the stream's
+  /// order, reading each selected stream's pending rows to do so. Every such claim is counted; the warning is written once.
+  /// </summary>
+  /// <docs>fundamentals/event-store/version-ordering#the-precedence</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/PerspectiveClaimIndexNoticesTests.cs:AClaimWithoutTheIndexes_IsCountedEachTime_AndWarnedOnceAsync</tests>
+  public PassiveCounter<long> PerspectiveClaimsUnindexed { get; }
+
+  // 1 once a claim of this process ran without the stream-order indexes, so the warning is written once.
+  private int _perspectiveClaimUnindexed;
+
+  /// <summary>
+  /// Counts one perspective claim that ran without its stream-order indexes, and answers whether it is the first this
+  /// process has counted, the one to warn about (#3155).
+  /// </summary>
+  /// <returns>True for the first such claim.</returns>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/PerspectiveClaimIndexNoticesTests.cs:AClaimWithoutTheIndexes_IsCountedEachTime_AndWarnedOnceAsync</tests>
+  public bool RecordPerspectiveClaimUnindexed() {
+    PerspectiveClaimsUnindexed.Add(1);
+    return Interlocked.Exchange(ref _perspectiveClaimUnindexed, 1) == 0;
+  }
+
+  /// <summary>
+  /// Records whether a claim found a valid partition map, and answers whether it starts a streak without one: the first
+  /// claim with no map after one that had a map (or the first ever), which is the one to warn about.
+  /// </summary>
+  /// <param name="unavailable">Whether the claim reported no valid map.</param>
+  /// <returns>True when this claim starts a streak of claims without a map.</returns>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/CoordinatorOwnershipNoticesTests.cs:AClaimWithNoValidMap_IsCounted_AndWarnedOncePerStreakAsync</tests>
+  public bool RecordPartitionMapAvailability(bool unavailable) {
+    if (!unavailable) {
+      Interlocked.Exchange(ref _partitionMapUnavailable, 0);
+      return false;
+    }
+    PartitionMapUnavailableClaims.Add(1);
+    return Interlocked.Exchange(ref _partitionMapUnavailable, 1) == 0;
+  }
+
   private readonly Meter _meter;
 
   /// <summary>
@@ -236,5 +322,16 @@ public sealed class WorkCoordinatorMetrics {
       "How long an append waited for room in the batch buffer");
     BatchBufferCeilingOvershoots = meter.CreatePassiveCounter<long>("whizbang.batch_buffer.ceiling_overshoots",
       description: "Appends admitted past the batch buffer's limit because the caller held a database transaction open");
+
+    FencedWrites = meter.CreatePassiveCounter<long>("whizbang.work_coordinator.fenced_writes",
+      description: "Writes that landed nowhere because the partition's ownership moved on since the work was claimed; tagged by kind");
+    DerivedIdCollisions = meter.CreatePassiveCounter<long>("whizbang.derived_ids.collisions",
+      description: "Messages refused because their derived id is already stored for a different emission; tagged by store");
+    PartitionMapUnavailableClaims = meter.CreatePassiveCounter<long>("whizbang.work_coordinator.partition_map_unavailable",
+      description: "Claims that claimed nothing because no valid partition map was published (ownership by map)");
+    PerspectiveClaimsUnindexed = meter.CreatePassiveCounter<long>("whizbang.work_coordinator.perspective_claims_unindexed",
+      description: "Perspective claims that ran without their stream-order indexes: claimed in the stream's order, at the cost of each selected stream's depth");
+    QueueStatisticsRefreshSkips = meter.CreatePassiveCounter<long>("whizbang.work_coordinator.queue_statistics.refresh_skipped",
+      description: "Queue tables whose stale planner statistics a claim could not refresh, once per back-off; tagged by table and reason");
   }
 }

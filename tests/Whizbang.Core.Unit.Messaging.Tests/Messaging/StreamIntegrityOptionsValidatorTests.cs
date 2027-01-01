@@ -51,13 +51,86 @@ public class StreamIntegrityOptionsValidatorTests {
 
   [Test]
   [Arguments(0)]
+  [Arguments(-5)]
+  public async Task Validate_ADrainAdmissionCeilingBelowOne_FailsNamingTheKeyAsync(int ceiling) {
+    var result = new StreamIntegrityOptionsValidator().Validate(
+      null, new StreamIntegrityOptions { MaxRepairDrainAdmissionsPerComparison = ceiling });
+
+    await Assert.That(result.Failed).IsTrue()
+      .Because("a ceiling below one admits no deficit to the drain, so nothing is ever repaired (#2931)");
+    await Assert.That(result.FailureMessage).Contains("Whizbang:StreamIntegrity:MaxRepairDrainAdmissionsPerComparison");
+  }
+
+  [Test]
+  [Arguments(0)]
+  [Arguments(-5)]
+  public async Task Validate_ACoverageWalkPageBelowOneStream_FailsNamingTheKeyAsync(int streams) {
+    var result = new StreamIntegrityOptionsValidator().Validate(
+      null, new StreamIntegrityOptions { MaxCoverageWalkStreamsPerQuery = streams });
+
+    await Assert.That(result.Failed).IsTrue()
+      .Because("a page below one stream walks nothing, so no coverage gap is ever found (#3087)");
+    await Assert.That(result.FailureMessage).Contains("Whizbang:StreamIntegrity:MaxCoverageWalkStreamsPerQuery");
+  }
+
+  [Test]
+  [Arguments(0)]
+  [Arguments(-5)]
+  public async Task Validate_ACoverageCatchUpBatchBelowOneStream_FailsNamingTheKeyAsync(int streams) {
+    var result = new StreamIntegrityOptionsValidator().Validate(
+      null, new StreamIntegrityOptions { CoverageCatchUpBatchStreams = streams });
+
+    await Assert.That(result.Failed).IsTrue()
+      .Because("a batch below one stream repairs nothing, so a bulk catch-up would walk the store for nothing (#3294)");
+    await Assert.That(result.FailureMessage).Contains("Whizbang:StreamIntegrity:CoverageCatchUpBatchStreams");
+  }
+
+  [Test]
+  [Arguments("MaxCoverageWalkEventsPerQuery")]
+  [Arguments("MaxConcurrentCoverageWalks")]
+  [Arguments("CoverageWalkQueriesPerTurn")]
+  [Arguments("CoverageWalkTurnWait")]
+  [Arguments("CoverageWalkBudgetPerAudit")]
+  public async Task Validate_ACoverageWalkLimitBelowItsFloor_FailsNamingTheKeyAsync(string key) {
+    var options = new StreamIntegrityOptions {
+      MaxCoverageWalkEventsPerQuery = key == "MaxCoverageWalkEventsPerQuery" ? 0 : 1,
+      MaxConcurrentCoverageWalks = key == "MaxConcurrentCoverageWalks" ? 0 : 1,
+      CoverageWalkQueriesPerTurn = key == "CoverageWalkQueriesPerTurn" ? 0 : 1,
+      CoverageWalkTurnWait = key == "CoverageWalkTurnWait" ? TimeSpan.Zero : TimeSpan.FromTicks(1),
+      CoverageWalkBudgetPerAudit = key == "CoverageWalkBudgetPerAudit" ? TimeSpan.Zero : TimeSpan.FromTicks(1),
+    };
+
+    var result = new StreamIntegrityOptionsValidator().Validate(null, options);
+
+    await Assert.That(result.Failures).Count().IsEqualTo(1)
+      .Because("each other limit is at its floor, which still walks the store (#3349)");
+    await Assert.That(result.FailureMessage).Contains("Whizbang:StreamIntegrity:" + key);
+  }
+
+  [Test]
+  public async Task Validate_ACoverageWalkPageOfOneStream_SucceedsAsync() {
+    var result = new StreamIntegrityOptionsValidator().Validate(null, new StreamIntegrityOptions { MaxCoverageWalkStreamsPerQuery = 1 });
+
+    await Assert.That(result.Succeeded).IsTrue().Because("one stream is the smallest page that still walks the store");
+  }
+
+  [Test]
+  public async Task Defaults_TheDrainAdmissionCeiling_IsOneManifestChunkAsync() {
+    var options = new StreamIntegrityOptions();
+
+    await Assert.That(options.MaxRepairDrainAdmissionsPerComparison).IsEqualTo(options.MaxDigestsPerManifest)
+      .Because("with the defaults, the drain's free room is the only bound on what one comparison admits (#2931)");
+  }
+
+  [Test]
+  [Arguments(0)]
   [Arguments(-1)]
-  public async Task Validate_ARepairProgressWindowBelowOneMinute_FailsNamingTheKeyAsync(int minutes) {
-    var result = new StreamIntegrityOptionsValidator().Validate(null, new StreamIntegrityOptions { RepairProgressWindowMinutes = minutes });
+  public async Task Validate_ACompletionWindowBelowOneMinute_FailsNamingTheKeyAsync(int minutes) {
+    var result = new StreamIntegrityOptionsValidator().Validate(null, new StreamIntegrityOptions { CompletionWindowMinutes = minutes });
 
     await Assert.That(result.Failed).IsTrue()
       .Because("progress and an ETA over an empty window divide by nothing (#2261)");
-    await Assert.That(result.FailureMessage).Contains("Whizbang:StreamIntegrity:RepairProgressWindowMinutes");
+    await Assert.That(result.FailureMessage).Contains("Whizbang:StreamIntegrity:CompletionWindowMinutes");
   }
 
   [Test]
@@ -81,6 +154,19 @@ public class StreamIntegrityOptionsValidatorTests {
     await Assert.That(result.Failed).IsTrue()
       .Because("#2078: a lifetime below a minute expires a directed request before its addressee can read it");
     await Assert.That(result.FailureMessage).Contains("Whizbang:StreamIntegrity:ControlMessageTimeToLiveMinutes");
+  }
+
+  [Test]
+  public async Task Validate_ANegativeControlMessageHeadroom_FailsNamingTheKey_AndZeroIsAllowedAsync() {
+    var validator = new StreamIntegrityOptionsValidator();
+
+    var negative = validator.Validate(null, new StreamIntegrityOptions { ControlMessageHeadroomBytes = -1 });
+    var zero = validator.Validate(null, new StreamIntegrityOptions { ControlMessageHeadroomBytes = 0 });
+
+    await Assert.That(negative.Failed).IsTrue()
+      .Because("#3215: the headroom is room kept under the transport's limit; a negative one would add room the broker lacks");
+    await Assert.That(negative.FailureMessage).Contains("Whizbang:StreamIntegrity:ControlMessageHeadroomBytes");
+    await Assert.That(zero.Succeeded).IsTrue();
   }
 
   [Test]
@@ -192,10 +278,12 @@ public class StreamIntegrityOptionsValidatorTests {
   [Arguments("LedgerRecheckIntervalSeconds")]
   [Arguments("LedgerRecheckRowsPerTick")]
   [Arguments("LedgerRecheckAfterMinutes")]
+  [Arguments("LedgerRecheckAnswerWaitMinutes")]
   public async Task Validate_ALedgerRecheckBoundBelowOne_FailsNamingTheKeyAsync(string key) {
     var options = key switch {
       "LedgerRecheckIntervalSeconds" => new StreamIntegrityOptions { LedgerRecheckIntervalSeconds = 0 },
       "LedgerRecheckRowsPerTick" => new StreamIntegrityOptions { LedgerRecheckRowsPerTick = 0 },
+      "LedgerRecheckAnswerWaitMinutes" => new StreamIntegrityOptions { LedgerRecheckAnswerWaitMinutes = 0 },
       _ => new StreamIntegrityOptions { LedgerRecheckAfterMinutes = 0 },
     };
 
@@ -215,6 +303,50 @@ public class StreamIntegrityOptionsValidatorTests {
     await Assert.That(options.LedgerRecheckRowsPerTick).IsEqualTo(500);
     await Assert.That(options.LedgerRecheckAfterMinutes).IsEqualTo(2 * options.AuditSettleWindowMinutes)
       .Because("twice the settle window: a row reported more recently than that was compared over settled history already");
+    await Assert.That(options.LedgerRecheckAnswerWaitMinutes).IsEqualTo(10)
+      .Because("#2903: an ask whose answer is never compared is asked again after ten minutes, not after the threshold");
+  }
+
+  // ── #2742: the back-off before a row repair gave up on is asked again ──
+
+  [Test]
+  public async Task GivenUpRearm_DefaultsToAnHourDoublingToADayAsync() {
+    var options = new StreamIntegrityOptions();
+
+    await Assert.That(options.GivenUpRearmAfterMinutes).IsEqualTo(60);
+    await Assert.That(options.GivenUpRearmMaxMinutes).IsEqualTo(1440)
+      .Because("a gap that becomes repairable is asked for again within a day, and one that never does at most once a day");
+    await Assert.That(new StreamIntegrityOptionsValidator().Validate(null, options).Succeeded).IsTrue();
+  }
+
+  [Test]
+  [Arguments(0)]
+  [Arguments(-1)]
+  public async Task Validate_AGivenUpRearmWaitBelowOneMinute_FailsNamingTheKeyAsync(int minutes) {
+    var result = new StreamIntegrityOptionsValidator().Validate(
+      null, new StreamIntegrityOptions { GivenUpRearmAfterMinutes = minutes });
+
+    await Assert.That(result.Failed).IsTrue()
+      .Because("#2742: below a minute a row repair just gave up on is asked again at once, the loop the back-off exists to stop");
+    await Assert.That(result.FailureMessage).Contains("Whizbang:StreamIntegrity:GivenUpRearmAfterMinutes");
+  }
+
+  [Test]
+  public async Task Validate_AGivenUpRearmCapBelowTheFirstWait_FailsNamingTheKeyAsync() {
+    var result = new StreamIntegrityOptionsValidator().Validate(
+      null, new StreamIntegrityOptions { GivenUpRearmAfterMinutes = 120, GivenUpRearmMaxMinutes = 119 });
+
+    await Assert.That(result.Failed).IsTrue()
+      .Because("#2742: a cap below the first wait would make the first wait the longest, so the back-off never grows");
+    await Assert.That(result.FailureMessage).Contains("Whizbang:StreamIntegrity:GivenUpRearmMaxMinutes");
+  }
+
+  [Test]
+  public async Task Validate_AGivenUpRearmCapEqualToTheFirstWait_SucceedsAsync() {
+    var result = new StreamIntegrityOptionsValidator().Validate(
+      null, new StreamIntegrityOptions { GivenUpRearmAfterMinutes = 120, GivenUpRearmMaxMinutes = 120 });
+
+    await Assert.That(result.Succeeded).IsTrue().Because("a fixed wait is a valid choice: every re-arm waits the same");
   }
 
   // ── #2184: the outstanding repair-answer cap ──

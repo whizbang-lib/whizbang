@@ -76,7 +76,7 @@ public partial class RedeliveryRequestReceptorTests {
   }
 
   private static RequestRedeliveryCommand _wholeType() => new() {
-    RuleFingerprint = IntegrityPairGuard.Fallback.Stamp(null),
+    RuleFingerprint = RuleFingerprint.From(CatalogRuleFingerprintSource.Empty.RulesFor(null)),
     EventTypes = ["Contracts.ProbeHappened"],
     RequesterService = "svc",
     Topic = "t",

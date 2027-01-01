@@ -19,7 +19,7 @@ namespace Whizbang.Data.Dapper.Postgres.Tests;
 /// <code-under-test>src/Whizbang.Data.Dapper.Postgres/PostgresSchemaInitializer.cs</code-under-test>
 /// <code-under-test>src/Whizbang.Data.Postgres/RetiredReceptorTable.cs</code-under-test>
 [Category("Integration")]
-public class DapperRetiredReceptorTableTests : IAsyncDisposable {
+public class DapperRetiredReceptorTableTests {
   private const string DROP = "%ReceptorProcessingTableIsDropped%";
   private string? _databaseName;
   private string _connectionString = null!;
@@ -27,27 +27,20 @@ public class DapperRetiredReceptorTableTests : IAsyncDisposable {
   [Before(Test)]
   public async Task SetupAsync() {
     await SharedPostgresContainer.InitializeAsync();
-    _databaseName = $"retired_{Guid.NewGuid():N}";
-    await using var admin = new NpgsqlConnection(SharedPostgresContainer.ConnectionString);
-    await admin.OpenAsync();
-    await admin.ExecuteAsync($"CREATE DATABASE {_databaseName}");
+    _databaseName = (await PerTestDatabaseFactory.CreateAsync("dpretiredtable")).Name;
     _connectionString = new NpgsqlConnectionStringBuilder(SharedPostgresContainer.ConnectionString) {
       Database = _databaseName,
     }.ConnectionString;
   }
 
   [After(Test)]
-  public async ValueTask DisposeAsync() {
-    if (_databaseName is not null) {
-      try {
-        await using var admin = new NpgsqlConnection(SharedPostgresContainer.ConnectionString);
-        await admin.OpenAsync();
-        await admin.ExecuteAsync($"DROP DATABASE IF EXISTS {_databaseName} WITH (FORCE)");
-      } catch (NpgsqlException) {
-        // The container is shared and the database is per-test; a failed drop is not a test failure.
-      }
+  public async Task TeardownAsync() {
+    if (_databaseName is null) {
+      return;
     }
-    GC.SuppressFinalize(this);
+    // Ends the test's sessions and drops its database under the setup guard, never failing the test for tidying up (#3174).
+    await PerTestDatabaseFactory.DropAsync(_databaseName);
+    _databaseName = null;
   }
 
   [Test]

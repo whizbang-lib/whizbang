@@ -340,6 +340,22 @@ public class MigrationBatchConvergenceTests : PostgresTestBase {
     SELECT coalesce(sum(seq_tup_read),0)::bigint FROM pg_stat_user_tables
     WHERE relname IN ('wh_event_store','wh_event_body','wh_body_split_todo','wh_body_split_cursor');";
 
+  /// <summary>
+  /// The table counters as they stand after everything this session did: the session's pending counts are flushed
+  /// before the read rather than waited for.
+  /// </summary>
+  /// <remarks>
+  /// A session reports its counts to the shared statistics when it goes idle, at most once a second, so a read straight
+  /// after the work can miss it. <c>pg_stat_force_next_flush()</c> makes the next report unconditional, and the server
+  /// makes it before it answers that statement, so the read that follows sees every count. No other session writes
+  /// these tables: each test owns its database, and autovacuum is off on them while the pass is measured.
+  /// </remarks>
+  private static async Task<long> _sequentialRowsReadAsync(NpgsqlConnection connection) {
+    await _execAsync(connection, "SELECT pg_stat_force_next_flush();");
+    await _execAsync(connection, "SELECT pg_stat_clear_snapshot();");
+    return await _scalarAsync(connection, SEQ_TUP_SQL);
+  }
+
   [Test]
   public async Task TheWholePassCostsBlocksInProportionToTheRowsNotTheirSquareAsync() {
     // This is the assertion the shipped defect fails. It bounded each statement but not the work:
@@ -347,11 +363,18 @@ public class MigrationBatchConvergenceTests : PostgresTestBase {
     // call was reading most of the table again. Convergence cannot see it -- over fifty rows a scan
     // is free -- and neither can per-slice sampling, because pg_statio does not flush reliably
     // inside a short window and a nulled row is rewritten smaller rather than moved out of the way.
-    // Totalling the blocks over the whole pass avoids both problems: the figure is large, it is
-    // flushed by the time the pass ends, and it separates linear from quadratic by more than an
-    // order of magnitude.
-    const int rows = 200000;
-    const int limit = 1000;
+    // Totalling the rows read sequentially over the whole pass avoids both problems.
+    //
+    // The volume (#3189). The extra reads come from the number of slices, not the size of the store:
+    // call N re-reads what calls 1..N-1 handled, about rows x slices / 2 over the pass. So the pass
+    // keeps 200 slices and the store is as small as gives a steady margin. Measured on a build server
+    // (2026-12-16), idle and under a full project run: this worklist reads 0 rows sequentially at every
+    // size; the predicate design it replaced read 2.1 to 2.5 million at 20,000 rows (three runs),
+    // a thousand times the bound below. Seeding 20,000 rows takes about a second, where the 200,000 this
+    // test used to seed took 10.6 to 14.6 s, as long as the pass it measured, on a statement under
+    // Npgsql's 30-second command timeout; on a loaded server it timed out there, before the pass ran.
+    const int rows = 20000;
+    const int limit = 100;
 
     await using var connection = new NpgsqlConnection(ConnectionString);
     await connection.OpenAsync();
@@ -360,9 +383,7 @@ public class MigrationBatchConvergenceTests : PostgresTestBase {
       await _seedBodiesAsync(connection, rows);
       await _execAsync(connection, "ANALYZE public.wh_event_store; ANALYZE public.wh_body_split_todo;");
 
-      await Task.Delay(1500);
-      await _execAsync(connection, "SELECT pg_stat_clear_snapshot();");
-      var before = await _scalarAsync(connection, SEQ_TUP_SQL);
+      var before = await _sequentialRowsReadAsync(connection);
 
       var calls = 0;
       long moved;
@@ -373,15 +394,14 @@ public class MigrationBatchConvergenceTests : PostgresTestBase {
         await Assert.That(calls).IsLessThanOrEqualTo((rows / limit) + 5);
       } while (moved > 0);
 
-      await Task.Delay(1500);
-      await _execAsync(connection, "SELECT pg_stat_clear_snapshot();");
-      var seqRows = await _scalarAsync(connection, SEQ_TUP_SQL) - before;
+      var seqRows = await _sequentialRowsReadAsync(connection) - before;
       Console.WriteLine($"[pass cost] rows={rows} limit={limit} calls={calls} seq_tup_read={seqRows}");
 
-      // Measured, by mutating this file back to the design it replaces: the worklist reads ~400
-      // rows sequentially across the whole pass, the predicate version ~763,000. The bound sits
-      // fifty times above the former and nearly forty below the latter, so it fails a partial
-      // return to that shape and not merely a complete one.
+      // One slice per call and the call that finds the worklist exhausted: the pass did the work it measures.
+      await Assert.That(calls).IsEqualTo((rows / limit) + 1);
+
+      // The bound is a tenth of the rows: a pass that re-reads the store reads it many times over, so it fails a
+      // partial return to that shape and not merely a complete one.
       await Assert.That(seqRows).IsLessThan((long)rows / 10);
 
       var left = await _scalarAsync(connection,

@@ -39,7 +39,9 @@ namespace Whizbang.Transports.AzureServiceBus;
 /// routed to it; null ⇒ every sample reports the unclassified domain class.</param>
 /// <exception cref="ArgumentNullException">Thrown when transport is null.</exception>
 public sealed class AsbBacklogPeek(ITransport transport, TagOptions? tagOptions = null) : IBacklogPeek {
-  private readonly ITransport _transport = transport ?? throw new ArgumentNullException(nameof(transport));
+  // The registered transport is the operating-mode guard around the real one (#2712): read the real one.
+  private readonly ITransport _transport = Whizbang.Core.OperatingMode.TransportDecorators.Innermost(
+    transport ?? throw new ArgumentNullException(nameof(transport)));
   private readonly TagOptions? _tagOptions = tagOptions;
 
   /// <inheritdoc />

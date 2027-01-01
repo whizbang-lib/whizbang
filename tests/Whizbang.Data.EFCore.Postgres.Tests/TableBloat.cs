@@ -2,12 +2,17 @@
 // SPDX-License-Identifier: MIT
 
 using Npgsql;
+using Whizbang.Data.EFCore.Postgres.Tests.TestSupport;
 
 namespace Whizbang.Data.EFCore.Postgres.Tests;
 
 /// <summary>
 /// Real bloat on a framework table (<c>wh_settings</c>), for the tests that prove a rewrite reclaims space.
 /// </summary>
+/// <remarks>
+/// Only on <see cref="CleanupHorizonServer"/> (#3257): a class whose tests use it overrides
+/// <see cref="EFCoreTestBase.UsesTheCleanupHorizonServer"/>, and the wait refuses any other server.
+/// </remarks>
 internal static class TableBloat {
   /// <summary>Real bloat: fill a framework table, delete most of it, keep it over the candidate
   /// floor — the heap stays sized for the dead rows until something rewrites it.</summary>
@@ -16,7 +21,7 @@ internal static class TableBloat {
     await conn.OpenAsync(ct);
     // Issue #671: the carve deletes the heap TAIL, and plain autovacuum can truncate that tail
     // between the request-time measure and the winner's re-measure, collapsing the before-ratio so
-    // even a perfect VACUUM FULL cannot beat it and the step reports "ineffective". The product is
+    // even a perfect VACUUM FULL cannot beat it and the step reports no gain. The product is
     // right to say so; the test must own the heap it measures, so autovacuum is switched off for
     // this table for the test's lifetime (the database is per test).
     await using (var pin = conn.CreateCommand()) {
@@ -53,20 +58,24 @@ internal static class TableBloat {
   ///
   /// <para>That is what made this test flaky on a shared container: with another suite running
   /// against its own database on the same server, the rewrite reclaimed nothing and the step
-  /// correctly reported it as ineffective. PostgreSQL says as much when asked --
+  /// correctly reported no gain. PostgreSQL says as much when asked --
   /// <c>VACUUM (FULL, VERBOSE)</c> reported "0 removable, 20022 nonremovable row versions" -- and a
   /// second rewrite did no better, because the horizon, not the rewrite, was the problem. Nothing
-  /// was wrong with the product: a rewrite that cannot reclaim SHOULD stay queued for the next
-  /// boot, which is exactly what it did.</para>
+  /// was wrong with the product: it reported the dead rows it had to keep, and kept the request.</para>
   ///
   /// <para>The snapshot's own xmax after the DELETE is a transaction id no older than it, so once
   /// the cluster's oldest running transaction reaches that mark, every transaction that could
   /// still have seen those rows has finished and they are removable by definition. This polls
   /// because a cleanup horizon is external state with nothing to subscribe to; it is a wait on a
   /// real condition rather than a sleep chosen by feel.</para>
+  ///
+  /// <para>Waiting on the shared container was still a wait on every other test: a full run held the
+  /// horizon past the minute below (#3257). So it runs only on <see cref="CleanupHorizonServer"/>,
+  /// whose horizon only the tests that wait for it move, and refuses any other server.</para>
   /// </remarks>
   internal static async Task WaitUntilTheDeletedRowsAreRemovableAsync(
       NpgsqlConnection conn, CancellationToken ct) {
+    await CleanupHorizonServer.RefuseAnyOtherServerAsync(conn, ct);
     long deletedThrough;
     await using (var mark = conn.CreateCommand()) {
       mark.CommandText = "SELECT pg_snapshot_xmax(pg_current_snapshot())::TEXT::BIGINT";

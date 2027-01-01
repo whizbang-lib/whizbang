@@ -345,6 +345,49 @@ public class RabbitMQTransportFailurePathTests {
   }
 
   [Test]
+  public async Task ProcessMessage_IsClaimHeaderBooleanTrue_WithOriginalEnvelopeType_DeserializesAsClaimEnvelopeAsync() {
+    var (channel, handled, _, _) = await _subscribeAsync();
+
+    var claim = new MessageBodyClaim(
+      ProviderName: "test-store",
+      StorageKey: "rmq-claim-key",
+      Size: 512_000,
+      ContentHash: "sha256-deadbeef",
+      ContentType: "application/json",
+      UploadedAt: new DateTimeOffset(2026, 12, 18, 12, 0, 0, TimeSpan.Zero));
+    const string originalEnvelopeType =
+      "Whizbang.Core.Observability.MessageEnvelope`1[[Unregistered.BigEvent, Unregistered.Contracts]], Whizbang.Core";
+    var claimEnvelope = new MessageEnvelope<BodyClaimEnvelopePayload> {
+      MessageId = Whizbang.Core.ValueObjects.MessageId.From((Guid)Whizbang.Core.ValueObjects.TrackedGuid.New()),
+      Payload = new BodyClaimEnvelopePayload(claim, "application/json", originalEnvelopeType),
+      Hops = [new MessageHop {
+        Type = HopType.Current,
+        ServiceInstance = ServiceInstanceInfo.Unknown,
+        Timestamp = new DateTimeOffset(2026, 12, 18, 12, 0, 0, TimeSpan.Zero),
+      }],
+      DispatchContext = new MessageDispatchContext { Mode = Whizbang.Core.Dispatch.DispatchModes.Local, Source = MessageSource.Local },
+    };
+    var claimTypeInfo = (System.Text.Json.Serialization.Metadata.JsonTypeInfo<MessageEnvelope<BodyClaimEnvelopePayload>>)
+      RabbitTestWire.JsonOptions.GetTypeInfo(typeof(MessageEnvelope<BodyClaimEnvelopePayload>));
+    var body = JsonSerializer.SerializeToUtf8Bytes(claimEnvelope, claimTypeInfo);
+
+    var props = new BasicProperties {
+      MessageId = claimEnvelope.MessageId.Value.ToString(),
+      Headers = new Dictionary<string, object?> {
+        ["EnvelopeType"] = Encoding.UTF8.GetBytes(originalEnvelopeType),
+        [BodyOffloadPostSerializeHook.IS_CLAIM_METADATA_KEY] = true,
+        [BodyOffloadPostSerializeHook.ORIGINAL_TYPE_METADATA_KEY] = Encoding.UTF8.GetBytes(originalEnvelopeType),
+      },
+    };
+
+    await RabbitTestWire.DeliverAsync(channel, props, body, 1);
+
+    await Assert.That(handled).Count().IsEqualTo(1);
+    await Assert.That(handled[0].Envelope.Payload).IsTypeOf<BodyClaimEnvelopePayload>();
+    await Assert.That(channel.AckAttempts).Count().IsEqualTo(1);
+  }
+
+  [Test]
   public async Task ProcessMessage_PausedSubscription_NacksWithRequeueAsync() {
     var (channel, handled, subscription, _) = await _subscribeAsync();
 
@@ -459,14 +502,20 @@ public class RabbitMQTransportFailurePathTests {
   public async Task SubscribeAsync_DeadLetterEnabled_DeclaresDlxDlqAndBindingAsync() {
     var (channel, _, _, _) = await _subscribeAsync(); // AutoDeclareDeadLetterExchange defaults to true
 
-    await Assert.That(channel.DeclaredExchanges.Contains(("test-exchange.dlx", "fanout", true, false))).IsTrue()
-      .Because("The dead-letter exchange must be a durable fanout named '<exchange>.dlx'.");
+    // #2421: one DIRECT dead-letter exchange per exchange; the queue dead-letters with its own DLQ name as the routing
+    // key, and the DLQ is bound only on that key, so a poison message reaches its own service's DLQ and no other.
+    await Assert.That(channel.DeclaredExchanges.Contains(("test-exchange.dlx.direct", "direct", true, false))).IsTrue()
+      .Because("The dead-letter exchange must be a durable direct exchange named '<exchange>.dlx.direct'.");
+    await Assert.That(channel.DeclaredExchanges.Any(e => e.Type == "fanout")).IsFalse()
+      .Because("a fanout dead-letter exchange copies one queue's poison into every subscriber's DLQ (#2421)");
     await Assert.That(channel.DeclaredQueues.Any(q => q.Queue == "test-subscriber-test-exchange.dlq")).IsTrue();
-    await Assert.That(channel.QueueBindings.Contains(
-      ("test-subscriber-test-exchange.dlq", "test-exchange.dlx", ""))).IsTrue();
+    await Assert.That(channel.QueueBindings.Where(b => b.Queue == "test-subscriber-test-exchange.dlq")).IsEquivalentTo(
+      [("test-subscriber-test-exchange.dlq", "test-exchange.dlx.direct", "test-subscriber-test-exchange.dlq")]);
 
     var mainQueue = channel.DeclaredQueues.Single(q => q.Queue == "test-subscriber-test-exchange");
-    await Assert.That((string)mainQueue.Arguments!["x-dead-letter-exchange"]!).IsEqualTo("test-exchange.dlx");
+    await Assert.That((string)mainQueue.Arguments!["x-dead-letter-exchange"]!).IsEqualTo("test-exchange.dlx.direct");
+    await Assert.That((string)mainQueue.Arguments!["x-dead-letter-routing-key"]!)
+      .IsEqualTo("test-subscriber-test-exchange.dlq");
   }
 
   [Test]

@@ -36,7 +36,7 @@ namespace Whizbang.Data.Dapper.Postgres.Tests.Perspectives;
 [Category("Shard4")]
 public class DapperPerspectiveRowVersionTests : PostgresTestBase {
 
-  private const string TABLE = "wh_per_dapper_rowversion_test";
+  private const string TABLE = "wh_per_dapper_rowversion_test__store";
   private JsonSerializerOptions _jsonOptions = null!;
 
   [Before(Test)]
@@ -112,6 +112,25 @@ public class DapperPerspectiveRowVersionTests : PostgresTestBase {
     await Assert.That(after.Version.Value).IsNotEqualTo(0L);
     await Assert.That(after.Metadata!.CommitSequence).IsEqualTo(7L)
       .Because("the runner's idempotency filter reads this in the same statement as the version");
+  }
+
+  /// <summary>
+  /// #3360: the apply read returns the events counted since the stream's newest snapshot, and null for a row that records
+  /// none, as one an earlier release wrote.
+  /// </summary>
+  [Test]
+  [Timeout(120000)]
+  public async Task ReadForApply_ReturnsTheEventsCountedSinceTheSnapshot_OrNullWhenTheRowRecordsNoneAsync(CancellationToken cancellationToken) {
+    var store = _store();
+    var (counted, earlier) = (Guid.CreateVersion7(), Guid.CreateVersion7());
+    var metadata = _metadata(7);
+    metadata.EventsSinceSnapshot = 42;
+
+    await store.UpsertAsync(counted, _model("counted"), new PerspectiveScope(), false, metadata, cancellationToken);
+    await store.UpsertAsync(earlier, _model("earlier"), new PerspectiveScope(), false, _metadata(7), cancellationToken);
+
+    await Assert.That((await store.ReadForApplyAsync(counted, cancellationToken)).Metadata!.EventsSinceSnapshot).IsEqualTo(42);
+    await Assert.That((await store.ReadForApplyAsync(earlier, cancellationToken)).Metadata!.EventsSinceSnapshot).IsNull();
   }
 
   /// <summary>
@@ -333,7 +352,7 @@ public class DapperPerspectiveRowVersionTests : PostgresTestBase {
       .Because("a refused write writes nothing -- the promoted column is not half-applied either");
   }
 
-  /// <summary>A model that opts into event-id ordering.</summary>
+  /// <summary>A model that opts into the versioned guard (by stream position, #3153).</summary>
   internal sealed class VersionedTestModel : IVersionedApplyTarget {
     public string Name { get; set; } = "";
   }
@@ -356,26 +375,62 @@ public class DapperPerspectiveRowVersionTests : PostgresTestBase {
   }
 
   /// <summary>
-  /// A live write to a versioned model whose event id sorts below the stored one is still refused: the live apply
-  /// keeps its event-id ordering (#1819).
+  /// A live write to a versioned model of an event the stream holds before the row's own is refused (#1819). The ids
+  /// sort against the stream (#3153): the earlier event carries the later id, so the refusal is by stream version.
   /// </summary>
   [Test]
   [Timeout(120000)]
   [Arguments(true)]
   [Arguments(false)]
-  public async Task VersionedTarget_LiveWriteWithAnEarlierEventId_IsRefusedAsync(bool checkedWrite, CancellationToken cancellationToken) {
+  public async Task VersionedTarget_LiveWriteOfAnEarlierStreamEvent_IsRefusedAsync(bool checkedWrite, CancellationToken cancellationToken) {
     var store = _versionedStore();
     var id = Guid.NewGuid();
+    await _storeEventAsync(id, _laterEventId, 1, cancellationToken);
+    await _storeEventAsync(id, _earlierEventId, 2, cancellationToken);
     await store.TryUpsertAsync(id, new VersionedTestModel { Name = "later" }, new PerspectiveScope(), false,
-      _metadata(null, _laterEventId), PerspectiveRowVersion.Unchecked, cancellationToken);
+      _metadata(null, _earlierEventId), PerspectiveRowVersion.Unchecked, cancellationToken);
     var version = checkedWrite ? (await store.ReadForApplyAsync(id, cancellationToken)).Version : PerspectiveRowVersion.Unchecked;
 
     var written = await store.TryUpsertAsync(id, new VersionedTestModel { Name = "earlier" }, new PerspectiveScope(), false,
-      _metadata(null, _earlierEventId), version, cancellationToken);
+      _metadata(null, _laterEventId), version, cancellationToken);
 
     await Assert.That(written).IsFalse();
     await Assert.That(await _nameAsync(id, cancellationToken)).IsEqualTo("later")
       .Because("a live event the row has already moved past is skipped, not applied backwards");
+  }
+
+  /// <summary>
+  /// #3153: a live write to a versioned model of an event the stream holds after the row's own lands, though its id sorts
+  /// before the row's, as an event derived from an older cause does.
+  /// </summary>
+  [Test]
+  [Timeout(120000)]
+  public async Task VersionedTarget_LiveWriteOfALaterStreamEventWithAnOlderId_LandsAsync(CancellationToken cancellationToken) {
+    var store = _versionedStore();
+    var id = Guid.NewGuid();
+    await _storeEventAsync(id, _laterEventId, 1, cancellationToken);
+    await _storeEventAsync(id, _earlierEventId, 2, cancellationToken);
+    await store.TryUpsertAsync(id, new VersionedTestModel { Name = "first" }, new PerspectiveScope(), false,
+      _metadata(null, _laterEventId), PerspectiveRowVersion.Unchecked, cancellationToken);
+    var version = (await store.ReadForApplyAsync(id, cancellationToken)).Version;
+
+    var written = await store.TryUpsertAsync(id, new VersionedTestModel { Name = "derived" }, new PerspectiveScope(), false,
+      _metadata(null, _earlierEventId), version, cancellationToken);
+
+    await Assert.That(written).IsTrue();
+    await Assert.That(await _nameAsync(id, cancellationToken)).IsEqualTo("derived");
+  }
+
+  private async Task _storeEventAsync(Guid streamId, string eventId, int version, CancellationToken cancellationToken) {
+    await using var conn = new NpgsqlConnection(ConnectionString);
+    await conn.OpenAsync(cancellationToken);
+    await using var cmd = new NpgsqlCommand(
+      "INSERT INTO wh_event_store (event_id, stream_id, aggregate_id, aggregate_type, event_type, version) "
+      + "VALUES (@e, @s, @s, 'Tests', 'Tests.Event, Tests', @v)", conn);
+    cmd.Parameters.AddWithValue("e", Guid.Parse(eventId));
+    cmd.Parameters.AddWithValue("s", streamId);
+    cmd.Parameters.AddWithValue("v", version);
+    await cmd.ExecuteNonQueryAsync(cancellationToken);
   }
 
   /// <summary>

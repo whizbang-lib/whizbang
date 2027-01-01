@@ -26,7 +26,7 @@ public class IntegrityDeliveryDeferralTests {
     [LifecycleStage.LocalImmediateInline, LifecycleStage.PreOutboxInline, LifecycleStage.PostInboxInline];
 
   private static RequestRedeliveryCommand _command(string requester = "consumer-svc") => new() {
-    RuleFingerprint = IntegrityPairGuard.Fallback.Stamp(null),
+    RuleFingerprint = RuleFingerprint.From(CatalogRuleFingerprintSource.Empty.RulesFor(null)),
     RequesterService = requester,
     Topic = "repair-topic",
     EventTypes = ["Contracts.OrderPlaced, Contracts"],

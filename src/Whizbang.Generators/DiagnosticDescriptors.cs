@@ -11,15 +11,20 @@ namespace Whizbang.Generators;
 /// <tests>tests/Whizbang.Generators.Tests/DiagnosticDescriptorsTests.cs</tests>
 public static class DiagnosticDescriptors {
   /// <summary>
-  /// Diagnostic IDs that were declared but never reported and have been retired (#1427). A retired ID is
-  /// never given a new meaning, so a suppression or a search for it can never match something else.
+  /// Diagnostic IDs that have been retired: declared but never reported (#1427), or no longer needed (WHIZ810, #1911:
+  /// a dictionary member is now stored as an array of key/value pairs, so nothing asks for the rewrite it suggested).
+  /// WHIZ611 (#2613) was folded into WHIZ612, which reports every wait raced by hand, not only channel waits.
+  /// A retired ID is never given a new meaning, so a suppression or a search for it can never match something else.
   /// </summary>
   /// <tests>tests/Whizbang.Generators.Tests/DiagnosticDescriptorsTests.cs:RetiredDiagnosticIds_AreNeverDeclaredAgainAsync</tests>
   public static readonly System.Collections.Immutable.ImmutableArray<string> RETIRED_IDS = [
-    "WHIZ003", "WHIZ005", "WHIZ020", "WHIZ023", "WHIZ042", "WHIZ050", "WHIZ051", "WHIZ052", "WHIZ057", "WHIZ803",
+    "WHIZ003", "WHIZ005", "WHIZ017", "WHIZ020", "WHIZ023", "WHIZ042", "WHIZ050", "WHIZ051", "WHIZ052", "WHIZ057", "WHIZ611", "WHIZ803", "WHIZ810", "WHIZ813",
   ];
 
   private const string CATEGORY = "Whizbang.SourceGeneration";
+
+  /// <summary>The category of the diagnostics about what a receptor does in its own body.</summary>
+  private const string RECEPTOR_SAFETY_CATEGORY = "Whizbang.ReceptorSafety";
 
   /// <summary>
   /// WHIZ001: Info - Receptor discovered during source generation.
@@ -239,14 +244,108 @@ public static class DiagnosticDescriptors {
   /// </summary>
   /// <docs>operations/diagnostics/whiz029</docs>
   /// <tests>tests/Whizbang.Generators.Tests/WhizbangIdAcceptAnyVersionTests.cs:RoutesThatDisagree_KeepTheUuidV7RuleAndReportWhiz029AtTheOptInAsync</tests>
+  /// <tests>tests/Whizbang.Generators.Tests/WhizbangIdVersionsTests.cs:AcceptAnyVersionAgainstAList_TakesTheListAndReportsWhiz029Async</tests>
   public static readonly DiagnosticDescriptor WhizbangIdAcceptAnyVersionDisagrees = new(
       id: "WHIZ029",
       title: "WhizbangId AcceptAnyVersion Disagrees",
-      messageFormat: "AcceptAnyVersion = true on this [WhizbangId] is ignored: another [WhizbangId] for '{0}' does not set it, so the id keeps the UUIDv7 rule. Set AcceptAnyVersion the same on every [WhizbangId] for this id.",
+      messageFormat: "AcceptAnyVersion = true on this [WhizbangId] is ignored: another [WhizbangId] for '{0}' does not set it, so the id accepts {1} only. Set AcceptAnyVersion the same on every [WhizbangId] for this id.",
       category: CATEGORY,
       defaultSeverity: DiagnosticSeverity.Warning,
       isEnabledByDefault: true,
-      description: "The same strongly-typed id is declared through more than one [WhizbangId] (the type, a property or a parameter), and only some of them set AcceptAnyVersion. The generated id takes UUIDv7 only, whatever order the attributes are found in."
+      description: "The same strongly-typed id is declared through more than one [WhizbangId] (the type, a property or a parameter), and only some of them set AcceptAnyVersion. The generated id takes the versions the others accept (UUIDv7, or their Versions list), whatever order the attributes are found in."
+  );
+
+  /// <summary>
+  /// WHIZ048: Warning - A [WhizbangId] Versions list is narrowed by another [WhizbangId] for the same id (#2516).
+  /// </summary>
+  /// <docs>operations/diagnostics/whiz048</docs>
+  /// <tests>tests/Whizbang.Generators.Tests/WhizbangIdVersionsTests.cs:RoutesThatDisagree_TakeTheCommonVersionsAndReportWhiz048AtTheNarrowedListAsync</tests>
+  public static readonly DiagnosticDescriptor WhizbangIdVersionsNarrowed = new(
+      id: "WHIZ048",
+      title: "WhizbangId Versions Narrowed",
+      messageFormat: "The Versions on this [WhizbangId] are narrowed: the [WhizbangId] declarations for '{0}' list different versions, so the id accepts the ones they have in common, {1}. List the same Versions on every [WhizbangId] for this id.",
+      category: CATEGORY,
+      defaultSeverity: DiagnosticSeverity.Warning,
+      isEnabledByDefault: true,
+      description: "The same strongly-typed id is declared through more than one [WhizbangId] (the type, a property or a parameter), and they list different Versions (an omitted Versions is UUIDv7). The generated id accepts only the versions every declaration lists, whatever order the attributes are found in."
+  );
+
+  /// <summary>
+  /// WHIZ039: Error - A [WhizbangId] writes both AcceptAnyVersion = true and Versions (#2516).
+  /// </summary>
+  /// <docs>operations/diagnostics/whiz039</docs>
+  /// <tests>tests/Whizbang.Generators.Tests/WhizbangIdVersionsTests.cs:AcceptAnyVersionAndVersions_ReportWhiz039AtTheAttributeAsync</tests>
+  public static readonly DiagnosticDescriptor WhizbangIdAcceptAnyVersionWithVersions = new(
+      id: "WHIZ039",
+      title: "WhizbangId AcceptAnyVersion With Versions",
+      messageFormat: "This [WhizbangId] for '{0}' writes both AcceptAnyVersion = true and Versions. Write Versions to list the accepted versions, or AcceptAnyVersion = true to accept any non-empty Guid, not both.",
+      category: CATEGORY,
+      defaultSeverity: DiagnosticSeverity.Error,
+      isEnabledByDefault: true,
+      description: "AcceptAnyVersion = true accepts any non-empty Guid and Versions lists the accepted UUID versions; together they contradict each other."
+  );
+
+  /// <summary>
+  /// WHIZ045: Error - A [WhizbangId] type declares a member named IsAccepted, which the generated id declares (#2516).
+  /// </summary>
+  /// <docs>operations/diagnostics/whiz045</docs>
+  /// <tests>tests/Whizbang.Generators.Tests/WhizbangIdVersionsTests.cs:AnIdThatDeclaresIsAccepted_ReportsWhiz045Async</tests>
+  public static readonly DiagnosticDescriptor WhizbangIdDeclaresIsAccepted = new(
+      id: "WHIZ045",
+      title: "WhizbangId Declares IsAccepted",
+      messageFormat: "'{0}' declares a member named IsAccepted, which the generated id declares to say whether its version rule accepts a value. Rename the member.",
+      category: CATEGORY,
+      defaultSeverity: DiagnosticSeverity.Error,
+      isEnabledByDefault: true,
+      description: "Every generated WhizbangId declares public static bool IsAccepted(Guid), which the stream-id report and an allow-list id's From use. A member of the same name on the id type, as written, collides with it."
+  );
+
+  /// <summary>
+  /// WHIZ046: Error - <c>DeriveFrom</c> is called on a pinned [WhizbangId] that refuses UUIDv7, the version it derives
+  /// (#2516, #2604). Reported at the call; a pinned id that is never derived is not an error.
+  /// </summary>
+  /// <docs>operations/diagnostics/whiz046</docs>
+  /// <tests>tests/Whizbang.Generators.Tests/WhizbangIdDeriveFromTests.cs:ADeriveFromCall_OnAPinnedIdThatRefusesUuidV7_ReportsWhiz046AtTheCallAsync</tests>
+  /// <tests>tests/Whizbang.Generators.Tests/WhizbangIdDeriveFromTests.cs:APinnedIdThatRefusesUuidV7_WithNoDeriveFromCall_StaysQuietAsync</tests>
+  public static readonly DiagnosticDescriptor WhizbangIdDerivesARefusedVersion = new(
+      id: "WHIZ046",
+      title: "DeriveFrom On A WhizbangId That Refuses UUIDv7",
+      messageFormat: "'{0}.DeriveFrom' derives a UUIDv7, but '{0}' accepts only {1}, so its own From would refuse every id it derives. Add UuidVersions.V7 to its Versions, or create these ids another way.",
+      category: CATEGORY,
+      defaultSeverity: DiagnosticSeverity.Error,
+      isEnabledByDefault: true,
+      description: "DeriveFrom(handling, purpose) derives every id as a UUIDv7 from the id type's pin. Called on a pinned id whose Versions leave out version 7, it would derive values that id's own From, Parse and JSON reader refuse, so the call is an error. The pin alone is not: a pinned id that is never derived reports nothing."
+  );
+
+  /// <summary>
+  /// WHIZ043: Error - A [WhizbangId] accepts no UUID version (#2516).
+  /// </summary>
+  /// <docs>operations/diagnostics/whiz043</docs>
+  /// <tests>tests/Whizbang.Generators.Tests/WhizbangIdVersionsTests.cs:EmptyVersions_ReportWhiz043Async</tests>
+  /// <tests>tests/Whizbang.Generators.Tests/WhizbangIdVersionsTests.cs:RoutesWithNoVersionInCommon_ReportWhiz043Async</tests>
+  public static readonly DiagnosticDescriptor WhizbangIdAcceptsNoVersion = new(
+      id: "WHIZ043",
+      title: "WhizbangId Accepts No Version",
+      messageFormat: "'{0}' accepts no UUID version: {1}. List at least one version in Versions, the same on every [WhizbangId] for this id.",
+      category: CATEGORY,
+      defaultSeverity: DiagnosticSeverity.Error,
+      isEnabledByDefault: true,
+      description: "A strongly-typed id must accept at least one UUID version through From, Parse, the explicit cast and JSON. Its Versions list is empty, or the [WhizbangId] declarations for it (the type, a property, a parameter) list no version in common."
+  );
+
+  /// <summary>
+  /// WHIZ044: Error - A [WhizbangId] Versions value has bits outside versions 1 to 8 (#2516).
+  /// </summary>
+  /// <docs>operations/diagnostics/whiz044</docs>
+  /// <tests>tests/Whizbang.Generators.Tests/WhizbangIdVersionsTests.cs:VersionsWithBitsOutsideOneToEight_ReportWhiz044Async</tests>
+  public static readonly DiagnosticDescriptor WhizbangIdVersionsOutOfRange = new(
+      id: "WHIZ044",
+      title: "WhizbangId Versions Outside 1 To 8",
+      messageFormat: "'{0}' lists bits {1} in Versions that name no UUID version. Use the UuidVersions flags (V1 to V8) only.",
+      category: CATEGORY,
+      defaultSeverity: DiagnosticSeverity.Error,
+      isEnabledByDefault: true,
+      description: "Each UuidVersions flag is the bit of its version number, 1 to 8. A cast such as (UuidVersions)1 or a bit above 8 names no version and would otherwise be dropped without a word, leaving an id that accepts fewer versions than written."
   );
 
   /// <summary>
@@ -503,6 +602,25 @@ public static class DiagnosticDescriptors {
       description: "Nested types used in messages must also have serializable properties."
   );
 
+  /// <summary>
+  /// WHIZ064: Info - A vector property an event reaches stays a JSON array in the stored body, because no stored-vector
+  /// path can name it: it is inside a collection element, behind a polymorphic member, or in a type that refers back
+  /// to itself (#2624).
+  /// </summary>
+  /// <docs>operations/diagnostics/whiz064</docs>
+  /// <tests>tests/Whizbang.Generators.Tests/MessageJsonContextStoredVectorTests.cs:Generator_AVectorInsideACollectionElement_GetsNoPath_AndIsReportedAsync</tests>
+  /// <tests>tests/Whizbang.Generators.Tests/MessageJsonContextStoredVectorTests.cs:Generator_ATypeThatRefersBackToItself_StopsAtTheCycle_AndIsReportedAsync</tests>
+  /// <tests>tests/Whizbang.Generators.Tests/MessageJsonContextStoredVectorTests.cs:Generator_AVectorBehindAPolymorphicMember_GetsNoPath_AndIsReportedAsync</tests>
+  public static readonly DiagnosticDescriptor VectorStoredAsJsonArray = new(
+      id: "WHIZ064",
+      title: "Vector stays a JSON array in the stored event body",
+      messageFormat: "The vector reached through '{0}' on event '{1}' stays a JSON array in the stored body: {2}",
+      category: CATEGORY,
+      defaultSeverity: DiagnosticSeverity.Info,
+      isEnabledByDefault: true,
+      description: "Vector properties of stored events are packed as binary32 by default, by path. A vector inside a collection element, behind a polymorphic member, or in a type that refers back to itself has no path, so it is stored as JSON numbers. Nothing is lost; it takes more space."
+  );
+
   // ========================================
   // Guid Usage Diagnostics (WHIZ055-057)
   // ========================================
@@ -516,11 +634,11 @@ public static class DiagnosticDescriptors {
   public static readonly DiagnosticDescriptor GuidNewGuidUsage = new(
       id: "WHIZ055",
       title: "Guid.NewGuid() Usage",
-      messageFormat: "Use TrackedGuid.New() or a [WhizbangId] type instead of Guid.NewGuid(). UUIDv4 is not time-ordered.",
+      messageFormat: "Use TrackedGuid.New() or a [WhizbangId] type instead of Guid.NewGuid(). UUIDv4 is not time-ordered; with interception on (the default) this call is replaced with TrackedGuid.New().", // review-checks:allow (the message names the call; it does not make one)
       category: CATEGORY,
       defaultSeverity: DiagnosticSeverity.Warning,
       isEnabledByDefault: true,
-      description: "Guid.NewGuid() creates UUIDv4 which is not time-ordered. Use TrackedGuid.New() or a [WhizbangId] type for UUIDv7 with sub-millisecond precision."
+      description: "Guid.NewGuid() creates UUIDv4, which is not time-ordered. With Guid interception on (the default) the call is replaced with TrackedGuid.New(), a UUIDv7 with sub-millisecond precision; write TrackedGuid.New() or a [WhizbangId] type so the code says what it gets. [SuppressGuidInterception] keeps a deliberate v4." // review-checks:allow (the description names the call; it does not make one)
   );
 
   /// <summary>
@@ -532,26 +650,42 @@ public static class DiagnosticDescriptors {
   public static readonly DiagnosticDescriptor GuidCreateVersion7Usage = new(
       id: "WHIZ056",
       title: "Guid.CreateVersion7() Usage",
-      messageFormat: "Use TrackedGuid.New() for sub-millisecond precision instead of Guid.CreateVersion7()",
+      messageFormat: "Use TrackedGuid.New() for sub-millisecond precision instead of Guid.CreateVersion7(); with interception on (the default) this call is replaced with TrackedGuid.New()",
       category: CATEGORY,
       defaultSeverity: DiagnosticSeverity.Warning,
       isEnabledByDefault: true,
-      description: "Guid.CreateVersion7() only has millisecond precision. Use TrackedGuid.New() or a [WhizbangId] type for sub-millisecond precision."
+      description: "Guid.CreateVersion7() only has millisecond precision. With Guid interception on (the default) the call is replaced with TrackedGuid.New(), which orders within a millisecond by its counter; write TrackedGuid.New() or a [WhizbangId] type so the code says what it gets."
   );
 
   /// <summary>
-  /// WHIZ058: Info - Guid generation call intercepted and wrapped with TrackedGuid.
+  /// WHIZ037: Warning - a Guid built from bytes or a string, or parsed, flows into a message id, an event id or a
+  /// [StreamId] member (#2528). Interception cannot reach a constructor or a value from the wire.
+  /// </summary>
+  /// <docs>operations/diagnostics/whiz037</docs>
+  /// <tests>tests/Whizbang.Generators.Tests/NonTimeOrderedIdAnalyzerTests.cs:FlaggedShape_ReportsWHIZ037WarningAsync</tests>
+  public static readonly DiagnosticDescriptor NonTimeOrderedIdFlowsIntoId = new(
+      id: "WHIZ037",
+      title: "A Constructed Or Parsed Guid Flows Into An Id",
+      messageFormat: "{0} flows into {1}; event and message ids must be UUIDv7 (time-ordered) and stream ids should be. Mint it with TrackedGuid.New() or a [WhizbangId] type, or derive it from a message id.",
+      category: CATEGORY,
+      defaultSeverity: DiagnosticSeverity.Warning,
+      isEnabledByDefault: true,
+      description: "A Guid built with new Guid(bytes) or new Guid(\"...\"), or read with Guid.Parse or Guid.TryParse, carries whatever version its source had. Event and message ids that are not UUIDv7 are refused at run time, and a stream id that is not costs index locality. Guid interception cannot reach a constructor or a value from the wire, so this warning names the flow at compile time."
+  );
+
+  /// <summary>
+  /// WHIZ058: Info - Guid generation call intercepted and replaced with TrackedGuid.New() (#2528).
   /// </summary>
   /// <docs>operations/diagnostics/whiz058</docs>
   /// <tests>tests/Whizbang.Generators.Tests/GuidInterceptorGeneratorTests.cs:Generator_InterceptedCall_ReportsWHIZ058DiagnosticAsync</tests>
   public static readonly DiagnosticDescriptor GuidCallIntercepted = new(
       id: "WHIZ058",
       title: "Guid Call Intercepted",
-      messageFormat: "Intercepted {0} at {1}:{2} - wrapped with TrackedGuid for metadata tracking",
+      messageFormat: "Intercepted {0} at {1}:{2} - replaced with TrackedGuid.New(), a time-ordered UUIDv7",
       category: CATEGORY,
       defaultSeverity: DiagnosticSeverity.Info,
       isEnabledByDefault: true,
-      description: "A Guid generation call was intercepted and wrapped with TrackedGuid to enable metadata tracking. This allows Whizbang to validate time-ordering requirements at runtime."
+      description: "A Guid generation call was intercepted and replaced with TrackedGuid.New(), a UUIDv7 with counter precision, so the id is time-ordered wherever it is used. Interception is on by default; WhizbangGuidInterceptionEnabled=false turns it off, which is strongly advised against, and [SuppressGuidInterception] keeps one deliberate v4."
   );
 
   /// <summary>
@@ -845,6 +979,169 @@ public static class DiagnosticDescriptors {
       customTags: WellKnownDiagnosticTags.CompilationEnd
   );
 
+  /// <summary>
+  /// WHIZ118: Error: <c>DeriveFrom</c> is called on a strong id that has no pinned id (#2604).
+  /// </summary>
+  /// <docs>operations/diagnostics/whiz118</docs>
+  /// <tests>tests/Whizbang.Generators.Tests/Analyzers/StrongIdDeriveFromAnalyzerTests.cs</tests>
+  public static readonly DiagnosticDescriptor StrongIdDeriveFromNeedsPinnedId = new(
+      id: "WHIZ118",
+      title: "DeriveFrom on a strong id with no pinned id",
+      messageFormat: "'{0}' has no pinned id, so '{0}.DeriveFrom' cannot derive an id that survives a rename. Pin it with [PinnedId(\"<guid>\")] on its declaration, or [WhizbangId(PinnedId = \"<guid>\")] where it is declared.",
+      category: CATEGORY,
+      defaultSeverity: DiagnosticSeverity.Error,
+      isEnabledByDefault: true,
+      description: "A strong id derived from a handling is fixed by the id type's pinned id, never its name, so renaming or moving the type keeps the ids it derives. An id type with no pinned id has nothing to derive from; its generated DeriveFrom throws, and a call to it does not compile."
+  );
+
+  /// <summary>
+  /// WHIZ119: Error: the pinned-type ledger records a strong id whose pinned id no living id carries (#2604).
+  /// </summary>
+  /// <docs>operations/diagnostics/whiz119</docs>
+  /// <tests>tests/Whizbang.Generators.Tests/PinnedStrongIdTests.cs</tests>
+  public static readonly DiagnosticDescriptor StrongIdPinnedIdChanged = new(
+      id: "WHIZ119",
+      title: "A strong id's pinned id is gone from the compilation",
+      messageFormat: "The pinned-type ledger records strong id {0} ('{1}') but no [WhizbangId] in this compilation carries that pinned id. Changing a strong id's pinned id changes every id it derives; restore it, or, if the id type was removed on purpose, remove its entry from .whizbang/pinned-type-ledger.json.",
+      category: CATEGORY,
+      defaultSeverity: DiagnosticSeverity.Error,
+      isEnabledByDefault: true,
+      description: "A strong id's pinned id is the input every id it derives from a handling is fixed by. A changed pinned id makes a retry across the deploy derive different ids, so the ledger treats it as an error rather than the warning (WHIZ121) a message or perspective entry gets.",
+      customTags: WellKnownDiagnosticTags.CompilationEnd
+  );
+
+  /// <summary>
+  /// WHIZ123: Error: the declarations of one strong id pin it differently (#2604).
+  /// </summary>
+  /// <docs>operations/diagnostics/whiz123</docs>
+  /// <tests>tests/Whizbang.Generators.Tests/WhizbangIdDeriveFromTests.cs</tests>
+  /// <tests>tests/Whizbang.Generators.Tests/Analyzers/PinnedIdAnalyzerTests.cs</tests>
+  public static readonly DiagnosticDescriptor WhizbangIdPinnedIdDisagrees = new(
+      id: "WHIZ123",
+      title: "A strong id is pinned two ways",
+      messageFormat: "Pinned id '{0}' for '{1}' disagrees with '{2}', which another declaration of the same id pins. Pin the id once, or the same way everywhere it is declared.",
+      category: CATEGORY,
+      defaultSeverity: DiagnosticSeverity.Error,
+      isEnabledByDefault: true,
+      description: "A strong id can be declared by a struct, a property or a parameter, and pinned by [PinnedId] on the struct or [WhizbangId(PinnedId = ...)] on any declaration. One id has one pinned id: the ids it derives depend on it."
+  );
+
+  // ==========================================================================
+  // WHIZ124-WHIZ129, WHIZ143: Perspective fan-out from another stream (#2618, #2620)
+  // A fan-out (IPerspectiveFanOutFor<TModel, TEvent>) targets the rows whose key column holds a foreign event's
+  // stream id. The key is read at build time, so it must be a declared, indexed column that holds a stream id and
+  // changes only through the row's own events. The generator leaves out every declaration that breaks a rule.
+  // ==========================================================================
+
+  /// <summary>
+  /// WHIZ124: Error - a fan-out's Targets does not name one key property of the model (#2618).
+  /// </summary>
+  /// <docs>operations/diagnostics/whiz124</docs>
+  /// <tests>tests/Whizbang.Generators.Tests/Analyzers/PerspectiveFanOutAnalyzerTests.cs:Whiz124_TargetsThatDoNotNameAKeyProperty_IsAnErrorAsync</tests>
+  /// <tests>tests/Whizbang.Generators.Tests/Analyzers/PerspectiveFanOutAnalyzerTests.cs:Whiz124_ATargetsThatDoesNotReturnTheKeyDirectly_IsAnErrorAsync</tests>
+  public static readonly DiagnosticDescriptor FanOutTargetsNamesNoKey = new(
+      id: "WHIZ124",
+      title: "Fan-out Targets does not name a key property",
+      messageFormat: "Targets on '{0}' does not name a key: write FanOut.By<{1}>(row => row.Key), naming one property of {1}, so the build can read the column the foreign event's rows are found by",
+      category: CATEGORY,
+      defaultSeverity: DiagnosticSeverity.Error,
+      isEnabledByDefault: true,
+      description: "A fan-out's key is read from Targets at build time, to register the column a foreign event's rows are found by. Targets must return FanOut.By<TModel>(row => row.Key) directly (an expression body, a getter that only returns it, or an auto-property initializer), and the selector must read one property off the row. Any other form cannot be read, so the fan-out is never registered."
+  );
+
+  /// <summary>
+  /// WHIZ125: Error - a fan-out's key is not a physical field (#2618).
+  /// </summary>
+  /// <docs>operations/diagnostics/whiz125</docs>
+  /// <tests>tests/Whizbang.Generators.Tests/Analyzers/PerspectiveFanOutAnalyzerTests.cs:AKeyThatBreaksOneRule_IsReportedForThatRuleAloneAsync</tests>
+  public static readonly DiagnosticDescriptor FanOutKeyNotPhysicalField = new(
+      id: "WHIZ125",
+      title: "Fan-out key is not a physical field",
+      messageFormat: "The fan-out key {0}.{1} that '{2}' targets rows by is not a [PhysicalField], so its rows cannot be found by a column. Mark it [PhysicalField].",
+      category: CATEGORY,
+      defaultSeverity: DiagnosticSeverity.Error,
+      isEnabledByDefault: true,
+      description: "A foreign event updates the rows whose key column holds its stream id, with one set-based UPDATE filtered on that column, and a rebuild finds the foreign events of a row by the same value. Both need the key to be a real column, which [PhysicalField] declares."
+  );
+
+  /// <summary>
+  /// WHIZ126: Error - a fan-out's key has no index (#2618).
+  /// </summary>
+  /// <docs>operations/diagnostics/whiz126</docs>
+  /// <tests>tests/Whizbang.Generators.Tests/Analyzers/PerspectiveFanOutAnalyzerTests.cs:AKeyThatBreaksOneRule_IsReportedForThatRuleAloneAsync</tests>
+  public static readonly DiagnosticDescriptor FanOutKeyNotIndexed = new(
+      id: "WHIZ126",
+      title: "Fan-out key is not indexed",
+      messageFormat: "The fan-out key {0}.{1} that '{2}' targets rows by has no [Indexed], so every foreign event would scan the table for its rows. Mark it [Indexed].",
+      category: CATEGORY,
+      defaultSeverity: DiagnosticSeverity.Error,
+      isEnabledByDefault: true,
+      description: "Every foreign event a fan-out receives filters the perspective's table on the key column. Without an index each one reads the whole table, so the key must carry [Indexed]."
+  );
+
+  /// <summary>
+  /// WHIZ127: Error - a fan-out's key cannot hold a stream id (#2618).
+  /// </summary>
+  /// <docs>operations/diagnostics/whiz127</docs>
+  /// <tests>tests/Whizbang.Generators.Tests/Analyzers/PerspectiveFanOutAnalyzerTests.cs:AKeyThatBreaksOneRule_IsReportedForThatRuleAloneAsync</tests>
+  public static readonly DiagnosticDescriptor FanOutKeyCannotHoldStreamId = new(
+      id: "WHIZ127",
+      title: "Fan-out key cannot hold a stream id",
+      messageFormat: "The fan-out key {0}.{1} that '{2}' targets rows by is '{3}', which cannot hold a stream id. A key is a Guid or a strongly typed id over one, nullable or not.",
+      category: CATEGORY,
+      defaultSeverity: DiagnosticSeverity.Error,
+      isEnabledByDefault: true,
+      description: "A fan-out targets the rows whose key equals the foreign event's stream id, so the key holds stream ids: a Guid, or a strongly typed id over one. A key of any other type never equals a stream id, and the fan-out would change no row."
+  );
+
+  /// <summary>
+  /// WHIZ128: Error - a set-based apply assigns a fan-out key (#2618).
+  /// </summary>
+  /// <docs>operations/diagnostics/whiz128</docs>
+  /// <tests>tests/Whizbang.Generators.Tests/Analyzers/PerspectiveFanOutAnalyzerTests.cs:Whiz128_ASetThatAssignsTheKey_IsAnErrorAsync</tests>
+  /// <tests>tests/Whizbang.Generators.Tests/Analyzers/PerspectiveFanOutAnalyzerTests.cs:Whiz128_ACollectiveHandlerThatAssignsAFanOutKey_IsAnErrorAsync</tests>
+  public static readonly DiagnosticDescriptor FanOutKeyAssigned = new(
+      id: "WHIZ128",
+      title: "Fan-out key is assigned by a set-based apply",
+      messageFormat: "'{0}' assigns {1}.{2}, the key '{3}' targets rows by. A fan-out key changes only through the row's own events; remove the setter, or change the key in the Apply of the row's own event.",
+      category: CATEGORY,
+      defaultSeverity: DiagnosticSeverity.Error,
+      isEnabledByDefault: true,
+      description: "A rebuild finds the foreign events that target a row from the key values the row takes while its own events are folded. A set-based apply (a fan-out's Apply or a [CollectiveApplyFor] handler) that assigned the key would move rows without the rebuild seeing it, so live and rebuilt rows would differ.",
+      customTags: WellKnownDiagnosticTags.CompilationEnd
+  );
+
+  /// <summary>
+  /// WHIZ129: Error - a fan-out names a type the generated registry cannot reach (#2620).
+  /// </summary>
+  /// <docs>operations/diagnostics/whiz129</docs>
+  /// <tests>tests/Whizbang.Generators.Tests/Analyzers/PerspectiveFanOutAnalyzerTests.cs:Whiz129_AFanOutTheGeneratedRegistryCannotReach_IsAnErrorAsync</tests>
+  /// <tests>tests/Whizbang.Generators.Tests/Analyzers/PerspectiveFanOutAnalyzerTests.cs:Whiz129_AFanOutOfAModelOrEventTheRegistryCannotReach_IsAnErrorAsync</tests>
+  public static readonly DiagnosticDescriptor FanOutTypeUnreachable = new(
+      id: "WHIZ129",
+      title: "Fan-out names a type the generated registry cannot reach",
+      messageFormat: "The fan-out declared by '{0}' names {1}, which is private or protected, so the fan-out registry generated beside it cannot name it. Make {1} internal or public.",
+      category: CATEGORY,
+      defaultSeverity: DiagnosticSeverity.Error,
+      isEnabledByDefault: true,
+      description: "Each fan-out is registered by code generated into the declaring assembly, which casts to the perspective, the model and the foreign event. A private or protected nested type cannot be named there, so the fan-out is left out of the registry and would never apply. Internal and public types are reachable."
+  );
+
+  /// <summary>
+  /// WHIZ143: Error - a fan-out's foreign event is a collective event (#2620).
+  /// </summary>
+  /// <docs>operations/diagnostics/whiz143</docs>
+  /// <tests>tests/Whizbang.Generators.Tests/Analyzers/PerspectiveFanOutAnalyzerTests.cs:Whiz143_AFanOutOfACollectiveEvent_IsAnErrorAsync</tests>
+  public static readonly DiagnosticDescriptor FanOutOfCollectiveEvent = new(
+      id: "WHIZ143",
+      title: "Fan-out of a collective event",
+      messageFormat: "'{0}' fans out {1}, a collective event. A collective carries its own scope and is applied from its own row; apply it with a [CollectiveApplyFor] handler on {2}, or fan out an event that is not collective.",
+      category: CATEGORY,
+      defaultSeverity: DiagnosticSeverity.Error,
+      isEnabledByDefault: true,
+      description: "The collective sink applies a collective event through its [CollectiveApplyFor] handlers, scoped by the scope the event carries; it never applies a collective as a fan-out, so a fan-out of one would be silently ignored. A collective is applied to a model with a [CollectiveApplyFor] handler; a fan-out is for an ordinary event of another stream."
+  );
+
   // ==========================================================================
   // WHIZ160-WHIZ163: Type-name handling (issue #698)
   // Type-name strings are keys all over the framework (clr_type_name, event_type, perspective
@@ -940,6 +1237,249 @@ public static class DiagnosticDescriptors {
   );
 
   // ==========================================================================
+  // WHIZ181: A [RequiresCapability] receptor the generator cannot register
+  // ==========================================================================
+
+  /// <summary>
+  /// WHIZ181: Error - a class carries [RequiresCapability] but generated code cannot name it, so the operating state
+  /// would not be applied to it (#2714).
+  /// </summary>
+  /// <docs>operations/diagnostics/whiz181</docs>
+  /// <tests>tests/Whizbang.Generators.Tests/RequiresCapabilityRegistryGeneratorTests.cs:Generator_AnUnnameableReceptor_IsReportedNotRegisteredAsync</tests>
+  public static readonly DiagnosticDescriptor RequiresCapabilityNotRegistrable = new(
+      id: "WHIZ181",
+      title: "A [RequiresCapability] receptor cannot be registered",
+      messageFormat: "{0} carries [RequiresCapability], but generated code cannot name it, so its capability would never be checked. Make it a non-generic internal or public class.",
+      category: CATEGORY,
+      defaultSeverity: DiagnosticSeverity.Error,
+      isEnabledByDefault: true,
+      description: "The operating state is applied to a receptor from a registry the generator fills at module load, because Whizbang.Core reads no attribute by reflection. A private or protected nested class, or an open generic one, cannot be named from the generated registration, and a receptor whose external effect is never gated must not build."
+  );
+
+  // ==========================================================================
+  // WHIZ183-WHIZ193: Named locks (#1390)
+  // ==========================================================================
+
+  /// <summary>
+  /// WHIZ183: A [LockDefinition] class must be a top-level partial class.
+  /// </summary>
+  /// <docs>operations/diagnostics/whiz183</docs>
+  /// <tests>tests/Whizbang.Generators.Tests/Locks/LockDiscoveryGeneratorTests.cs:Generator_ADefinitionThatIsNotPartial_IsReportedAsync</tests>
+  public static readonly DiagnosticDescriptor LockDefinitionNotPartial = new(
+      id: "WHIZ183",
+      title: "A [LockDefinition] class must be a top-level partial class",
+      messageFormat: "{0} carries [LockDefinition], but the generator can only add its Definition to a top-level, non-generic partial class. Declare it 'public sealed partial class'.",
+      category: CATEGORY,
+      defaultSeverity: DiagnosticSeverity.Error,
+      isEnabledByDefault: true,
+      description: "A lock is referenced by its type everywhere; the generator writes the type's static Definition into the class itself, which needs a partial, top-level, non-generic declaration."
+  );
+
+  /// <summary>
+  /// WHIZ184: A lock definition is invalid.
+  /// </summary>
+  /// <docs>operations/diagnostics/whiz184</docs>
+  /// <tests>tests/Whizbang.Generators.Tests/Locks/LockDiscoveryGeneratorTests.cs:Generator_AnInvalidDefinition_IsReportedWithItsProblemAsync</tests>
+  public static readonly DiagnosticDescriptor LockDefinitionInvalid = new(
+      id: "WHIZ184",
+      title: "A lock definition is invalid",
+      messageFormat: "Lock definition {0} is invalid: {1}",
+      category: CATEGORY,
+      defaultSeverity: DiagnosticSeverity.Error,
+      isEnabledByDefault: true,
+      description: "A lock's name is its stored identity and must not be blank; only a semaphore has more than one permit; Lease and WaitTimeout must be positive TimeSpan texts. The definition is checked when it is built so it never fails at its first use."
+  );
+
+  /// <summary>
+  /// WHIZ185: Two lock definitions share a name.
+  /// </summary>
+  /// <docs>operations/diagnostics/whiz185</docs>
+  /// <tests>tests/Whizbang.Generators.Tests/Locks/LockDiscoveryGeneratorTests.cs:Generator_TwoDefinitionsWithOneName_AreReportedAsync</tests>
+  public static readonly DiagnosticDescriptor LockNameNotUnique = new(
+      id: "WHIZ185",
+      title: "Two lock definitions share a name",
+      messageFormat: "{0} and {1} are both named '{2}'; a lock's name is its stored identity and must be unique",
+      category: CATEGORY,
+      defaultSeverity: DiagnosticSeverity.Error,
+      isEnabledByDefault: true,
+      description: "Holdings are stored by lock name. Two definitions with one name would share keys while disagreeing about kind, order or lease."
+  );
+
+  /// <summary>
+  /// WHIZ186: Two lock definitions share an Order.
+  /// </summary>
+  /// <docs>operations/diagnostics/whiz186</docs>
+  /// <tests>tests/Whizbang.Generators.Tests/Locks/LockDiscoveryGeneratorTests.cs:Generator_TwoDefinitionsWithOneOrder_AreReportedAsync</tests>
+  public static readonly DiagnosticDescriptor LockOrderTie = new(
+      id: "WHIZ186",
+      title: "Two lock definitions share an Order",
+      messageFormat: "{0} and {1} share Order {2}; give every lock its own Order so the acquisition order is total",
+      category: CATEGORY,
+      defaultSeverity: DiagnosticSeverity.Error,
+      isEnabledByDefault: true,
+      description: "A later step may only take a lock with a higher Order than every lock its operation holds, which prevents deadlock only when the order is total; a tie makes it partial."
+  );
+
+  /// <summary>
+  /// WHIZ187: A lock use cannot be registered.
+  /// </summary>
+  /// <docs>operations/diagnostics/whiz187</docs>
+  /// <tests>tests/Whizbang.Generators.Tests/Locks/LockDiscoveryGeneratorTests.cs:Generator_AnInvalidUse_IsReportedWithItsProblemAsync</tests>
+  public static readonly DiagnosticDescriptor LockUseInvalid = new(
+      id: "WHIZ187",
+      title: "A lock use cannot be registered",
+      messageFormat: "{0}: {1}",
+      category: CATEGORY,
+      defaultSeverity: DiagnosticSeverity.Error,
+      isEnabledByDefault: true,
+      description: "A [TakesLock], [ReleasesLock] or [RequiresLock] the generator cannot register would be silently ignored at run time, so every problem it can see (a missing or unreadable key or operation property, an operation id that is not a Guid, a session lock taken declaratively, an event taking a lock, a mode or a permit count the lock does not allow) stops the build."
+  );
+
+  /// <summary>
+  /// WHIZ188: A lock use waits without a timeout.
+  /// </summary>
+  /// <docs>operations/diagnostics/whiz188</docs>
+  /// <tests>tests/Whizbang.Generators.Tests/Locks/LockDiscoveryGeneratorTests.cs:Generator_AWaitWithNoTimeout_IsReportedAsync</tests>
+  public static readonly DiagnosticDescriptor LockWaitWithoutTimeout = new(
+      id: "WHIZ188",
+      title: "A lock use waits without a timeout",
+      messageFormat: "{0} waits for lock {1} on contention, but neither the use nor the lock names a WaitTimeout",
+      category: CATEGORY,
+      defaultSeverity: DiagnosticSeverity.Error,
+      isEnabledByDefault: true,
+      description: "A wait is bounded: a use that resolves to Wait must say how long, on the use or on its definition (3.1 of the plan)."
+  );
+
+  /// <summary>
+  /// WHIZ189: A command's locks disagree about contention.
+  /// </summary>
+  /// <docs>operations/diagnostics/whiz189</docs>
+  /// <tests>tests/Whizbang.Generators.Tests/Locks/LockDiscoveryGeneratorTests.cs:Generator_MixedContention_IsAWarningAsync</tests>
+  public static readonly DiagnosticDescriptor LockMixedContention = new(
+      id: "WHIZ189",
+      title: "A command's locks disagree about contention",
+      messageFormat: "{0} takes {1} with different contention policies; the whole acquire waits only when every lock resolves to Wait, otherwise it is refused at once",
+      category: CATEGORY,
+      defaultSeverity: DiagnosticSeverity.Warning,
+      isEnabledByDefault: true,
+      description: "A multi-lock acquire is one all-or-nothing call with one policy, so mixing Wait and Reject behaves as Reject."
+  );
+
+  /// <summary>
+  /// WHIZ190: A command takes one read-write lock both shared and exclusive.
+  /// </summary>
+  /// <docs>operations/diagnostics/whiz190</docs>
+  /// <tests>tests/Whizbang.Generators.Tests/Locks/LockDiscoveryGeneratorTests.cs:Generator_TakingOneLockSharedAndExclusive_IsReportedAsync</tests>
+  public static readonly DiagnosticDescriptor LockUpgrade = new(
+      id: "WHIZ190",
+      title: "A command takes one read-write lock both shared and exclusive",
+      messageFormat: "{0} takes lock {1} both shared and exclusive; a shared holding is never upgraded",
+      category: CATEGORY,
+      defaultSeverity: DiagnosticSeverity.Error,
+      isEnabledByDefault: true,
+      description: "Two readers upgrading is the textbook deadlock, so a shared holding is never upgraded to exclusive (D11)."
+  );
+
+  /// <summary>
+  /// WHIZ191: A fenced step takes a lock out of order.
+  /// </summary>
+  /// <docs>operations/diagnostics/whiz191</docs>
+  /// <tests>tests/Whizbang.Generators.Tests/Locks/LockDiscoveryGeneratorTests.cs:Generator_AFencedStepTakingALowerOrder_IsReportedAsync</tests>
+  public static readonly DiagnosticDescriptor LockStepOrder = new(
+      id: "WHIZ191",
+      title: "A fenced step takes a lock out of order",
+      messageFormat: "{0} requires lock {1} (Order {2}) and takes lock {3} (Order {4}); a later step may only take a lock with a higher Order than the locks its operation holds",
+      category: CATEGORY,
+      defaultSeverity: DiagnosticSeverity.Error,
+      isEnabledByDefault: true,
+      description: "A fenced step runs while its operation holds the required lock; taking a lower-ordered lock then can wait in a cycle no single acquire sees."
+  );
+
+  /// <summary>
+  /// WHIZ192: A saga's lock is invalid.
+  /// </summary>
+  /// <docs>operations/diagnostics/whiz192</docs>
+  /// <tests>tests/Whizbang.Generators.Tests/Locks/LockDiscoveryGeneratorTests.cs:Generator_AnInvalidSagaLock_IsReportedAndNotRegisteredAsync</tests>
+  public static readonly DiagnosticDescriptor SagaLockInvalid = new(
+      id: "WHIZ192",
+      title: "A saga's lock is invalid",
+      messageFormat: "[HoldsLock] on {0} cannot be registered: {1}",
+      category: CATEGORY,
+      defaultSeverity: DiagnosticSeverity.Error,
+      isEnabledByDefault: true,
+      description: "A saga holds a lock for its life or over a range of its hooks (5 of the plan); a declaration the generator cannot register would leave the saga running without the lock."
+  );
+
+  /// <summary>
+  /// WHIZ193: A saga takes a step-range lock out of order.
+  /// </summary>
+  /// <docs>operations/diagnostics/whiz193</docs>
+  /// <tests>tests/Whizbang.Generators.Tests/Locks/LockDiscoveryGeneratorTests.cs:Generator_AStepRangeLockOrderedBelowALifetimeLock_IsReportedAsync</tests>
+  /// <tests>tests/Whizbang.Generators.Tests/Locks/LockDiscoveryGeneratorTests.cs:Generator_TwoStepRangesSharingAStep_WithTheLaterOneOrderedLower_IsReportedAsync</tests>
+  public static readonly DiagnosticDescriptor SagaLockOrder = new(
+      id: "WHIZ193",
+      title: "A saga takes a step-range lock out of order",
+      messageFormat: "{0} takes lock {1} (Order {2}) at hook '{3}' while it holds lock {4} (Order {5}); a step range's lock must have a higher Order than every lock the run holds when it starts",
+      category: CATEGORY,
+      defaultSeverity: DiagnosticSeverity.Error,
+      isEnabledByDefault: true,
+      description: "A run's id is the operation for all its locks, so the run-time order rule refuses a step range whose lock is ordered at or below a lock the run already holds; the build reports it instead."
+  );
+
+  // ==========================================================================
+  // WHIZ194: Keyed perspectives (#3013)
+  // ==========================================================================
+
+  /// <summary>
+  /// WHIZ194: Error - a keyed perspective or its model cannot be generated (#3013).
+  /// </summary>
+  /// <docs>operations/diagnostics/whiz194</docs>
+  /// <tests>tests/Whizbang.Generators.Tests/KeyedPerspectiveRunnerGeneratorTests.cs:Generator_ARouteOneWithNoRowKey_ReportsWhiz194AndGeneratesNoRunnerAsync</tests>
+  public static readonly DiagnosticDescriptor KeyedPerspectiveCannotBeGenerated = new(
+      id: "WHIZ194",
+      title: "Keyed perspective cannot be generated",
+      messageFormat: "Keyed perspective '{0}' over '{1}' cannot be generated: {2}",
+      category: CATEGORY,
+      defaultSeverity: DiagnosticSeverity.Error,
+      isEnabledByDefault: true,
+      description: "A keyed perspective's runner, table and typed lookups are built from its model's [StreamId] and [RowKey] properties and from a RowKey(TEvent) method per IRouteOne event. When one of them is missing or cannot be used, no runner is generated and the build fails with the reason."
+  );
+
+  /// <summary>
+  /// WHIZ205: Error - a keyed perspective in a project that uses the Dapper driver, which has no keyed store (#3013).
+  /// </summary>
+  /// <docs>operations/diagnostics/whiz205</docs>
+  /// <tests>tests/Whizbang.Generators.Tests/KeyedPerspectiveRunnerGeneratorTests.cs:Generator_AKeyedPerspectiveOnTheDapperDriver_ReportsWhiz205Async</tests>
+  public static readonly DiagnosticDescriptor KeyedPerspectiveNeedsEFCoreDriver = new(
+      id: "WHIZ205",
+      title: "Keyed perspective needs the EF Core PostgreSQL driver",
+      messageFormat: "Keyed perspective '{0}' over '{1}' needs the EF Core PostgreSQL driver: this project uses the Dapper driver, which has no keyed store, table or typed lookups",
+      category: CATEGORY,
+      defaultSeverity: DiagnosticSeverity.Error,
+      isEnabledByDefault: true,
+      description: "A keyed perspective's composite-keyed table, its store and its typed lookups are provided by Whizbang.Data.EFCore.Postgres. A project that references a Dapper driver and not the EF Core PostgreSQL driver would build, then fail when the perspective's runner asks for a store no driver registered, so the build refuses it instead."
+  );
+
+  // ==========================================================================
+  // WHIZ182: An external-effect decorator the generator cannot write
+  // ==========================================================================
+
+  /// <summary>
+  /// WHIZ182: Error - <c>AddExternalEffect&lt;T&gt;</c> names a type the generator cannot decorate (#2714).
+  /// </summary>
+  /// <docs>operations/diagnostics/whiz182</docs>
+  /// <tests>tests/Whizbang.Generators.Tests/ExternalEffectDecoratorGeneratorTests.cs:Generator_AnUndecoratableType_IsReportedAsync</tests>
+  public static readonly DiagnosticDescriptor ExternalEffectNotDecoratable = new(
+      id: "WHIZ182",
+      title: "An external-effect decorator cannot be generated",
+      messageFormat: "AddExternalEffect<{0}> cannot gate {0}: {1}",
+      category: CATEGORY,
+      defaultSeverity: DiagnosticSeverity.Error,
+      isEnabledByDefault: true,
+      description: "AddExternalEffect<T> routes every call on T through the external-effect gate with a decorator generated at compile time. T must be an interface generated code can name, and every member must be a method without ref, out or in parameters or returns and without type parameters, a property, or an event."
+  );
+
+  // ==========================================================================
   // WHIZ900: Perspective sync in receptor safety
   // ==========================================================================
 
@@ -954,10 +1494,65 @@ public static class DiagnosticDescriptors {
       id: "WHIZ900",
       title: "Perspective Sync in Inline Receptor",
       messageFormat: "Receptor '{0}' calls {1} but fires at Inline stage '{2}'. This will deadlock. Use [FireAt(LifecycleStage.{3})] or event enrichment.",
-      category: "Whizbang.ReceptorSafety",
+      category: RECEPTOR_SAFETY_CATEGORY,
       defaultSeverity: DiagnosticSeverity.Error,
       isEnabledByDefault: true,
       description: "Calling WaitForStreamAsync, WaitAsync or WaitForAppliedAsync inside an Inline-stage receptor deadlocks the work coordinator. Use a Detached stage instead. IsCaughtUpAsync does not wait and is not reported."
+  );
+
+  // ==========================================================================
+  // WHIZ901-903: Reading a stream's model as of its latest events (#2640)
+  // ==========================================================================
+
+  /// <summary>
+  /// WHIZ901: Warning: a request for <c>IStreamModel&lt;TModel&gt;</c> of a model that has no stream model, because it
+  /// is not the model of exactly one perspective keyed by a single stream. The generator registers none for it, so the
+  /// request fails when it is resolved.
+  /// </summary>
+  /// <docs>operations/diagnostics/whiz901</docs>
+  /// <tests>tests/Whizbang.Generators.Tests/Analyzers/StreamModelRequestAnalyzerTests.cs</tests>
+  public static readonly DiagnosticDescriptor StreamModelUnavailable = new(
+      id: "WHIZ901",
+      title: "No stream model exists for this model",
+      messageFormat: "IStreamModel<{0}> is not registered: {1}. Read it through a lens instead, or give it a single-stream perspective of its own.",
+      category: RECEPTOR_SAFETY_CATEGORY,
+      defaultSeverity: DiagnosticSeverity.Warning,
+      isEnabledByDefault: true,
+      description: "A stream model folds one stream's events onto the row of the one perspective keyed by that stream. A global (multi-stream) perspective keys its rows by a partition, a model two perspectives maintain has two folds, and a model with no [StreamId] property has no runner, so none of them is registered.",
+      customTags: WellKnownDiagnosticTags.CompilationEnd
+  );
+
+  /// <summary>
+  /// WHIZ902: Warning: a receptor reads its own message's stream through a lens, which answers with the row as the
+  /// perspective last wrote it and can miss the stream's latest events.
+  /// </summary>
+  /// <docs>operations/diagnostics/whiz902</docs>
+  /// <tests>tests/Whizbang.Generators.Tests/Analyzers/OwnStreamLensReadAnalyzerTests.cs</tests>
+  public static readonly DiagnosticDescriptor OwnStreamLensRead = new(
+      id: "WHIZ902",
+      title: "Receptor reads its own stream through a lens",
+      messageFormat: "Receptor '{0}' reads the stream of {1} through a lens, which may not hold that stream's latest events yet. Inject IStreamModel<{2}> and call GetAsync to read the model as of every committed event, scoped to the caller as the lens's default scope is.",
+      category: RECEPTOR_SAFETY_CATEGORY,
+      defaultSeverity: DiagnosticSeverity.Warning,
+      isEnabledByDefault: true,
+      description: "A perspective applies a stream's events after they are committed, so a lens read of the receptor's own stream can miss the events the stream's earlier messages appended. A command validated against that row can be refused although it is valid. IStreamModel folds the stream's committed and pending events onto the row instead, and its GetAsync applies the caller's scope as the lens's default scope does (GetUnscopedAsync reads across scopes)."
+  );
+
+  /// <summary>
+  /// WHIZ903: Warning: <c>[AwaitPerspectiveSync]</c> on a receptor of a command. A local send never waits before a
+  /// command's receptor, and the inbox holds the command until the perspective catches up; the stream model reads the
+  /// stream's latest events without waiting either way.
+  /// </summary>
+  /// <docs>operations/diagnostics/whiz903</docs>
+  /// <tests>tests/Whizbang.Generators.Tests/Analyzers/PerspectiveSyncOnCommandReceptorAnalyzerTests.cs</tests>
+  public static readonly DiagnosticDescriptor PerspectiveSyncOnCommandReceptor = new(
+      id: "WHIZ903",
+      title: "[AwaitPerspectiveSync] on a command receptor",
+      messageFormat: "Receptor '{0}' handles the command '{1}': [AwaitPerspectiveSync] does not wait before it on a local send, and on the inbox it holds the command until the perspective catches up. Inject {2} and call GetAsync to read the stream's model as of every committed event without waiting.",
+      category: RECEPTOR_SAFETY_CATEGORY,
+      defaultSeverity: DiagnosticSeverity.Warning,
+      isEnabledByDefault: true,
+      description: "A command has no perspective that applies it. The dispatcher's local path never waits before a command's receptor, so a local sender gets no wait at all, and the inbox path waits for the stream's tracked events, which ties the command's latency to the perspective's backlog and holds the stream while it waits. A command receptor that must see its stream's earlier events reads IStreamModel, which folds them onto the stored row without waiting."
   );
 
   /// <summary>
@@ -991,7 +1586,7 @@ public static class DiagnosticDescriptors {
       id: "WHIZ014",
       title: "Receptor May Not Be Constructible by Dependency Injection",
       messageFormat: "Receptor '{0}' takes constructor parameter '{1}' of type '{2}', which dependency injection is unlikely to supply. If it is constructed by hand, mark it [SuppressReceptorRegistration]; otherwise register that dependency. An un-constructible receptor aborts the ENTIRE service provider under container validation, not just itself.",
-      category: "Whizbang.ReceptorSafety",
+      category: RECEPTOR_SAFETY_CATEGORY,
       defaultSeverity: DiagnosticSeverity.Warning,
       isEnabledByDefault: true,
       description: "Receptor discovery registers every IReceptor implementation. A receptor whose constructor takes a delegate or a bare primitive is almost certainly built by its owner rather than resolved, and registering it leaves a descriptor the container cannot construct. Because container validation fails the whole provider on the first such descriptor, one of these takes down every service in the assembly. Mark it [SuppressReceptorRegistration] to declare manual construction, or register the missing dependency. This is a heuristic (a generator cannot know what an application registers), so it warns rather than errors."
@@ -1039,6 +1634,46 @@ public static class DiagnosticDescriptors {
   );
 
   /// <summary>
+  /// WHIZ502: Error - a registration hosts the transport consumer worker outside <c>AddTransportConsumer</c> (#3144).
+  /// </summary>
+  /// <docs>operations/diagnostics/whiz502</docs>
+  /// <tests>tests/Whizbang.Generators.Tests/Analyzers/TransportConsumerHostingAnalyzerTests.cs:AddWhizbangWorker_OfTheConsumer_IsReportedAsync</tests>
+  /// <tests>tests/Whizbang.Generators.Tests/Analyzers/TransportConsumerHostingAnalyzerTests.cs:AddWhizbangWorker_WithAFactoryThatBuildsTheConsumer_IsReportedOnceAsync</tests>
+  /// <remarks>
+  /// <c>AddTransportConsumer</c> is the one registration that brings what the worker depends on; a host that registers
+  /// the worker itself failed container validation on the first dependency it lacked, or ran without health, readiness
+  /// and broker filtering once it registered just enough. An error, because no correct host needs the other path.
+  /// </remarks>
+  public static readonly DiagnosticDescriptor TransportConsumerHostedByHand = new(
+      id: "WHIZ502",
+      title: "Transport consumer worker hosted outside AddTransportConsumer",
+      messageFormat: "'{0}' is registered by '{1}', which skips what it depends on (its resilience and processing options, receptor invoker, inbox channel, broker filtering, health checks and readiness). Call AddTransportConsumer() to consume the destinations routing derives, or AddTransportConsumer([destinations]) to consume the ones this host names.",
+      category: CATEGORY,
+      defaultSeverity: DiagnosticSeverity.Error,
+      isEnabledByDefault: true,
+      description: "The transport consumer worker is hosted by AddTransportConsumer, which registers everything it needs. Registering it any other way, by type argument, a factory that builds it, or typeof, leaves the host to fail container validation on the first missing dependency, or to run without health checks, readiness and broker filtering."
+  );
+
+  /// <summary>
+  /// WHIZ049: Error - a model declares <c>[SoftDeleteMarker]</c> on more than one member (#3063).
+  /// </summary>
+  /// <remarks>
+  /// A model maps one pre-upgrade deletion marker to framework state, once, by the one-time backfill. A second marker
+  /// would be silently ignored, so the records it marks would stay live.
+  /// </remarks>
+  /// <docs>operations/diagnostics/whiz049</docs>
+  /// <tests>tests/Whizbang.Generators.Tests/Analyzers/SoftDeleteMarkerAnalyzerTests.cs</tests>
+  public static readonly DiagnosticDescriptor DuplicateSoftDeleteMarker = new(
+      id: "WHIZ049",
+      title: "A model declares more than one soft-delete marker",
+      messageFormat: "'{0}' declares [SoftDeleteMarker] on '{1}' and on '{2}'; a model maps one pre-upgrade deletion marker to framework state. Keep the marker the model's deletions were recorded in and remove the attribute from the other.",
+      category: CATEGORY,
+      defaultSeverity: DiagnosticSeverity.Error,
+      isEnabledByDefault: true,
+      description: "The one-time soft-delete backfill reads one member per model to decide which records were deleted before the upgrade. A second marker would be ignored, and the records only it marks would stay live."
+  );
+
+  /// <summary>
   /// WHIZ015: Warning - a message type is generic, so the generators skip it.
   /// </summary>
   /// <docs>operations/diagnostics/whiz015</docs>
@@ -1081,29 +1716,6 @@ public static class DiagnosticDescriptors {
       description: "[StreamId(Override = true)] says a derived stream id replaces an inherited one on purpose. When no base type declares a [StreamId], there is nothing to replace; remove Override = true."
   );
 
-  /// <summary>
-  /// WHIZ017: Warning - a type declares its own <c>[StreamId]</c> and no <c>[GenerateStreamId]</c>, under a base
-  /// type in another assembly that declares <c>[GenerateStreamId]</c>.
-  /// </summary>
-  /// <docs>operations/diagnostics/whiz017</docs>
-  /// <remarks>
-  /// A derived type with its own <c>[StreamId]</c> does not inherit its base's <c>[GenerateStreamId]</c> (#1893), and
-  /// within one assembly the generator emits that opt-out. Each assembly has its own stream id extractor, though, and
-  /// the base assembly's answers "generate" first for the derived type, so across assemblies the base's policy still
-  /// applies (#1904). The fix is to say what the derived type wants: declare <c>[GenerateStreamId]</c> on it, or keep
-  /// the base in the derived type's assembly.
-  /// </remarks>
-  /// <tests>tests/Whizbang.Generators.Tests/Analyzers/StreamIdCrossAssemblyGenerationAnalyzerTests.cs:OwnStreamId_UnderAGeneratingBaseInAnotherAssembly_ReportsWhiz017Async</tests>
-  /// <tests>tests/Whizbang.Generators.Tests/Analyzers/StreamIdCrossAssemblyGenerationAnalyzerTests.cs:TheAnalyzer_DeclaresWhiz017AsAWarningAsync</tests>
-  public static readonly DiagnosticDescriptor GenerationOptOutAcrossAssemblies = new(
-      id: "WHIZ017",
-      title: "Stream ID Generation Opt-Out Cannot Hold Across Assemblies",
-      messageFormat: "Type {0} declares its own [StreamId] '{1}' and no [GenerateStreamId], but base type {2} declares [GenerateStreamId]; the base's [GenerateStreamId] will still apply because the base is in another assembly ({3}). Declare [GenerateStreamId] on {0}, or move {2} into the same assembly.",
-      category: CATEGORY,
-      defaultSeverity: DiagnosticSeverity.Warning,
-      isEnabledByDefault: true,
-      description: "A derived type with its own [StreamId] and no [GenerateStreamId] opts out of its base's stream id generation, but only when the base is compiled in the same assembly. A base in another assembly is matched by that assembly's extractor first, so its [GenerateStreamId] still applies to the derived type."
-  );
   /// <summary>
   /// WHIZ018: Error - <c>[StreamId(InheritFrom = ...)]</c> lists a type that is not a strong id (#2072).
   /// </summary>
@@ -1174,6 +1786,29 @@ public static class DiagnosticDescriptors {
       defaultSeverity: DiagnosticSeverity.Warning,
       isEnabledByDefault: true,
       description: "IHasStreamId is the explicit runtime contract and wins over the generated setter. With a strong-id [StreamId] the two disagree: the stream id the dispatcher writes is not the one the message is routed by."
+  );
+
+  /// <summary>
+  /// WHIZ036: Error - a type gets <c>[StreamId]</c> from two or more sources naming different properties and declares none
+  /// of its own (#1908).
+  /// </summary>
+  /// <docs>operations/diagnostics/whiz036</docs>
+  /// <remarks>
+  /// The sources are interfaces the type implements and the stream id its base type resolves to. One property named by
+  /// several of them is one source. Depth defines no winner between two interfaces, or between an interface and a base
+  /// class, so the type has no stream id and no extractor; the fix is to say which one it is with a <c>[StreamId]</c> on
+  /// the type itself.
+  /// </remarks>
+  /// <tests>tests/Whizbang.Generators.Tests/Analyzers/StreamIdAmbiguityAnalyzerTests.cs:TwoInterfacesNamingDifferentProperties_ReportWhiz036Async</tests>
+  /// <tests>tests/Whizbang.Generators.Tests/Analyzers/StreamIdAmbiguityAnalyzerTests.cs:TheAnalyzer_DeclaresWhiz036AsAnErrorAsync</tests>
+  public static readonly DiagnosticDescriptor AmbiguousInheritedStreamId = new(
+      id: "WHIZ036",
+      title: "Stream ID Is Ambiguous",
+      messageFormat: "{0} gets [StreamId] from more than one source naming different properties ({1}) and declares none of its own, so it has no stream id. Declare [StreamId] on the property of {0} that is its stream id.",
+      category: CATEGORY,
+      defaultSeverity: DiagnosticSeverity.Error,
+      isEnabledByDefault: true,
+      description: "A type that inherits [StreamId] from two interfaces, or from an interface and a base class, that name different properties has no single stream id. Declaring [StreamId] on the type itself settles which one it is."
   );
 
   /// <summary>

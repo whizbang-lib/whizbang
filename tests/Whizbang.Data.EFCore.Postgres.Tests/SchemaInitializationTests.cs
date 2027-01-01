@@ -580,7 +580,7 @@ public class SchemaInitializationTests : EFCoreTestBase {
       DROP TABLE IF EXISTS wh_schema_versions CASCADE;
       DROP TABLE IF EXISTS wh_receptor_processing CASCADE;
       DROP TABLE IF EXISTS wh_perspective_cursors CASCADE;
-      DROP TABLE IF EXISTS wh_per_order CASCADE;
+      DROP TABLE IF EXISTS wh_per_order__store CASCADE;
       DROP TABLE IF EXISTS wh_event_store CASCADE;
       DROP TABLE IF EXISTS wh_outbox CASCADE;
       DROP TABLE IF EXISTS wh_inbox CASCADE;

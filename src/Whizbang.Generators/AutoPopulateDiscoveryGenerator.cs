@@ -117,6 +117,33 @@ public class AutoPopulateDiscoveryGenerator : IIncrementalGenerator {
     return fallback;
   }
 
+  /// <summary>True for a generic type, or a type nested in one.</summary>
+  private static bool _isGenericOrNestedInGeneric(INamedTypeSymbol type) {
+    for (var current = type; current is not null; current = current.ContainingType) {
+      if (current.IsGenericType) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  /// <summary>
+  /// Whether a base type's case populates this type's instances of an inherited property: a base between this type
+  /// and the property's declaring type, inclusive, that is not generic gets a case of its own. A generic base never
+  /// does (#2894), so when every such base is generic this type needs its own case.
+  /// </summary>
+  /// <remarks>Called only for an inherited property, whose declaring type is in the base chain
+  /// (<c>GetAllProperties</c> walks base classes only), so the walk ends there at the latest.</remarks>
+  private static bool _isPopulatedByABaseCase(INamedTypeSymbol type, IPropertySymbol property) {
+    var declaringType = property.ContainingType.OriginalDefinition;
+    var baseType = type.BaseType!;
+    while (_isGenericOrNestedInGeneric(baseType)
+        && !SymbolEqualityComparer.Default.Equals(baseType.OriginalDefinition, declaringType)) {
+      baseType = baseType.BaseType!;
+    }
+    return !_isGenericOrNestedInGeneric(baseType);
+  }
+
   private static int _computeInheritanceDepth(INamedTypeSymbol type) {
     var depth = 0;
     for (var baseType = type.BaseType; baseType is not null; baseType = baseType.BaseType) {
@@ -139,6 +166,12 @@ public class AutoPopulateDiscoveryGenerator : IIncrementalGenerator {
     // symbol for has no declared accessibility to inspect either.
     if (context.SemanticModel.GetDeclaredSymbol(typeDecl, ct) is not { } typeSymbol
         || typeSymbol.DeclaredAccessibility != Accessibility.Public) {
+      yield break;
+    }
+
+    // A generic type definition, or a type nested in one, has no name the generated code can use: its name carries
+    // an unbound type parameter (#2894). The types that close it are registered instead.
+    if (_isGenericOrNestedInGeneric(typeSymbol)) {
       yield break;
     }
 
@@ -171,7 +204,8 @@ public class AutoPopulateDiscoveryGenerator : IIncrementalGenerator {
 
         if (info is not null) {
           info = info with {
-            IsInherited = !SymbolEqualityComparer.Default.Equals(property.ContainingType, typeSymbol),
+            IsInherited = !SymbolEqualityComparer.Default.Equals(property.ContainingType, typeSymbol)
+              && _isPopulatedByABaseCase(typeSymbol, property),
             InheritanceDepth = inheritanceDepth
           };
           yield return info;

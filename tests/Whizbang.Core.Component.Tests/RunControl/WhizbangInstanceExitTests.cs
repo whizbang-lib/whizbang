@@ -544,7 +544,7 @@ public class WhizbangInstanceExitTests {
     public WhizbangRunPermit Permit => _permit.Value;
     private readonly Lazy<WhizbangRunPermit> _permit = new(() => new WhizbangRunPermit());
     public RunHaltReason? HaltedFor => Halts.Count == 0 ? null : Halts[^1];
-    public IReadOnlyCollection<RunHaltReason> HaltedReasons => Halts;
+    public IReadOnlyCollection<RunHaltReason> GetHaltedReasons() => Halts;
 
     public async Task HaltAsync(RunHaltReason reason, CancellationToken cancellationToken) {
       Halts.Add(reason);
@@ -625,7 +625,7 @@ public class WhizbangInstanceExitTests {
   /// <summary>Holds two roles until they are released; names them while it holds them.</summary>
   internal sealed class HoldingRoles : IReleasesHeldRoles {
     public bool Released { get; private set; }
-    public IReadOnlyCollection<string> HeldRoles => Released ? [] : ["migrator", "maintainer"];
+    public IReadOnlyCollection<string> GetHeldRoles() => Released ? [] : ["migrator", "maintainer"];
     public Task ReleaseAllAsync(CancellationToken cancellationToken) {
       Released = true;
       return Task.CompletedTask;

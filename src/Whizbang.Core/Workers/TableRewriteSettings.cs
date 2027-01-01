@@ -6,13 +6,14 @@ using System.Globalization;
 namespace Whizbang.Core.Workers;
 
 /// <summary>
-/// The table-rewrite detector's database-side settings (#2319): the bloat threshold, the row floor and the post-rewrite
-/// regrowth factor, each the configured value or a default, published to <c>wh_settings</c> on every start.
+/// The table-rewrite detector's database-side settings (#2319): the bloat threshold, the row floor, the post-rewrite
+/// regrowth factor and the size at which a table of fewer rows is measured anyway (#3085), each the configured value or
+/// a default, published to <c>wh_settings</c> on every start.
 /// </summary>
 /// <remarks>
 /// <para>
-/// The SQL reads all three from <c>wh_settings</c> (<c>table_rewrite_bloat_threshold</c>, <c>table_rewrite_min_rows</c>,
-/// <c>table_rewrite_regrowth_factor</c>). They used to be rows migration 089 seeded and nothing else wrote, so a
+/// The SQL reads all four from <c>wh_settings</c> (<c>table_rewrite_bloat_threshold</c>, <c>table_rewrite_min_rows</c>,
+/// <c>table_rewrite_regrowth_factor</c>, <c>table_rewrite_min_bytes</c>). They used to be rows migration 089 seeded and nothing else wrote, so a
 /// different value took a hand-written <c>UPDATE</c> in every service database. Configuration is now the source of
 /// truth: the boot-time <c>Rewrite</c> step writes the effective value of each on every start, before it reads the
 /// candidates, so a value edited by hand in <c>wh_settings</c> is put back on the next start.
@@ -37,6 +38,12 @@ public static class TableRewriteSettings {
   /// <summary>The <c>wh_settings</c> key holding the post-rewrite regrowth factor.</summary>
   public const string REGROWTH_FACTOR_KEY = "table_rewrite_regrowth_factor";
 
+  /// <summary>
+  /// The <c>wh_settings</c> key holding the size, in bytes of heap, TOAST and indexes together, at which a table with
+  /// fewer than <c>table_rewrite_min_rows</c> rows is measured anyway (#3085).
+  /// </summary>
+  public const string MIN_BYTES_KEY = "table_rewrite_min_bytes";
+
   /// <summary>The bloat threshold when a start rewrites with <c>VACUUM FULL</c> or only detects: 3.0.</summary>
   public const double DEFAULT_BLOAT_THRESHOLD = 3.0;
 
@@ -49,10 +56,18 @@ public static class TableRewriteSettings {
   /// <summary>How far past its last post-rewrite ratio a table must regrow to be offered again: 1.5.</summary>
   public const double DEFAULT_REGROWTH_FACTOR = 1.5;
 
+  /// <summary>
+  /// The size at which a table of fewer rows than the row floor is measured anyway: 64 MiB. A dead-letter store whose
+  /// purged envelopes left their TOAST space holds that much under a few hundred rows (#3085); below it, a table of so few
+  /// rows holds nothing worth a rewrite.
+  /// </summary>
+  public const long DEFAULT_MIN_BYTES = 64L * 1024 * 1024;
+
   private const string SECTION = "Whizbang:Workers:Maintenance:";
   private const string THRESHOLD_SOURCE = SECTION + nameof(MaintenanceWorkerOptions.TableRewriteBloatThreshold);
   private const string MIN_ROWS_SOURCE = SECTION + nameof(MaintenanceWorkerOptions.TableRewriteMinRows);
   private const string REGROWTH_SOURCE = SECTION + nameof(MaintenanceWorkerOptions.TableRewriteRegrowthFactor);
+  private const string MIN_BYTES_SOURCE = SECTION + nameof(MaintenanceWorkerOptions.TableRewriteMinBytes);
 
   /// <summary>Whether <paramref name="plan"/> rewrites with an online tool: pg_squeeze, pg_repack or the Online choice.</summary>
   /// <param name="plan">The start's resolved plan.</param>
@@ -72,11 +87,11 @@ public static class TableRewriteSettings {
     return options.TableRewriteBloatThreshold ?? (IsOnline(plan) ? DEFAULT_ONLINE_BLOAT_THRESHOLD : DEFAULT_BLOAT_THRESHOLD);
   }
 
-  /// <summary>The three settings a start publishes, each the configured value or its default.</summary>
+  /// <summary>The four settings a start publishes, each the configured value or its default.</summary>
   /// <param name="options">The maintenance options.</param>
   /// <param name="plan">The start's resolved plan, which decides the threshold's default.</param>
   /// <returns>One entry per key, in the literal form the SQL casts.</returns>
-  /// <tests>tests/Whizbang.Core.Unit.Workers.Tests/Workers/TableRewriteSettingsTests.cs:EveryStart_PublishesAllThreeKeysAsync</tests>
+  /// <tests>tests/Whizbang.Core.Unit.Workers.Tests/Workers/TableRewriteSettingsTests.cs:EveryStart_PublishesAllFourKeysAsync</tests>
   /// <tests>tests/Whizbang.Core.Unit.Workers.Tests/Workers/TableRewriteSettingsTests.cs:AConfiguredValue_WinsOverEveryDefaultAsync</tests>
   public static IReadOnlyList<RetentionSetting> SettingsFor(MaintenanceWorkerOptions options, TableRewritePlan plan) {
     ArgumentNullException.ThrowIfNull(options);
@@ -84,14 +99,16 @@ public static class TableRewriteSettings {
       new(THRESHOLD_KEY, _literal(EffectiveThreshold(options, plan)), "string", THRESHOLD_SOURCE),
       new(MIN_ROWS_KEY, (options.TableRewriteMinRows ?? DEFAULT_MIN_ROWS).ToString(CultureInfo.InvariantCulture), "integer", MIN_ROWS_SOURCE),
       new(REGROWTH_FACTOR_KEY, _literal(options.TableRewriteRegrowthFactor ?? DEFAULT_REGROWTH_FACTOR), "string", REGROWTH_SOURCE),
+      new(MIN_BYTES_KEY, (options.TableRewriteMinBytes ?? DEFAULT_MIN_BYTES).ToString(CultureInfo.InvariantCulture), "integer", MIN_BYTES_SOURCE),
     ];
   }
 
-  /// <summary>Configuration errors in the three options, by key.</summary>
+  /// <summary>Configuration errors in the four options, by key.</summary>
   /// <param name="options">The bound options.</param>
   /// <returns>One message per invalid value; empty when they are valid.</returns>
   /// <tests>tests/Whizbang.Core.Unit.Workers.Tests/Workers/TableRewriteSettingsTests.cs:Validate_RejectsEachValueOutsideItsRangeByNameAsync</tests>
   /// <tests>tests/Whizbang.Core.Unit.Workers.Tests/Workers/TableRewriteSettingsTests.cs:Validate_AcceptsUnsetAndInRangeValuesAsync</tests>
+  /// <tests>tests/Whizbang.Core.Unit.Workers.Tests/Workers/TableRewriteSettingsTests.cs:Validate_RejectsANegativeByteFloorByNameAsync</tests>
   internal static List<string> Validate(MaintenanceWorkerOptions options) {
     var failures = new List<string>();
     if (options.TableRewriteBloatThreshold is double threshold && !_aboveOne(threshold)) {
@@ -105,6 +122,10 @@ public static class TableRewriteSettings {
     if (options.TableRewriteRegrowthFactor is double factor && !_aboveOne(factor)) {
       failures.Add($"{REGROWTH_SOURCE} must be a finite value greater than 1 (was {_literal(factor)}); "
         + $"it sets wh_settings.{REGROWTH_FACTOR_KEY}, and at 1 or less a table its last rewrite left lean is offered again at once.");
+    }
+    if (options.TableRewriteMinBytes is long bytes && bytes < 0) {
+      failures.Add($"{MIN_BYTES_SOURCE} must be zero or greater (was {bytes.ToString(CultureInfo.InvariantCulture)}); "
+        + $"it sets wh_settings.{MIN_BYTES_KEY}.");
     }
     return failures;
   }

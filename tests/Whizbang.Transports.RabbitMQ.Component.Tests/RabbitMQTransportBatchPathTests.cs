@@ -203,6 +203,31 @@ public class RabbitMQTransportBatchPathTests {
       .Because("Per-item pre-serialized bytes MUST be sent as-is — re-serializing would defeat the upstream post-serialize hook chain.");
   }
 
+  /// <summary>
+  /// #2847 (C13): an addressed-delivery stamp is a boolean <see langword="true"/> header on both publish paths, because a
+  /// headers binding compares typed values: a string "true" would match nothing.
+  /// </summary>
+  [Test]
+  public async Task RabbitStamp_IsBooleanTrue_OnTheSingleAndTheBatchPathAsync() {
+    var channel = new RecordingChannel();
+    var connection = new FakeConnection(() => Task.FromResult<IChannel>(channel));
+    var transport = await RabbitTestWire.NewInitializedTransportAsync(connection);
+    var stamps = new Dictionary<string, JsonElement> {
+      ["whizbang.addressed"] = JsonElement.Parse("true"),
+      ["whizbang.to.billing"] = JsonElement.Parse("true"),
+    };
+
+    await transport.PublishAsync(RabbitTestWire.NewEnvelope(), new TransportDestination("batch-exchange", "orders.placed", stamps));
+    _ = await transport.PublishBatchAsync([_newItem(RabbitTestWire.NewEnvelope(), perItemMetadata: stamps)],
+      new TransportDestination("batch-exchange"));
+
+    foreach (var headers in channel.Published.Select(published => published.Properties.Headers!)) {
+      await Assert.That(headers["whizbang.addressed"]).IsTypeOf<bool>();
+      await Assert.That((bool)headers["whizbang.to.billing"]!).IsTrue();
+    }
+    await Assert.That(channel.Published.Count).IsEqualTo(2);
+  }
+
   [Test]
   public async Task PublishBatchAsync_PerItemMetadataOverridesDestinationMetadataAsync() {
     var channel = new RecordingChannel();
@@ -905,6 +930,10 @@ internal sealed class RecordingChannel : IChannel {
   public List<(string Exchange, string RoutingKey, byte[] Body, IReadOnlyBasicProperties Properties)> Published { get; } = [];
   public List<ulong> AckAttempts { get; } = [];
   public List<(ulong DeliveryTag, bool Requeue)> NackAttempts { get; } = [];
+
+  /// <summary>ACK or NACK attempts made with <c>multiple: true</c>, which would settle every earlier unsettled tag on
+  /// the channel too (#3316: a batch settles each tag on its own, so this stays zero).</summary>
+  public int MultipleSettlementAttempts { get; private set; }
   public IAsyncBasicConsumer? LastRegisteredConsumer { get; private set; }
 
   public Exception? ExceptionToThrowOnAck { get; set; }
@@ -1027,6 +1056,7 @@ internal sealed class RecordingChannel : IChannel {
   public ValueTask BasicAckAsync(ulong deliveryTag, bool multiple, CancellationToken cancellationToken = default) {
     lock (_sync) {
       AckAttempts.Add(deliveryTag);
+      MultipleSettlementAttempts += multiple ? 1 : 0;
     }
     _ackSignal.Release();
     if (ExceptionToThrowOnAck != null) {
@@ -1038,6 +1068,7 @@ internal sealed class RecordingChannel : IChannel {
   public ValueTask BasicNackAsync(ulong deliveryTag, bool multiple, bool requeue, CancellationToken cancellationToken = default) {
     lock (_sync) {
       NackAttempts.Add((deliveryTag, requeue));
+      MultipleSettlementAttempts += multiple ? 1 : 0;
     }
     _nackSignal.Release();
     if (ExceptionToThrowOnNack != null) {

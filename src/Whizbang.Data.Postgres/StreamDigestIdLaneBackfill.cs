@@ -86,7 +86,7 @@ public static partial class StreamDigestIdLaneBackfill {
   private static async Task<int> _batchAsync(
       NpgsqlConnection connection, string quotedSchema, int batchSize, ILogger log, StreamIntegrityMetrics? metrics,
       CancellationToken cancellationToken) {
-    await using var command = new NpgsqlCommand(
+    await using var command = new WhizbangNpgsqlCommand(
       "SELECT visited, kind, origin_service_id, scope_tenant, event_type, stream_id, stored_lo, stored_hi, stored_count, " +
       $"recomputed_lo, recomputed_hi, recomputed_count FROM {quotedSchema}.wh_backfill_stream_digest_id_lanes_batch($1)",
       connection);

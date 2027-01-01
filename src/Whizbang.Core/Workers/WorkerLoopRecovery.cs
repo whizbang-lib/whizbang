@@ -27,6 +27,12 @@ namespace Whizbang.Core.Workers;
 /// of the same worker: the cadence then belongs to the worker rather than to each loop.
 /// </para>
 /// <para>
+/// Each wait is drawn with full jitter under that bound (#2915), so the instances of a fleet that failed together do
+/// not retry together. A refused connection (too many connections, or a server not yet accepting them) waits at least
+/// <see cref="RefusalFloor"/>, and with an <see cref="Availability"/> the loop also waits out the instance's shared
+/// unavailability window and reports to it, so its components back off as one.
+/// </para>
+/// <para>
 /// The reports are the caller's own <c>LoggerMessage</c> methods, passed in, so each worker keeps its
 /// own event ids and wording while the decision of which one to use lives here and only here.
 /// </para>
@@ -43,7 +49,7 @@ public sealed class WorkerLoopRecovery {
 #pragma warning restore CA1707
 
   private readonly TimeProvider _timeProvider;
-  private readonly AdaptiveIdleBackoff _backoff;
+  private readonly FullJitterBackoff _backoff;
   private readonly Lock _gate = new();
 
   /// <summary>Creates a recovery with the default backoff bounds.</summary>
@@ -55,15 +61,38 @@ public sealed class WorkerLoopRecovery {
   /// <param name="timeProvider">The clock the backoff is waited on.</param>
   /// <param name="floor">The wait after the first failure of a run.</param>
   /// <param name="ceiling">The longest wait a run of failures reaches.</param>
-  public WorkerLoopRecovery(TimeProvider timeProvider, TimeSpan floor, TimeSpan ceiling) {
+  public WorkerLoopRecovery(TimeProvider timeProvider, TimeSpan floor, TimeSpan ceiling)
+    : this(timeProvider, floor, ceiling, jitter: null) { }
+
+  /// <summary>Creates a recovery with explicit backoff bounds and a fixed random draw.</summary>
+  /// <param name="timeProvider">The clock the backoff is waited on.</param>
+  /// <param name="floor">The bound of the wait after the first failure of a run.</param>
+  /// <param name="ceiling">The largest bound a run of failures reaches.</param>
+  /// <param name="jitter">The random draw each wait is taken with, in [0, 1); null draws at random.</param>
+  /// <tests>tests/Whizbang.Core.Component.Tests/Workers/WorkerLoopRecoveryJitterTests.cs</tests>
+  public WorkerLoopRecovery(TimeProvider timeProvider, TimeSpan floor, TimeSpan ceiling, Func<double>? jitter) {
     ArgumentNullException.ThrowIfNull(timeProvider);
     _timeProvider = timeProvider;
-    _backoff = new AdaptiveIdleBackoff(floor, ceiling);
+    _backoff = new FullJitterBackoff(floor, ceiling, jitter);
   }
 
-  /// <summary>How long the next failure will wait.</summary>
+  /// <summary>
+  /// The shortest wait after a refused connection (SQLSTATE 53300 or 57P03). Default
+  /// <see cref="DatabaseAvailabilityOptions.DefaultRefusalFloor"/>.
+  /// </summary>
+  /// <tests>tests/Whizbang.Core.Component.Tests/Workers/WorkerLoopRecoveryJitterTests.cs</tests>
+  public TimeSpan RefusalFloor { get; init; } = DatabaseAvailabilityOptions.DefaultRefusalFloor;
+
+  /// <summary>
+  /// The instance's shared database-unavailable state; null keeps the loop's own backoff only. A failure is reported to
+  /// it and its window is waited out; <see cref="Recovered"/> reports success.
+  /// </summary>
+  /// <tests>tests/Whizbang.Core.Component.Tests/Workers/WorkerLoopRecoveryJitterTests.cs</tests>
+  public IDatabaseAvailability? Availability { get; init; }
+
+  /// <summary>The bound the next failure's wait is drawn under.</summary>
   public TimeSpan NextBackoff {
-    get { lock (_gate) { return _backoff.Current; } }
+    get { lock (_gate) { return _backoff.Bound; } }
   }
 
   /// <summary>
@@ -106,18 +135,20 @@ public sealed class WorkerLoopRecovery {
       CancellationToken cancellationToken) {
     Report(exception, reportTransient, reportDefect);
 
+    var floor = DatabaseAvailabilityOptions.RefusalFloorFor(exception, RefusalFloor);
     TimeSpan wait;
     lock (_gate) {
-      wait = _backoff.Next(foundWork: false);
+      wait = _backoff.Next(floor);
     }
-
-    return Task.Delay(wait, _timeProvider, cancellationToken);
+    var shared = Availability?.ReportFailure(exception) ?? TimeSpan.Zero;
+    return Task.Delay(shared > wait ? shared : wait, _timeProvider, cancellationToken);
   }
 
-  /// <summary>Snaps the backoff back to its floor: an iteration succeeded.</summary>
+  /// <summary>Snaps the backoff back to its floor: an iteration succeeded, and the database answered it.</summary>
   public void Recovered() {
     lock (_gate) {
       _backoff.Reset();
     }
+    Availability?.ReportSuccess();
   }
 }

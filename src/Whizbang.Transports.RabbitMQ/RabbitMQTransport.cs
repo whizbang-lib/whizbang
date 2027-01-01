@@ -722,7 +722,7 @@ public class RabbitMQTransport : ITransport, ITransportWithRecovery, IAsyncDispo
       // #1976: the batch is requeued for redelivery, so the failed attempt is a Warning.
       _logger?.LogWarning(ex,
         "Error processing batch of {BatchSize} messages from queue {QueueName} — NACKing for redelivery", deserialized.Count, queueName);
-      await _nackFailedBatchAsync(successfulPending);
+      await _nackFailedBatchAsync(successfulPending, ex);
     }
   }
 
@@ -739,10 +739,11 @@ public class RabbitMQTransport : ITransport, ITransportWithRecovery, IAsyncDispo
   }
 
   /// <summary>
-  /// Deserializes each pending RabbitMQ message into a TransportMessage. Deserialization
-  /// failures are dead-lettered via NACK-without-requeue; channel-closed exceptions are logged
-  /// and the message is dropped (RabbitMQ will redeliver). Returns the successfully deserialized
-  /// transport messages and their backing pending records for later ACK.
+  /// Runs the receive decision (<see cref="_receiveAsync"/>) on each pending RabbitMQ message, the same one the
+  /// single-message path runs (#3316). A message the decision settles (quarantined, or not a readable envelope) is left
+  /// out of the batch; a message whose decision throws is nacked on its own, as a single failing message is, so it
+  /// never fails its neighbors; channel-closed exceptions are logged and the message is dropped (RabbitMQ will
+  /// redeliver). Returns the transport messages and their backing pending records for later ACK.
   /// </summary>
   private async Task<(List<TransportMessage> Deserialized, List<PendingRabbitMessage> SuccessfulPending)>
       _deserializePendingMessagesAsync(IReadOnlyList<PendingRabbitMessage> pendingMessages) {
@@ -751,17 +752,19 @@ public class RabbitMQTransport : ITransport, ITransportWithRecovery, IAsyncDispo
 
     foreach (var pending in pendingMessages) {
       try {
-        var envelope = _deserializeMessageFromBody(pending.Args, pending.BodyCopy, out var envelopeTypeName);
-        if (envelope == null) {
-          await NackDeserializationFailureAsync(pending.Channel, pending.Args, pending.QueueName);
+        if (await _receiveAsync(pending.Channel, pending.Args, pending.BodyCopy, pending.QueueName) is not { } received) {
           continue;
         }
-        deserialized.Add(new TransportMessage(envelope, envelopeTypeName));
+        deserialized.Add(received);
         successfulPending.Add(pending);
       } catch (Exception ex) when (RabbitMQChannelClosure.IsChannelGone(ex)) {
         _logger?.LogWarning(ex,
           "RabbitMQ channel closed while deserializing message {MessageId} from queue {QueueName}",
           pending.Args.BasicProperties.MessageId ?? UNKNOWN_MESSAGE_ID, pending.QueueName);
+      } catch (Exception ex) {
+        // A flush that throws is re-queued whole by the batch collector, so one message whose decision throws (a
+        // custom poison detector, say) would hold every neighbor in its batch unsettled forever.
+        await _handleMessageFailureAsync(pending.Channel, pending.Args, pending.QueueName, ex);
       }
     }
 
@@ -782,12 +785,24 @@ public class RabbitMQTransport : ITransport, ITransportWithRecovery, IAsyncDispo
     }
   }
 
-  /// <summary>Error-path NACK with requeue for each previously successful pending message.
-  /// Channel-closed exceptions are swallowed — RabbitMQ redelivers automatically.</summary>
-  private static async Task _nackFailedBatchAsync(IReadOnlyList<PendingRabbitMessage> successfulPending) {
+  /// <summary>Error-path NACK for each previously successful pending message: requeued for another delivery, or, once
+  /// it has reached <see cref="RabbitMQOptions.MaxDeliveryAttempts"/>, sent to the queue's dead-letter exchange, exactly
+  /// as a single failing message is (#2871). Channel-closed exceptions are swallowed: RabbitMQ redelivers automatically.</summary>
+  private async Task _nackFailedBatchAsync(IReadOnlyList<PendingRabbitMessage> successfulPending, Exception ex) {
     foreach (var pending in successfulPending) {
+      var deliveryCount = _deliveryCount(pending.Args);
+      var exhausted = deliveryCount >= _options.MaxDeliveryAttempts;
+      if (exhausted) {
+        _logger?.LogWarning(
+          ex,
+          "NACK reason: Batch handler exception after max delivery attempts ({DeliveryCount}/{MaxAttempts}) for message {MessageId} from queue {QueueName} - sending to dead letter queue",
+          deliveryCount,
+          _options.MaxDeliveryAttempts,
+          pending.Args.BasicProperties.MessageId ?? UNKNOWN_MESSAGE_ID,
+          pending.QueueName);
+      }
       try {
-        await pending.Channel.BasicNackAsync(pending.Args.DeliveryTag, multiple: false, requeue: true, CancellationToken.None);
+        await pending.Channel.BasicNackAsync(pending.Args.DeliveryTag, multiple: false, requeue: !exhausted, CancellationToken.None);
       } catch (Exception nackEx) when (RabbitMQChannelClosure.IsChannelGone(nackEx)) {
         // Channel closed — message will be redelivered automatically
       }
@@ -976,23 +991,13 @@ public class RabbitMQTransport : ITransport, ITransportWithRecovery, IAsyncDispo
     CancellationToken cancellationToken
   ) {
     try {
-      // Topology arc phase 8.5 — poison gate FIRST, on broker metadata alone. A message held
-      // hostage by a redelivery storm may be perfectly well-formed, so this cannot sit behind
-      // deserialization or the no-consumer filter. Quarantine is BasicNack(requeue: false),
-      // which routes to the queue's dead-letter exchange — requeueing would re-arm the loop.
-      if (await TryQuarantinePoisonAsync(channel, args, queueName)) {
-        return;
-      }
-
-      var envelope = _deserializeMessage(args, out var envelopeTypeName);
-      if (envelope == null) {
-        await NackDeserializationFailureAsync(channel, args, queueName);
+      if (await _receiveAsync(channel, args, args.Body, queueName) is not { } received) {
         return;
       }
 
       // #1720: no ack-and-skip for a payload no local consumer takes. The handler stores it first and any skip is
       // decided after storage, where it is durable and inspectable; acking it here left no row anywhere.
-      await handler(envelope, envelopeTypeName, cancellationToken);
+      await handler(received.Envelope, received.EnvelopeType, cancellationToken);
       await channel.BasicAckAsync(args.DeliveryTag, multiple: false, CancellationToken.None);
 
       if (_logger?.IsEnabled(LogLevel.Debug) == true) {
@@ -1005,6 +1010,40 @@ public class RabbitMQTransport : ITransport, ITransportWithRecovery, IAsyncDispo
     } catch (Exception ex) when (ex is not AlreadyClosedException) {
       await _handleMessageFailureAsync(channel, args, queueName, ex);
     }
+  }
+
+  /// <summary>
+  /// The receive decision, run on every delivery by both subscription paths, the batch one production subscribes with
+  /// and the single-message one (#3316), as Azure Service Bus runs its one decision on both of its paths. The poison
+  /// gate runs FIRST, on broker metadata alone: a message held hostage by a redelivery storm may be perfectly
+  /// well-formed, so it cannot sit behind deserialization or the no-consumer filter. Quarantine is
+  /// <c>BasicNack(requeue: false)</c>, which routes to the queue's dead-letter exchange; requeueing would re-arm the
+  /// loop. Then the body is read, and a body that is not a readable envelope is dead-lettered.
+  /// <para>
+  /// Each settlement here names its own delivery tag with <c>multiple: false</c>, so the later per-tag ACKs of the
+  /// rest of a batch never settle a quarantined tag as well. The message that proceeds costs no broker round trip.
+  /// </para>
+  /// </summary>
+  /// <param name="channel">The channel the message was delivered on, which settles it.</param>
+  /// <param name="args">The delivery, for its tag and broker metadata.</param>
+  /// <param name="body">The body: the delivery's own on the single-message path, the copy taken at receive on the
+  /// batch path (the delivery's buffer is recycled once the receive callback returns).</param>
+  /// <param name="queueName">The queue it was delivered from.</param>
+  /// <returns>The message to hand to the handler, or <see langword="null"/> when the decision already settled it.</returns>
+  /// <tests>tests/Whizbang.Transports.RabbitMQ.Component.Tests/RabbitMQPoisonQuarantineTests.cs:DeliverBatch_OnePoisonedMessage_DeadLettersOnlyItAndHandsOnTheRestAsync</tests>
+  /// <tests>tests/Whizbang.Transports.RabbitMQ.Component.Tests/RabbitMQPoisonQuarantineTests.cs:Deliver_DetectorQuarantines_NacksWithoutRequeueToTheDeadLetterExchangeAsync</tests>
+  private async Task<TransportMessage?> _receiveAsync(
+      IChannel channel, BasicDeliverEventArgs args, ReadOnlyMemory<byte> body, string queueName) {
+    if (await TryQuarantinePoisonAsync(channel, args, queueName)) {
+      return null;
+    }
+
+    var envelope = _deserializeBody(args, body.Span, out var envelopeTypeName, out var receivedPayload);
+    if (envelope == null) {
+      await NackDeserializationFailureAsync(channel, args, queueName);
+      return null;
+    }
+    return new TransportMessage(envelope, envelopeTypeName) { ReceivedPayload = receivedPayload };
   }
 
   /// <summary>
@@ -1175,29 +1214,39 @@ public class RabbitMQTransport : ITransport, ITransportWithRecovery, IAsyncDispo
     List<string> routingPatterns,
     CancellationToken cancellationToken
   ) {
-    var channel = await _connection.CreateChannelAsync(cancellationToken: cancellationToken);
-
-    await channel.BasicQosAsync(
-      prefetchSize: 0,
-      prefetchCount: _options.PrefetchCount,
-      global: false,
-      cancellationToken: cancellationToken
-    );
+    var channel = await _openConsumerChannelAsync(cancellationToken);
 
     // Delegates to RabbitMQEntityProvisioning — the ONE code path shared with the
     // manifest-driven DARK provisioning (phase 5) so exchange/queue arguments and binding
     // shapes can never drift between subscribe-time and boot-time provisioning.
-    await RabbitMQEntityProvisioning.DeclareSubscriptionInfrastructureAsync(
-      channel, _options, exchangeName, queueName, routingPatterns, _logger, cancellationToken);
+    var live = await RabbitMQEntityProvisioning.DeclareSubscriptionInfrastructureAsync(
+      channel, _openConsumerChannelAsync, _options, exchangeName, queueName, routingPatterns, _logger, cancellationToken);
+    if (!ReferenceEquals(live, channel)) {
+      // #2421: the broker closed the first channel when it refused a queue an earlier version declared; the queue was
+      // declared again on a fresh consumer channel, which this subscription consumes on.
+      channel.Dispose();
+    }
 
     // The helper declares the DLQ under this same option; the transport still has to REMEMBER
     // the name, because ActiveDeadLetterQueues is what the fleet dead-letter drainer enumerates
     // on every pass. Extracting the declaration must not take the bookkeeping with it —
     // otherwise queues declared at subscribe time never get their broker DLQ drained.
     if (_options.AutoDeclareDeadLetterExchange) {
-      _declaredDeadLetterQueues.TryAdd($"{queueName}.dlq", 0);
+      _declaredDeadLetterQueues.TryAdd(RabbitMQEntityProvisioning.DeadLetterQueueName(queueName), 0);
     }
 
+    return live;
+  }
+
+  /// <summary>A consumer channel: opened on the connection with this transport's prefetch.</summary>
+  private async Task<IChannel> _openConsumerChannelAsync(CancellationToken cancellationToken) {
+    var channel = await _connection.CreateChannelAsync(cancellationToken: cancellationToken);
+    await channel.BasicQosAsync(
+      prefetchSize: 0,
+      prefetchCount: _options.PrefetchCount,
+      global: false,
+      cancellationToken: cancellationToken
+    );
     return channel;
   }
 
@@ -1256,13 +1305,12 @@ public class RabbitMQTransport : ITransport, ITransportWithRecovery, IAsyncDispo
   }
 
   /// <summary>
-  /// Deserializes a message from RabbitMQ delivery args.
+  /// Reads a delivery's body as an envelope, for both subscription paths (<see cref="_receiveAsync"/>).
   /// </summary>
-  /// <summary>
-  /// Deserializes from a copied body (batch path — original buffer may have been recycled).
-  /// </summary>
-  private IMessageEnvelope? _deserializeMessageFromBody(BasicDeliverEventArgs args, byte[] body, out string? envelopeTypeName) {
+  private IMessageEnvelope? _deserializeBody(
+      BasicDeliverEventArgs args, ReadOnlySpan<byte> body, out string? envelopeTypeName, out JsonElement? receivedPayload) {
     envelopeTypeName = null;
+    receivedPayload = null;
 
     if (body.Length == 0) {
       _logger?.LogError("Message {MessageId} has an empty body; skipping",
@@ -1273,7 +1321,7 @@ public class RabbitMQTransport : ITransport, ITransportWithRecovery, IAsyncDispo
     var json = Encoding.UTF8.GetString(body);
 
     if (string.IsNullOrWhiteSpace(json) || json[0] == '\0') {
-      var hex = Convert.ToHexString(body.AsSpan(0, Math.Min(8, body.Length)));
+      var hex = Convert.ToHexString(body[..Math.Min(8, body.Length)]);
       _logger?.LogError("Message {MessageId} body is not valid JSON (starts with 0x{Hex}); skipping",
         args.BasicProperties.MessageId ?? UNKNOWN_MESSAGE_ID, hex);
       return null;
@@ -1307,7 +1355,27 @@ public class RabbitMQTransport : ITransport, ITransportWithRecovery, IAsyncDispo
       return _readAsReceived(json, args.BasicProperties.MessageId, envelopeTypeName);
     }
 
-    return _readTypedOrAsReceived(json, typeInfo, args.BasicProperties.MessageId, envelopeTypeName);
+    if (_logger?.IsEnabled(LogLevel.Debug) == true) {
+      var typeInfoTypeName = TypeNameFormatter.DisplayName(typeInfo.Type);
+      _logger.LogDebug(
+        "DIAGNOSTIC [RabbitMQ]: Deserializing envelope. EnvelopeTypeName={EnvelopeTypeName}, TypeInfo={TypeInfoType}",
+        envelopeTypeName,
+        typeInfoTypeName
+      );
+    }
+
+    var envelope = _readTypedOrAsReceived(json, typeInfo, args.BasicProperties.MessageId, envelopeTypeName, out receivedPayload);
+    if (envelope is not null && _logger?.IsEnabled(LogLevel.Debug) == true) {
+      var envelopeType = TypeNameFormatter.DisplayName(envelope.GetType());
+      var payloadType = envelope.Payload is { } envelopePayload ? TypeNameFormatter.DisplayName(envelopePayload.GetType()) : "null";
+      _logger.LogDebug(
+        "DIAGNOSTIC [RabbitMQ]: Deserialized envelope. EnvelopeType={EnvelopeType}, PayloadType={PayloadType}, MessageId={MessageId}",
+        envelopeType,
+        payloadType,
+        envelope.MessageId.Value
+      );
+    }
+    return envelope;
   }
 
   /// <summary>
@@ -1318,13 +1386,9 @@ public class RabbitMQTransport : ITransport, ITransportWithRecovery, IAsyncDispo
   /// every neighbor in its batch were flushed again on every sliding window and never settled.
   /// </summary>
   /// <returns>The envelope, or <see langword="null"/> when the body is not a readable envelope.</returns>
-  private IMessageEnvelope? _readTypedOrAsReceived(string json, JsonTypeInfo typeInfo, string? messageId, string envelopeTypeName) {
-    IMessageEnvelope? envelope = null;
-    try {
-      envelope = JsonSerializer.Deserialize(json, typeInfo) as IMessageEnvelope;
-    } catch (Exception ex) when (ex is JsonException or ArgumentException) {
-      // the typed read rejects the body; it is read as received below
-    }
+  private IMessageEnvelope? _readTypedOrAsReceived(
+      string json, JsonTypeInfo typeInfo, string? messageId, string envelopeTypeName, out JsonElement? receivedPayload) {
+    var envelope = ReceivedEnvelopeReader.TryReadTyped(json, typeInfo, out receivedPayload);
     if (envelope is null) {
       _logger?.LogError("Failed to deserialize message {MessageId} as {EnvelopeType}", messageId, envelopeTypeName);
       return _readAsReceived(json, messageId, envelopeTypeName);
@@ -1369,58 +1433,16 @@ public class RabbitMQTransport : ITransport, ITransportWithRecovery, IAsyncDispo
     };
   }
 
-  private IMessageEnvelope? _deserializeMessage(BasicDeliverEventArgs args, out string? envelopeTypeName) {
-    envelopeTypeName = null;
-
-    var json = Encoding.UTF8.GetString(args.Body.Span);
-
-    // Get envelope type from headers
-    if (args.BasicProperties.Headers?.TryGetValue(ENVELOPE_TYPE_HEADER, out var envelopeTypeObj) != true ||
-        envelopeTypeObj is not byte[] envelopeTypeBytes) {
-      _logger?.LogError("Message {MessageId} missing EnvelopeType header", args.BasicProperties.MessageId);
-      return _readAsReceived(json, args.BasicProperties.MessageId, envelopeTypeName: null);
+  /// <summary>
+  /// The deliveries of a message so far: the broker's <c>x-delivery-count</c> header (quorum queues), else 2 for a message
+  /// the broker marks redelivered and 1 for a first delivery. Shared by the single-message and batch failure paths.
+  /// </summary>
+  private static int _deliveryCount(BasicDeliverEventArgs args) {
+    var deliveryCount = args.Redelivered ? 2 : 1;
+    if (args.BasicProperties.Headers?.TryGetValue("x-delivery-count", out var countObj) == true) {
+      deliveryCount = Convert.ToInt32(countObj, CultureInfo.InvariantCulture);
     }
-
-    envelopeTypeName = Encoding.UTF8.GetString(envelopeTypeBytes);
-
-    // Body-offload claim detection (see _deserializeMessageFromBody for details).
-    var isClaimHeader = TryReadStringHeader(args.BasicProperties.Headers,
-      Whizbang.Core.Offloads.BodyOffloadPostSerializeHook.IS_CLAIM_METADATA_KEY);
-    var typeInfo = Whizbang.Core.Offloads.BodyClaimWireHelper.ResolveDeserializeTypeInfo(
-      envelopeTypeName, isClaimHeader, _jsonOptions);
-    if (typeInfo == null) {
-      _logger?.LogError("No JsonTypeInfo found for envelope type {EnvelopeType} (claim={IsClaim})",
-        envelopeTypeName, Whizbang.Core.Offloads.BodyClaimWireHelper.IsClaimHeader(isClaimHeader));
-      return _readAsReceived(json, args.BasicProperties.MessageId, envelopeTypeName);
-    }
-
-    if (_logger?.IsEnabled(LogLevel.Debug) == true) {
-      var typeInfoTypeName = TypeNameFormatter.DisplayName(typeInfo.Type);
-      _logger.LogDebug(
-        "DIAGNOSTIC [RabbitMQ]: Deserializing envelope. EnvelopeTypeName={EnvelopeTypeName}, TypeInfo={TypeInfoType}",
-        envelopeTypeName,
-        typeInfoTypeName
-      );
-    }
-
-    var envelope = _readTypedOrAsReceived(json, typeInfo, args.BasicProperties.MessageId, envelopeTypeName);
-    if (envelope is null) {
-      return null;
-    }
-
-    if (_logger?.IsEnabled(LogLevel.Debug) == true) {
-      var envelopeType = TypeNameFormatter.DisplayName(envelope.GetType());
-      var payloadType = envelope.Payload is { } envelopePayload ? TypeNameFormatter.DisplayName(envelopePayload.GetType()) : "null";
-      var messageId = envelope.MessageId.Value;
-      _logger.LogDebug(
-        "DIAGNOSTIC [RabbitMQ]: Deserialized envelope. EnvelopeType={EnvelopeType}, PayloadType={PayloadType}, MessageId={MessageId}",
-        envelopeType,
-        payloadType,
-        messageId
-      );
-    }
-
-    return envelope;
+    return deliveryCount;
   }
 
   /// <summary>
@@ -1441,11 +1463,7 @@ public class RabbitMQTransport : ITransport, ITransportWithRecovery, IAsyncDispo
       queueName
     );
 
-    // Check delivery count via redelivered flag and custom header
-    var deliveryCount = args.Redelivered ? 2 : 1;
-    if (args.BasicProperties.Headers?.TryGetValue("x-delivery-count", out var countObj) == true) {
-      deliveryCount = Convert.ToInt32(countObj, CultureInfo.InvariantCulture);
-    }
+    var deliveryCount = _deliveryCount(args);
 
     try {
       if (deliveryCount >= _options.MaxDeliveryAttempts) {

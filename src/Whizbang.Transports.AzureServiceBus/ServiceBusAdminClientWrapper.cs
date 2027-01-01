@@ -50,6 +50,25 @@ public sealed class ServiceBusAdminClientWrapper : IServiceBusAdminClient {
     await _adminClient.CreateTopicAsync(options, cancellationToken);
   }
 
+  /// <inheritdoc />
+  public async Task<string?> GetTopicUserMetadataAsync(string topicName, CancellationToken cancellationToken = default) {
+    if (!(await _adminClient.TopicExistsAsync(topicName, cancellationToken)).Value) {
+      return null;
+    }
+    return (await _adminClient.GetTopicAsync(topicName, cancellationToken)).Value.UserMetadata;
+  }
+
+  /// <inheritdoc />
+  public async Task WriteTopicUserMetadataAsync(string topicName, string userMetadata, CancellationToken cancellationToken = default) {
+    if (!(await _adminClient.TopicExistsAsync(topicName, cancellationToken)).Value) {
+      await _adminClient.CreateTopicAsync(new CreateTopicOptions(topicName) { UserMetadata = userMetadata }, cancellationToken);
+      return;
+    }
+    var topic = (await _adminClient.GetTopicAsync(topicName, cancellationToken)).Value;
+    topic.UserMetadata = userMetadata;
+    await _adminClient.UpdateTopicAsync(topic, cancellationToken);
+  }
+
   #endregion
 
   #region Subscription Management

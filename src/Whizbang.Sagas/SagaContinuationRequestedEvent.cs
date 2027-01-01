@@ -11,7 +11,7 @@ namespace Whizbang.Sagas;
 /// </summary>
 /// <remarks>
 /// <para>
-/// Concrete, following <see cref="SagaCompletionAbandonedEvent"/>, so the framework can construct it
+/// Concrete, following <see cref="SagaCompletionStalledEvent"/>, so the framework can construct it
 /// without every consumer supplying a per-saga subclass. Carrying <see cref="SagaName"/> and
 /// <see cref="EntityId"/> like the rest of the lifecycle keeps it shape-compatible, which means the
 /// existing message-registry routing handles it with no special case.

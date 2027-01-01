@@ -37,7 +37,7 @@ public interface IPerspectiveRunnerRegistry : IEventTypeProvider {
   /// The set is computed at compile time by the source generator and is immutable.
   /// An empty set means no lifecycle receptors exist — all invocations can be skipped.
   /// </remarks>
-  /// <docs>fundamentals/perspectives/drain-mode#lifecycle-skip</docs>
+  /// <docs>operations/workers/perspective-worker</docs>
   IReadOnlySet<LifecycleStage> LifecycleStagesWithReceptors { get; }
 }
 
@@ -80,4 +80,31 @@ public sealed record PerspectiveRegistrationInfo(
   /// <docs>fundamentals/events/ephemeral-events#allowing-mixed-streams</docs>
   /// <tests>tests/Whizbang.Generators.Tests/MixedStreamAllowanceGeneratorTests.cs:Registry_AReadModelWithoutTheOptIn_CarriesItsPairs_SoTheyStayRefusedAsync</tests>
   public IReadOnlyList<MixedStreamPair> MixedStreamPairs { get; init; } = [];
+
+  /// <summary>
+  /// The event types (runtime form, as the event store names them) whose Apply on this perspective can only purge the
+  /// row, computed by the generator from the Apply bodies, as the runner's terminal-purge rule reads them (#1151). Empty
+  /// when no Apply can only purge. The purge-marker backfill marks a row it finds missing only when its cursor's last
+  /// event is one of these, because only then is the missing row known to be a purge (#2314).
+  /// </summary>
+  /// <docs>fundamentals/perspectives/perspectives-with-actions#purge-stays-purged</docs>
+  /// <tests>tests/Whizbang.Generators.Tests/PerspectiveRegistryUnconditionalPurgeTests.cs</tests>
+  public IReadOnlyList<string> UnconditionalPurgeEventTypes { get; init; } = [];
+
+  /// <summary>
+  /// The declaring assembly/service name recorded for this perspective's <c>wh_message_associations</c> entries,
+  /// computed by the source generator (#3021). Empty when registered manually without an explicit service name.
+  /// </summary>
+  /// <docs>fundamentals/perspectives/registry</docs>
+  /// <tests>tests/Whizbang.Generators.Tests/PerspectiveRunnerRegistryTurnkeyTests.cs:Generator_EmitsServiceNameAndKeepsNoRewindFloor_OnRegistrationInfoAsync</tests>
+  public string ServiceName { get; init; } = "";
+
+  /// <summary>
+  /// True when the perspective applies only <see cref="EphemeralAttribute"/> events and is not marked
+  /// <see cref="Attributes.KeepEphemeralRewindFloorAttribute"/>, so the schema initializer registers a
+  /// <see cref="EphemeralRewindFloor.NO_FLOOR_ASSOCIATION_TYPE"/> marker alongside its event associations (#2295, #3021).
+  /// </summary>
+  /// <docs>fundamentals/events/ephemeral-events#snapshots-follow-what-a-read-model-consumes</docs>
+  /// <tests>tests/Whizbang.Generators.Tests/PerspectiveRunnerRegistryTurnkeyTests.cs:Generator_EmitsServiceNameAndKeepsNoRewindFloor_OnRegistrationInfoAsync</tests>
+  public bool KeepsNoRewindFloor { get; init; }
 }

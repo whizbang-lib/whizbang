@@ -30,7 +30,7 @@ public sealed class DapperCollectiveEventExecutor<TModel> : ICollectiveEventExec
     where TModel : class {
   private readonly string _tableName;
   private readonly IReadOnlyDictionary<Type, string> _siblingTables;
-  private readonly CollectiveApplyOptions _options;
+  private readonly CollectiveDefaults _options;
   private readonly ILogger? _logger;
   private readonly CollectiveApplyHookRegistry? _hookRegistry;
 
@@ -45,13 +45,13 @@ public sealed class DapperCollectiveEventExecutor<TModel> : ICollectiveEventExec
   /// <param name="hookRegistry">Collective apply-hook registry; DI supplies it. Null falls back to framework
   /// defaults (the whizbang.timestamps stamping).</param>
   public DapperCollectiveEventExecutor(
-      string tableName, IReadOnlyDictionary<Type, string> siblingTables, CollectiveApplyOptions? options = null,
+      string tableName, IReadOnlyDictionary<Type, string> siblingTables, CollectiveDefaults? options = null,
       ILogger? logger = null, CollectiveApplyHookRegistry? hookRegistry = null) {
     ArgumentException.ThrowIfNullOrWhiteSpace(tableName);
     ArgumentNullException.ThrowIfNull(siblingTables);
     _tableName = tableName;
     _siblingTables = siblingTables;
-    _options = options ?? CollectiveApplyOptions.Default;
+    _options = options ?? CollectiveDefaults.BuiltIn();
     _logger = logger;
     _hookRegistry = hookRegistry;
   }
@@ -83,4 +83,16 @@ public sealed class DapperCollectiveEventExecutor<TModel> : ICollectiveEventExec
       logger: _logger, hookRegistry: _hookRegistry, onBatchApplied: onBatchApplied,
       collectiveEventId: collectiveEventId, cancellationToken: cancellationToken);
   }
+  /// <inheritdoc/>
+  /// <remarks>Dapper renders against the table it was built with; the session is not needed.</remarks>
+  /// <tests>tests/Whizbang.Data.Dapper.Postgres.Tests/Collective/DapperCollectiveApplyProgressTests.cs:TheRenderedFingerprints_EqualTheOnesTheApplyRecordedAsync</tests>
+  public Task<CollectiveSpecFingerprints?> FingerprintAsync(
+      CollectiveApplyEntry entry,
+      object handlerInstance,
+      ICollectiveEvent evt,
+      ICollectiveScopeResolver resolver,
+      object dbContextOrSession,
+      CancellationToken cancellationToken = default) =>
+    Task.FromResult<CollectiveSpecFingerprints?>(DapperCollectiveEventApplier<TModel>.Fingerprint(
+      entry, handlerInstance, evt, resolver, _tableName, _siblingTables, _hookRegistry));
 }

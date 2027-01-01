@@ -121,8 +121,8 @@ public class IntegrityCheckpointReceptorCoverageTests {
   /// (and never set <c>RepairTopic</c>) would either NullReferenceException deep inside envelope
   /// construction the moment a gap confirmed, or — worse — publish a redelivery request carrying no
   /// return address, which the origin could never route a reply to. Either way the confirmed-gap
-  /// report's <c>AutoRepairRequested</c> flag is decided BEFORE this guard runs, so a regression
-  /// here is invisible on the report itself — only the log line and the (absent) wire send show it.
+  /// report's <c>AutoRepairRequested</c> flag follows the guard (#2658: the repair is granted only once
+  /// it can leave), so the report, the log line and the (absent) wire send all show it.
   /// </summary>
   [Test]
   public async Task AutoRepairConfirmedGap_MissingOwnReplyTopic_SkipsSendWithoutThrowingAsync() {
@@ -169,10 +169,9 @@ public class IntegrityCheckpointReceptorCoverageTests {
                "topic, not the transport (which WAS registered) — so an operator can fix the right thing.");
 
     var report = (IntegrityGapDetected)dispatcher.Published.Single();
-    await Assert.That(report.AutoRepairRequested).IsTrue()
-      .Because("autoRepair is decided by the policy/ledger before the send is attempted; the " +
-               "report's flag reflects that decision, not whether anything actually reached the " +
-               "wire — exactly the operator trap this guard's log line exists to explain.");
+    await Assert.That(report.AutoRepairRequested).IsFalse()
+      .Because("#2658: a repair that cannot leave is never granted, so the report says no repair was " +
+               "requested and no attempt of the bucket's budget is spent on it.");
   }
 
   /// <summary>
@@ -294,7 +293,7 @@ public class IntegrityCheckpointReceptorCoverageTests {
         registry, NullLogger<Whizbang.Core.Routing.MessageDiscardPolicy>.Instance,
         new System.Diagnostics.Metrics.Meter("integrity-checkpoint-absorbed-test"),
         Options.Create(new Whizbang.Core.Routing.RoutingOptions().AbsorbNamespaces(absorbedNamespaces)),
-        new EventMarkerResolver(NullMessageTypeCatalog.Instance)));
+        new EventMarkerResolver(NullMessageTypeCatalog.Instance), global::Microsoft.Extensions.Options.Options.Create(new global::Whizbang.Core.Messaging.RetiredEventTypesOptions()), global::Whizbang.Core.NullMessageTypeCatalog.Instance));
     }
     services.AddSingleton(Options.Create(new StreamIntegrityOptions { PublishReportEvents = true }));
     var sp = services.BuildServiceProvider();
@@ -304,7 +303,7 @@ public class IntegrityCheckpointReceptorCoverageTests {
 
   private static IntegrityCheckpoint _checkpointOf(
       Guid originId, long from, long to, params (string EventType, int Count)[] buckets) => new() {
-        RuleFingerprint = IntegrityPairGuard.Fallback.Stamp(null),
+        RuleFingerprint = RuleFingerprint.From(CatalogRuleFingerprintSource.Empty.RulesFor(null)),
         CheckpointStreamId = originId,
         OriginServiceId = originId,
         OriginServiceName = "origin-svc",
@@ -330,7 +329,7 @@ public class IntegrityCheckpointReceptorCoverageTests {
   private static IntegrityCheckpoint _checkpoint(
       Guid originId, string originName, long from, long to, int count,
       bool emptyBuckets = false, string? requestTopic = null) => new() {
-        RuleFingerprint = IntegrityPairGuard.Fallback.Stamp(null),
+        RuleFingerprint = RuleFingerprint.From(CatalogRuleFingerprintSource.Empty.RulesFor(null)),
         CheckpointStreamId = originId,
         OriginServiceId = originId,
         OriginServiceName = originName,

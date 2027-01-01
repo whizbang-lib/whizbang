@@ -42,8 +42,9 @@ public interface IClaimedEmissionStore {
   /// framework.
   /// </param>
   /// <param name="claimedByEventId">
-  /// MessageId of the event whose emission this claim guards. Audit-only;
-  /// the framework does not read this value back.
+  /// The claim's holder: the id the caller names its emission by. Recorded with the claim and read back
+  /// by <see cref="GetClaimedByAsync"/>, so a caller that loses a key several kinds of emission compete
+  /// for can tell which kind won it.
   /// </param>
   /// <param name="cancellationToken">Cancellation token.</param>
   /// <returns>
@@ -84,6 +85,32 @@ public interface IClaimedEmissionStore {
   /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/Dispatch/ClaimedEmissionStoreTests.cs:FindClaimed_ReturnsExactlyTheHeldKeysAsync</tests>
   Task<IReadOnlySet<string>?> FindClaimedAsync(IReadOnlyCollection<string> claimKeys, CancellationToken cancellationToken)
     => Task.FromResult<IReadOnlySet<string>?>(null);
+
+  /// <summary>
+  /// The holder <paramref name="claimKey"/> was claimed by: the <c>claimedByEventId</c> of the
+  /// <see cref="TryClaimAsync"/> call that won it.
+  /// </summary>
+  /// <remarks>
+  /// <para>
+  /// For a caller whose key is competed for by several kinds of emission and that must act on which one
+  /// won, such as the saga framework, where completion, cancel and abandonment race for one finality claim
+  /// and a run whose winner died before its follow-up is finished by whoever reads the holder next.
+  /// </para>
+  /// <para>
+  /// <see langword="null"/> when the key is not held, and from the default, a store written before
+  /// holders could be read back. A caller that has already seen the key held reads <see langword="null"/>
+  /// as "cannot tell" and does not guess.
+  /// </para>
+  /// </remarks>
+  /// <param name="claimKey">The key to read.</param>
+  /// <param name="cancellationToken">Cancellation token.</param>
+  /// <returns>The winning holder id, or <see langword="null"/>.</returns>
+  /// <docs>fundamentals/dispatcher/publish-once#claim-holders</docs>
+  /// <tests>tests/Whizbang.Core.Unit.Dispatcher.Tests/Dispatcher/ClaimedEmissionStoreDefaultsTests.cs:GetClaimedBy_Default_CannotTellAsync</tests>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/Dispatch/ClaimedEmissionStoreTests.cs:GetClaimedBy_ReturnsTheWinningEventIdAsync</tests>
+  /// <tests>tests/Whizbang.Data.Dapper.Postgres.Tests/DapperClaimedEmissionStoreTests.cs:GetClaimedBy_ReturnsTheWinningEventIdAsync</tests>
+  Task<Guid?> GetClaimedByAsync(string claimKey, CancellationToken cancellationToken)
+    => Task.FromResult<Guid?>(null);
 
   /// <summary>
   /// Releases a held claim, so the side effect it gated can happen once more.

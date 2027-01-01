@@ -60,10 +60,11 @@ public class CollectivePredicateDefaultSemanticsTests {
     var result = _compile(r => r.Data.Status != "Archived");
 
     await Assert.That(result.SqlFragment)
-      .IsEqualTo("COALESCE(data->>'Status', @where_status_else) <> @where_status")
+      .IsEqualTo("(data->>'Status' <> @where_status OR data->>'Status' IS NULL)")
       .Because("SQL NULL <> 'Archived' is NULL, so the row drops out, while the replay sees the default 'Draft' and "
-        + "keeps it. Reading the absent key as the declared default is what makes the two agree.");
-    await Assert.That(result.Parameters["where_status_else"]).IsEqualTo("Draft");
+        + "keeps it. The default is known when the SQL is built and 'Draft' <> 'Archived' holds, so the absent key is "
+        + "added explicitly and the member's own read, the one its index is built over, stays bare (#2953).");
+    await Assert.That(result.Parameters.ContainsKey("where_status_else")).IsFalse();
   }
 
   [Test]
@@ -71,10 +72,9 @@ public class CollectivePredicateDefaultSemanticsTests {
     var result = _compile(r => r.Data.Status == "Draft");
 
     await Assert.That(result.SqlFragment)
-      .IsEqualTo("COALESCE(data->>'Status', @where_status_else) = @where_status")
+      .IsEqualTo("(data->>'Status' = @where_status OR data->>'Status' IS NULL)")
       .Because("This is the case IS NOT DISTINCT FROM gets wrong: it treats an absent key as distinct from every "
         + "value, so a row that the replay reports as Draft would not be selected. Only the default agrees.");
-    await Assert.That(result.Parameters["where_status_else"]).IsEqualTo("Draft");
   }
 
   [Test]
@@ -83,21 +83,20 @@ public class CollectivePredicateDefaultSemanticsTests {
     var result = _compile(r => eligible.Contains(r.Data.Status));
 
     await Assert.That(result.SqlFragment)
-      .IsEqualTo("COALESCE(data->>'Status', @where_status_else) IN (@where_status_0, @where_status_1)")
+      .IsEqualTo("(data->>'Status' IN (@where_status_0, @where_status_1) OR data->>'Status' IS NULL)")
       .Because("NULL IN (…) is NULL, never true, so a membership test silently skips every row written before the "
         + "member existed — the oldest rows, which is the opposite of what the author intends.");
-    await Assert.That(result.Parameters["where_status_else"]).IsEqualTo("Draft");
   }
 
   [Test]
-  public async Task Compile_InequalityOnAMemberWithNoDeclaredDefault_LeavesTheComparisonBareAsync() {
+  public async Task Compile_InequalityOnAMemberWithNoDeclaredDefault_KeepsItsNullRowsAsync() {
     var result = _compile(r => r.Data.Note != "x");
 
     await Assert.That(result.SqlFragment)
-      .IsEqualTo("data->>'Note' <> @where_note")
-      .Because("A member with no declared default has nothing an absent key could read as, and a nullable member's "
-        + "null is a value the author can already test for. Coalescing here would change a predicate that is "
-        + "correct today, so the fix stays scoped to members that declare one.");
+      .IsEqualTo("(data->>'Note' <> @where_note OR data->>'Note' IS NULL)")
+      .Because("A member with no declared default reads an absent key as null on both paths, and C#'s null != \"x\" "
+        + "is true, so the replay keeps the row; a bare <> is NULL for it and dropped it (#3000). Nothing is "
+        + "coalesced: there is no default to read the null as.");
   }
 
   // ── Testing for null: an absent key and an explicit JSON null are the same thing ──────────
@@ -127,7 +126,7 @@ public class CollectivePredicateDefaultSemanticsTests {
     var result = _compile(r => r.Data.Status == null);
 
     await Assert.That(result.SqlFragment)
-      .IsEqualTo("COALESCE(data->>'Status', @where_status_else) IS NULL")
+      .IsEqualTo("FALSE")
       .Because("A member that declares a default has no null to find: the absent key reads as the default, so the "
         + "test is false for every row — which is exactly what the replay reports, since the member cannot be null. "
         + "The two rules compose without either one special-casing the other.");
@@ -154,16 +153,17 @@ public class CollectivePredicateDefaultSemanticsTests {
   }
 
   [Test]
-  public async Task Compile_AMembershipTestOverTheRowIdIncludingNull_BindsTheNullAsync() {
+  public async Task Compile_AMembershipTestOverTheRowIdIncludingNull_NeverBindsTheNullAsync() {
     var id = Guid.Parse("0199ffff-0000-7000-8000-00000000cafe");
     Guid?[] candidates = [null, id];
     var result = _compile(r => candidates.Contains(r.Id));
 
-    await Assert.That(result.SqlFragment).Contains("IN (")
-      .Because("A null inside an IN list over the row id is the one route that still binds null against a uuid "
-        + "column — the equality path now answers null with IS NULL and never binds it.");
-    await Assert.That(result.Parameters.Values.Any(v => v is null)).IsTrue()
-      .Because("The null element has to reach the parameter list as a real null, not as the text \"null\".");
+    await Assert.That(result.SqlFragment).IsEqualTo("(id IN (@where_id_0) OR id IS NULL)")
+      .Because("IN never matches a NULL, so a listed null is a null test beside the list rather than a bound value "
+        + "(#2998); the row id is never null, so it adds nothing here.");
+    await Assert.That(result.Parameters.Values.Any(v => v is null)).IsFalse()
+      .Because("No null reaches the parameter list, so nothing binds null against a uuid column.");
+    await Assert.That(result.Parameters["where_id_0"]).IsEqualTo(id);
   }
 
   // ── Ordering comparisons answer the same way equality does ───────────────────────────────
@@ -173,11 +173,10 @@ public class CollectivePredicateDefaultSemanticsTests {
     var result = _compile(r => r.Data.Ordinal < 5L);
 
     await Assert.That(result.SqlFragment)
-      .IsEqualTo("COALESCE((data->>'Ordinal')::numeric, @where_ordinal_else) < @where_ordinal")
+      .IsEqualTo("(((data ->> 'Ordinal')::bigint) < @where_ordinal OR ((data ->> 'Ordinal')::bigint) IS NULL)")
       .Because("NULL < 5 is NULL and the row drops out, while the replay sees Ordinal as 0 and keeps it. Equality "
         + "already reads an absent key as the declared default, so ordering answering differently would make one "
         + "member give two answers about the same absent key.");
-    await Assert.That(result.Parameters["where_ordinal_else"]).IsEqualTo(0L);
   }
 
   [Test]
@@ -185,9 +184,9 @@ public class CollectivePredicateDefaultSemanticsTests {
     var result = _compile(r => r.Data.Ordinal > 5L);
 
     await Assert.That(result.SqlFragment)
-      .IsEqualTo("COALESCE((data->>'Ordinal')::numeric, @where_ordinal_else) > @where_ordinal")
-      .Because("> and >= happen to agree with the replay for a zero default because both exclude the row. That is "
-        + "luck, not correctness — it breaks for any non-zero default — so the shape is made explicit here too.");
+      .IsEqualTo("((data ->> 'Ordinal')::bigint) > @where_ordinal")
+      .Because("0 > 5 is false, so the replay excludes a row whose key is absent, and so does the bare comparison, "
+        + "since NULL > 5 is NULL. Nothing is added.");
   }
 
   [Test]
@@ -195,9 +194,8 @@ public class CollectivePredicateDefaultSemanticsTests {
     var result = _compile(r => (r.Data.MaybeOrdinal ?? 7L) < 5L);
 
     await Assert.That(result.SqlFragment)
-      .IsEqualTo("COALESCE((data->>'MaybeOrdinal')::numeric, @where_maybeordinal_else) < @where_maybeordinal")
-      .Because("?? is the author saying what a missing key counts as, on a member that declares nothing. It must "
-        + "not be wrapped twice or have its value replaced.");
-    await Assert.That(result.Parameters["where_maybeordinal_else"]).IsEqualTo(7L);
+      .IsEqualTo("((data ->> 'MaybeOrdinal')::bigint) < @where_maybeordinal")
+      .Because("?? is the author saying what a missing key counts as, on a member that declares nothing: 7, and "
+        + "7 < 5 is false, so a row whose key is absent is not in.");
   }
 }

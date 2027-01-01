@@ -30,6 +30,9 @@ public sealed class StreamIntegrityMetrics {
   /// <summary>OpenTelemetry meter name.</summary>
   public const string METER_NAME = "Whizbang.StreamIntegrity";
 
+  /// <summary>The tag naming the origin service a reading is about.</summary>
+  public const string ORIGIN_SERVICE_ID_TAG = "origin_service_id";
+
   /// <summary>The tag naming how a ledger bucket opened or closed (#2256).</summary>
   public const string HOW_TAG = "how";
 
@@ -64,14 +67,71 @@ public sealed class StreamIntegrityMetrics {
   /// <summary>LOCAL coverage gaps (settled history a registered perspective never folded). Tagged by perspective.</summary>
   public PassiveCounter<long> CoverageGapsDetected { get; }
 
+  /// <summary>
+  /// LOCAL coverage gaps the audit reported for an operator instead of auto-rebuilding them (#2719, #2720), so they spent
+  /// no rebuild budget. Tagged by perspective and reason (<see cref="COVERAGE_GAP_STATE_BASED"/>: the rebuilder refuses the
+  /// state-based stream; <see cref="COVERAGE_GAP_UNCHANGED_AFTER_REBUILD"/>: an earlier auto-rebuild left the gap as it
+  /// was, and the audit is backing off). Sustained non-zero means gaps no rebuild repairs.
+  /// </summary>
+  /// <docs>resilience/stream-integrity#phase-l-local-perspective-coverage-audit</docs>
+  /// <tests>tests/Whizbang.Core.Component.Tests/Workers/IntegrityAuditWorkerGapEligibilityTests.cs</tests>
+  public PassiveCounter<long> CoverageGapsNeedingOperator { get; }
+
+  /// <summary>The <c>reason</c> tag of <see cref="CoverageGapsNeedingOperator"/>.</summary>
+  public const string COVERAGE_GAP_REASON_TAG = "reason";
+
+  /// <summary><see cref="CoverageGapsNeedingOperator"/>: the stream is state-based, and a rebuild refuses it (#2720).</summary>
+  public const string COVERAGE_GAP_STATE_BASED = "state_based";
+
+  /// <summary><see cref="CoverageGapsNeedingOperator"/>: an earlier auto-rebuild left the gap unchanged (#2719).</summary>
+  public const string COVERAGE_GAP_UNCHANGED_AFTER_REBUILD = "unchanged_after_rebuild";
+
   /// <summary>Scoped re-delivery repair requests sent. Tagged by source (checkpoint | audit) + origin.</summary>
   public PassiveCounter<long> RepairsRequested { get; }
 
   /// <summary>LOCAL rebuilds dispatched for coverage gaps. Tagged by perspective.</summary>
   public PassiveCounter<long> RebuildsRequested { get; }
 
+  /// <summary>
+  /// #3294: bulk coverage catch-ups the audit queued, one per perspective whose repairable gaps in a lap of the walk passed
+  /// <c>CoverageCatchUpThreshold</c>. Tagged by perspective.
+  /// </summary>
+  /// <docs>resilience/stream-integrity#a-large-backlog-is-caught-up-in-bulk</docs>
+  /// <tests>tests/Whizbang.Core.Tests/Observability/StreamIntegrityMetricsTests.cs</tests>
+  public PassiveCounter<long> CoverageCatchUpsRequested { get; }
+
+  /// <summary>
+  /// #3294: gap streams a bulk coverage catch-up handed to its batches' rebuilds. Tagged by perspective. Its rate is the
+  /// catch-up's repair rate; flat while a catch-up is queued means the queue or the heavy-work admission is holding it.
+  /// </summary>
+  /// <docs>resilience/stream-integrity#a-large-backlog-is-caught-up-in-bulk</docs>
+  /// <tests>tests/Whizbang.Core.Unit.Workers.Tests/Workers/PerspectiveCoverageCatchUpTests.cs:ACatchUp_RebuildsThePerspectivesGapStreams_InBatchesOfTheConfiguredSize_UntilTheWalkEndsAsync</tests>
+  public PassiveCounter<long> CoverageCatchUpStreams { get; }
+
+  /// <summary>
+  /// #3382: the queries the audit's coverage walk ran. Untagged. It moves while a lap of a large store is under way, so a
+  /// lap spread over several audits is seen to go on; beside <see cref="CoverageLapsCompleted"/> it says how many a lap takes.
+  /// </summary>
+  /// <docs>resilience/stream-integrity#a-lap-of-a-large-store-takes-several-audits</docs>
+  /// <tests>tests/Whizbang.Core.Unit.Workers.Tests/Workers/IntegrityAuditWorkerBranchCoverageTests.CoverageBudget.cs:ALapOverSeveralAudits_IsMeasuredAsItGoes_AndWhenItEndsAsync</tests>
+  public PassiveCounter<long> CoverageWalkQueries { get; }
+
+  /// <summary>#3382: laps of the coverage walk the audit completed, from the start of the store to its end. Untagged.</summary>
+  /// <docs>resilience/stream-integrity#a-lap-of-a-large-store-takes-several-audits</docs>
+  /// <tests>tests/Whizbang.Core.Unit.Workers.Tests/Workers/IntegrityAuditWorkerBranchCoverageTests.CoverageBudget.cs:ALapOverSeveralAudits_IsMeasuredAsItGoes_AndWhenItEndsAsync</tests>
+  public PassiveCounter<long> CoverageLapsCompleted { get; }
+
+  /// <summary>
+  /// #3382: how long one completed lap of the coverage walk took, in seconds, from the start of its first audit's walk to its
+  /// end, the time between audits included. Untagged. It is the longest a new coverage gap can wait to be found.
+  /// </summary>
+  /// <docs>resilience/stream-integrity#a-lap-of-a-large-store-takes-several-audits</docs>
+  /// <tests>tests/Whizbang.Core.Unit.Workers.Tests/Workers/IntegrityAuditWorkerBranchCoverageTests.CoverageBudget.cs:ALapOverSeveralAudits_IsMeasuredAsItGoes_AndWhenItEndsAsync</tests>
+  public Histogram<double> CoverageLapDuration { get; }
+
   /// <summary>Manifest requests sent to origins by the audit worker. Tagged by origin, sweep and reason (#2349:
-  /// nothing_remembered, moved, bound_reached, every_cycle or sweep).</summary>
+  /// nothing_remembered, moved, bound_reached, every_cycle or sweep; #3044: stream_starts, an ask made for the stream start
+  /// questions it carries).</summary>
   public PassiveCounter<long> ManifestsRequested { get; }
 
   /// <summary>Manifest chunks answered as an origin. Tagged by level.</summary>
@@ -87,6 +147,14 @@ public sealed class StreamIntegrityMetrics {
   /// </summary>
   /// <docs>resilience/stream-integrity#events-held-without-an-origin-sequence</docs>
   public PassiveCounter<long> UnplacedBuckets { get; }
+
+  /// <summary>
+  /// #3035: buckets a whole-history (table-level) comparison found differing from the origin only by composite children
+  /// placed by correspondence, whose stored digest still folds the ids they are held under. Known, explained by their
+  /// recorded placements: none is reported, repaired or kept open. Tagged by origin and level.
+  /// </summary>
+  /// <docs>resilience/stream-integrity#a-stored-digest-differing-only-by-placed-children-is-known</docs>
+  public PassiveCounter<long> PlacementExplainedBuckets { get; }
 
   /// <summary>
   /// #2115: ledger rows the idle re-check claimed and asked their owner to answer again. Tagged by origin.
@@ -167,6 +235,31 @@ public sealed class StreamIntegrityMetrics {
   /// <summary>Events selected and shipped in redelivery bundles as an origin.</summary>
   public PassiveCounter<long> RedeliveryEventsShipped { get; }
 
+  /// <summary>#2704: the reason a redelivered event was refused: it alone is over the transport's message size limit.</summary>
+  public const string REFUSED_TOO_LARGE = "too_large";
+
+  /// <summary>
+  /// #2970: the reason an archived event was left out of a redelivery answer: the archive object holding it is missing,
+  /// unreadable, fails its check, or does not hold it although the archive's index places it there.
+  /// </summary>
+  /// <docs>resilience/stream-integrity#repair-reads-the-archive-through</docs>
+  public const string REFUSED_ARCHIVE_UNREADABLE = "archive_unreadable";
+
+  /// <summary>
+  /// #2970: the <c>kind</c> of a redelivery answer that stopped at the origin's archive read budget
+  /// (<c>RedeliveryPumpOptions.MaxArchiveObjectsPerAnswer</c>, <c>MaxArchiveBytesPerAnswer</c>).
+  /// </summary>
+  /// <docs>resilience/stream-integrity#repair-reads-the-archive-through</docs>
+  public const string CAPPED_ARCHIVE_BUDGET = "archive_budget";
+
+  /// <summary>
+  /// #2704: events an origin left out of a redelivery answer because they cannot be shipped: tagged by reason
+  /// (<c>too_large</c>: the event alone serializes over the transport's message size limit and no body offload is
+  /// configured). The rest of the answer ships; the receiver never marks the event's stream covered by it.
+  /// </summary>
+  /// <docs>resilience/stream-integrity#a-repair-answer-fits-the-transport</docs>
+  public PassiveCounter<long> RedeliveryEventsRefused { get; }
+
   /// <summary>Repair traffic discarded because RepairMode is ReportOnly: re-delivery requests declined as an
   /// origin, bundles completed without fan-out as a consumer, and parked rows swept by maintenance (tag
   /// <c>role</c>: origin_request, consumer_bundle, maintenance_sweep).</summary>
@@ -207,7 +300,8 @@ public sealed class StreamIntegrityMetrics {
   /// <summary>
   /// #1792: deficit buckets a manifest comparison could not add to the paced repair drain's ledger,
   /// deferred to a later audit. Tagged by origin and reason: <c>per_audit_cap</c>
-  /// (<c>MaxAutoRepairRequestsPerAudit</c> new buckets already admitted by this comparison) or
+  /// (<c>MaxRepairDrainAdmissionsPerComparison</c> new buckets already admitted by this comparison; #2931, the tag keeps
+  /// its name) or
   /// <c>backlog_cap</c> (the ledger holds <c>MaxRepairDrainBacklog</c> rows). Sustained growth means
   /// discovery outpaces the drain: raise <c>RepairDrainRatePerSecond</c> or accept the pace.
   /// </summary>
@@ -268,6 +362,163 @@ public sealed class StreamIntegrityMetrics {
   /// <docs>resilience/stream-integrity#an-origin-that-does-not-own-the-type</docs>
   public PassiveCounter<long> MisattributedOriginsCorrected { get; }
 
+  /// <summary>#2573: events this service wrote, stored under another origin before migration 594, returned to the local
+  /// lane by the one-off restoration. Tag <c>shape</c> is <c>reaction</c> (stored with no origin position) or
+  /// <c>return</c> (stored with the position of another service's redelivery bundle).</summary>
+  /// <docs>resilience/stream-integrity#events-written-here-returned</docs>
+  public PassiveCounter<long> WrittenHereOriginsRestored { get; }
+
+  /// <summary>#2573: unpositioned events the restoration left under their origin because nothing proves this service wrote
+  /// them (their origin disowned them, or nothing records their first hop's service).</summary>
+  /// <docs>resilience/stream-integrity#events-written-here-returned</docs>
+  public PassiveCounter<long> WrittenHereRestorationAmbiguous { get; }
+
+  /// <summary>#2588: received events an operator excluded from integrity checks, tagged by <c>origin</c>.</summary>
+  /// <docs>resilience/integrity-exclusions#metrics</docs>
+  public PassiveCounter<long> ExclusionsMarked { get; }
+
+  /// <summary>#2588: integrity exclusions an operator reversed, tagged by <c>origin</c>.</summary>
+  /// <docs>resilience/integrity-exclusions#metrics</docs>
+  public PassiveCounter<long> ExclusionsUnmarked { get; }
+
+  /// <summary>#2544: events named in position requests sent to their origins, tagged by <c>origin</c>.</summary>
+  /// <docs>resilience/stream-integrity#filling-missing-origin-positions</docs>
+  public PassiveCounter<long> OriginPositionsRequested { get; }
+
+  /// <summary>#2544: received events whose missing origin position an origin's answer filled, tagged by <c>origin</c>.</summary>
+  /// <docs>resilience/stream-integrity#filling-missing-origin-positions</docs>
+  public PassiveCounter<long> OriginPositionsFilled { get; }
+
+  /// <summary>#2994: received events named in a request for their origin stream version, tagged by <c>origin</c>.</summary>
+  /// <docs>fundamentals/event-store/origin-version-order#history-is-given-its-versions</docs>
+  public PassiveCounter<long> OriginStreamVersionsRequested { get; }
+
+  /// <summary>#2994: received events given the origin stream version an origin's answer carried, tagged by <c>origin</c>.</summary>
+  /// <docs>fundamentals/event-store/origin-version-order#history-is-given-its-versions</docs>
+  public PassiveCounter<long> OriginStreamVersionsFilled { get; }
+
+  /// <summary>
+  /// #3256: fill cycles in which an origin's count of received events without a position read the same as in the cycles
+  /// before it, three or more in a row: the fill is asking and nothing is filled. Tagged by <c>origin</c>.
+  /// </summary>
+  /// <docs>resilience/stream-integrity#a-fill-that-makes-no-progress</docs>
+  public PassiveCounter<long> OriginPositionFillNoProgress { get; }
+
+  /// <summary>#2544: position answers that did not fill, tagged by <c>origin</c> and <c>answer</c>: <c>not_yet_stamped</c>
+  /// (asked again on the next lap) or <c>unknown</c> (never asked again).</summary>
+  /// <docs>resilience/stream-integrity#filling-missing-origin-positions</docs>
+  public PassiveCounter<long> OriginPositionsUnfilled { get; }
+
+  /// <summary>
+  /// #3015: received events escalated to an operator, tagged by <c>origin</c>: answered unknown the resolution bound's number
+  /// of times with no origin copy in their stream. Each event counts once.
+  /// </summary>
+  /// <docs>resilience/stream-integrity#an-event-the-origin-keeps-answering-unknown-backs-off</docs>
+  public PassiveCounter<long> OriginPositionsEscalated { get; }
+
+  /// <summary>
+  /// #3345: received events excluded from integrity by rule, tagged by <c>origin</c>: positioned events of a sealed epoch's
+  /// surplus whose origin answered that it purged their whole stream. Each exclusion counts once.
+  /// </summary>
+  /// <docs>resilience/stream-integrity#an-event-of-a-stream-the-origin-purged</docs>
+  public PassiveCounter<long> PurgedSurplusExcluded { get; }
+
+  /// <summary>
+  /// #3087: integrity answers that were not evidence, tagged by <c>kind</c>, the question the answer's level could not
+  /// answer (<c>composite_child_unknown</c>: a composite child answered unknown; <c>placed_child_ids</c>: a placed child's
+  /// re-ask). Such an answer counts toward nothing, and the question stays open.
+  /// </summary>
+  /// <docs>resilience/stream-integrity#an-answer-counts-only-for-the-questions-its-level-can-answer</docs>
+  public PassiveCounter<long> IncompatibleAnswers { get; }
+
+  /// <summary>
+  /// #3016: integrity requests dropped before they were sent because the same request (same origin, same events, same
+  /// kind) had already been sent in the same cycle, tagged by <c>kind</c>.
+  /// </summary>
+  /// <docs>resilience/stream-integrity#one-request-per-cycle</docs>
+  public PassiveCounter<long> DuplicateRequestsDropped { get; }
+
+  /// <summary>
+  /// Round 11 (#3068): ask sources of the origin-position fill that failed in a cycle, tagged by <c>source</c>
+  /// (<see cref="OriginPositionFillSources"/>). A failed source costs that source the cycle: the fill's other sources and
+  /// its stream-version asks still run, and the step reports the failure to the maintenance cycle, which counts a step that
+  /// keeps failing (<c>whizbang.maintenance.task_failures</c>).
+  /// </summary>
+  /// <docs>resilience/stream-integrity#filling-missing-origin-positions</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/OriginPositionFillSqlTests.PlacedChildReask.cs:Step_APlacedChildAskThatFails_StillSendsTheWalksAndTheVersionAsks_AndCountsTheFailureAsync</tests>
+  public PassiveCounter<long> OriginPositionFillSourceFailures { get; }
+
+  /// <summary>
+  /// #3071, #3075: held-subset searches of one-epoch windows, one per (tenant, type) bucket searched, tagged by
+  /// <c>outcome</c> (<see cref="HeldSubsetOutcomes"/>): <c>placed</c>, or why nothing was.
+  /// </summary>
+  /// <docs>resilience/stream-integrity#a-seal-never-passes-an-event-nobody-settled</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/IntegrityManifestReceptorTests.cs:WindowedType_AHeldSubsetNothingPlaces_IsAMismatch_AndItsOutcomeIsCountedAsync</tests>
+  public PassiveCounter<long> HeldSubsetSearches { get; }
+
+  /// <summary>The outcomes of a held-subset search: the values of <see cref="HeldSubsetSearches"/>' <c>outcome</c> tag.</summary>
+  public static IReadOnlyList<string> HeldSubsetOutcomes { get; } =
+    ["placed", "no-match", "ambiguous", "candidates-over-cap", "subset-size-over-cap", "combinations-over-cap", "not-one-epoch", "no-deficit"];
+
+  /// <summary>
+  /// #3072: digest buckets the doubled-bucket repair took, one per bucket, tagged by <c>outcome</c>
+  /// (<see cref="DoubledDigestBucketOutcomes"/>): <c>repaired</c> (rewritten), <c>already-true</c> or <c>gone</c> (cleared,
+  /// nothing written), or a refusal (<see cref="DoubledDigestBucketRefusals"/>), which is never written.
+  /// </summary>
+  /// <docs>resilience/stream-integrity#a-bucket-an-older-restore-counted-twice</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/CutsCarryTheirDigestSqlTests.DoubledBucketRepairStep.cs:TheStep_RepairsMarkedBuckets_ReportsEachAndGaugesWhatIsLeftAsync</tests>
+  public PassiveCounter<long> DoubledDigestBucketRepairs { get; }
+
+  /// <summary>The refusals of the doubled-bucket repair: the outcomes it reports and keeps marked, never writing the bucket.</summary>
+  public static IReadOnlyList<string> DoubledDigestBucketRefusals { get; } =
+    ["not-wholly-live", "unrecognized"];
+
+  /// <summary>Every outcome of the doubled-bucket repair: the values of <see cref="DoubledDigestBucketRepairs"/>' <c>outcome</c> tag.</summary>
+  public static IReadOnlyList<string> DoubledDigestBucketOutcomes { get; } =
+    ["repaired", "already-true", "gone", .. DoubledDigestBucketRefusals];
+
+  /// <summary>
+  /// #3074: groups the removed-row work took, one per group, tagged by <c>outcome</c> (<see cref="RemovedRowOutcomes"/>):
+  /// <c>given-back</c> or <c>rebuilt</c> (written), <c>undecided</c> (queued for the rebuild), <c>reading</c> (its objects
+  /// still to be read back), or <c>unbalanced</c> or <c>refused</c> (nothing written, kept and reported).
+  /// </summary>
+  /// <docs>resilience/stream-integrity#a-removed-count-with-no-event-behind-it</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/CutsCarryTheirDigestSqlTests.RemovedRowStep.cs:TheStep_ChecksEveryGroupOnce_GivesBackRebuildsAndReportsAsync</tests>
+  public PassiveCounter<long> RemovedRowGiveBacks { get; }
+
+  /// <summary>Every outcome of the removed-row work: the values of <see cref="RemovedRowGiveBacks"/>' <c>outcome</c> tag.</summary>
+  public static IReadOnlyList<string> RemovedRowOutcomes { get; } =
+    ["given-back", "undecided", "unbalanced", "rebuilt", "reading", "refused"];
+
+  /// <summary>The ask sources of the origin-position fill, in the order a cycle asks them: the values of
+  /// <see cref="OriginPositionFillSourceFailures"/>' <c>source</c> tag.</summary>
+  public static IReadOnlyList<string> OriginPositionFillSources { get; } =
+    ["twinned-children", "exclusions", "places", "placed-children", "walk", "stream-versions"];
+
+  /// <summary>
+  /// #2979: received events placed in an epoch by verification, their origin having purged them before it kept positions,
+  /// tagged by <c>origin</c>.
+  /// </summary>
+  /// <docs>resilience/stream-integrity#an-event-purged-before-its-position-was-kept-is-placed-by-verification</docs>
+  public PassiveCounter<long> EventsPlacedByVerification { get; }
+
+  /// <summary>
+  /// #2979: single-epoch verification answers settled, tagged by <c>origin</c> and <c>outcome</c>: <c>placed</c> (the
+  /// epoch verified), <c>not_verified</c> (nothing placed; the epoch stays unsettled and reported) or <c>nothing_left</c>
+  /// (no asked event was still placeable).
+  /// </summary>
+  /// <docs>resilience/stream-integrity#an-event-purged-before-its-position-was-kept-is-placed-by-verification</docs>
+  public PassiveCounter<long> PlacementVerifications { get; }
+
+  /// <summary>#2544: perspective cursors rewound because a filled position changed the order of a stream they applied.</summary>
+  /// <docs>resilience/stream-integrity#filling-missing-origin-positions</docs>
+  public PassiveCounter<long> OriginPositionRewinds { get; }
+
+  /// <summary>#2591: rewinds a filled position's reorder asked for and skipped, because no event at or after the changed
+  /// version that the perspective reads still has a body (the reap deleted them), so nothing could be replayed.</summary>
+  /// <docs>resilience/stream-integrity#a-rewind-never-reaches-below-the-reap-floor</docs>
+  public PassiveCounter<long> OriginPositionRewindsSkipped { get; }
+
   /// <summary>Stored events received before origins were recorded that re-attribution gave their owner as origin.</summary>
   /// <docs>resilience/stream-integrity#re-attribution</docs>
   public PassiveCounter<long> OriginsReattributed { get; }
@@ -309,6 +560,15 @@ public sealed class StreamIntegrityMetrics {
   /// <summary>Digest epochs sealed by the maintenance closure pass (#2353).</summary>
   /// <docs>resilience/stream-integrity#sealing</docs>
   public PassiveCounter<long> EpochsSealed { get; }
+
+  /// <summary>#3219: sealed epochs the refold-queue drain took off the queue, drifted or not; its rate is the entries
+  /// drained per tick.</summary>
+  /// <docs>resilience/stream-integrity#integrity-instruments</docs>
+  public PassiveCounter<long> SealedEpochRefoldsDrained { get; }
+
+  /// <summary>#3219: of the drained epochs, those whose fold had drifted and was rewritten.</summary>
+  /// <docs>resilience/stream-integrity#integrity-instruments</docs>
+  public PassiveCounter<long> SealedEpochRefoldsRewritten { get; }
 
   /// <summary>Sealed epochs the re-check recomputed; tagged by check (#2353).</summary>
   /// <docs>resilience/stream-integrity#seal-re-check</docs>
@@ -365,6 +625,21 @@ public sealed class StreamIntegrityMetrics {
     EpochsSealed = meter.CreatePassiveCounter<long>(
       "whizbang.stream_integrity.epochs_sealed",
       description: "Digest epochs the maintenance closure pass sealed");
+    SealedEpochRefoldsDrained = meter.CreatePassiveCounter<long>(
+      "whizbang.stream_integrity.sealed_epoch_refolds_drained",
+      description: "Sealed digest epochs the refold-queue drain took off the queue (#3219); its rate is the entries drained per tick");
+    SealedEpochRefoldsRewritten = meter.CreatePassiveCounter<long>(
+      "whizbang.stream_integrity.sealed_epoch_refolds_rewritten",
+      description: "Of the drained epochs, those whose fold had drifted and was rewritten (#3219)");
+    _ = meter.CreateObservableGauge(
+      "whizbang.stream_integrity.sealed_epoch_refolds_waiting",
+      _refoldsWaiting,
+      description: "Sealed digest epochs still queued for a deferred refold after the latest drain (#3219); no series until a drain reports, and none after a failed one");
+    _ = meter.CreateObservableGauge(
+      "whizbang.stream_integrity.sealed_epoch_refold_oldest_age_seconds",
+      _refoldOldestAge,
+      unit: "s",
+      description: "How long the oldest entry still in the sealed-epoch refold queue has waited (#3219); no series while nothing waits");
     EpochsRechecked = meter.CreatePassiveCounter<long>(
       "whizbang.stream_integrity.epochs_rechecked",
       description: "Sealed epochs the sealed-history re-check recomputed; tagged by check");
@@ -411,9 +686,27 @@ public sealed class StreamIntegrityMetrics {
     RepairsRequested = meter.CreatePassiveCounter<long>(
       "whizbang.stream_integrity.repairs_requested",
       description: "Scoped re-delivery repair requests sent; tagged by source (checkpoint | audit) + origin");
+    CoverageGapsNeedingOperator = meter.CreatePassiveCounter<long>(
+      "whizbang.stream_integrity.coverage_gaps_needing_operator",
+      description: "LOCAL coverage gaps reported for an operator and not auto-rebuilt; tagged by perspective and reason (state_based | unchanged_after_rebuild)");
     RebuildsRequested = meter.CreatePassiveCounter<long>(
       "whizbang.stream_integrity.rebuilds_requested",
       description: "LOCAL rebuilds dispatched for coverage gaps; tagged by perspective");
+    CoverageCatchUpsRequested = meter.CreatePassiveCounter<long>(
+      "whizbang.stream_integrity.coverage_catch_ups_requested",
+      description: "Bulk coverage catch-ups the audit queued for a perspective past CoverageCatchUpThreshold; tagged by perspective");
+    CoverageCatchUpStreams = meter.CreatePassiveCounter<long>(
+      "whizbang.stream_integrity.coverage_catch_up_streams",
+      description: "Gap streams a bulk coverage catch-up handed to its batches' rebuilds; tagged by perspective");
+    CoverageWalkQueries = meter.CreatePassiveCounter<long>(
+      "whizbang.stream_integrity.coverage_walk_queries",
+      description: "Queries the audit's coverage walk ran; it moves while a lap spread over several audits goes on");
+    CoverageLapsCompleted = meter.CreatePassiveCounter<long>(
+      "whizbang.stream_integrity.coverage_laps_completed",
+      description: "Laps of the coverage walk the audit completed, from the start of the store to its end");
+    CoverageLapDuration = meter.CreateHistogram<double>(
+      "whizbang.stream_integrity.coverage_lap_duration", unit: "s",
+      description: "One completed lap of the coverage walk, from its first audit's walk to its end, the time between audits included");
     ManifestsRequested = meter.CreatePassiveCounter<long>(
       "whizbang.stream_integrity.manifests_requested",
       description: "Manifest requests sent to origins; tagged by origin, sweep and reason (why the audit asked)");
@@ -426,6 +719,9 @@ public sealed class StreamIntegrityMetrics {
     UnplacedBuckets = meter.CreatePassiveCounter<long>(
       "whizbang.stream_integrity.unplaced_buckets",
       description: "Windowed stream buckets left undecided because events are held without the origin's sequence; tagged by origin");
+    PlacementExplainedBuckets = meter.CreatePassiveCounter<long>(
+      "whizbang.stream_integrity.placement_explained_buckets",
+      description: "Buckets whose stored digest differs from the origin's only by children placed by correspondence: known, not reported; tagged by origin and level");
     LedgerRowsRechecked = meter.CreatePassiveCounter<long>(
       "whizbang.stream_integrity.ledger_rows_rechecked",
       description: "Ledger rows the idle re-check asked their owner to answer again; tagged by origin");
@@ -466,6 +762,9 @@ public sealed class StreamIntegrityMetrics {
     RedeliveryEventsShipped = meter.CreatePassiveCounter<long>(
       "whizbang.stream_integrity.redelivery_events_shipped",
       description: "Events selected and shipped in redelivery bundles as an origin");
+    RedeliveryEventsRefused = meter.CreatePassiveCounter<long>(
+      "whizbang.stream_integrity.redelivery_events_refused",
+      description: "Events an origin left out of a redelivery answer because they cannot be shipped; tagged by reason (too_large | archive_unreadable)");
     ManifestPagesFollowed = meter.CreatePassiveCounter<long>(
       "whizbang.stream_integrity.manifest_pages_followed",
       description: "Windowed stream pages followed via the resume cursor");
@@ -521,6 +820,128 @@ public sealed class StreamIntegrityMetrics {
     MisattributedOriginsCorrected = meter.CreatePassiveCounter<long>(
       "whizbang.stream_integrity.misattributed_origins_corrected",
       description: "Stored events recorded under an origin that does not own their type, re-attributed to the owner");
+    WrittenHereOriginsRestored = meter.CreatePassiveCounter<long>(
+      "whizbang.stream_integrity.written_here_origins_restored",
+      description: "Events written here and stored under another origin, returned to the local lane; tagged by shape (reaction | return)");
+    WrittenHereRestorationAmbiguous = meter.CreatePassiveCounter<long>(
+      "whizbang.stream_integrity.written_here_restoration_ambiguous",
+      description: "Unpositioned events left under their origin because nothing proves they were written here");
+    ExclusionsMarked = meter.CreatePassiveCounter<long>(
+      "whizbang.stream_integrity.exclusions_marked",
+      description: "Received events an operator excluded from integrity checks; tagged by origin");
+    ExclusionsUnmarked = meter.CreatePassiveCounter<long>(
+      "whizbang.stream_integrity.exclusions_unmarked",
+      description: "Integrity exclusions an operator reversed; tagged by origin");
+    _ = meter.CreateObservableGauge(
+      "whizbang.stream_integrity.excluded_events",
+      () => _exclusionMeasurements(pending: false),
+      description: "Received events excluded from integrity checks, per origin");
+    _ = meter.CreateObservableGauge(
+      "whizbang.stream_integrity.exclusions_pending",
+      () => _exclusionMeasurements(pending: true),
+      description: "Integrity exclusions whose place at the origin is not known yet, per origin; their buckets are undecided");
+    // #3289: every mark is in one state, so the three series of an origin sum to its marks; growth points upstream.
+    _ = meter.CreateObservableGauge(
+      "whizbang.stream_integrity.exclusion_marks",
+      _observeExclusionMarks,
+      description: "Integrity exclusion marks per origin and state: held (removed from the origin's answers), pending (the " +
+                   "origin not asked yet) and unknown (the origin does not hold the event)");
+    OriginPositionsRequested = meter.CreatePassiveCounter<long>(
+      "whizbang.stream_integrity.origin_positions_requested",
+      description: "Received events named in position requests sent to their origins; tagged by origin");
+    OriginPositionsFilled = meter.CreatePassiveCounter<long>(
+      "whizbang.stream_integrity.origin_positions_filled",
+      description: "Received events whose missing origin position an origin's answer filled; tagged by origin");
+    OriginStreamVersionsRequested = meter.CreatePassiveCounter<long>(
+      "whizbang.stream_integrity.origin_stream_versions_requested",
+      description: "Received events named in requests for their origin stream version; tagged by origin");
+    OriginStreamVersionsFilled = meter.CreatePassiveCounter<long>(
+      "whizbang.stream_integrity.origin_stream_versions_filled",
+      description: "Received events given the origin stream version an origin's answer carried; tagged by origin");
+    OriginPositionFillNoProgress = meter.CreatePassiveCounter<long>(
+      "whizbang.stream_integrity.origin_position_fill.no_progress",
+      description: "Fill cycles in which an origin's count of received events without a position has not moved for three cycles or more; tagged by origin");
+    OriginPositionsUnfilled = meter.CreatePassiveCounter<long>(
+      "whizbang.stream_integrity.origin_positions_not_filled",
+      description: "Position answers that filled nothing; tagged by origin and answer (not_yet_stamped | unknown)");
+    DuplicateRequestsDropped = meter.CreatePassiveCounter<long>(
+      "whizbang.stream_integrity.duplicate_requests_dropped",
+      description: "Integrity requests dropped before they were sent, as repeats of one sent in the same cycle; tagged by kind");
+    OriginPositionFillSourceFailures = meter.CreatePassiveCounter<long>(
+      "whizbang.stream_integrity.origin_position_fill_source_failures",
+      description: "Ask sources of the origin-position fill that failed in a cycle (the others still ran); tagged by source");
+    OriginPositionFillSourceFailures.Touch("source", OriginPositionFillSources);
+    HeldSubsetSearches = meter.CreatePassiveCounter<long>(
+      "whizbang.stream_integrity.held_subset_searches",
+      description: "Held-subset searches of one-epoch windows, one per bucket searched; tagged by outcome (placed, or why nothing was)");
+    HeldSubsetSearches.Touch(OUTCOME_TAG, HeldSubsetOutcomes);
+    DoubledDigestBucketRepairs = meter.CreatePassiveCounter<long>(
+      "whizbang.stream_integrity.doubled_digest_bucket_repairs",
+      description: "Digest buckets a restore before migration 1255 counted twice, taken by the repair; tagged by outcome (repaired, already-true, gone, or why it was refused)");
+    DoubledDigestBucketRepairs.Touch(OUTCOME_TAG, DoubledDigestBucketOutcomes);
+    RemovedRowGiveBacks = meter.CreatePassiveCounter<long>(
+      "whizbang.stream_integrity.removed_row_give_backs",
+      description: "Groups the removed-row work took (#3074), one per group; tagged by outcome (given-back, rebuilt, undecided, reading, or why nothing was written)");
+    RemovedRowGiveBacks.Touch(OUTCOME_TAG, RemovedRowOutcomes);
+    _ = meter.CreateObservableGauge(
+      "whizbang.stream_integrity.removed_row_findings",
+      _observeRemovedRowFindings,
+      description: "Groups whose removed counts have no event behind them (#3074), by shape: held-live (counted as removed while held) or unbalanced (not the sum of the carried parts)");
+    _ = meter.CreateObservableGauge(
+      "whizbang.stream_integrity.removed_row_check_groups_left",
+      _observeRemovedRowCheckGroupsLeft,
+      description: "Groups the walk that checks every group once for a removed count with no event behind it has still to check (#3237): those a removed row or a recorded event names, past its cursor; 0 once the walk is done");
+    _ = meter.CreateObservableGauge(
+      "whizbang.stream_integrity.doubled_digest_buckets",
+      _observeDoubledDigestBuckets,
+      description: "Digest buckets marked as counted twice by a restore before migration 1255 (#3072), by state: pending (waiting for the repair) or refused (kept marked, never written); and unwalked, the rolled-off buckets the walk that marks them has still to visit (#3223)");
+    IncompatibleAnswers = meter.CreatePassiveCounter<long>(
+      "whizbang.stream_integrity.incompatible_answers",
+      description: "Integrity answers that were not evidence because the answering instance's level could not answer the question; tagged by kind: composite_child_unknown or placed_child_ids");
+    PurgedSurplusExcluded = meter.CreatePassiveCounter<long>(
+      "whizbang.stream_integrity.purged_surplus_excluded",
+      description: "Received events excluded from integrity by rule because their origin answered that it purged their whole stream and no longer counts them; tagged by origin");
+    OriginPositionsEscalated = meter.CreatePassiveCounter<long>(
+      "whizbang.stream_integrity.origin_positions_escalated",
+      description: "Received events escalated to an operator, their origin having answered them unknown the resolution bound's number of times; tagged by origin");
+    _ = meter.CreateObservableGauge(
+      "whizbang.stream_integrity.origin_positions_awaiting_operator",
+      () => _perOrigin(_awaitingOperator),
+      description: "Received events escalated to an operator and still unsettled (held without a position, not placed), per origin");
+    _ = meter.CreateObservableGauge(
+      "whizbang.stream_integrity.identity_unresolved_buckets",
+      _observeIdentityUnresolved,
+      description: "Ledger rows of composite children held under legacy ids whose origin ids are not resolved yet (#3070), per origin "
+                   + "and announced (true when the origin names ids on request, false when it never announced it, so it is never asked)");
+    _ = meter.CreateObservableGauge(
+      "whizbang.stream_integrity.instances_by_level",
+      _observeInstancesByLevel,
+      description: "Live instances of this service by the integrity capability level each announces in its heartbeat (#3087), "
+                   + "per level; an instance of a release before it announces none and counts as level 0");
+    EventsPlacedByVerification = meter.CreatePassiveCounter<long>(
+      "whizbang.stream_integrity.events_placed",
+      description: "Received events placed in an epoch by verification, purged by their origin before it kept positions; tagged by origin");
+    PlacementVerifications = meter.CreatePassiveCounter<long>(
+      "whizbang.stream_integrity.placement_verifications",
+      description: "Single-epoch verification answers settled; tagged by origin and outcome (placed | not_verified | nothing_left)");
+    OriginPositionRewinds = meter.CreatePassiveCounter<long>(
+      "whizbang.stream_integrity.origin_position_rewinds",
+      description: "Perspective cursors rewound because a filled origin position changed a stream's order");
+    OriginPositionRewindsSkipped = meter.CreatePassiveCounter<long>(
+      "whizbang.stream_integrity.origin_position_rewinds_skipped",
+      description: "Rewinds a filled origin position asked for and skipped: every event the replay would read had its body reaped");
+    _ = meter.CreateObservableGauge(
+      "whizbang.stream_integrity.origin_positions_unfilled",
+      () => {
+        var unfilled = _unfilledPositions;
+        var measurements = new Measurement<long>[unfilled.Count];
+        for (var i = 0; i < unfilled.Count; i++) {
+          measurements[i] = new Measurement<long>(unfilled[i].Unfilled,
+            new KeyValuePair<string, object?>(ORIGIN_SERVICE_ID_TAG, unfilled[i].OriginServiceId.ToString()));
+        }
+        return measurements;
+      },
+      description: "Received events still held without their origin's commit sequence, per origin (digest-eligible events)");
     OriginsReattributed = meter.CreatePassiveCounter<long>(
       "whizbang.stream_integrity.origins_reattributed",
       description: "Stored events received before origins were recorded that re-attribution gave their owner as origin");
@@ -549,7 +970,11 @@ public sealed class StreamIntegrityMetrics {
       description: "Paced backfills that ended; tagged by outcome (complete | unanswered)");
     RedeliveryAnswersCapped = meter.CreatePassiveCounter<long>(
       "whizbang.stream_integrity.redelivery_answers_capped",
-      description: "Redelivery answers stopped at the origin's event bound with more selected; tagged by kind (window | ordinary)");
+      description: "Redelivery answers stopped at the origin's event bound with more selected, or at its archive read budget; tagged by kind (window | ordinary | archive_budget)");
+    _ = meter.CreateObservableGauge(
+      "whizbang.stream_integrity.unaudited_seals",
+      () => Volatile.Read(ref _unauditedSeals),
+      description: "Seals this service holds for origins it does not audit (no checkpoint, or none with a request address): they cannot advance and hold no cut");
     _ = meter.CreateObservableGauge(
       "whizbang.stream_integrity.backfill_windows_in_flight",
       () => _backfill.WindowsInFlight,
@@ -574,11 +999,24 @@ public sealed class StreamIntegrityMetrics {
         var measurements = new Measurement<long>[seals.Count];
         for (var i = 0; i < seals.Count; i++) {
           measurements[i] = new Measurement<long>(seals[i].SealedThrough,
-            new KeyValuePair<string, object?>("origin_service_id", seals[i].OriginServiceId.ToString()));
+            new KeyValuePair<string, object?>(ORIGIN_SERVICE_ID_TAG, seals[i].OriginServiceId.ToString()));
         }
         return measurements;
       },
       description: "Per-origin verified watermark — the exclusive end of the highest window that audited clean and complete");
+
+    _ = meter.CreateObservableGauge(
+      "whizbang.stream_integrity.ledger_backpressure_open_rows",
+      () => {
+        var held = _ledger.Backpressure;
+        var measurements = new Measurement<long>[held.Count];
+        for (var i = 0; i < held.Count; i++) {
+          measurements[i] = new Measurement<long>(held[i].OpenRows,
+            new KeyValuePair<string, object?>(ORIGIN_SERVICE_ID_TAG, held[i].OriginServiceId.ToString()));
+        }
+        return measurements;
+      },
+      description: "Open ledger stream rows of each origin at the cap (#3083): while it reports, that origin's audit opens no new stream row, and the differences wait for rows to close");
 
     _ = meter.CreateObservableGauge(
       "whizbang.stream_integrity.unhealed_buckets",
@@ -641,13 +1079,19 @@ public sealed class StreamIntegrityMetrics {
       unit: "%",
       description: "Derived (#2261): verified_percent over all origins, weighted by the commit sequences each announced");
     _ = meter.CreateObservableGauge(
-      "whizbang.stream_integrity.repair_progress_percent",
-      () => _optional(_progress.ProgressPercent),
+      "whizbang.stream_integrity.repair_close_ratio_percent",
+      () => _optional(_rates.CloseRatioPercent),
       unit: "%",
-      description: "Derived (#2261): ledger buckets closed as a percentage of buckets opened over the rolling window, per service; reported by the maintainer duty's holder only");
+      description: "Derived (#2261, #2317): ledger buckets closed as a percentage of buckets opened over the rolling window, per service. A direction signal, not progress: above 100 the backlog shrinks, below 100 it grows; ledger_open_buckets and backlog_eta_seconds say how much is left. Reported by the maintainer duty's holder only");
+    // #2317: the same reading under the name it had before; kept for one release so dashboards do not go blank.
+    _ = meter.CreateObservableGauge(
+      "whizbang.stream_integrity.repair_progress_percent",
+      () => _optional(_rates.CloseRatioPercent),
+      unit: "%",
+      description: "Deprecated (#2317): renamed repair_close_ratio_percent, which reports the same value; this name is removed in the next release");
     _ = meter.CreateObservableGauge(
       "whizbang.stream_integrity.backlog_eta_seconds",
-      () => _optional(_progress.EtaSeconds),
+      () => _optional(_rates.EtaSeconds),
       unit: "s",
       description: "Derived (#2261): repairable open buckets over the window's net close rate; no measurement while the backlog is flat or growing; reported by the maintainer duty's holder only");
 
@@ -704,6 +1148,34 @@ public sealed class StreamIntegrityMetrics {
         : (Measurement<long>[])[],
       description: "Stream digest buckets that still carry the per-stream detail of a cut, counted up to a cap (capped=true: at least that many); falls as the resting period rolls the detail off; reported by the maintainer duty's holder only");
 
+    // #3164: the integrity health report's numbers the gauges above do not already report, each from the reading the
+    // report reads, so the report states no number a gauge does not.
+    _ = meter.CreateObservableGauge(
+      "whizbang.stream_integrity.origin_latest_sequence",
+      _observeLatestSequences,
+      description: "Per origin, the highest commit sequence its checkpoints announced (#3164): what sealed_through is measured against");
+    _ = meter.CreateObservableGauge(
+      "whizbang.stream_integrity.unverified_sequences",
+      _observeUnverifiedSequences,
+      description: "Per origin, the sequences its checkpoints announced that are not verified yet (#3164): latest - min(max(sealed_through - 1, 0), latest); reported with verified_percent");
+    _ = meter.CreateObservableGauge(
+      "whizbang.stream_integrity.seal_pinning_buckets",
+      _observeSealPinning,
+      description: "Per audited origin and state (unhealable | exhausted), the discrepancies repair gave up on at or above the seal, which pin it (#3164); reported by the maintainer duty's holder only");
+    _ = meter.CreateObservableGauge(
+      "whizbang.stream_integrity.seal_pin_age_seconds",
+      _observeSealPinAge,
+      unit: "s",
+      description: "Per pinned audited origin, seconds since the pin (unhealable or exhausted at or above the seal) was first seen (#3190); reported by the maintainer duty's holder only");
+    _ = meter.CreateObservableGauge(
+      "whizbang.stream_integrity.seal_stopped",
+      _observeSealStopped,
+      description: "1 per audited origin whose seal the audit found cannot advance, tagged by reason (sealed_epoch | held_events), while the seal has not passed the stop (#3164); reported by the maintainer duty's holder only");
+    _ = meter.CreateObservableGauge(
+      "whizbang.stream_integrity.health_facts",
+      _observeHealthFacts,
+      description: "Each health fact recorded, per origin (the empty origin_service_id: the whole service) and fact name (#3164); above zero needs attention; reported by the maintainer duty's holder only");
+
     // Issue #711: closed tag domains exist at zero from construction (see PassiveCounter).
     LedgerBucketsOpened.Touch(HOW_TAG, _openedHows);
     LedgerBucketsClosed.Touch(HOW_TAG, _closedHows);
@@ -713,9 +1185,10 @@ public sealed class StreamIntegrityMetrics {
     CheckDriftFound.Touch(CHECK_TAG, _checks);
     EpochsRechecked.Touch(CHECK_TAG, [CHECK_SEAL_RECHECK]);
     RepairTrafficDiscarded.Touch("role", _discardRoles);
-    RepairsDeferred.Touch("reason", _deferralReasons);
-    BackfillsEnded.Touch("outcome", _backfillOutcomes);
+    RepairsDeferred.Touch(REASON_TAG, _deferralReasons);
+    BackfillsEnded.Touch(OUTCOME_TAG, _backfillOutcomes);
     RedeliveryAnswersCapped.Touch("kind", _cappedKinds);
+    RedeliveryEventsRefused.Touch(REASON_TAG, _refusalReasons);
     foreach (var reason in Enum.GetValues<Whizbang.Core.Messaging.RepairReceptorReason>()) {
       RepairedEvents.Touch(_repairedTags(reason));
     }
@@ -734,7 +1207,7 @@ public sealed class StreamIntegrityMetrics {
     var measurements = new Measurement<double>[reading.Origins.Count];
     for (var i = 0; i < reading.Origins.Count; i++) {
       measurements[i] = new Measurement<double>(reading.Origins[i].Percent,
-        new KeyValuePair<string, object?>("origin_service_id", reading.Origins[i].OriginServiceId.ToString()));
+        new KeyValuePair<string, object?>(ORIGIN_SERVICE_ID_TAG, reading.Origins[i].OriginServiceId.ToString()));
     }
     return measurements;
   }
@@ -755,7 +1228,7 @@ public sealed class StreamIntegrityMetrics {
       var count = reading.Buckets[i];
       measurements[i] = new Measurement<long>(count.Buckets,
         new KeyValuePair<string, object?>("origin", count.Origin),
-        new KeyValuePair<string, object?>("state", count.State));
+        new KeyValuePair<string, object?>(STATE_TAG, count.State));
     }
     return measurements;
   }
@@ -774,7 +1247,7 @@ public sealed class StreamIntegrityMetrics {
   // One delivery per reason: only a child the ledger proves never handled runs receptors.
   private static TagList _repairedTags(Whizbang.Core.Messaging.RepairReceptorReason reason) => new() {
     { "delivery", reason == Whizbang.Core.Messaging.RepairReceptorReason.NeverHandled ? "receptors" : "state_only" },
-    { "reason", _repairReasonNames[(int)reason] },
+    { REASON_TAG, _repairReasonNames[(int)reason] },
   };
 
   private static readonly string[] _repairReasonNames = [
@@ -783,9 +1256,222 @@ public sealed class StreamIntegrityMetrics {
   ];
 
   private static readonly string[] _backfillOutcomes = ["complete", "unanswered"];
-  private static readonly string[] _cappedKinds = ["window", "ordinary"];
+  private static readonly string[] _cappedKinds = ["window", "ordinary", CAPPED_ARCHIVE_BUDGET];
+  private static readonly string[] _refusalReasons = [REFUSED_TOO_LARGE, REFUSED_ARCHIVE_UNREADABLE];
 
   private volatile BackfillGaugeSnapshot _backfill = BackfillGaugeSnapshot.Empty;
+
+  private long _unauditedSeals;
+
+  private volatile IReadOnlyList<(Guid OriginServiceId, long Unfilled)> _unfilledPositions = [];
+  private volatile IReadOnlyList<(Guid OriginServiceId, long Awaiting)> _awaitingOperator = [];
+  // #3245: whether this instance has read each count at all; before then the health report states it as not read, never 0.
+  private volatile bool _unfilledRead;
+  private volatile bool _awaitingRead;
+
+  private volatile IReadOnlyList<(Guid OriginServiceId, long Excluded, long Pending)> _exclusions = [];
+
+  /// <summary>
+  /// Publishes, per origin, the integrity exclusions this service holds and how many are pending (#2588), read each
+  /// maintenance cycle by the exclusion step.
+  /// </summary>
+  /// <param name="exclusions">The counts per origin; null resets to none.</param>
+  /// <docs>resilience/integrity-exclusions#metrics</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/IntegrityExclusionsApiTests.cs:Step_AppliesQueuedRequests_LogsAWarningPerOriginAndBatch_AndPublishesTheGaugesAsync</tests>
+  public void UpdateExclusions(IReadOnlyList<(Guid OriginServiceId, long Excluded, long Pending)>? exclusions) =>
+    _exclusions = exclusions ?? [];
+
+  /// <summary>
+  /// Publishes, per origin, the integrity exclusion marks by state (#3289): held at the origin, pending its answer, and
+  /// unknown to it, read each maintenance cycle by the exclusion step, for the <c>exclusion_marks</c> gauge and the health
+  /// report.
+  /// </summary>
+  /// <param name="marks">The counts per origin; null resets to not read.</param>
+  /// <docs>resilience/integrity-exclusions#metrics</docs>
+  /// <tests>tests/Whizbang.Core.Tests/Observability/IntegrityExclusionMarksReadingTests.cs:TheMarks_AreAGauge_PerOriginAndState_EveryStateOfEveryOriginReadAsync</tests>
+  public void UpdateExclusionMarks(IReadOnlyList<(Guid OriginServiceId, long Held, long Pending, long Unknown)>? marks) =>
+    _exclusionMarks = marks;
+
+  // #3289: null until the exclusion step has read the marks, so a report never states a count it did not read as 0.
+  private volatile IReadOnlyList<(Guid OriginServiceId, long Held, long Pending, long Unknown)>? _exclusionMarks;
+
+  private IEnumerable<Measurement<long>> _observeExclusionMarks() =>
+    (_exclusionMarks ?? []).SelectMany(m => new[] {
+      new Measurement<long>(m.Held, _originTag(m.OriginServiceId), new KeyValuePair<string, object?>(STATE_TAG, "held")),
+      new Measurement<long>(m.Pending, _originTag(m.OriginServiceId), new KeyValuePair<string, object?>(STATE_TAG, "pending")),
+      new Measurement<long>(m.Unknown, _originTag(m.OriginServiceId), new KeyValuePair<string, object?>(STATE_TAG, "unknown")),
+    });
+
+  // An origin's marks in the report: what the step read for it, zero when it read none for it; null before any read.
+  private static IntegrityExclusionMarks? _marksOf(
+      IReadOnlyList<(Guid OriginServiceId, long Held, long Pending, long Unknown)>? marks, Guid origin) {
+    if (marks is null) {
+      return null;
+    }
+    foreach (var (originServiceId, held, pending, unknown) in marks) {
+      if (originServiceId == origin) {
+        return new IntegrityExclusionMarks(held, pending, unknown);
+      }
+    }
+    return new IntegrityExclusionMarks(0, 0, 0);
+  }
+
+  private Measurement<long>[] _exclusionMeasurements(bool pending) {
+    var exclusions = _exclusions;
+    var measurements = new Measurement<long>[exclusions.Count];
+    for (var i = 0; i < exclusions.Count; i++) {
+      measurements[i] = new Measurement<long>(pending ? exclusions[i].Pending : exclusions[i].Excluded,
+        new KeyValuePair<string, object?>(ORIGIN_SERVICE_ID_TAG, exclusions[i].OriginServiceId.ToString()));
+    }
+    return measurements;
+  }
+
+  /// <summary>
+  /// Publishes, per origin, how many received events this service still holds without the origin's commit sequence
+  /// (#2544), read each maintenance cycle by the position fill.
+  /// </summary>
+  /// <param name="unfilled">The count per origin; null resets to none.</param>
+  /// <docs>resilience/stream-integrity#filling-missing-origin-positions</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/OriginPositionFillSqlTests.cs:Step_AsksEachOriginInBoundedBatches_CountsAndLogsEachAsync</tests>
+  public void UpdateUnfilledOriginPositions(IReadOnlyList<(Guid OriginServiceId, long Unfilled)>? unfilled) {
+    _unfilledPositions = unfilled ?? [];
+    _unfilledRead = true;
+  }
+
+  /// <summary>
+  /// #3015: publishes, per origin, the received events escalated to an operator and still unsettled, read each maintenance
+  /// cycle by the position fill.
+  /// </summary>
+  /// <param name="awaiting">The count per origin; null resets to none.</param>
+  /// <docs>resilience/stream-integrity#an-event-the-origin-keeps-answering-unknown-backs-off</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/OriginPositionFillSqlTests.UnknownBackoff.cs:Step_PublishesTheEventsAwaitingAnOperator_PerOriginAsync</tests>
+  public void UpdateOriginPositionsAwaitingOperator(IReadOnlyList<(Guid OriginServiceId, long Awaiting)>? awaiting) {
+    _awaitingOperator = awaiting ?? [];
+    _awaitingRead = true;
+  }
+
+  private volatile long[] _doubledDigestBuckets = [0, 0];   // pending, refused: replaced whole, so a reading is never torn
+
+  /// <summary>
+  /// #3072: publishes the marked doubled buckets left after a repair cycle: those waiting and those refused.
+  /// </summary>
+  /// <param name="pending">The marked buckets waiting for the repair.</param>
+  /// <param name="refused">The marked buckets the repair refused, kept for the report.</param>
+  /// <docs>resilience/stream-integrity#a-bucket-an-older-restore-counted-twice</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/CutsCarryTheirDigestSqlTests.DoubledBucketRepairStep.cs:TheStep_RepairsMarkedBuckets_ReportsEachAndGaugesWhatIsLeftAsync</tests>
+  public void UpdateDoubledDigestBuckets(long pending, long refused) =>
+    _doubledDigestBuckets = [pending, refused];
+
+  private long _doubledDigestBucketsUnwalked = -1;   // -1: not known (the walk's index is not built yet)
+
+  /// <summary>
+  /// #3223: publishes how many rolled-off buckets the walk that marks doubled buckets has still to visit, read after each
+  /// repair cycle, as the <c>unwalked</c> state of <c>whizbang.stream_integrity.doubled_digest_buckets</c>. Null (the
+  /// framework has not built the index of rolled-off buckets, so the walk reads every stream) publishes no reading.
+  /// </summary>
+  /// <param name="unwalked">The rolled-off buckets past the walk's cursor; 0 once the walk is done; null when not known.</param>
+  /// <docs>resilience/stream-integrity#a-bucket-an-older-restore-counted-twice</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/CutsCarryTheirDigestSqlTests.DoubledBucketWalk.cs:TheStep_ReportsHowFarTheWalkHasGot_AndGaugesWhatIsLeft_UntilItReachesTheDoubledBucketAsync</tests>
+  public void UpdateDoubledDigestBucketWalk(long? unwalked) =>
+    Interlocked.Exchange(ref _doubledDigestBucketsUnwalked, unwalked ?? -1);
+
+  private Measurement<long>[] _observeDoubledDigestBuckets() {
+    var reading = _doubledDigestBuckets;
+    var unwalked = Interlocked.Read(ref _doubledDigestBucketsUnwalked);
+    Measurement<long> pending = new(reading[0], new KeyValuePair<string, object?>(STATE_TAG, "pending"));
+    Measurement<long> refused = new(reading[1], new KeyValuePair<string, object?>(STATE_TAG, "refused"));
+    return unwalked < 0
+      ? [pending, refused]
+      : [pending, refused, new Measurement<long>(unwalked, new KeyValuePair<string, object?>(STATE_TAG, "unwalked"))];
+  }
+
+  private volatile long[] _removedRowFindings = [0, 0];   // held-live, unbalanced: replaced whole, so a reading is never torn
+
+  /// <summary>
+  /// #3074: publishes the groups whose removed counts have no event behind them, read after each removed-row cycle.
+  /// </summary>
+  /// <param name="heldLive">The groups counting as removed events the store holds.</param>
+  /// <param name="unbalanced">The groups whose removed rows are not the sum of their carried parts.</param>
+  /// <docs>resilience/stream-integrity#a-removed-count-with-no-event-behind-it</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/CutsCarryTheirDigestSqlTests.RemovedRowStep.cs:TheStep_ChecksEveryGroupOnce_GivesBackRebuildsAndReportsAsync</tests>
+  public void UpdateRemovedRowFindings(long heldLive, long unbalanced) =>
+    _removedRowFindings = [heldLive, unbalanced];
+
+  private long _removedRowCheckGroupsLeft = -1;   // -1: not known (no pass has read it, or another instance holds the walk)
+
+  /// <summary>
+  /// #3237: publishes how many groups the removed-row walk has still to check, read after each pass, as
+  /// <c>whizbang.stream_integrity.removed_row_check_groups_left</c>. Null (another instance holds the walk) publishes no
+  /// reading.
+  /// </summary>
+  /// <param name="groupsLeft">The groups past the walk's cursor that a removed row or a recorded event names; 0 once the
+  /// walk is done; null when not known.</param>
+  /// <docs>resilience/stream-integrity#a-removed-count-with-no-event-behind-it</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/CutsCarryTheirDigestSqlTests.RemovedRowWalkPace.cs:ALargeStore_IsWalkedInPassesSetByTheRowsItChecks_AndEachPassReportsWhatIsLeftAsync</tests>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/CutsCarryTheirDigestSqlTests.RemovedRowWalkDriver.cs:AWalkAnotherInstanceHolds_ChecksNothing_AndLeavesTheGaugeUnknownAsync</tests>
+  public void UpdateRemovedRowCheckGroupsLeft(long? groupsLeft) =>
+    Interlocked.Exchange(ref _removedRowCheckGroupsLeft, groupsLeft ?? -1);
+
+  private Measurement<long>[] _observeRemovedRowCheckGroupsLeft() {
+    var left = Interlocked.Read(ref _removedRowCheckGroupsLeft);
+    return left < 0 ? [] : [new Measurement<long>(left)];
+  }
+
+  private Measurement<long>[] _observeRemovedRowFindings() {
+    var reading = _removedRowFindings;
+    return [new Measurement<long>(reading[0], new KeyValuePair<string, object?>("shape", "held-live")),
+            new Measurement<long>(reading[1], new KeyValuePair<string, object?>("shape", "unbalanced"))];
+  }
+
+  private volatile IReadOnlyList<IntegrityLevelInstances> _instancesByLevel = [];
+
+  /// <summary>
+  /// #3087: publishes how many live instances of this service announce each integrity capability level in their
+  /// heartbeat, read each maintenance cycle by the integrity level report.
+  /// </summary>
+  /// <param name="readings">One per level at least one live instance announces.</param>
+  /// <docs>resilience/stream-integrity#integrity-instruments</docs>
+  /// <tests>tests/Whizbang.Core.Tests/Observability/StreamIntegrityObservabilityMetricsTests.cs:InstancesByLevel_ReportsEachLevelItIsGiven_AndNothingBeforeAReadingAsync</tests>
+  public void UpdateInstancesByLevel(IReadOnlyList<IntegrityLevelInstances> readings) => _instancesByLevel = readings;
+
+  private IEnumerable<Measurement<long>> _observeInstancesByLevel() =>
+    _instancesByLevel.Select(r => new Measurement<long>(r.Instances,
+      new KeyValuePair<string, object?>("level", r.Level.ToString(System.Globalization.CultureInfo.InvariantCulture))));
+
+  private volatile IReadOnlyList<IdentityUnresolvedReading> _identityUnresolved = [];
+
+  /// <summary>
+  /// #3070: publishes, per origin, the unresolved identity rows this service holds (composite children placed under their
+  /// legacy ids whose origin ids the re-ask has not resolved yet), read each maintenance cycle by the position fill.
+  /// </summary>
+  /// <param name="readings">One per origin holding such rows.</param>
+  /// <docs>resilience/stream-integrity#a-placed-child-folds-under-the-origins-id</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/OriginPositionFillSqlTests.PlacedChildReask.cs:Step_CountsUnresolvedRowsByOrigin_AndWarnsOnceAboutAnOriginThatNeverAnnounced_PastTheAgeAsync</tests>
+  public void UpdateIdentityUnresolved(IReadOnlyList<IdentityUnresolvedReading> readings) =>
+    _identityUnresolved = readings;
+
+  private IEnumerable<Measurement<long>> _observeIdentityUnresolved() =>
+    _identityUnresolved.Select(r => new Measurement<long>(r.Buckets,
+      new KeyValuePair<string, object?>(ORIGIN_SERVICE_ID_TAG, r.OriginServiceId.ToString()),
+      new KeyValuePair<string, object?>("announced", r.NamesIds ? "true" : "false")));
+
+  private static Measurement<long>[] _perOrigin(IReadOnlyList<(Guid OriginServiceId, long Count)> counts) {
+    var measurements = new Measurement<long>[counts.Count];
+    for (var i = 0; i < counts.Count; i++) {
+      measurements[i] = new Measurement<long>(counts[i].Count,
+        new KeyValuePair<string, object?>(ORIGIN_SERVICE_ID_TAG, counts[i].OriginServiceId.ToString()));
+    }
+    return measurements;
+  }
+
+  /// <summary>
+  /// Publishes how many seals this service holds for origins it does not audit (#2544): no checkpoint from the origin was
+  /// recorded, or none announced a request address, so the seal has no path to advance. Read each maintenance cycle.
+  /// </summary>
+  /// <param name="count">The seals nothing audits.</param>
+  /// <docs>resilience/stream-integrity#a-seal-nothing-audits</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/CutOfUnauditedOriginSqlTests.cs:Step_WarnsNamingEachUnauditedOrigin_AndGaugesHowManyThereAreAsync</tests>
+  public void UpdateUnauditedSeals(long count) => Volatile.Write(ref _unauditedSeals, count);
 
   /// <summary>Publishes the paced backfill's current state to its gauges (#2092), swapped atomically like the ledger's.</summary>
   /// <param name="snapshot">The reading; null resets to empty.</param>
@@ -842,20 +1528,20 @@ public sealed class StreamIntegrityMetrics {
   /// <summary>The verified reading the gauges would currently report.</summary>
   internal IntegrityVerifiedReading CurrentVerifiedPercentForTest => _verified;
 
-  private volatile RepairProgressReading _progress = RepairProgressReading.NotReported;
+  private volatile RepairRatesReading _rates = RepairRatesReading.NotReported;
 
   /// <summary>
-  /// Publishes the <c>repair_progress_percent</c> and <c>backlog_eta_seconds</c> reading (#2261), or withdraws it (null):
-  /// both gauges then report no series, which is what an instance that does not report the backlog reports.
+  /// Publishes the <c>repair_close_ratio_percent</c> and <c>backlog_eta_seconds</c> reading (#2261, #2317), or withdraws
+  /// it (null): the gauges then report no series, which is what an instance that does not report the backlog reports.
   /// </summary>
   /// <param name="reading">The reading; null withdraws it.</param>
   /// <docs>resilience/stream-integrity#derived-completion-meters</docs>
   /// <tests>tests/Whizbang.Core.Tests/Observability/StreamIntegrityCompletionMetricsTests.cs</tests>
-  public void UpdateRepairProgress(RepairProgressReading? reading) =>
-    _progress = reading ?? RepairProgressReading.NotReported;
+  public void UpdateRepairRates(RepairRatesReading? reading) =>
+    _rates = reading ?? RepairRatesReading.NotReported;
 
-  /// <summary>The repair progress reading the gauges would currently report.</summary>
-  internal RepairProgressReading CurrentRepairProgressForTest => _progress;
+  /// <summary>The repair rates reading the gauges would currently report.</summary>
+  internal RepairRatesReading CurrentRepairRatesForTest => _rates;
 
   private long _talliedOpened;
   private long _talliedClosed;
@@ -886,7 +1572,7 @@ public sealed class StreamIntegrityMetrics {
     new(on ? 1 : 0, new KeyValuePair<string, object?>(CHECK_TAG, check));
 
   private static KeyValuePair<string, object?> _lane(LaneSeal lane) =>
-    new("origin_service_id", lane.OriginServiceId.ToString());
+    new(ORIGIN_SERVICE_ID_TAG, lane.OriginServiceId.ToString());
 
   /// <summary>The <c>reason</c> of <see cref="SealLowered"/>: the origin rewrote history this service had verified.</summary>
   public const string SEAL_LOWERED_REWRITE = Whizbang.Core.Messaging.IntegrityHistoryMoved.REWRITE;
@@ -933,6 +1619,8 @@ public sealed class StreamIntegrityMetrics {
 
   private const string REASON_TAG = "reason";
   private const string KIND_TAG = "kind";
+  private const string OUTCOME_TAG = "outcome";
+  private const string STATE_TAG = "state";
   private const string COMPACTION_TRUNCATE = "truncate";
   private const string COMPACTION_ARCHIVE = "archive";
   private const string CAPPED_TAG = "capped";
@@ -985,6 +1673,156 @@ public sealed class StreamIntegrityMetrics {
 
   /// <summary>The reading the gauges would currently report — the observation callbacks' source.</summary>
   internal LedgerGaugeSnapshot CurrentLedgerGaugesForTest => _ledger;
+
+  private volatile IntegrityHealthReading _health = IntegrityHealthReading.NotReported;
+
+  /// <summary>
+  /// Publishes the integrity health reading (#3164) to its gauges and to the health report, or withdraws it (null): the
+  /// gauges then report no series and the report is not reported, which is what an instance that does not hold the
+  /// maintainer duty reports.
+  /// </summary>
+  /// <param name="reading">The reading; null withdraws it.</param>
+  /// <docs>resilience/stream-integrity#integrity-health-report</docs>
+  /// <tests>tests/Whizbang.Core.Tests/Observability/IntegrityHealthReportTests.cs</tests>
+  public void UpdateIntegrityHealth(IntegrityHealthReading? reading) {
+    var health = reading ?? IntegrityHealthReading.NotReported;
+    // #3245: a reading that read the held counts publishes them to their gauges, so an instance that has just taken the
+    // maintainer duty states them before its first position fill, and the report's numbers stay the gauges' values.
+    if (health.Reported && health.UnfilledOriginPositions is { } unfilled) {
+      UpdateUnfilledOriginPositions(unfilled);
+    }
+    if (health.Reported && health.OriginPositionsAwaitingOperator is { } awaiting) {
+      UpdateOriginPositionsAwaitingOperator(awaiting);
+    }
+    _health = health;
+  }
+
+  /// <summary>
+  /// #3219: publishes one drain of the sealed-epoch refold queue: the epochs it drained and refolded are counted, and the
+  /// epochs still waiting and the oldest wait are gauged. A reading that was not reported (no queue, or a failed drain)
+  /// counts nothing and withdraws the gauges, so a drain that stopped reports no series rather than an empty queue.
+  /// </summary>
+  /// <param name="drain">The drain's reading; null withdraws it.</param>
+  /// <docs>resilience/stream-integrity#integrity-instruments</docs>
+  /// <tests>tests/Whizbang.Core.Tests/Observability/SealedEpochRefoldDrainMetricsTests.cs</tests>
+  public void UpdateSealedEpochRefoldDrain(Whizbang.Core.Messaging.SealedEpochRefoldDrain? drain) {
+    var reading = drain ?? Whizbang.Core.Messaging.SealedEpochRefoldDrain.NotReported;
+    if (reading.Reported) {
+      SealedEpochRefoldsDrained.Add(reading.Drained);
+      SealedEpochRefoldsRewritten.Add(reading.Refolded);
+    }
+    _refoldDrain = reading;
+  }
+
+  private volatile Whizbang.Core.Messaging.SealedEpochRefoldDrain _refoldDrain = Whizbang.Core.Messaging.SealedEpochRefoldDrain.NotReported;
+
+  // #3219: the queue the latest drain left; no series until a drain reported, and none after one that did not.
+  private Measurement<long>[] _refoldsWaiting() =>
+    _refoldDrain is { Reported: true } drain ? [new Measurement<long>(drain.Waiting)] : [];
+
+  private Measurement<double>[] _refoldOldestAge() =>
+    _refoldDrain is { Reported: true, OldestAgeSeconds: { } age } ? [new Measurement<double>(age)] : [];
+
+  /// <summary>The health reading the gauges would currently report.</summary>
+  internal IntegrityHealthReading CurrentIntegrityHealthForTest => _health;
+
+  /// <summary>
+  /// The integrity health report (#3164), built from the readings these gauges report and nothing else: the health
+  /// reading, the seals and verified percentages, the held events, the repair rates, and (from
+  /// <paramref name="maintenance"/>) the streams each origin's seal holds. No number in it is computed here.
+  /// </summary>
+  /// <param name="maintenance">The maintenance gauges, for the streams each origin's seal holds; null leaves them unknown.</param>
+  /// <returns>The report; <see cref="IntegrityHealthReport.NotReported"/> while the health reading is not reported.</returns>
+  /// <docs>resilience/stream-integrity#integrity-health-report</docs>
+  /// <tests>tests/Whizbang.Core.Tests/Observability/IntegrityHealthReportTests.cs</tests>
+  public IntegrityHealthReport HealthReport(MaintenanceMetrics? maintenance = null) {
+    var health = _health;
+    if (!health.Reported) {
+      return IntegrityHealthReport.NotReported;
+    }
+    var seals = _ledger.Seals;
+    var verified = _verified;
+    // #3245: a count this instance has not read yet is stated as not read (null), never as 0.
+    var unfilled = _unfilledRead ? _unfilledPositions : null;
+    var awaiting = _awaitingRead ? _awaitingOperator : null;
+    var held = maintenance?.CurrentCutsAwaitingSeal;
+    var rates = _rates;
+    var marks = _exclusionMarks;
+    var pairs = new List<IntegrityPairReport>(health.Pairs.Count);
+    foreach (var pair in health.Pairs) {
+      var origin = pair.OriginServiceId;
+      var seal = seals.FirstOrDefault(s => s.OriginServiceId == origin);
+      var percent = verified.Origins.FirstOrDefault(o => o.OriginServiceId == origin);
+      PendingRows? streams = held is { Reported: true } ? held.Origins.GetValueOrDefault(origin) : null;
+      pairs.Add(new IntegrityPairReport(origin, pair.OriginServiceName) {
+        SealedThrough = seal?.SealedThrough,
+        LatestCommitSequence = seal?.LatestCommitSequence,
+        UnverifiedSequences = percent?.UnverifiedSequences,
+        VerifiedPercent = percent?.Percent,
+        UnhealableBuckets = pair.UnhealableBuckets,
+        ExhaustedBuckets = pair.ExhaustedBuckets,
+        StopReason = pair.StopReason,
+        UnplacedHeldEvents = unfilled is null ? null : _countOf(unfilled, origin),
+        AwaitingOperator = awaiting is null ? null : _countOf(awaiting, origin),
+        StreamsHeld = streams?.Rows,
+        StreamsHeldCapped = streams?.Capped ?? false,
+        Facts = pair.Facts,
+        ExclusionMarks = _marksOf(marks, origin),
+        PinnedSince = pair.PinnedSince,
+        PinAgeSeconds = pair.PinAgeSeconds,
+      });
+    }
+    return new IntegrityHealthReport {
+      Reported = true,
+      Pairs = pairs,
+      ServiceFacts = health.ServiceFacts,
+      VerifiedPercentAllOrigins = verified.AllOrigins,
+      RepairCloseRatioPercent = rates.CloseRatioPercent,
+      BacklogEtaSeconds = rates.EtaSeconds,
+    };
+  }
+
+  // The count a per-origin reading holds for the origin; an origin the reading leaves out has none.
+  private static long _countOf(IReadOnlyList<(Guid OriginServiceId, long Count)> counts, Guid origin) {
+    foreach (var (id, count) in counts) {
+      if (id == origin) {
+        return count;
+      }
+    }
+    return 0;
+  }
+
+  private static KeyValuePair<string, object?> _originTag(Guid origin) => new(ORIGIN_SERVICE_ID_TAG, origin.ToString());
+
+  private IEnumerable<Measurement<long>> _observeLatestSequences() =>
+    _ledger.Seals.Where(s => s.LatestCommitSequence.HasValue)
+      .Select(s => new Measurement<long>(s.LatestCommitSequence!.Value, _originTag(s.OriginServiceId)));
+
+  private IEnumerable<Measurement<long>> _observeUnverifiedSequences() =>
+    _verified.Origins.Select(o => new Measurement<long>(o.UnverifiedSequences, _originTag(o.OriginServiceId)));
+
+  private IEnumerable<Measurement<long>> _observeSealPinning() => _health.Pairs.SelectMany(_pinningOf);
+
+  private IEnumerable<Measurement<double>> _observeSealPinAge() =>
+    _health.Pairs.Where(p => p.PinAgeSeconds.HasValue)
+      .Select(p => new Measurement<double>(p.PinAgeSeconds!.Value, _originTag(p.OriginServiceId)));
+
+  // Both states for every pair, zero when none, so a pin that clears falls to zero rather than vanishing.
+  private static Measurement<long>[] _pinningOf(IntegrityPairHealth pair) => [
+    new(pair.UnhealableBuckets, _originTag(pair.OriginServiceId), new KeyValuePair<string, object?>(STATE_TAG, LedgerBacklogStates.UNHEALABLE)),
+    new(pair.ExhaustedBuckets, _originTag(pair.OriginServiceId), new KeyValuePair<string, object?>(STATE_TAG, LedgerBacklogStates.EXHAUSTED)),
+  ];
+
+  private IEnumerable<Measurement<long>> _observeSealStopped() =>
+    _health.Pairs.Where(p => p.StopReason is not null)
+      .Select(p => new Measurement<long>(1, _originTag(p.OriginServiceId), new KeyValuePair<string, object?>(REASON_TAG, p.StopReason)));
+
+  private IEnumerable<Measurement<long>> _observeHealthFacts() {
+    var health = _health;
+    return health.Pairs.SelectMany(p => p.Facts.Select(f => (p.OriginServiceId, Fact: f)))
+      .Concat(health.ServiceFacts.Select(f => (OriginServiceId: Guid.Empty, Fact: f)))
+      .Select(x => new Measurement<long>(x.Fact.Value, _originTag(x.OriginServiceId), new KeyValuePair<string, object?>("fact", x.Fact.Name)));
+  }
 }
 
 /// <summary>An atomically-swappable reading of the integrity ledger, for the gauges.</summary>
@@ -1052,7 +1890,21 @@ public sealed record LedgerGaugeSnapshot {
   /// <summary>Per-origin verified watermarks (one gauge series each). Empty until the collector
   /// reads the seals — a tiny table it visits in the same breath as the ledger summary.</summary>
   public IReadOnlyList<OriginSeal> Seals { get; init; } = [];
+
+  /// <summary>
+  /// #3083: the origins whose open ledger rows are at the cap, whose audit opens no new stream row until rows close. Read
+  /// in the same breath as the seals.
+  /// </summary>
+  /// <docs>resilience/stream-integrity#the-ledger-is-a-bounded-work-queue</docs>
+  public IReadOnlyList<LedgerBackpressure> Backpressure { get; init; } = [];
 }
+
+/// <summary>#3083: an origin under ledger backpressure, for the gauge and the alert.</summary>
+/// <param name="OriginServiceId">The origin.</param>
+/// <param name="Since">When its open stream rows reached the cap.</param>
+/// <param name="OpenRows">Its open stream rows.</param>
+/// <docs>resilience/stream-integrity#the-ledger-is-a-bounded-work-queue</docs>
+public sealed record LedgerBackpressure(Guid OriginServiceId, DateTimeOffset Since, long OpenRows);
 
 /// <summary>One origin's verified watermark, for the <c>sealed_through</c> gauge.</summary>
 /// <param name="OriginServiceId">The audited origin.</param>
@@ -1175,23 +2027,30 @@ public sealed record IntegrityVerifiedReading {
 /// <param name="OriginServiceId">The origin.</param>
 /// <param name="Percent">Its verified sequences as a percentage of its latest commit sequence, 0 to 100.</param>
 /// <docs>resilience/stream-integrity#derived-completion-meters</docs>
-public sealed record OriginVerifiedPercent(Guid OriginServiceId, double Percent);
+public sealed record OriginVerifiedPercent(Guid OriginServiceId, double Percent) {
+  /// <summary>
+  /// #3164: the origin's sequences not verified yet, <c>latest - min(max(sealed_through - 1, 0), latest)</c>: the
+  /// unverified lag the <c>unverified_sequences</c> gauge and the integrity health report state.
+  /// </summary>
+  /// <docs>resilience/stream-integrity#integrity-health-report</docs>
+  public long UnverifiedSequences { get; init; }
+}
 
 /// <summary>
-/// The <c>repair_progress_percent</c> and <c>backlog_eta_seconds</c> gauges' reading (#2261), computed over the rolling
-/// window by the instance that reports the backlog.
+/// The <c>repair_close_ratio_percent</c> and <c>backlog_eta_seconds</c> gauges' reading (#2261, #2317), computed over the
+/// rolling window by the instance that reports the backlog.
 /// </summary>
 /// <docs>resilience/stream-integrity#derived-completion-meters</docs>
-public sealed record RepairProgressReading {
+public sealed record RepairRatesReading {
   /// <summary>No reading: another instance reports it, it is switched off, or the tally could not be read.</summary>
-  public static RepairProgressReading NotReported { get; } = new();
+  public static RepairRatesReading NotReported { get; } = new();
 
   /// <summary>Whether this reading is reported at all.</summary>
   public bool Reported { get; init; }
 
-  /// <summary>Buckets closed as a percentage of buckets opened over the window; null when none opened, or switched
-  /// off.</summary>
-  public double? ProgressPercent { get; init; }
+  /// <summary>Buckets closed as a percentage of buckets opened over the window, a direction signal rather than progress;
+  /// null when none opened, or switched off.</summary>
+  public double? CloseRatioPercent { get; init; }
 
   /// <summary>Seconds until the repairable backlog empties at the window's net close rate; null while the backlog is
   /// flat or growing, when the backlog was not read, or switched off.</summary>
@@ -1238,3 +2097,23 @@ public sealed record IntegritySealReading {
 /// <docs>resilience/stream-integrity#integrity-instruments</docs>
 public sealed record LaneSeal(
   Guid OriginServiceId, long SealedThrough, double AgeSeconds, long? OpenWindowEvents = null, bool OpenWindowCapped = false);
+
+/// <summary>
+/// #3070: one origin's unresolved identity rows: composite children a consumer placed under their legacy ids whose origin
+/// ids the placed-child re-ask has not resolved yet.
+/// </summary>
+/// <param name="OriginServiceId">The origin.</param>
+/// <param name="OriginServiceName">Its name, from its checkpoints; its id when none was recorded.</param>
+/// <param name="NamesIds">Whether it names its children's ids on request (it announced so, or answered as such a release
+/// does); when false it is never asked, and its rows hold its seal until it is upgraded.</param>
+/// <param name="Buckets">The unresolved ledger rows.</param>
+/// <param name="OldestLostAt">When the oldest of them was recorded.</param>
+/// <docs>resilience/stream-integrity#a-placed-child-folds-under-the-origins-id</docs>
+public readonly record struct IdentityUnresolvedReading(
+  Guid OriginServiceId, string OriginServiceName, bool NamesIds, long Buckets, DateTimeOffset OldestLostAt);
+
+/// <summary>How many live instances of the service announce one integrity capability level in their heartbeat (#3087).</summary>
+/// <param name="Level">The level; an instance that announced none, or no whole number, counts as level 0.</param>
+/// <param name="Instances">The live instances announcing it.</param>
+/// <docs>resilience/stream-integrity#integrity-instruments</docs>
+public readonly record struct IntegrityLevelInstances(int Level, long Instances);

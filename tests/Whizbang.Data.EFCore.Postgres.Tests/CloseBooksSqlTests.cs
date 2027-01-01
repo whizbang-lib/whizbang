@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
@@ -225,7 +226,8 @@ public class CloseBooksSqlTests : EFCoreTestBase {
   [Test]
   public async Task ThePostgresDriver_RegistersTheCloserAsync() {
     var services = new ServiceCollection();
-    services.AddDbContext<PostgresTestDbContext>(o => o.UseInMemoryDatabase("book-closer-registration"));
+    // EF Core fails the 21st provider a process builds; ignore it so this result never depends on what shares the shard (#2748).
+    services.AddDbContext<PostgresTestDbContext>(o => o.UseInMemoryDatabase("book-closer-registration").ConfigureWarnings(w => w.Ignore(CoreEventId.ManyServiceProvidersCreatedWarning)));
     _ = new Whizbang.Core.Perspectives.WhizbangPerspectiveBuilder(services).WithEFCore<PostgresTestDbContext>().WithDriver.Postgres;
 
     await Assert.That(services.Any(d => d.ServiceType == typeof(IBookCloser))).IsTrue()
@@ -267,6 +269,29 @@ public class CloseBooksSqlTests : EFCoreTestBase {
     await using var c = new NpgsqlCommand(sql, conn);
     c.Parameters.AddWithValue("s", stream);
     return (T)(await c.ExecuteScalarAsync())!;
+  }
+
+  [Test]
+  public async Task CloseBooks_OfAStreamWhoseRestoredAppendsWait_ReportsAwaitingReplay_AndChangesNothingAsync() {
+    var ledger = await _ledgerAsync(deposits: 2);
+    await using (var conn = new NpgsqlConnection(ConnectionString)) {
+      await conn.OpenAsync();
+      await using var request = new NpgsqlCommand(
+        "INSERT INTO wh_archive_restore_requests (stream_id, state, requested_at, updated_at) VALUES (@s, 'Restoring', @at, @at)", conn);
+      request.Parameters.AddWithValue("s", ledger);
+      request.Parameters.AddWithValue("at", _t0);
+      _ = await request.ExecuteNonQueryAsync();
+    }
+
+    var result = await _closer().CloseBooksAsync(ledger, new BooksProbeClosed { LedgerId = ledger }, new BooksProbeOpened());
+
+    await Assert.That(result.Status).IsEqualTo(BookCloseStatus.AwaitingReplay)
+      .Because("the stream waits for the appends it was restored for, and a seal would refuse them (#2808)");
+    await Assert.That(result.SuccessorStreamId).IsNull();
+    await Assert.That(await _scalarAsync<long>("SELECT count(*) FROM wh_event_store WHERE stream_id = @s", ledger)).IsEqualTo(2L)
+      .Because("no closing summary was appended");
+    await Assert.That(await _scalarAsync<long>("SELECT count(*) FROM wh_stream_lifecycle WHERE stream_id = @s AND sealed_at IS NOT NULL", ledger))
+      .IsEqualTo(0L).Because("the stream stays open, and a later cycle closes its books");
   }
 
   [Test]

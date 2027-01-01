@@ -23,7 +23,7 @@ namespace Whizbang.Core.Tests.Perspectives;
 /// <code-under-test>src/Whizbang.Core/Perspectives/PerspectiveRebuilder.cs</code-under-test>
 [Category("Unit")]
 [Category("Perspectives")]
-public class PerspectiveRebuilderBlueGreenTests {
+public partial class PerspectiveRebuilderBlueGreenTests {
   private const string PERSPECTIVE = "TestPerspective";
   private const string MODEL = "global::Test.Model";
   private const string TABLE = "wh_per_test";
@@ -448,10 +448,13 @@ public class PerspectiveRebuilderBlueGreenTests {
     public Fixture(
         FakeSwapper? swapper, BlueGreenRebuildOptions? options = null, FakeCollectives? collectives = null, bool withInfo = true,
         IDutyElector? elector = null, TimeProvider? time = null,
-        Microsoft.Extensions.Logging.ILogger<PerspectiveRebuilder>? logger = null) {
+        Microsoft.Extensions.Logging.ILogger<PerspectiveRebuilder>? logger = null, IPerspectiveCheckpointCompleter? completer = null,
+        IPerspectiveRebuildRequestHandler? requests = null, IPerspectiveRewriteSettlement? settlement = null,
+        IWorkCoordinator? coordinator = null, IMessageTypeCatalog? catalog = null,
+        string registeredEventType = EVENT_TYPE) {
       Runner = new RecordingRunner();
       var services = new ServiceCollection();
-      services.AddSingleton<IPerspectiveRunnerRegistry>(new Registry(Runner, withInfo));
+      services.AddSingleton<IPerspectiveRunnerRegistry>(new Registry(Runner, withInfo, registeredEventType));
       services.AddSingleton<IEventStoreQuery>(new ListEventStoreQuery(_records));
       if (swapper is not null) {
         services.AddSingleton<IPerspectiveTableSwapper>(swapper);
@@ -467,6 +470,21 @@ public class PerspectiveRebuilderBlueGreenTests {
       }
       if (time is not null) {
         services.AddSingleton(time);
+      }
+      if (completer is not null) {
+        services.AddSingleton(completer);
+      }
+      if (requests is not null) {
+        services.AddSingleton(requests);
+      }
+      if (settlement is not null) {
+        services.AddSingleton(settlement);
+      }
+      if (coordinator is not null) {
+        services.AddSingleton(coordinator);
+      }
+      if (catalog is not null) {
+        services.AddSingleton(catalog);
       }
       var provider = services.BuildServiceProvider();
       Rebuilder = new PerspectiveRebuilder(provider.GetRequiredService<IServiceScopeFactory>(),
@@ -492,7 +510,7 @@ public class PerspectiveRebuilderBlueGreenTests {
       });
   }
 
-  private sealed record Run(Guid StreamId, string Table, RebuildPhase Phase, RebuildStatus? Status);
+  private sealed record Run(Guid StreamId, string Table, RebuildPhase Phase, RebuildStatus? Status, bool Staging = false);
 
   private sealed class RecordingRunner : IPerspectiveRunner {
     public List<Run> Runs { get; } = [];
@@ -500,10 +518,51 @@ public class PerspectiveRebuilderBlueGreenTests {
     public PerspectiveRebuilder? Rebuilder { get; set; }
     public Type PerspectiveType => typeof(object);
 
+    /// <summary>#3103: streams whose replay fails, as a fold that throws does.</summary>
+    public HashSet<Guid> FailFor { get; } = [];
+
+    /// <summary>The sink each replayed row is staged through while a staging load is begun, as a driver's store stages it.</summary>
+    public IPerspectiveBulkLoadSink? Stage { get; set; }
+
+    /// <summary>#3103: streams whose first replay stages its row and then fails with a transient database failure.</summary>
+    public HashSet<Guid> TransientOnceAfterStaging { get; } = [];
+
+    /// <summary>The rows the staging load refused to take because it already held them.</summary>
+    public List<Guid> StagesRefused { get; } = [];
+
+    /// <summary>A second row a physical stream's replay writes, as an upcaster that re-keys events onto it does.</summary>
+    public Dictionary<Guid, Guid> ExtraRows { get; } = [];
+
+    public async Task<IReadOnlyList<PerspectiveCursorCompletion>> RunRebuildAsync(
+        Guid physicalStreamId, string perspectiveName, CancellationToken cancellationToken = default) {
+      var own = await RunAsync(physicalStreamId, perspectiveName, null, cancellationToken);
+      if (!ExtraRows.TryGetValue(physicalStreamId, out var extra)) {
+        return [own];
+      }
+      _stage(extra);
+      return [own, own with { StreamId = extra }];
+    }
+
+    private void _stage(Guid row) {
+      if (Stage is not null && PerspectiveStagingLoad.For(PerspectiveTableRedirect.Resolve(TABLE)) is { } load
+          && !load.TryStage(PendingPerspectiveWrite.Write(PerspectiveTableRedirect.Resolve(TABLE), row, PerspectiveRowVersion.Absent,
+            new PerspectiveRowValues("{}", "{}", "{}", false, false, DateTime.UnixEpoch, DateTime.UnixEpoch, false, true, null, [])), Stage)) {
+        StagesRefused.Add(row);
+      }
+    }
+
     public async Task<PerspectiveCursorCompletion> RunAsync(
         Guid streamId, string perspectiveName, Guid? lastProcessedEventId, CancellationToken cancellationToken = default) {
       var status = await Rebuilder!.GetRebuildStatusAsync(perspectiveName, cancellationToken);
-      Runs.Add(new Run(streamId, PerspectiveTableRedirect.Resolve(TABLE), status!.Phase, status));
+      Runs.Add(new Run(streamId, PerspectiveTableRedirect.Resolve(TABLE), status!.Phase, status,
+        PerspectiveStagingLoad.For(PerspectiveTableRedirect.Resolve(TABLE)) is not null));
+      if (FailFor.Contains(streamId)) {
+        throw new InvalidOperationException($"the fold of {streamId} failed");
+      }
+      _stage(streamId);
+      if (TransientOnceAfterStaging.Remove(streamId)) {
+        throw new TransientDbException("08P01");
+      }
       if (Runs.Count == 1) {
         OnFirstRun?.Invoke();
       }
@@ -523,10 +582,17 @@ public class PerspectiveRebuilderBlueGreenTests {
       Task.CompletedTask;
   }
 
-  private sealed class Registry(IPerspectiveRunner runner, bool withInfo) : IPerspectiveRunnerRegistry {
+  /// <summary>A database failure with the SQL state a pooler's query wait timeout carries.</summary>
+  [System.Diagnostics.CodeAnalysis.SuppressMessage("Roslynator", "RCS1194:Implement exception constructors",
+    Justification = "A test double thrown and caught in-process; it is built only with a SQLSTATE.")]
+  private sealed class TransientDbException(string sqlState) : System.Data.Common.DbException($"database failure {sqlState}") {
+    public override string? SqlState => sqlState;
+  }
+
+  private sealed class Registry(IPerspectiveRunner runner, bool withInfo, string eventType) : IPerspectiveRunnerRegistry {
     public IPerspectiveRunner? GetRunner(string perspectiveName, IServiceProvider serviceProvider) => runner;
     public IReadOnlyList<PerspectiveRegistrationInfo> GetRegisteredPerspectives() =>
-      withInfo ? [new PerspectiveRegistrationInfo(PERSPECTIVE, "Test.TestPerspective", MODEL, [EVENT_TYPE])] : [];
+      withInfo ? [new PerspectiveRegistrationInfo(PERSPECTIVE, "Test.TestPerspective", MODEL, [eventType])] : [];
     public IReadOnlyList<Type> GetEventTypes() => [];
     public IReadOnlySet<LifecycleStage> LifecycleStagesWithReceptors { get; } = new HashSet<LifecycleStage>();
   }
@@ -548,6 +614,22 @@ public class PerspectiveRebuilderBlueGreenTests {
     /// <summary>Runs inside the swap, before the write lock's catch-up, while the rebuild still holds its table (#2301).</summary>
     public Func<Task>? BeforeSwapAsync { get; set; }
 
+    /// <summary>The index calls of a staging load (#2248), with what had been written when each was made.</summary>
+    public List<string> IndexCalls { get; } = [];
+    public IReadOnlyList<string> Deferred { get; init; } = [];
+    public Exception? BuildFailure { get; init; }
+    public Func<string>? Progress { get; set; }
+
+    public Task<IReadOnlyList<string>> DeferIndexesAsync(string shadowTable, CancellationToken cancellationToken) {
+      IndexCalls.Add("defer " + shadowTable);
+      return Task.FromResult(Deferred);
+    }
+
+    public Task BuildDeferredIndexesAsync(string shadowTable, IReadOnlyList<string> definitions, CancellationToken cancellationToken) {
+      IndexCalls.Add($"build {shadowTable} [{string.Join(";", definitions)}] after {Progress?.Invoke()}");
+      return BuildFailure is null ? Task.CompletedTask : Task.FromException(BuildFailure);
+    }
+
     /// <summary>The name the rebuilder asked for. Recorded because asking for the wrong one is #1308.</summary>
     public string? FoundFor { get; private set; }
 
@@ -564,6 +646,11 @@ public class PerspectiveRebuilderBlueGreenTests {
 
     public Task DeleteRowsAsync(string table, IReadOnlyCollection<Guid> ids, CancellationToken cancellationToken) {
       Deleted.Add([.. ids]);
+      return Task.CompletedTask;
+    }
+
+    public Task CopyRowsAsync(string fromTable, string toTable, IReadOnlyCollection<Guid> ids, CancellationToken cancellationToken) {
+      Calls.Add($"copy {fromTable}->{toTable} [{string.Join(",", ids)}]");
       return Task.CompletedTask;
     }
 

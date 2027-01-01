@@ -152,7 +152,7 @@ public class NormalizedMigrationHashUpgradeTests : EFCoreTestBase {
     var text = _hashedTexts().Single(t => t.Name == CHANGED).Text;
     await Assert.That(rows[CHANGED].Hash).IsEqualTo(MigrationSqlNormalizer.ContentHash(text));
     var updated = rows.Where(r => r.Value.Status == 2).Select(r => r.Key).ToList();
-    await Assert.That(updated.All(name => string.CompareOrdinal(name, CHANGED) >= 0)).IsTrue()
+    await Assert.That(updated.All(name => Whizbang.Data.Postgres.MigrationFileOrder.Instance.Compare(name, CHANGED) >= 0)).IsTrue()
       .Because("only the changed file and the later files redefining its objects run; every earlier file is recognized");
   }
 

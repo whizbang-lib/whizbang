@@ -171,6 +171,41 @@ public class MaintenanceTests : EFCoreTestBase {
     await Assert.That(remaining).IsEqualTo(0);
   }
 
+  /// <summary>
+  /// #3044: a stuck inbox row is purged unprocessed (no event of it was ever stored), so its deduplication row goes with
+  /// it: kept, every redelivery and repair of the message was a duplicate of a row that never ran. A recent stuck row,
+  /// and the deduplication row of a message that is not stuck, are left alone.
+  /// </summary>
+  [Test]
+  public async Task PerformMaintenance_PurgesAStuckInboxRowsDeduplicationRow_SoARedeliveryIsStoredAsNewAsync() {
+    await using var conn = await _openConnectionAsync();
+    var stuckId = Guid.CreateVersion7();
+    var recentId = Guid.CreateVersion7();
+    var handledId = Guid.CreateVersion7();
+    foreach (var (id, age) in new[] { (stuckId, "8 days"), (recentId, "3 days") }) {
+      await conn.ExecuteAsync($@"
+        WITH m AS (
+          INSERT INTO wh_inbox (message_id, handler_name, message_type, event_data, metadata, scope, received_at)
+          VALUES ('{id}', 'test', 'TestEvent', '{{}}'::jsonb, '{{}}'::jsonb, 'null'::jsonb, NOW() - INTERVAL '{age}')
+          RETURNING message_id, stream_id, received_at, priority, is_event
+        )
+        INSERT INTO wh_inbox_state (message_id, stream_id, received_at, priority, is_event, status, attempts)
+        SELECT message_id, stream_id, received_at, priority, is_event, 1, 0 FROM m");
+    }
+    await conn.ExecuteAsync($@"
+      INSERT INTO wh_message_deduplication (message_id, first_seen_at, observation_count)
+      VALUES ('{stuckId}', NOW() - INTERVAL '8 days', 3), ('{recentId}', NOW() - INTERVAL '3 days', 1),
+             ('{handledId}', NOW() - INTERVAL '8 days', 1)");
+
+    await _runMaintenanceAsync(conn);
+
+    var remembered = (await conn.QueryAsync<Guid>("SELECT message_id FROM wh_message_deduplication ORDER BY message_id")).ToList();
+    await Assert.That(remembered).DoesNotContain(stuckId)
+      .Because("the purged stuck row never ran, so a redelivery of it must be a first observation, stored as new work");
+    await Assert.That(remembered).Contains(recentId).Because("a stuck row inside its retention stays, and so does its deduplication row");
+    await Assert.That(remembered).Contains(handledId).Because("only the purged rows' deduplication rows go");
+  }
+
   [Test]
   public async Task PerformMaintenance_PreservesRecentStuckInboxMessages_WithinRetentionAsync() {
     // Arrange — insert stuck row within 7 days

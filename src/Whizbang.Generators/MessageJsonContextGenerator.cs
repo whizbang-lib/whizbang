@@ -13,6 +13,7 @@ using Microsoft.CodeAnalysis.CSharp.Syntax;
 using Whizbang.Generators.Ledger;
 using Whizbang.Generators.Sagas;
 using Whizbang.Generators.Shared.Utilities;
+using Whizbang.Generators.Utilities;
 
 namespace Whizbang.Generators;
 
@@ -51,7 +52,7 @@ namespace Whizbang.Generators;
 /// Use with WhizbangInfrastructureJsonContext for complete Whizbang serialization support.
 /// </summary>
 [Generator]
-public class MessageJsonContextGenerator : IIncrementalGenerator {
+public partial class MessageJsonContextGenerator : IIncrementalGenerator {
   private const string I_COMMAND = "Whizbang.Core.ICommand";
   private const string I_EVENT = "Whizbang.Core.IEvent";
   private const string I_COMPOSITE_EVENT = "Whizbang.Core.Minting.ICompositeEvent";
@@ -92,10 +93,9 @@ public class MessageJsonContextGenerator : IIncrementalGenerator {
   /// context.
   /// </summary>
   private static string? _ignoreConditionStatement(PropertyInfo prop, int index) => prop.IgnoreCondition switch {
-    "WhenWritingNull" => $"  properties[{index}].ShouldSerialize = static (_, value) => value is not null;",
-    "WhenWritingDefault" =>
-      $"  properties[{index}].ShouldSerialize = static (_, value) => !global::System.Collections.Generic.EqualityComparer<{prop.Type}>.Default.Equals(({prop.Type})value!, default!);",
-    "WhenWriting" => $"  properties[{index}].ShouldSerialize = static (_, _) => false;",
+    "WhenWritingNull" => $"  properties[{index}].ShouldSerialize = ShouldSerializeWhenNotNull;",
+    "WhenWritingDefault" => $"  properties[{index}].ShouldSerialize = ShouldSerializeWhenNotDefault<{prop.Type}>;",
+    "WhenWriting" => $"  properties[{index}].ShouldSerialize = ShouldSerializeNever;",
     _ => null,
   };
 
@@ -142,7 +142,8 @@ public class MessageJsonContextGenerator : IIncrementalGenerator {
       IsRequiredKeyword: p.IsRequired,
       InitAccessorOwner: p.SetMethod is { IsInitOnly: true } && _initAccessorIsReachable(p.ContainingType)
         ? TypeNameUtilities.FullyQualified(p.ContainingType)
-        : null);
+        : null,
+      VectorForm: _storedVectorForm(p));
 
   /// <summary>
   /// Whether generated code can call an init accessor <paramref name="owner"/> declares through
@@ -198,6 +199,12 @@ public class MessageJsonContextGenerator : IIncrementalGenerator {
   private const string PLACEHOLDER_JSON_PROPERTY_NAME = "__JSON_PROPERTY_NAME__";
   private const string PLACEHOLDER_MESSAGE_TYPE = "__MESSAGE_TYPE__";
   private const string PLACEHOLDER_SETTER = "__SETTER__";
+
+  /// <summary>The receiver a property's type info is resolved through: the context itself, or the parameter naming it.</summary>
+  private const string PLACEHOLDER_CONTEXT = "__CONTEXT__";
+
+  /// <summary>The parameter a metadata class's static factories receive the context through.</summary>
+  private const string METADATA_CLASS_CONTEXT = "context";
   private const string PLACEHOLDER_PARAMETER_NAME = "__PARAMETER_NAME__";
   private const string PLACEHOLDER_ELEMENT_TYPE = "__ELEMENT_TYPE__";
   private const string PLACEHOLDER_ELEMENT_UNIQUE_IDENTIFIER = "__ELEMENT_UNIQUE_IDENTIFIER__";
@@ -340,7 +347,7 @@ public class MessageJsonContextGenerator : IIncrementalGenerator {
   /// (non-public, generic, or a non-public containing type), since the generated context — which is
   /// public — could not reference them.
   /// </summary>
-  /// <docs>fundamentals/sagas/saga-events</docs>
+  /// <docs>fundamentals/sagas/whizbang-sagas</docs>
   private static ImmutableArray<SagaSynthesizedEvent> _extractSagaEventTypes(
       GeneratorAttributeSyntaxContext context,
       CancellationToken ct) {
@@ -675,7 +682,7 @@ public class MessageJsonContextGenerator : IIncrementalGenerator {
       return null;
     }
 
-    return _buildMessageTypeInfo(typeSymbol, isCommand, isEvent, isSerializable, isComposite) with { IsPerspectiveModel = isPerspectiveModel };
+    return _buildMessageTypeInfo(typeSymbol, isCommand, isEvent, isSerializable, isComposite, isPerspectiveModel);
   }
 
   /// <summary>
@@ -790,13 +797,43 @@ public class MessageJsonContextGenerator : IIncrementalGenerator {
     var models = allMessages.Where(static m => m.IsPerspectiveModel).Select(static m => m.FullyQualifiedName);
     var reading = _requiredMemberReadings(messages, allTypes, polymorphicTypes, [.. models]);
 
-    return new JsonContextAnalysis(
+    var analysis = new JsonContextAnalysis(
         compilation.AssemblyName,
         [.. messages.Select(m => _withReading(m, reading))],
         [.. nestedTypes.Select(t => _withReading(t, reading))],
         [.. _discoverEnumTypes(allTypes, compilation)],
         [.. polymorphicTypes]);
+    // #3248: the framework-package build (Whizbang.Generators.FrameworkPackage, which defines the symbol) leaves the bases
+    // consumers extend to their own contexts; the consumer build generates from the analysis as read.
+#if WHIZBANG_FRAMEWORK_PACKAGE
+    return _leavingOpenBasesToConsumers(analysis, [.. propertyPolymorphicTypes.Select(static p => p.BaseTypeName)]);
+#else
+    return analysis;
+#endif
   }
+
+#if WHIZBANG_FRAMEWORK_PACKAGE
+  /// <summary>
+  /// The analysis without the package's open bases (#3248): a base its own messages derive from, which consumers extend
+  /// (the default saga event base, the saga contract interfaces). A consumer's generated context describes such a base
+  /// with the consumer's derived types; the package's context describing it too, knowing only the package's derived
+  /// types, would answer first and read a consumer's event through the base as the base. So the package describes
+  /// neither the base polymorphically nor, when it is a message itself, the base's own metadata and wire names: a base is
+  /// never sent as itself. A polymorphic property's declared derived types are the package's own and are kept. The
+  /// catalog is a separate generator and still lists the base.
+  /// </summary>
+  /// <tests>tests/Whizbang.Generators.Tests/FrameworkPackageGeneratorsTests.cs:AnOpenBaseThePackageDeclares_IsLeftToItsConsumersContexts_AndStaysCatalogedAsync</tests>
+  private static JsonContextAnalysis _leavingOpenBasesToConsumers(
+      JsonContextAnalysis analysis, HashSet<string> propertyPolymorphicBases) {
+    var openBases = new HashSet<string>(
+      analysis.PolymorphicTypes.Select(static p => p.BaseTypeName).Where(b => !propertyPolymorphicBases.Contains(b)),
+      StringComparer.Ordinal);
+    return analysis with {
+      Messages = [.. analysis.Messages.Where(m => !openBases.Contains(m.FullyQualifiedName))],
+      PolymorphicTypes = [.. analysis.PolymorphicTypes.Where(p => !openBases.Contains(p.BaseTypeName))],
+    };
+  }
+#endif
 
   private static JsonMessageTypeInfo _withReading(JsonMessageTypeInfo type, Dictionary<string, RequiredMemberReading> reading) =>
     reading.TryGetValue(type.FullyQualifiedName, out var r) ? type with { RequiredMembers = r } : type;
@@ -948,12 +985,14 @@ public class MessageJsonContextGenerator : IIncrementalGenerator {
     template = TemplateUtilities.ReplaceRegion(template, "GET_TYPE_INFO_BY_NAME", _generateGetTypeInfoByName(allTypes, analysis.AssemblyName));
     template = TemplateUtilities.ReplaceRegion(template, "CORE_TYPE_FACTORIES", _generateCoreTypeFactories(assembly));
     template = TemplateUtilities.ReplaceRegion(template, "MESSAGE_TYPE_FACTORIES", factories.ToString());
-    template = TemplateUtilities.ReplaceRegion(template, "MESSAGE_ENVELOPE_FACTORIES", _generateMessageEnvelopeFactories(assembly, messages));
+    template = TemplateUtilities.ReplaceRegion(template, "MESSAGE_ENVELOPE_FACTORIES", _generateMessageEnvelopeFactories(assembly));
 
     context.AddSource("MessageJsonContext.g.cs", template);
 
     _generateWhizbangJsonContextFacade(context, assembly, assemblyName, namespaceName, converters);
-    _generateMessageJsonContextInitializer(context, assembly, namespaceName, messages, allTypes);
+    var vectorPaths = _discoverStoredVectorPaths(messages, allTypes, polymorphicTypes);
+    _reportUnpackedVectors(context, vectorPaths);
+    _generateMessageJsonContextInitializer(context, assembly, namespaceName, messages, allTypes, vectorPaths);
   }
 
   /// <summary>
@@ -993,7 +1032,8 @@ public class MessageJsonContextGenerator : IIncrementalGenerator {
       System.Reflection.Assembly assembly,
       string namespaceName,
       ImmutableArray<JsonMessageTypeInfo> messages,
-      ImmutableArray<JsonMessageTypeInfo> allTypes) {
+      ImmutableArray<JsonMessageTypeInfo> allTypes,
+      StoredVectorDiscovery vectorPaths) {
     var initializerTemplate = TemplateUtilities.GetEmbeddedTemplate(assembly, "MessageJsonContextInitializerTemplate.cs");
     initializerTemplate = TemplateUtilities.ReplaceHeaderRegion(assembly, initializerTemplate);
     initializerTemplate = initializerTemplate.Replace("__NAMESPACE__", namespaceName);
@@ -1002,6 +1042,8 @@ public class MessageJsonContextGenerator : IIncrementalGenerator {
     var derivedTypeRegistrations = _generateDerivedTypeRegistrations(messages);
     initializerTemplate = TemplateUtilities.ReplaceRegion(initializerTemplate, "DERIVED_TYPE_REGISTRATIONS", derivedTypeRegistrations);
     initializerTemplate = TemplateUtilities.ReplaceRegion(initializerTemplate, "REQUIRED_MEMBER_DECLARATIONS", _generateRequiredMemberDeclarations(allTypes));
+    initializerTemplate = TemplateUtilities.ReplaceRegion(initializerTemplate, "STORED_VECTOR_PATHS", _generateStoredVectorPathRegistrations(assembly, vectorPaths));
+    initializerTemplate = TemplateUtilities.ReplaceRegion(initializerTemplate, "PROTECTED_TYPES", _generateProtectedTypeRegistrations(messages));
 
     context.AddSource("MessageJsonContextInitializer.g.cs", initializerTemplate);
   }
@@ -1038,18 +1080,18 @@ public class MessageJsonContextGenerator : IIncrementalGenerator {
       var discriminator = message.FullyQualifiedName.Replace(PLACEHOLDER_GLOBAL, "");
 
       if (message.IsEvent) {
-        sb.AppendLine($"    JsonContextRegistry.RegisterDerivedType<global::Whizbang.Core.IEvent, {message.FullyQualifiedName}>(\"{discriminator}\");");
+        sb.AppendLine($"    global::Whizbang.Core.Serialization.JsonContextRegistry.RegisterDerivedType<global::Whizbang.Core.IEvent, {message.FullyQualifiedName}>(\"{discriminator}\");");
       }
 
       if (message.IsCommand) {
-        sb.AppendLine($"    JsonContextRegistry.RegisterDerivedType<global::Whizbang.Core.ICommand, {message.FullyQualifiedName}>(\"{discriminator}\");");
+        sb.AppendLine($"    global::Whizbang.Core.Serialization.JsonContextRegistry.RegisterDerivedType<global::Whizbang.Core.ICommand, {message.FullyQualifiedName}>(\"{discriminator}\");");
       }
 
       // All message types (events, commands, and composite events) are also IMessage. Composites
       // register ONLY here — as IMessage (so MessageEnvelope<ICompositeEvent> round-trips), never as
       // IEvent/ICommand — because they are wire-only and must not be persisted to the event store.
       if (message.IsEvent || message.IsCommand || message.IsComposite) {
-        sb.AppendLine($"    JsonContextRegistry.RegisterDerivedType<global::Whizbang.Core.IMessage, {message.FullyQualifiedName}>(\"{discriminator}\");");
+        sb.AppendLine($"    global::Whizbang.Core.Serialization.JsonContextRegistry.RegisterDerivedType<global::Whizbang.Core.IMessage, {message.FullyQualifiedName}>(\"{discriminator}\");");
       }
     }
 
@@ -1095,12 +1137,12 @@ public class MessageJsonContextGenerator : IIncrementalGenerator {
 
     // MessageEnvelope<T> for actual message types (commands/events/composites), not nested types.
     // Composites MUST be included. They implement IMessage rather than IEvent, so an IsCommand||IsEvent
-    // filter silently drops them — no lazy envelope field is emitted, while _appendEnvelopeTypeChecks
+    // filter silently drops them: no lazy envelope field is emitted, while the metadata class dispatchers (_appendMetadataClassDispatcher)
     // below still dispatches for them, so the resolver returns null and the receive side can never bind
     // that envelope type. A composite arriving on the wire then fails typed binding permanently, which
     // surfaces at the broker as repeated delivery attempts against missing JsonTypeInfo rather than as
     // anything that looks like a serialization bug. This filter must stay in step with the set covered
-    // by _appendEnvelopeTypeChecks and the RegisterTypeName envelope map.
+    // by _appendMetadataClassDispatcher and the RegisterTypeName envelope map.
     foreach (var type in allTypes.Where(t => t.IsCommand || t.IsEvent || t.IsComposite)) {
       var field = envelopeFieldSnippet
           .Replace(PLACEHOLDER_FULLY_QUALIFIED_NAME, type.FullyQualifiedName)
@@ -1361,7 +1403,13 @@ public class MessageJsonContextGenerator : IIncrementalGenerator {
     // Oblivious to nullability on purpose: the built-in string converter is JsonConverter<string?>
     // and the value info is JsonTypeInfo<string>, a difference that is annotation rather than type.
     sb.AppendLine("#nullable disable");
-    sb.AppendLine("private static JsonTypeInfo<TValue> _registeredOrBuiltIn<TValue>(JsonSerializerOptions options, JsonConverter<TValue> builtIn) {");
+    sb.AppendLine("private static JsonTypeInfo<TValue> _registeredOrBuiltIn<TValue>(JsonSerializerOptions options, JsonConverter<TValue> builtIn) =>");
+    sb.AppendLine("  _registered<TValue>(options) ?? JsonMetadataServices.CreateValueInfo<TValue>(options, builtIn);");
+    sb.AppendLine();
+    // The same question for a dictionary: a perspective document stores one as key/value pairs through a converter
+    // the persistence profile registers (#1911), and the built-in dictionary form here would otherwise answer first.
+    sb.AppendLine("/// <summary>A value type info using the converter registered on the options for the type, or null when none is.</summary>");
+    sb.AppendLine("private static JsonTypeInfo<TValue> _registered<TValue>(JsonSerializerOptions options) {");
     sb.AppendLine("  foreach (var candidate in options.Converters) {");
     sb.AppendLine("    if (!candidate.CanConvert(typeof(TValue))) {");
     sb.AppendLine("      continue;");
@@ -1371,7 +1419,7 @@ public class MessageJsonContextGenerator : IIncrementalGenerator {
     sb.AppendLine("      return JsonMetadataServices.CreateValueInfo<TValue>(options, typed);");
     sb.AppendLine("    }");
     sb.AppendLine("  }");
-    sb.AppendLine("  return JsonMetadataServices.CreateValueInfo<TValue>(options, builtIn);");
+    sb.AppendLine("  return null;");
     sb.AppendLine("}");
     sb.AppendLine("#nullable restore");
     sb.AppendLine();
@@ -1518,11 +1566,8 @@ public class MessageJsonContextGenerator : IIncrementalGenerator {
     sb.AppendLine("  }");
     sb.AppendLine();
 
-    // All discovered types (messages + nested types)
-    _appendDiscoveredTypeChecks(sb, snippets, allTypes);
-
-    // MessageEnvelope<T> ONLY for actual message types (commands/events), not nested types
-    _appendEnvelopeTypeChecks(sb, snippets, allTypes);
+    // All discovered types (messages + nested types) and the envelopes of the messages among them
+    _appendDiscoveredTypeChecks(sb, allTypes);
 
     // Collection and dictionary types discovered in messages
     _appendCollectionTypeChecks(sb, snippets, listTypes, iReadOnlyListTypes, arrayTypes, dictionaryTypes);
@@ -1541,42 +1586,47 @@ public class MessageJsonContextGenerator : IIncrementalGenerator {
   }
 
   /// <summary>
-  /// Appends type checks for all discovered types (messages + nested types).
+  /// Appends the dispatch for every discovered type and its envelope: one call per metadata class, whose
+  /// <c>TryCreate</c> holds the type checks for its own types (<see cref="_appendMetadataClassDispatcher"/>). Checks
+  /// written inline for every type made this one method grow with the type count until its stack frame alone
+  /// overflowed a 1 MB thread stack for a large message set (#2840).
   /// </summary>
-  private static void _appendDiscoveredTypeChecks(
-      StringBuilder sb,
-      GetTypeInfoSnippets snippets,
-      ImmutableArray<JsonMessageTypeInfo> allTypes) {
-    sb.AppendLine("  // Discovered types (messages + nested types)");
-    foreach (var type in allTypes) {
-      var check = snippets.Message
-          .Replace(PLACEHOLDER_FULLY_QUALIFIED_NAME, type.FullyQualifiedName)
-          .Replace(PLACEHOLDER_UNIQUE_IDENTIFIER, type.UniqueIdentifier);
-      sb.AppendLine(check);
-      sb.AppendLine();
+  private static void _appendDiscoveredTypeChecks(StringBuilder sb, ImmutableArray<JsonMessageTypeInfo> allTypes) {
+    sb.AppendLine("  // Discovered types (messages + nested types) and their envelopes, dispatched by each metadata class");
+    var classes = _metadataClasses(allTypes);
+    if (classes.Count == 0) {
+      return;
     }
+    sb.AppendLine("  JsonTypeInfo? discovered;");
+    for (var index = 0; index < classes.Count; index++) {
+      sb.AppendLine($"  if ((discovered = {_metadataClassName(index)}.TryCreate(type, this, options)) is not null) return discovered;");
+    }
+    sb.AppendLine();
   }
 
   /// <summary>
-  /// Appends MessageEnvelope type checks for actual message types (commands/events).
+  /// Appends a metadata class's <c>TryCreate</c>: the type checks for its own types, and for the envelope of each that
+  /// is a message. The envelope set must stay the SAME set the RegisterTypeName envelope map covers
+  /// (commands/events/composites/serializables): a name-registered envelope whose resolver cannot dispatch it resolves
+  /// to null, and the receive side can never bind that envelope type (a redelivery composite arriving on the wire
+  /// failed typed binding forever). Composites are wire-only but they ARE received and expanded, so their envelope must
+  /// be dispatchable. Every check is an exact type match, so the order across classes changes no answer.
   /// </summary>
-  private static void _appendEnvelopeTypeChecks(
-      StringBuilder sb,
-      GetTypeInfoSnippets snippets,
-      ImmutableArray<JsonMessageTypeInfo> allTypes) {
-    sb.AppendLine("  // MessageEnvelope<T> for discovered message types");
-    // Must cover the SAME set the RegisterTypeName envelope map covers (commands/events/composites/
-    // serializables) — a name-registered envelope whose resolver cannot dispatch it resolves to null,
-    // and the receive side can never bind that envelope type (a redelivery composite arriving on the
-    // wire failed typed binding forever). Composites are wire-only but they ARE received and expanded,
-    // so their envelope must be dispatchable.
-    foreach (var type in allTypes.Where(t => t.IsCommand || t.IsEvent || t.IsComposite || t.IsSerializable)) {
-      var check = snippets.Envelope
+  private static void _appendMetadataClassDispatcher(StringBuilder sb, GetTypeInfoSnippets snippets, List<JsonMessageTypeInfo> types) {
+    sb.AppendLine("internal static JsonTypeInfo? TryCreate(Type type, MessageJsonContext context, JsonSerializerOptions options) {");
+    foreach (var type in types) {
+      sb.AppendLine(snippets.Message
           .Replace(PLACEHOLDER_FULLY_QUALIFIED_NAME, type.FullyQualifiedName)
-          .Replace(PLACEHOLDER_UNIQUE_IDENTIFIER, type.UniqueIdentifier);
-      sb.AppendLine(check);
-      sb.AppendLine();
+          .Replace(PLACEHOLDER_UNIQUE_IDENTIFIER, type.UniqueIdentifier));
     }
+    foreach (var type in types.Where(static t => t.IsCommand || t.IsEvent || t.IsComposite || t.IsSerializable)) {
+      sb.AppendLine(snippets.Envelope
+          .Replace(PLACEHOLDER_FULLY_QUALIFIED_NAME, type.FullyQualifiedName)
+          .Replace(PLACEHOLDER_UNIQUE_IDENTIFIER, type.UniqueIdentifier));
+    }
+    sb.AppendLine("  return null;");
+    sb.AppendLine("}");
+    sb.AppendLine();
   }
 
   /// <summary>
@@ -1698,7 +1748,7 @@ public class MessageJsonContextGenerator : IIncrementalGenerator {
       foreach (var polyType in ownPolymorphicTypes) {
         var check = polymorphicCheckSnippet
             .Replace("__BASE_TYPE__", polyType.BaseTypeName)
-            .Replace(PLACEHOLDER_UNIQUE_IDENTIFIER, polyType.UniqueIdentifier);
+            .Replace(PLACEHOLDER_UNIQUE_IDENTIFIER, polyType.GetUniqueIdentifier());
         sb.AppendLine(check);
         sb.AppendLine();
       }
@@ -1798,6 +1848,8 @@ public class MessageJsonContextGenerator : IIncrementalGenerator {
 
     sb.AppendLine(createPropertySnippet);
     sb.AppendLine();
+    sb.AppendLine(TemplateUtilities.ExtractSnippet(assembly, TEMPLATE_SNIPPET_FILE, "HELPER_SHOULD_SERIALIZE"));
+    sb.AppendLine();
     sb.AppendLine(typesBeingCreatedSnippet);
     sb.AppendLine();
     sb.AppendLine(getOrCreateTypeInfoSnippet);
@@ -1896,18 +1948,78 @@ public class MessageJsonContextGenerator : IIncrementalGenerator {
         TEMPLATE_SNIPPET_FILE,
         "PARAMETER_INFO_VALUES");
 
-    foreach (var message in messages) {
-      var constructionMembers = _constructionMembers(message);
+    var vectorConverterSnippet = TemplateUtilities.ExtractSnippet(
+        assembly,
+        TEMPLATE_SNIPPET_FILE,
+        "STORED_VECTOR_CONVERTER");
 
-      _generateFactoryMethod(sb, message, constructionMembers);
-      _generatePropertyCreationMethod(sb, message, constructionMembers, propertyCreationSnippet);
-      if (constructionMembers.Length > 0) {
-        _generateCtorParamsMethod(sb, message, constructionMembers, parameterInfoSnippet);
+    var getTypeInfoSnippets = _loadGetTypeInfoSnippets(assembly);
+    var classes = _metadataClasses(messages);
+    for (var index = 0; index < classes.Count; index++) {
+      sb.AppendLine("/// <summary>Metadata factories for a share of the context's types, so no one type holds them all (#2840).</summary>");
+      // Compiler-generated, as the closure class that held these lambdas before was: a tool that walks DeclaringType
+      // while the type is [CompilerGenerated] reaches the context, so the context's own code is never read as a caller.
+      sb.AppendLine("[global::System.Runtime.CompilerServices.CompilerGenerated]");
+      sb.AppendLine($"private static class {_metadataClassName(index)} {{");
+      _appendMetadataClassDispatcher(sb, getTypeInfoSnippets, classes[index]);
+      foreach (var message in classes[index]) {
+        var constructionMembers = _constructionMembers(message);
+
+        _generateFactoryMethod(sb, message, constructionMembers);
+        _generatePropertyCreationMethod(sb, message, constructionMembers, propertyCreationSnippet, vectorConverterSnippet);
+        if (constructionMembers.Length > 0) {
+          _generateCtorParamsMethod(sb, message, constructionMembers, parameterInfoSnippet);
+        }
       }
+      sb.AppendLine("}");
+      sb.AppendLine();
     }
 
     return sb.ToString();
   }
+
+  /// <summary>
+  /// The most methods a metadata class is given, counting the lambdas the compiler moves into its closure class.
+  /// A .NET type holds at most 65,535 methods, and the assembly fails to load past that while the build stays green.
+  /// </summary>
+  private const int METADATA_CLASS_METHOD_BUDGET = 2_048;
+
+  /// <summary>
+  /// The methods a type's metadata costs its class, an upper bound: its factory, property and constructor-parameter
+  /// methods and its creator lambda, then per property a getter, a setter and an init accessor.
+  /// </summary>
+  private static int _metadataMethodWeight(JsonMessageTypeInfo type) => 4 + (3 * type.Properties.Length);
+
+  /// <summary>
+  /// Splits the context's types, in order, into the nested classes their metadata factories are written in (#2840).
+  /// Each class takes types until the next would pass <see cref="METADATA_CLASS_METHOD_BUDGET"/>, so no class, and no
+  /// closure class the compiler generates for its lambdas, grows with the number of types the assembly carries. A type
+  /// heavier than the budget gets a class of its own.
+  /// </summary>
+  /// <tests>tests/Whizbang.Generators.Component.Tests/MessageJsonContextMethodLimitTests.cs</tests>
+  private static List<List<JsonMessageTypeInfo>> _metadataClasses(ImmutableArray<JsonMessageTypeInfo> types) {
+    var classes = new List<List<JsonMessageTypeInfo>>();
+    var current = new List<JsonMessageTypeInfo>();
+    var weight = 0;
+    foreach (var type in types) {
+      var typeWeight = _metadataMethodWeight(type);
+      if (current.Count > 0 && weight + typeWeight > METADATA_CLASS_METHOD_BUDGET) {
+        classes.Add(current);
+        current = [];
+        weight = 0;
+      }
+      current.Add(type);
+      weight += typeWeight;
+    }
+    if (current.Count > 0) {
+      classes.Add(current);
+    }
+    return classes;
+  }
+
+  /// <summary>The name of the metadata class at <paramref name="index"/>.</summary>
+  private static string _metadataClassName(int index) =>
+    "MessageTypeMetadata" + index.ToString(CultureInfo.InvariantCulture);
 
   /// <summary>
   /// The writable members a construction sets, in the order the creator's arguments carry them: the leading
@@ -1935,15 +2047,15 @@ public class MessageJsonContextGenerator : IIncrementalGenerator {
   /// Supports both parameterized constructors and object initializers.
   /// </summary>
   private static void _generateFactoryMethod(StringBuilder sb, JsonMessageTypeInfo message, PropertyInfo[] constructionMembers) {
-    sb.AppendLine($"private JsonTypeInfo<{message.FullyQualifiedName}> Create_{message.UniqueIdentifier}(JsonSerializerOptions options) {{");
+    sb.AppendLine($"internal static JsonTypeInfo<{message.FullyQualifiedName}> Create_{message.UniqueIdentifier}(MessageJsonContext context, JsonSerializerOptions options) {{");
 
     // Generate different code based on constructor type
     sb.AppendLine($"  var objectInfo = new JsonObjectInfoValues<{message.FullyQualifiedName}> {{");
     _appendObjectCreator(sb, message, constructionMembers);
     if (constructionMembers.Length == 0) {
-      sb.AppendLine($"      PropertyMetadataInitializer = _ => CreatePropertiesFor_{message.UniqueIdentifier}(options)");
+      sb.AppendLine($"      PropertyMetadataInitializer = _ => CreatePropertiesFor_{message.UniqueIdentifier}(context, options)");
     } else {
-      sb.AppendLine($"      PropertyMetadataInitializer = _ => CreatePropertiesFor_{message.UniqueIdentifier}(options),");
+      sb.AppendLine($"      PropertyMetadataInitializer = _ => CreatePropertiesFor_{message.UniqueIdentifier}(context, options),");
       sb.AppendLine($"      ConstructorParameterMetadataInitializer = () => CreateCtorParamsFor_{message.UniqueIdentifier}()");
     }
     sb.AppendLine("  };");
@@ -1952,8 +2064,13 @@ public class MessageJsonContextGenerator : IIncrementalGenerator {
     // Create JsonTypeInfo and CACHE IT IMMEDIATELY before returning
     // This is critical for self-referencing types
     sb.AppendLine("  var jsonTypeInfo = JsonMetadataServices.CreateObjectInfo(options, objectInfo);");
+    if (message.Protection is { IsDocument: false }) {
+      // #2850: the object's subject ids are current while its protected members are written.
+      sb.AppendLine("  jsonTypeInfo.OnSerializing = global::Whizbang.Core.DataProtection.SubjectKeyLeaseScope.EnterObject;");
+      sb.AppendLine("  jsonTypeInfo.OnSerialized = global::Whizbang.Core.DataProtection.SubjectKeyLeaseScope.ExitObject;");
+    }
     sb.AppendLine($"  TypeInfoCacheFor(options)[typeof({message.FullyQualifiedName})] = jsonTypeInfo;");
-    sb.AppendLine("  jsonTypeInfo.OriginatingResolver = this;");
+    sb.AppendLine("  jsonTypeInfo.OriginatingResolver = context;");
     sb.AppendLine("  return jsonTypeInfo;");
     sb.AppendLine("}");
     sb.AppendLine();
@@ -2021,7 +2138,8 @@ public class MessageJsonContextGenerator : IIncrementalGenerator {
   /// calls the init accessor of each init-only member set after construction (#2374).
   /// </summary>
   private static void _generatePropertyCreationMethod(
-      StringBuilder sb, JsonMessageTypeInfo message, PropertyInfo[] constructionMembers, string propertyCreationSnippet) {
+      StringBuilder sb, JsonMessageTypeInfo message, PropertyInfo[] constructionMembers, string propertyCreationSnippet,
+      string vectorConverterSnippet) {
     var construction = new HashSet<string>(constructionMembers.Select(static p => p.Name), StringComparer.Ordinal);
     foreach (var prop in message.Properties.Where(p => p.IsInitOnly && !construction.Contains(p.Name))) {
       sb.AppendLine($"[global::System.Runtime.CompilerServices.UnsafeAccessor(global::System.Runtime.CompilerServices.UnsafeAccessorKind.Method, Name = \"set_{prop.Name}\")]");
@@ -2029,7 +2147,7 @@ public class MessageJsonContextGenerator : IIncrementalGenerator {
       sb.AppendLine();
     }
 
-    sb.AppendLine($"private JsonPropertyInfo[] CreatePropertiesFor_{message.UniqueIdentifier}(JsonSerializerOptions options) {{");
+    sb.AppendLine($"private static JsonPropertyInfo[] CreatePropertiesFor_{message.UniqueIdentifier}(MessageJsonContext context, JsonSerializerOptions options) {{");
     sb.AppendLine($"  var properties = new JsonPropertyInfo[{message.Properties.Length}];");
     sb.AppendLine();
 
@@ -2044,7 +2162,8 @@ public class MessageJsonContextGenerator : IIncrementalGenerator {
           .Replace(PLACEHOLDER_PROPERTY_NAME, prop.Name)
           .Replace(PLACEHOLDER_JSON_PROPERTY_NAME, _stringLiteralContent(prop.WireName))
           .Replace(PLACEHOLDER_MESSAGE_TYPE, message.FullyQualifiedName)
-          .Replace(PLACEHOLDER_SETTER, setter);
+          .Replace(PLACEHOLDER_SETTER, setter)
+          .Replace(PLACEHOLDER_CONTEXT, METADATA_CLASS_CONTEXT);
 
       sb.AppendLine(propertyCode);
       if (_ignoreConditionStatement(prop, i) is { } ignoreCondition) {
@@ -2052,6 +2171,12 @@ public class MessageJsonContextGenerator : IIncrementalGenerator {
       }
       if (refused) {
         sb.AppendLine($"  properties[{i}].IsRequired = true;");
+      }
+      if (_storedVectorConverterStatement(vectorConverterSnippet, prop, i) is { } vectorConverter) {
+        sb.AppendLine(vectorConverter);
+      }
+      if (_protectedMemberConverterStatement(message, prop, i) is { } protectedConverter) {
+        sb.AppendLine(protectedConverter);
       }
       sb.AppendLine();
     }
@@ -2093,7 +2218,7 @@ public class MessageJsonContextGenerator : IIncrementalGenerator {
   /// Generates the deferred constructor params creation method for a message type.
   /// </summary>
   private static void _generateCtorParamsMethod(StringBuilder sb, JsonMessageTypeInfo message, PropertyInfo[] constructionMembers, string parameterInfoSnippet) {
-    sb.AppendLine($"private JsonParameterInfoValues[] CreateCtorParamsFor_{message.UniqueIdentifier}() {{");
+    sb.AppendLine($"private static JsonParameterInfoValues[] CreateCtorParamsFor_{message.UniqueIdentifier}() {{");
     sb.AppendLine($"  var ctorParams = new JsonParameterInfoValues[{constructionMembers.Length}];");
     for (int i = 0; i < constructionMembers.Length; i++) {
       var prop = constructionMembers[i];
@@ -2109,7 +2234,28 @@ public class MessageJsonContextGenerator : IIncrementalGenerator {
     sb.AppendLine();
   }
 
-  private static string _generateMessageEnvelopeFactories(Assembly assembly, ImmutableArray<JsonMessageTypeInfo> messages) {
+  /// <summary>The type parameter the one generic envelope factory is written over.</summary>
+  private const string ENVELOPE_PAYLOAD_TYPE = "TMessage";
+
+  /// <summary>
+  /// The envelope, hop list and message id types the generic envelope factory names, fully qualified: the factory is
+  /// emitted into every context, and a consumer namespace that declares a type of the same simple name would otherwise
+  /// capture the reference.
+  /// </summary>
+  private const string ENVELOPE_TYPE = "global::Whizbang.Core.Observability.MessageEnvelope<" + ENVELOPE_PAYLOAD_TYPE + ">";
+  private const string ENVELOPE_HOPS_TYPE = "global::System.Collections.Generic.List<global::Whizbang.Core.Observability.MessageHop>";
+  private const string ENVELOPE_MESSAGE_ID_TYPE = "global::Whizbang.Core.ValueObjects.MessageId";
+
+  /// <summary>
+  /// Generates the one generic factory every <c>MessageEnvelope&lt;T&gt;</c> is built by (#2840). The envelope's
+  /// members are the same for every message type, so its getters, setters, <c>ShouldSerialize</c> predicates and
+  /// constructor are written once over <c>TMessage</c>: a message type adds no method to the context, and an
+  /// envelope field costs a constant number of methods however many message types the assembly carries. Emitting
+  /// them per message type put two methods per field per type into one compiler-generated closure class, and a
+  /// large contracts assembly crossed the CLR's 65,535-methods-per-type limit and failed to load.
+  /// </summary>
+  /// <tests>tests/Whizbang.Generators.Component.Tests/MessageJsonContextMethodLimitTests.cs</tests>
+  private static string _generateMessageEnvelopeFactories(Assembly assembly) {
     var sb = new StringBuilder();
 
     // Load snippets
@@ -2123,138 +2269,142 @@ public class MessageJsonContextGenerator : IIncrementalGenerator {
         TEMPLATE_SNIPPET_FILE,
         "PARAMETER_INFO_VALUES");
 
-    foreach (var message in messages) {
-      sb.AppendLine($"private JsonTypeInfo<MessageEnvelope<{message.FullyQualifiedName}>> CreateMessageEnvelope_{message.UniqueIdentifier}(JsonSerializerOptions options) {{");
+    sb.AppendLine($"private JsonTypeInfo<{ENVELOPE_TYPE}> CreateMessageEnvelope<{ENVELOPE_PAYLOAD_TYPE}>(JsonSerializerOptions options) {{");
 
-      // Generate properties array for MessageEnvelope<T>: MessageId, Payload, Hops, Target, StateOnly, Priority,
-      // then the init-only envelope fields the wire carries (version, dispatch context, origin, causality).
-      sb.AppendLine($"  var properties = new JsonPropertyInfo[{6 + _initOnlyEnvelopeFields.Length}];");
-      sb.AppendLine();
+    // Generate properties array for MessageEnvelope<T>: MessageId, Payload, Hops, Target, StateOnly, Priority,
+    // then the init-only envelope fields the wire carries (version, dispatch context, origin, causality).
+    sb.AppendLine($"  var properties = new JsonPropertyInfo[{6 + _initOnlyEnvelopeFields.Length}];");
+    sb.AppendLine();
 
-      // Property 0: MessageId using snippet - JSON name is "id" per [JsonPropertyName] on MessageEnvelope
-      var messageIdProperty = propertyCreationSnippet
-          .Replace(PLACEHOLDER_INDEX, "0")
-          .Replace(PLACEHOLDER_PROPERTY_TYPE, PLACEHOLDER_MESSAGE_ID)
-          .Replace(PLACEHOLDER_PROPERTY_NAME, PLACEHOLDER_MESSAGE_ID)
-          .Replace(PLACEHOLDER_JSON_PROPERTY_NAME, "id")
-          .Replace(PLACEHOLDER_MESSAGE_TYPE, $"MessageEnvelope<{message.FullyQualifiedName}>")
-          .Replace(PLACEHOLDER_SETTER, "null,  // MessageEnvelope uses constructor, no setter needed");
-      sb.AppendLine(messageIdProperty);
-      sb.AppendLine();
+    // Property 0: MessageId using snippet - JSON name is "id" per [JsonPropertyName] on MessageEnvelope
+    var messageIdProperty = propertyCreationSnippet
+        .Replace(PLACEHOLDER_INDEX, "0")
+        .Replace(PLACEHOLDER_PROPERTY_TYPE, ENVELOPE_MESSAGE_ID_TYPE)
+        .Replace(PLACEHOLDER_PROPERTY_NAME, PLACEHOLDER_MESSAGE_ID)
+        .Replace(PLACEHOLDER_JSON_PROPERTY_NAME, "id")
+        .Replace(PLACEHOLDER_MESSAGE_TYPE, ENVELOPE_TYPE)
+        .Replace(PLACEHOLDER_CONTEXT, "this")
+        .Replace(PLACEHOLDER_SETTER, "null,  // MessageEnvelope uses constructor, no setter needed");
+    sb.AppendLine(messageIdProperty);
+    sb.AppendLine();
 
-      // Property 1: Payload using snippet - JSON name is "p" per [JsonPropertyName] on MessageEnvelope
-      var payloadProperty = propertyCreationSnippet
-          .Replace(PLACEHOLDER_INDEX, "1")
-          .Replace(PLACEHOLDER_PROPERTY_TYPE, message.FullyQualifiedName)
-          .Replace(PLACEHOLDER_PROPERTY_NAME, "Payload")
-          .Replace(PLACEHOLDER_JSON_PROPERTY_NAME, "p")
-          .Replace(PLACEHOLDER_MESSAGE_TYPE, $"MessageEnvelope<{message.FullyQualifiedName}>")
-          .Replace(PLACEHOLDER_SETTER, "null,  // MessageEnvelope uses constructor, no setter needed");
-      sb.AppendLine(payloadProperty);
-      sb.AppendLine();
+    // Property 1: Payload using snippet - JSON name is "p" per [JsonPropertyName] on MessageEnvelope
+    var payloadProperty = propertyCreationSnippet
+        .Replace(PLACEHOLDER_INDEX, "1")
+        .Replace(PLACEHOLDER_PROPERTY_TYPE, ENVELOPE_PAYLOAD_TYPE)
+        .Replace(PLACEHOLDER_PROPERTY_NAME, "Payload")
+        .Replace(PLACEHOLDER_JSON_PROPERTY_NAME, "p")
+        .Replace(PLACEHOLDER_MESSAGE_TYPE, ENVELOPE_TYPE)
+        .Replace(PLACEHOLDER_CONTEXT, "this")
+        .Replace(PLACEHOLDER_SETTER, "null,  // MessageEnvelope uses constructor, no setter needed");
+    sb.AppendLine(payloadProperty);
+    sb.AppendLine();
 
-      // Property 2: Hops using snippet - JSON name is "h" per [JsonPropertyName] on MessageEnvelope
-      var hopsProperty = propertyCreationSnippet
-          .Replace(PLACEHOLDER_INDEX, "2")
-          .Replace(PLACEHOLDER_PROPERTY_TYPE, "List<MessageHop>")
-          .Replace(PLACEHOLDER_PROPERTY_NAME, "Hops")
-          .Replace(PLACEHOLDER_JSON_PROPERTY_NAME, "h")
-          .Replace(PLACEHOLDER_MESSAGE_TYPE, $"MessageEnvelope<{message.FullyQualifiedName}>")
-          .Replace(PLACEHOLDER_SETTER, "null,  // MessageEnvelope uses constructor, no setter needed");
-      sb.AppendLine(hopsProperty);
-      sb.AppendLine();
+    // Property 2: Hops using snippet - JSON name is "h" per [JsonPropertyName] on MessageEnvelope
+    var hopsProperty = propertyCreationSnippet
+        .Replace(PLACEHOLDER_INDEX, "2")
+        .Replace(PLACEHOLDER_PROPERTY_TYPE, ENVELOPE_HOPS_TYPE)
+        .Replace(PLACEHOLDER_PROPERTY_NAME, "Hops")
+        .Replace(PLACEHOLDER_JSON_PROPERTY_NAME, "h")
+        .Replace(PLACEHOLDER_MESSAGE_TYPE, ENVELOPE_TYPE)
+        .Replace(PLACEHOLDER_CONTEXT, "this")
+        .Replace(PLACEHOLDER_SETTER, "null,  // MessageEnvelope uses constructor, no setter needed");
+    sb.AppendLine(hopsProperty);
+    sb.AppendLine();
 
-      // Properties 3+4: Target ("tgt") + StateOnly ("sto") — the two envelope fields the
-      // conversion layer deliberately preserves (directed delivery + Phase S state-only). The
-      // wire (serialized via the attribute-honoring MessageEnvelope<JsonElement> shape) carries
-      // both; a typed receive factory that drops them un-directs the envelope and re-fires
-      // trigger receptors on backfilled history at the consumer. Both are settable, so they ride
-      // as setter properties beside the 3-arg constructor.
-      var targetProperty = propertyCreationSnippet
-          .Replace(PLACEHOLDER_INDEX, "3")
-          .Replace(PLACEHOLDER_PROPERTY_TYPE, "string?")
-          .Replace(PLACEHOLDER_PROPERTY_NAME, "Target")
-          .Replace(PLACEHOLDER_JSON_PROPERTY_NAME, "tgt")
-          .Replace(PLACEHOLDER_MESSAGE_TYPE, $"MessageEnvelope<{message.FullyQualifiedName}>")
-          .Replace(PLACEHOLDER_SETTER, $"(obj, value) => ((MessageEnvelope<{message.FullyQualifiedName}>)obj).Target = value");
-      sb.AppendLine(targetProperty);
-      sb.AppendLine();
+    // Properties 3+4: Target ("tgt") + StateOnly ("sto"): the two envelope fields the
+    // conversion layer deliberately preserves (directed delivery + Phase S state-only). The
+    // wire (serialized via the attribute-honoring MessageEnvelope<JsonElement> shape) carries
+    // both; a typed receive factory that drops them un-directs the envelope and re-fires
+    // trigger receptors on backfilled history at the consumer. Both are settable, so they ride
+    // as setter properties beside the 3-arg constructor.
+    var targetProperty = propertyCreationSnippet
+        .Replace(PLACEHOLDER_INDEX, "3")
+        .Replace(PLACEHOLDER_PROPERTY_TYPE, "string?")
+        .Replace(PLACEHOLDER_PROPERTY_NAME, "Target")
+        .Replace(PLACEHOLDER_JSON_PROPERTY_NAME, "tgt")
+        .Replace(PLACEHOLDER_MESSAGE_TYPE, ENVELOPE_TYPE)
+        .Replace(PLACEHOLDER_CONTEXT, "this")
+        .Replace(PLACEHOLDER_SETTER, $"(obj, value) => (({ENVELOPE_TYPE})obj).Target = value");
+    sb.AppendLine(targetProperty);
+    sb.AppendLine();
 
-      var stateOnlyProperty = propertyCreationSnippet
-          .Replace(PLACEHOLDER_INDEX, "4")
-          .Replace(PLACEHOLDER_PROPERTY_TYPE, "bool")
-          .Replace(PLACEHOLDER_PROPERTY_NAME, "StateOnly")
-          .Replace(PLACEHOLDER_JSON_PROPERTY_NAME, "sto")
-          .Replace(PLACEHOLDER_MESSAGE_TYPE, $"MessageEnvelope<{message.FullyQualifiedName}>")
-          .Replace(PLACEHOLDER_SETTER, $"(obj, value) => ((MessageEnvelope<{message.FullyQualifiedName}>)obj).StateOnly = value");
-      sb.AppendLine(stateOnlyProperty);
-      sb.AppendLine();
+    var stateOnlyProperty = propertyCreationSnippet
+        .Replace(PLACEHOLDER_INDEX, "4")
+        .Replace(PLACEHOLDER_PROPERTY_TYPE, "bool")
+        .Replace(PLACEHOLDER_PROPERTY_NAME, "StateOnly")
+        .Replace(PLACEHOLDER_JSON_PROPERTY_NAME, "sto")
+        .Replace(PLACEHOLDER_MESSAGE_TYPE, ENVELOPE_TYPE)
+        .Replace(PLACEHOLDER_CONTEXT, "this")
+        .Replace(PLACEHOLDER_SETTER, $"(obj, value) => (({ENVELOPE_TYPE})obj).StateOnly = value");
+    sb.AppendLine(stateOnlyProperty);
+    sb.AppendLine();
 
-      // Property 5: Priority ("pri") — priority step 1. The number the producer declared rides the typed
-      // receive like Target and StateOnly; a factory that drops it hands every typed envelope to the consumer
-      // undeclared. Omitted when zero, the same as the attribute-honoring MessageEnvelope<JsonElement> shape.
-      var priorityProperty = propertyCreationSnippet
-          .Replace(PLACEHOLDER_INDEX, "5")
-          .Replace(PLACEHOLDER_PROPERTY_TYPE, "int")
-          .Replace(PLACEHOLDER_PROPERTY_NAME, "Priority")
-          .Replace(PLACEHOLDER_JSON_PROPERTY_NAME, "pri")
-          .Replace(PLACEHOLDER_MESSAGE_TYPE, $"MessageEnvelope<{message.FullyQualifiedName}>")
-          .Replace(PLACEHOLDER_SETTER, $"(obj, value) => ((MessageEnvelope<{message.FullyQualifiedName}>)obj).Priority = value");
-      sb.AppendLine(priorityProperty);
-      sb.AppendLine("  properties[5].ShouldSerialize = static (_, value) => value is int priority && priority != 0;");
-      sb.AppendLine();
+    // Property 5: Priority ("pri"): priority step 1. The number the producer declared rides the typed
+    // receive like Target and StateOnly; a factory that drops it hands every typed envelope to the consumer
+    // undeclared. Omitted when zero, the same as the attribute-honoring MessageEnvelope<JsonElement> shape.
+    var priorityProperty = propertyCreationSnippet
+        .Replace(PLACEHOLDER_INDEX, "5")
+        .Replace(PLACEHOLDER_PROPERTY_TYPE, "int")
+        .Replace(PLACEHOLDER_PROPERTY_NAME, "Priority")
+        .Replace(PLACEHOLDER_JSON_PROPERTY_NAME, "pri")
+        .Replace(PLACEHOLDER_MESSAGE_TYPE, ENVELOPE_TYPE)
+        .Replace(PLACEHOLDER_CONTEXT, "this")
+        .Replace(PLACEHOLDER_SETTER, $"(obj, value) => (({ENVELOPE_TYPE})obj).Priority = value");
+    sb.AppendLine(priorityProperty);
+    sb.AppendLine("  properties[5].ShouldSerialize = ShouldSerializeWhenNonZero;");
+    sb.AppendLine();
 
-      _appendInitOnlyEnvelopeProperties(sb, propertyCreationSnippet, message.FullyQualifiedName);
+    _appendInitOnlyEnvelopeProperties(sb, propertyCreationSnippet);
 
-      // Constructor parameters using snippet
-      sb.AppendLine($"  var ctorParams = new JsonParameterInfoValues[{3 + _initOnlyEnvelopeFields.Length}];");
+    // Constructor parameters using snippet
+    sb.AppendLine($"  var ctorParams = new JsonParameterInfoValues[{3 + _initOnlyEnvelopeFields.Length}];");
 
-      var messageIdParam = parameterInfoSnippet
-          .Replace(PLACEHOLDER_INDEX, "0")
-          .Replace(PLACEHOLDER_PARAMETER_NAME, "messageId")
-          .Replace(PLACEHOLDER_PROPERTY_TYPE, PLACEHOLDER_MESSAGE_ID);
-      sb.AppendLine(messageIdParam);
+    var messageIdParam = parameterInfoSnippet
+        .Replace(PLACEHOLDER_INDEX, "0")
+        .Replace(PLACEHOLDER_PARAMETER_NAME, "messageId")
+        .Replace(PLACEHOLDER_PROPERTY_TYPE, ENVELOPE_MESSAGE_ID_TYPE);
+    sb.AppendLine(messageIdParam);
 
-      var payloadParam = parameterInfoSnippet
-          .Replace(PLACEHOLDER_INDEX, "1")
-          .Replace(PLACEHOLDER_PARAMETER_NAME, "payload")
-          .Replace(PLACEHOLDER_PROPERTY_TYPE, message.FullyQualifiedName);
-      sb.AppendLine(payloadParam);
+    var payloadParam = parameterInfoSnippet
+        .Replace(PLACEHOLDER_INDEX, "1")
+        .Replace(PLACEHOLDER_PARAMETER_NAME, "payload")
+        .Replace(PLACEHOLDER_PROPERTY_TYPE, ENVELOPE_PAYLOAD_TYPE);
+    sb.AppendLine(payloadParam);
 
-      var hopsParam = parameterInfoSnippet
-          .Replace(PLACEHOLDER_INDEX, "2")
-          .Replace(PLACEHOLDER_PARAMETER_NAME, "hops")
-          .Replace(PLACEHOLDER_PROPERTY_TYPE, "List<MessageHop>");
-      sb.AppendLine(hopsParam);
-      _appendInitOnlyEnvelopeParameters(sb);
-      sb.AppendLine();
+    var hopsParam = parameterInfoSnippet
+        .Replace(PLACEHOLDER_INDEX, "2")
+        .Replace(PLACEHOLDER_PARAMETER_NAME, "hops")
+        .Replace(PLACEHOLDER_PROPERTY_TYPE, ENVELOPE_HOPS_TYPE);
+    sb.AppendLine(hopsParam);
+    _appendInitOnlyEnvelopeParameters(sb);
+    sb.AppendLine();
 
-      // Create JsonObjectInfoValues. Version and DispatchContext bind through the constructor (which keeps
-      // the v1 default when dc is absent); the origin and causality fields are init-only member initializers.
-      sb.AppendLine($"  var objectInfo = new JsonObjectInfoValues<MessageEnvelope<{message.FullyQualifiedName}>> {{");
-      sb.AppendLine($"      ObjectWithParameterizedConstructorCreator = static args => new MessageEnvelope<{message.FullyQualifiedName}>(");
-      sb.AppendLine($"          ({PLACEHOLDER_MESSAGE_ID})args[0],");
-      sb.AppendLine($"          ({message.FullyQualifiedName})args[1],");
-      sb.AppendLine("          (List<MessageHop>)args[2],");
-      sb.AppendLine("          (int)args[3],");
-      sb.AppendLine($"          ({MESSAGE_DISPATCH_CONTEXT_TYPE}?)args[4]) {{");
-      for (var i = 2; i < _initOnlyEnvelopeFields.Length; i++) {
-        var field = _initOnlyEnvelopeFields[i];
-        sb.AppendLine($"        {field.PropertyName} = ({field.Type})args[{3 + i}],");
-      }
-      sb.AppendLine("      },");
-      sb.AppendLine("      PropertyMetadataInitializer = _ => properties,");
-      sb.AppendLine("      ConstructorParameterMetadataInitializer = () => ctorParams");
-      sb.AppendLine("  };");
-      sb.AppendLine();
-
-      // Create JsonTypeInfo
-      sb.AppendLine("  var jsonTypeInfo = JsonMetadataServices.CreateObjectInfo(options, objectInfo);");
-      sb.AppendLine("  jsonTypeInfo.OriginatingResolver = this;");
-      sb.AppendLine("  return jsonTypeInfo;");
-      sb.AppendLine("}");
-      sb.AppendLine();
+    // Create JsonObjectInfoValues. Version and DispatchContext bind through the constructor (which keeps
+    // the v1 default when dc is absent); the origin and causality fields are init-only member initializers.
+    sb.AppendLine($"  var objectInfo = new JsonObjectInfoValues<{ENVELOPE_TYPE}> {{");
+    sb.AppendLine($"      ObjectWithParameterizedConstructorCreator = static args => new {ENVELOPE_TYPE}(");
+    sb.AppendLine($"          ({ENVELOPE_MESSAGE_ID_TYPE})args[0],");
+    sb.AppendLine($"          ({ENVELOPE_PAYLOAD_TYPE})args[1],");
+    sb.AppendLine($"          ({ENVELOPE_HOPS_TYPE})args[2],");
+    sb.AppendLine("          (int)args[3],");
+    sb.AppendLine($"          ({MESSAGE_DISPATCH_CONTEXT_TYPE}?)args[4]) {{");
+    for (var i = 2; i < _initOnlyEnvelopeFields.Length; i++) {
+      var field = _initOnlyEnvelopeFields[i];
+      sb.AppendLine($"        {field.PropertyName} = ({field.Type})args[{3 + i}],");
     }
+    sb.AppendLine("      },");
+    sb.AppendLine("      PropertyMetadataInitializer = _ => properties,");
+    sb.AppendLine("      ConstructorParameterMetadataInitializer = () => ctorParams");
+    sb.AppendLine("  };");
+    sb.AppendLine();
+
+    // Create JsonTypeInfo
+    sb.AppendLine("  var jsonTypeInfo = JsonMetadataServices.CreateObjectInfo(options, objectInfo);");
+    sb.AppendLine("  jsonTypeInfo.OriginatingResolver = this;");
+    sb.AppendLine("  return jsonTypeInfo;");
+    sb.AppendLine("}");
+    sb.AppendLine();
 
     return sb.ToString();
   }
@@ -2270,17 +2420,34 @@ public class MessageJsonContextGenerator : IIncrementalGenerator {
   /// a typed receive that does not name <c>sid</c>/<c>sseq</c> stores every received event as locally
   /// originated, and stream integrity can no longer attribute it (#1029).
   /// </summary>
-  private static readonly (string PropertyName, string ParameterName, string WireName, string Type)[] _initOnlyEnvelopeFields = [
-    ("Version", "version", "v", "int"),
-    ("DispatchContext", "dispatchContext", "dc", MESSAGE_DISPATCH_CONTEXT_TYPE),
-    ("SourceServiceId", "SourceServiceId", "sid", "global::System.Guid"),
-    ("SourceCommitSequence", "SourceCommitSequence", "sseq", "long"),
-    ("CausedByServiceId", "CausedByServiceId", "cbid", "global::System.Guid?"),
-    ("CausedByCommitSequence", "CausedByCommitSequence", "cbseq", "long?"),
+  private static readonly (string PropertyName, string ParameterName, string WireName, string Type, bool OmitWhenNull)[] _initOnlyEnvelopeFields = [
+    ("Version", "version", "v", "int", false),
+    ("DispatchContext", "dispatchContext", "dc", MESSAGE_DISPATCH_CONTEXT_TYPE, false),
+    ("SourceServiceId", "SourceServiceId", "sid", "global::System.Guid", false),
+    ("SourceCommitSequence", "SourceCommitSequence", "sseq", "long", false),
+    ("CausedByServiceId", "CausedByServiceId", "cbid", "global::System.Guid?", false),
+    ("CausedByCommitSequence", "CausedByCommitSequence", "cbseq", "long?", false),
+    // #1627: an order-critical event's published predecessor. Omitted when null, as the attribute-honoring shape omits
+    // it, so the normal flow puts nothing new on the wire.
+    ("PredecessorCommitSequence", "PredecessorCommitSequence", "pseq", "long?", true),
+    ("PredecessorType", "PredecessorType", "ptyp", "string?", true),
+    // #2800: the version the origin appended the event at, so an event published before its stamp keeps a position.
+    // Omitted when null, so a message that is not an event puts nothing new on the wire.
+    ("SourceStreamVersion", "SourceStreamVersion", "sver", "long?", true),
+    // #2832: the fingerprint of the inputs a derived id came from, so a receiver's store can tell a retry from a
+    // collision. Omitted when null, so a message with a minted id puts nothing new on the wire.
+    ("DerivationFingerprint", "DerivationFingerprint", "dfp", "int?", true),
+    // #3216: an ordinary composite's child positions by ordinal. Omitted when null, so every other message puts nothing
+    // new on the wire.
+    ("InnerSourceCommitSequences", "InnerSourceCommitSequences", "iseq", POSITION_LIST_TYPE, true),
+    ("InnerSourceStreamVersions", "InnerSourceStreamVersions", "iver", POSITION_LIST_TYPE, true),
   ];
 
+  /// <summary>The type of an envelope's list of child positions (#3216), as generated code spells it.</summary>
+  private const string POSITION_LIST_TYPE = "global::System.Collections.Generic.List<long>?";
+
   /// <summary>Appends the init-only envelope fields as read-only properties (indices 6 onward).</summary>
-  private static void _appendInitOnlyEnvelopeProperties(StringBuilder sb, string propertyCreationSnippet, string messageType) {
+  private static void _appendInitOnlyEnvelopeProperties(StringBuilder sb, string propertyCreationSnippet) {
     for (var i = 0; i < _initOnlyEnvelopeFields.Length; i++) {
       var field = _initOnlyEnvelopeFields[i];
       sb.AppendLine(propertyCreationSnippet
@@ -2288,8 +2455,12 @@ public class MessageJsonContextGenerator : IIncrementalGenerator {
           .Replace(PLACEHOLDER_PROPERTY_TYPE, field.Type)
           .Replace(PLACEHOLDER_PROPERTY_NAME, field.PropertyName)
           .Replace(PLACEHOLDER_JSON_PROPERTY_NAME, field.WireName)
-          .Replace(PLACEHOLDER_MESSAGE_TYPE, $"MessageEnvelope<{messageType}>")
+          .Replace(PLACEHOLDER_MESSAGE_TYPE, ENVELOPE_TYPE)
+          .Replace(PLACEHOLDER_CONTEXT, "this")
           .Replace(PLACEHOLDER_SETTER, "null,  // init-only: bound through the constructor call"));
+      if (field.OmitWhenNull) {
+        sb.AppendLine($"  properties[{(6 + i).ToString(CultureInfo.InvariantCulture)}].ShouldSerialize = ShouldSerializeWhenNotNull;");
+      }
       sb.AppendLine();
     }
   }
@@ -2307,7 +2478,9 @@ public class MessageJsonContextGenerator : IIncrementalGenerator {
       var isVersion = field.WireName == "v";
       sb.AppendLine($"  ctorParams[{position}] = new JsonParameterInfoValues {{");
       sb.AppendLine($"    Name = \"{field.ParameterName}\",");
-      sb.AppendLine($"    ParameterType = typeof({field.Type}),");
+      // typeof() takes no nullable reference annotation: string? is typeof(string).
+      var parameterType = field.Type is "string?" or POSITION_LIST_TYPE ? field.Type.TrimEnd('?') : field.Type;
+      sb.AppendLine($"    ParameterType = typeof({parameterType}),");
       sb.AppendLine($"    Position = {position},");
       sb.AppendLine($"    HasDefaultValue = {(isVersion ? "true" : "false")},");
       sb.AppendLine($"    DefaultValue = {(isVersion ? "1" : "null")}");
@@ -2516,8 +2689,15 @@ public class MessageJsonContextGenerator : IIncrementalGenerator {
 #pragma warning disable S3267
     foreach (var type in allTypes) {
       foreach (var property in type.Properties) {
-        _tryDiscoverEnumFromProperty(property, compilation, discoveredEnums);
+        _tryDiscoverEnum(property.Type, compilation, discoveredEnums);
       }
+    }
+
+    // A dictionary's key and value are serialized through their own metadata too: an enumeration keying a dictionary
+    // (a perspective document stores each key as its type writes it, #1911) needs a type info like any member's.
+    foreach (var dictionary in _discoverDictionaryTypes(allTypes)) {
+      _tryDiscoverEnum(dictionary.KeyTypeName, compilation, discoveredEnums);
+      _tryDiscoverEnum(dictionary.ValueTypeName, compilation, discoveredEnums);
     }
 #pragma warning restore S3267
 
@@ -2525,14 +2705,15 @@ public class MessageJsonContextGenerator : IIncrementalGenerator {
   }
 
   /// <summary>
-  /// Inspects a single property and adds it to the enum dictionary if it is a user-defined enum type.
+  /// Inspects a single type and adds it to the enum dictionary if it is a user-defined enum type.
   /// Skips nullable wrappers, collections, primitives, framework types, and framework enums.
   /// </summary>
-  private static void _tryDiscoverEnumFromProperty(
-      PropertyInfo property,
+  /// <tests>tests/Whizbang.Generators.Tests/DictionaryMemberDiscoveryTests.cs:AnEnumerationKeyingADictionary_HasItsOwnTypeInfoAsync</tests>
+  private static void _tryDiscoverEnum(
+      string typeName,
       Compilation compilation,
       Dictionary<string, JsonEnumInfo> discoveredEnums) {
-    var propertyTypeName = property.Type;
+    var propertyTypeName = typeName;
 
     // Strip nullable suffix if present
     if (propertyTypeName.EndsWith("?", StringComparison.Ordinal)) {
@@ -2544,7 +2725,7 @@ public class MessageJsonContextGenerator : IIncrementalGenerator {
     }
 
     // Skip collection types, primitives, and framework enums
-    if (_extractElementType(property.Type) != null ||
+    if (_extractElementType(typeName) != null ||
         _isPrimitiveOrFrameworkType(propertyTypeName) ||
         _isFrameworkEnum(propertyTypeName)) {
       return;
@@ -3683,7 +3864,7 @@ public class MessageJsonContextGenerator : IIncrementalGenerator {
   /// properties. The one place the several discovery paths describe a type, so they cannot drift.
   /// </summary>
   private static JsonMessageTypeInfo _buildMessageTypeInfo(
-      INamedTypeSymbol type, bool isCommand, bool isEvent, bool isSerializable, bool isComposite) {
+      INamedTypeSymbol type, bool isCommand, bool isEvent, bool isSerializable, bool isComposite, bool isPerspectiveModel = false) {
     // Use custom format that includes nullability annotations to avoid CS8619/CS8603 warnings
     var properties = _getAllPropertiesIncludingInherited(type)
         .Select(static p => _toPropertyInfo(p))
@@ -3699,7 +3880,14 @@ public class MessageJsonContextGenerator : IIncrementalGenerator {
         IsComposite: isComposite,
         Properties: properties,
         ConstructorArgumentCount: _constructorArgumentCount(type, properties)
-    );
+    ) {
+      IsPerspectiveModel = isPerspectiveModel,
+      // #2850: a command's or event's protected members get the converter that seals them under their subject's key;
+      // #2918: a perspective model's get the document converter, which stores each in its projection storage.
+      Protection = isCommand || isEvent || isPerspectiveModel
+        ? ProtectedDataResolver.Resolve(type, isDocument: !isCommand && !isEvent)
+        : null,
+    };
   }
 
   /// <summary>
@@ -3730,8 +3918,8 @@ public class MessageJsonContextGenerator : IIncrementalGenerator {
         continue;
       }
 
-      return _buildMessageTypeInfo(modelType, isCommand: false, isEvent: false, isSerializable: true, isComposite: false)
-        with { IsPerspectiveModel = true };
+      return _buildMessageTypeInfo(modelType, isCommand: false, isEvent: false, isSerializable: true, isComposite: false,
+        isPerspectiveModel: true);
     }
 
     return null;
@@ -4296,7 +4484,7 @@ public class MessageJsonContextGenerator : IIncrementalGenerator {
     foreach (var polyType in polymorphicTypes) {
       var field = lazyFieldSnippet
           .Replace("__BASE_TYPE__", polyType.BaseTypeName)
-          .Replace(PLACEHOLDER_UNIQUE_IDENTIFIER, polyType.UniqueIdentifier);
+          .Replace(PLACEHOLDER_UNIQUE_IDENTIFIER, polyType.GetUniqueIdentifier());
       sb.AppendLine(field);
     }
 
@@ -4339,7 +4527,7 @@ public class MessageJsonContextGenerator : IIncrementalGenerator {
       // Generate factory method
       var factory = factorySnippet
           .Replace("__BASE_TYPE__", polyType.BaseTypeName)
-          .Replace(PLACEHOLDER_UNIQUE_IDENTIFIER, polyType.UniqueIdentifier)
+          .Replace(PLACEHOLDER_UNIQUE_IDENTIFIER, polyType.GetUniqueIdentifier())
           .Replace("__DERIVED_TYPE_REGISTRATIONS__", registrations.ToString());
       sb.AppendLine(factory);
       sb.AppendLine();

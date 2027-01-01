@@ -99,7 +99,9 @@ public sealed partial class BodyOffloadPostSerializeHook(
       descriptor = sealedBody.Descriptor;
     }
 
-    var claim = await store.UploadAsync(bytesToStore, context.ContentType, options: null, cancellationToken);
+    // The descriptor is also kept beside the body (#2792), so a re-wrap can move it to a newer key without the claim.
+    var uploadOptions = new MessageBodyUploadOptions { Cipher = descriptor };
+    var claim = await store.UploadAsync(bytesToStore, context.ContentType, uploadOptions, cancellationToken);
     if (descriptor is not null) {
       claim = claim with { Cipher = descriptor };
     }
@@ -134,7 +136,7 @@ public sealed partial class BodyOffloadPostSerializeHook(
     }
 
     var claimPayload = new BodyClaimEnvelopePayload(claim, context.ContentType, context.EnvelopeType);
-    var claimEnvelope = _buildClaimEnvelope(context.Envelope, claimPayload);
+    var claimEnvelope = BuildClaimEnvelope(context.Envelope, claimPayload);
 #pragma warning disable RS0030 // versioned on purpose: the claim envelope's type, which a receiver resolves the envelope from (#2267)
     var claimEnvelopeType = TypeNameFormatter.AssemblyQualifiedName(claimEnvelope.GetType());
 #pragma warning restore RS0030
@@ -194,7 +196,7 @@ public sealed partial class BodyOffloadPostSerializeHook(
   /// changes. Routing-visible properties (Subject derived from the
   /// original type elsewhere) are unaffected.
   /// </summary>
-  private static MessageEnvelope<BodyClaimEnvelopePayload> _buildClaimEnvelope(
+  internal static MessageEnvelope<BodyClaimEnvelopePayload> BuildClaimEnvelope(
       IMessageEnvelope original,
       BodyClaimEnvelopePayload payload) {
     return new MessageEnvelope<BodyClaimEnvelopePayload> {
@@ -208,6 +210,14 @@ public sealed partial class BodyOffloadPostSerializeHook(
       SourceCommitSequence = original.SourceCommitSequence,
       CausedByServiceId = original.CausedByServiceId,
       CausedByCommitSequence = original.CausedByCommitSequence,
+      // #1627: the claim replaces the body, not the event's place in its stream.
+      PredecessorCommitSequence = original.PredecessorCommitSequence,
+      PredecessorType = original.PredecessorType,
+      SourceStreamVersion = original.SourceStreamVersion,
+      DerivationFingerprint = original.DerivationFingerprint,   // #2832: the claim replaces the body, not the identity
+      // #3216: nor a composite's child positions, which a large composite (the one that is offloaded) needs most.
+      InnerSourceCommitSequences = original.InnerSourceCommitSequences.AsPositionList(),
+      InnerSourceStreamVersions = original.InnerSourceStreamVersions.AsPositionList(),
       Priority = original.Priority,   // the claim replaces the body, not the scheduling decision
     };
   }

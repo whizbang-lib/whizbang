@@ -105,7 +105,13 @@ public class RabbitMQOptions {
   /// <summary>
   /// Whether to automatically declare dead-letter exchange and queue.
   /// Default: true
+  /// <para>
+  /// Each exchange gets one direct dead-letter exchange, <c>{exchange}.dlx.direct</c>; each queue dead-letters with its
+  /// own dead-letter queue name (<c>{queue}.dlq</c>) as the routing key, and that queue is bound only on it, so a poison
+  /// message reaches only its own service's dead-letter queue (#2421).
+  /// </para>
   /// </summary>
+  /// <docs>messaging/transports/rabbitmq#dead-lettering</docs>
   public bool AutoDeclareDeadLetterExchange { get; set; } = true;
 
   #region FIFO / Single Active Consumer
@@ -186,4 +192,10 @@ public class RabbitMQOptions {
   public bool RetryIndefinitely { get; set; } = true;
 
   #endregion
+
+  /// <summary>
+  /// Whether a queue may be deleted and declared again now (#2712): <c>whizbang.provisioning.recreate</c>, which the
+  /// registration wires to the operating state. Allowed when nothing is wired.
+  /// </summary>
+  internal Func<bool> RecreateAllowed { get; set; } = static () => true;
 }

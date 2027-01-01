@@ -72,6 +72,13 @@ public enum RulePairHaltReason {
 
   /// <summary>The two declare different rules for at least one type they share.</summary>
   TypeRules = 4,
+
+  /// <summary>
+  /// The two support no rule version in common (#2615): one runs a release older than the other's floor, so one of them
+  /// must upgrade. Since #2615 this replaces <see cref="SemanticsVersion"/> and <see cref="EligibilitySqlVersion"/>, which
+  /// are kept only to read halts recorded before it.
+  /// </summary>
+  NoSharedVersion = 5,
 }
 
 /// <summary>The result of comparing two services' rules (#2362).</summary>
@@ -85,4 +92,10 @@ public sealed record RulePairVerdict(RulePairHaltReason Reason, IReadOnlyList<st
 
   /// <summary>True when the pair applies the same rules to the types it shares.</summary>
   public bool IsAgreed => Reason == RulePairHaltReason.None;
+
+  /// <summary>
+  /// The version the pair compares under (#2615): the highest both support. Null when they share none, or when the verdict
+  /// came from a comparison that negotiates nothing (<see cref="RuleSet.CompareWith"/>).
+  /// </summary>
+  public RuleVersion? Negotiated { get; init; }
 }

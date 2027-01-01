@@ -39,7 +39,7 @@ public sealed class UseOrderByStrippingAttribute : ObjectFieldDescriptorAttribut
   protected override void OnConfigure(
       IDescriptorContext context,
       IObjectFieldDescriptor descriptor,
-      MemberInfo member) {
+      MemberInfo? member) {
     descriptor.Use(OrderByStrippingMiddleware.Create());
   }
 }

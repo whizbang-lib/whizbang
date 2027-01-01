@@ -1,6 +1,7 @@
 // Copyright (c) whizbang-lib contributors.
 // SPDX-License-Identifier: MIT
 
+using System.Data;
 using Whizbang.Core.Data;
 using Whizbang.Data.Dapper.Custom;
 
@@ -22,7 +23,7 @@ namespace Whizbang.Data.Dapper.Postgres;
 /// <tests>src/Whizbang.Testing/Contracts/SequenceProviderContractTests.cs:GetNextAsync_ConcurrentCalls_ShouldMaintainMonotonicityAsync</tests>
 /// <tests>src/Whizbang.Testing/Contracts/SequenceProviderContractTests.cs:GetNextAsync_ManyCalls_ShouldNeverSkipOrDuplicateAsync</tests>
 /// <tests>src/Whizbang.Testing/Contracts/SequenceProviderContractTests.cs:CancellationToken_WhenCanceled_ShouldThrowAsync</tests>
-public class DapperPostgresSequenceProvider(IDbConnectionFactory connectionFactory, IDbExecutor executor) : DapperSequenceProviderBase(connectionFactory, executor) {
+public class DapperPostgresSequenceProvider(IDbConnectionFactory connectionFactory) : DapperSequenceProviderBase(connectionFactory) {
   /// <summary>
   /// Returns the PostgreSQL-specific SQL for updating a sequence value atomically using RETURNING.
   /// </summary>
@@ -71,4 +72,13 @@ public class DapperPostgresSequenceProvider(IDbConnectionFactory connectionFacto
     ON CONFLICT (sequence_name) DO UPDATE
     SET current_value = @NewValue - 1,
         last_updated_at = @Now";
+
+  // upstream-workaround: DapperLib/DapperAOT#251
+  // #3150: the base's statements run as PostgresStatements, on the framework's command (#3019); Dapper.AOT cannot
+  // generate a cancellable call with this class's SQL.
+
+  /// <inheritdoc />
+  /// <tests>tests/Whizbang.Data.Dapper.Postgres.Tests/DapperPostgresSequenceProviderTests.cs</tests>
+  protected override DbStatement CreateStatement(IDbConnection connection, string sql, IDbTransaction? transaction = null) =>
+    PostgresStatement.On(connection, sql, transaction);
 }

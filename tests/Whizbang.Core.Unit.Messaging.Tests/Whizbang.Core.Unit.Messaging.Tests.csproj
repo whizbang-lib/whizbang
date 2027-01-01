@@ -16,6 +16,11 @@
     <TestingPlatformCaptureOutput>false</TestingPlatformCaptureOutput>
     <!-- Suppress CA1707: Test method names use underscores for readability (Given_When_Then pattern) -->
     <NoWarn>$(NoWarn);CA1707</NoWarn>
+    <!-- Every method is compiled once, fully optimized, on its first call, and never replaced. The allocation tests count
+         the bytes one thread allocates with ThreadAllocationMeter, which counts only with this off, so the counted calls
+         run the code their warm call compiled and nothing the runtime does when it promotes a method is counted
+         against them (#2886, #2955). -->
+    <TieredCompilation>false</TieredCompilation>
   </PropertyGroup>
   <!-- Source generator output is automatically included in compilation -->
   <!-- EmitCompilerGeneratedFiles just writes them to disk for viewing -->
@@ -46,6 +51,15 @@
     <Compile Include="../Whizbang.Core.Tests/Observability/MetricAssertionHelper.cs" Link="Shared/Observability/MetricAssertionHelper.cs" />
     <Compile Include="../Whizbang.Core.Tests/Observability/ProbeMeterReader.cs" Link="Shared/Observability/ProbeMeterReader.cs" />
     <Compile Include="../Whizbang.Core.Unit.Workers.Tests/Workers/NoOpWorkCoordinator.cs" Link="Shared/Workers/NoOpWorkCoordinator.cs" />
+    <Compile Include="../Whizbang.Core.Unit.Workers.Tests/Workers/CryptoShredDoubles.cs" Link="Shared/Workers/CryptoShredDoubles.cs" />
     <Compile Include="../Whizbang.Core.Unit.Perspectives.Tests/Perspectives/RebuildEventDispatcherDouble.cs" Link="Shared/Perspectives/RebuildEventDispatcherDouble.cs" />
+  </ItemGroup>
+  <!-- The dependency injection container resolves by interpretation, as it does under AOT, and never compiles a
+       resolver in the background. Left on, its dynamic engine compiles a service's resolver on a thread-pool thread
+       after the service's first resolutions and installs it whenever that finishes, so the first call that runs it
+       compiles it on the calling thread at an iteration no test chooses (the 6th to the 9th dispatcher invoke in a
+       measured run, later under load). ThreadAllocationMeter counts only with this set (#2997). -->
+  <ItemGroup>
+    <RuntimeHostConfigurationOption Include="Microsoft.Extensions.DependencyInjection.DisableDynamicEngine" Value="true" />
   </ItemGroup>
 </Project>

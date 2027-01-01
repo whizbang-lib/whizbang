@@ -3,6 +3,7 @@
 
 using Npgsql;
 using NpgsqlTypes;
+using Whizbang.Core.Messaging;
 using Whizbang.Core.Perspectives;
 
 namespace Whizbang.Data.Postgres.Perspectives;
@@ -44,6 +45,10 @@ internal static class PostgresPerspectiveWriter {
   /// <param name="writeClock">The system time stamped on every row (<c>sys_created_at</c>, <c>sys_updated_at</c>).</param>
   /// <param name="cancellationToken">Cancels the write.</param>
   /// <param name="maxParameters">The parameter budget of one statement; a group that needs more is split.</param>
+  /// <param name="fence">
+  /// The write fence (#2556), when the process keeps a tenure ledger: a statement any of whose rows has perspective work in
+  /// flight holds each such row's partition at its epoch, and a row whose epoch moved on is <see cref="PerspectiveWriteStatus.Fenced"/>.
+  /// </param>
   /// <returns>One outcome per write, at the write's index.</returns>
   internal static async Task<IReadOnlyList<PerspectiveWriteOutcome>> WriteAsync(
       NpgsqlConnection connection,
@@ -51,12 +56,25 @@ internal static class PostgresPerspectiveWriter {
       IReadOnlyList<PendingPerspectiveWrite> writes,
       DateTime writeClock,
       CancellationToken cancellationToken,
-      int maxParameters = MAX_PARAMETERS) {
+      int maxParameters = MAX_PARAMETERS,
+      PerspectiveWriteFence? fence = null) {
     ArgumentNullException.ThrowIfNull(connection);
     ArgumentNullException.ThrowIfNull(writes);
     var outcomes = new PerspectiveWriteOutcome[writes.Count];
-    var context = new WriteContext(connection, transaction, writes, writeClock, outcomes);
-    foreach (var (shape, rows) in Plan(writes, outcomes, maxParameters)) {
+    // Each write's tenure, read once: null for every write off map mode or with no work in flight.
+    var tenures = writes.Select(w => fence?.TenureOf(w.StreamId)).ToArray();
+    // #2788: a strict perspective's row holds its cursor through the framework's functions, under the fence's prefix.
+    var context = new WriteContext(connection, transaction, writes, writeClock, outcomes, fence, tenures, fence?.Prefix ?? "");
+    // A fenced row binds its partition and epoch as well.
+    var epochPerRow = tenures.Any(t => t.HasValue) ? 2 : 0;
+    // 581 (#2557): in the caller's transaction every partition is held first, in partition order, so the statements
+    // below re-take only partitions already held and a flip cannot deadlock against the write.
+    if (epochPerRow > 0 && transaction is not null) {
+      await _holdAllAsync(context, cancellationToken).ConfigureAwait(false);
+    }
+    // #2788: a strict perspective's row binds its perspective and generation too.
+    var fencedPerRow = epochPerRow + (writes.Any(w => w.CursorFence is not null) ? 2 : 0);
+    foreach (var (shape, rows) in Plan(writes, outcomes, maxParameters, fencedPerRow)) {
       await _writeAsync(context, shape, rows, cancellationToken).ConfigureAwait(false);
     }
     return outcomes;
@@ -67,7 +85,7 @@ internal static class PostgresPerspectiveWriter {
   /// parameter budget. A write whose physical column cannot be written into a statement is failed here instead.
   /// </summary>
   internal static List<(PerspectiveWriteShape Shape, List<int> Rows)> Plan(
-      IReadOnlyList<PendingPerspectiveWrite> writes, PerspectiveWriteOutcome[] outcomes, int maxParameters) {
+      IReadOnlyList<PendingPerspectiveWrite> writes, PerspectiveWriteOutcome[] outcomes, int maxParameters, int fencedPerRow = 0) {
     var occurrences = new Dictionary<(string, Guid), int>();
     var groups = new Dictionary<(int, (string, PerspectiveWriteOperation, bool, bool, bool, bool, bool, string)), (PerspectiveWriteShape Shape, List<int> Rows)>();
     var order = new List<(int Round, int First, (int, (string, PerspectiveWriteOperation, bool, bool, bool, bool, bool, string)) Key)>();
@@ -95,7 +113,7 @@ internal static class PostgresPerspectiveWriter {
       var (shape, rows) = groups[key];
       var perStatement = shape.Operation == PerspectiveWriteOperation.Purge
         ? rows.Count
-        : Math.Max(1, (maxParameters - PerspectiveWriteSql.GROUP_PARAMETERS) / PerspectiveWriteSql.ParametersPerRow(shape));
+        : Math.Max(1, (maxParameters - PerspectiveWriteSql.GROUP_PARAMETERS) / (PerspectiveWriteSql.ParametersPerRow(shape) + fencedPerRow));
       for (var start = 0; start < rows.Count; start += perStatement) {
         statements.Add((shape, rows.GetRange(start, Math.Min(perStatement, rows.Count - start))));
       }
@@ -118,7 +136,42 @@ internal static class PostgresPerspectiveWriter {
       NpgsqlTransaction? Transaction,
       IReadOnlyList<PendingPerspectiveWrite> Writes,
       DateTime WriteClock,
-      PerspectiveWriteOutcome[] Outcomes);
+      PerspectiveWriteOutcome[] Outcomes,
+      PerspectiveWriteFence? Fence,
+      PartitionTenure?[] Tenures,
+      string FrameworkPrefix) {
+    /// <summary>The fence a statement of <paramref name="rows"/> carries: none unless a row has work in flight.</summary>
+    public PerspectiveWriteFence? FenceOf(List<int> rows) => rows.Any(i => Tenures[i].HasValue) ? Fence : null;
+
+    /// <summary>#2788: the framework prefix a statement of <paramref name="rows"/> holds cursors with: null unless a row is strict.</summary>
+    public string? CursorPrefixOf(List<int> rows) => rows.Any(i => Writes[i].CursorFence is not null) ? FrameworkPrefix : null;
+  }
+
+  private static async Task _holdAllAsync(WriteContext context, CancellationToken cancellationToken) {
+    var held = context.Tenures.OfType<PartitionTenure>().Select(t => (Partition: t.Partition % 10000, t.Epoch)).Distinct().ToList();
+    await using var command = context.Connection.CreateWhizbangCommand();
+    command.Transaction = context.Transaction;
+    command.CommandText = context.Fence!.HoldAllStatement();
+    command.Parameters.Add(new NpgsqlParameter("wb_hp", NpgsqlDbType.Array | NpgsqlDbType.Integer) { Value = held.Select(h => h.Partition).ToArray() });
+    command.Parameters.Add(new NpgsqlParameter("wb_he", NpgsqlDbType.Array | NpgsqlDbType.Bigint) { Value = held.Select(h => h.Epoch).ToArray() });
+    await command.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+  }
+
+  // #2556: a row whose partition moved on raised in its own statement; it is fenced, not failed.
+  // #2788: a strict row whose cursor moved on raised in its own statement too; it landed nowhere and is redone.
+  private static PerspectiveWriteOutcome _rejected(Exception ex) {
+    if (PerspectiveWriteFence.IsFenced(ex)) {
+      return PerspectiveWriteOutcome.Fenced;
+    }
+    return PerspectiveCursorFenceSql.IsMoved(ex) ? PerspectiveWriteOutcome.CursorMoved : PerspectiveWriteOutcome.Failed(ex);
+  }
+
+  /// <summary>#3063: a statement whose conflict target the table's key swap made stale reads the table's shape again.</summary>
+  private static void _forgetStaleKey(WriteContext context, PerspectiveWriteShape shape, Exception ex) {
+    if (ex is PostgresException stale && PerspectiveLifeKeys.IsStaleConflictTarget(stale)) {
+      PerspectiveLifeKeys.Forget(context.Connection, shape.Table);
+    }
+  }
 
   private static async Task _writeAsync(
       WriteContext context, PerspectiveWriteShape shape, List<int> rows, CancellationToken cancellationToken) {
@@ -130,8 +183,9 @@ internal static class PostgresPerspectiveWriter {
       if (context.Transaction is { } transaction) {
         await transaction.RollbackAsync(SAVEPOINT, cancellationToken).ConfigureAwait(false);
       }
+      _forgetStaleKey(context, shape, ex);
       if (rows.Count == 1) {
-        context.Outcomes[rows[0]] = PerspectiveWriteOutcome.Failed(ex);
+        context.Outcomes[rows[0]] = _rejected(ex);
         return;
       }
       var half = rows.Count / 2;
@@ -176,27 +230,73 @@ internal static class PostgresPerspectiveWriter {
     await using var command = context.Connection.CreateWhizbangCommand();
     command.Transaction = context.Transaction;
     var written = new HashSet<Guid>();
+    var fence = context.FenceOf(rows);
+    if (fence is not null) {
+      // 581 (#2557): the statement holds its rows' partitions in partition order, the order every flip takes them in.
+      rows = [.. rows.OrderBy(i => context.Tenures[i]?.Partition % 10000 ?? -1)];
+    }
+    var cursorPrefix = context.CursorPrefixOf(rows);
     if (shape.Operation == PerspectiveWriteOperation.Purge) {
-      command.CommandText = PerspectiveWriteSql.PurgeStatement(shape.Table);
-      command.Parameters.Add(new NpgsqlParameter("ids", NpgsqlDbType.Array | NpgsqlDbType.Uuid) {
-        Value = rows.Select(i => context.Writes[i].StreamId).ToArray(),
-      });
+      _bindPurge(command, shape, rows, context, fence, cursorPrefix);
       await command.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
       return written;
     }
 
-    command.CommandText = PerspectiveWriteSql.RowStatement(shape, rows.Count);
+    // #3063: the conflict target and the live predicate follow the table's key shape, read once per table.
+    shape = shape with {
+      KeyShape = await PerspectiveLifeKeys.ShapeAsync(context.Connection, context.Transaction, shape.Table, cancellationToken).ConfigureAwait(false),
+    };
+    // #3153: a versioned row's ordering guard reads the stream positions from the framework schema's event store.
+    command.CommandText = PerspectiveWriteSql.RowStatement(shape, rows.Count, fence, cursorPrefix, context.FrameworkPrefix);
     command.Parameters.Add(new NpgsqlParameter("wb_sys", context.WriteClock));
     command.Parameters.Add(new NpgsqlParameter("wb_suppressactivity", shape.SuppressActivity));
     command.Parameters.Add(new NpgsqlParameter("wb_versionbump", shape.BumpVersion ? 1 : 0));
     for (var r = 0; r < rows.Count; r++) {
       _bindRow(command, shape, r, context.Writes[rows[r]]);
+      if (fence is not null) {
+        command.Parameters.Add(PerspectiveWriteFence.PartitionParameter("fp" + r, context.Tenures[rows[r]]));
+        command.Parameters.Add(PerspectiveWriteFence.EpochParameter("fe" + r, context.Tenures[rows[r]]));
+      }
+      if (cursorPrefix is not null) {
+        command.Parameters.Add(PerspectiveCursorFenceSql.PerspectiveParameter("cn" + r, context.Writes[rows[r]].CursorFence));
+        command.Parameters.Add(PerspectiveCursorFenceSql.GenerationParameter("cg" + r, context.Writes[rows[r]].CursorFence));
+        command.Parameters.Add(PerspectiveCursorFenceSql.HolderParameter("ch" + r, context.Writes[rows[r]].CursorFence));
+      }
     }
     await using var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
     while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false)) {
       written.Add(reader.GetGuid(0));
     }
     return written;
+  }
+
+  private static void _bindPurge(
+      NpgsqlCommand command, PerspectiveWriteShape shape, List<int> rows, WriteContext context, PerspectiveWriteFence? fence,
+      string? cursorPrefix) {
+    command.CommandText = PerspectiveWriteSql.PurgeStatement(shape.Table, fence, cursorPrefix);
+    command.Parameters.Add(new NpgsqlParameter("wb_store", NpgsqlDbType.Text) { Value = PerspectiveLifeSql.ArchiveKeyOf(shape.Table) });
+    if (cursorPrefix is not null) {
+      command.Parameters.Add(new NpgsqlParameter("cns", NpgsqlDbType.Array | NpgsqlDbType.Text) {
+        Value = rows.Select(i => context.Writes[i].CursorFence?.PerspectiveName).ToArray(),
+      });
+      command.Parameters.Add(new NpgsqlParameter("cgs", NpgsqlDbType.Array | NpgsqlDbType.Bigint) {
+        Value = rows.Select(i => context.Writes[i].CursorFence?.Generation).ToArray(),
+      });
+      command.Parameters.Add(new NpgsqlParameter("chs", NpgsqlDbType.Array | NpgsqlDbType.Uuid) {
+        Value = rows.Select(i => context.Writes[i].CursorFence?.Holder).ToArray(),
+      });
+    }
+    command.Parameters.Add(new NpgsqlParameter("ids", NpgsqlDbType.Array | NpgsqlDbType.Uuid) {
+      Value = rows.Select(i => context.Writes[i].StreamId).ToArray(),
+    });
+    if (fence is not null) {
+      command.Parameters.Add(new NpgsqlParameter("fps", NpgsqlDbType.Array | NpgsqlDbType.Integer) {
+        Value = rows.Select(i => context.Tenures[i] is { } t ? (int?)(t.Partition % 10000) : null).ToArray(),
+      });
+      command.Parameters.Add(new NpgsqlParameter("fes", NpgsqlDbType.Array | NpgsqlDbType.Bigint) {
+        Value = rows.Select(i => context.Tenures[i]?.Epoch).ToArray(),
+      });
+    }
   }
 
   private static void _bindRow(NpgsqlCommand command, PerspectiveWriteShape shape, int r, PendingPerspectiveWrite write) {
@@ -229,7 +329,9 @@ internal static class PostgresPerspectiveWriter {
     var actual = new Dictionary<Guid, PerspectiveRowVersion>();
     await using (var command = context.Connection.CreateWhizbangCommand()) {
       command.Transaction = context.Transaction;
-      command.CommandText = PerspectiveWriteSql.VersionsStatement(shape.Table);
+      command.CommandText = PerspectiveWriteSql.VersionsStatement(
+        shape.Table,
+        await PerspectiveLifeKeys.ShapeAsync(context.Connection, context.Transaction, shape.Table, cancellationToken).ConfigureAwait(false));
       command.Parameters.Add(new NpgsqlParameter("ids", NpgsqlDbType.Array | NpgsqlDbType.Uuid) {
         Value = rows.Select(i => context.Writes[i].StreamId).ToArray(),
       });

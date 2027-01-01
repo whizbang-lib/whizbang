@@ -37,6 +37,12 @@ public enum PerspectivePerPairReason {
 
   /// <summary>The store could not prepare the write (another provider, or a model or column it cannot write set-based).</summary>
   WriteNotPreparable = 5,
+
+  /// <summary>
+  /// The stream has a deleted record and no live one, or the batch moves a record between lives (#3063): the per-pair
+  /// path writes each record on its own life.
+  /// </summary>
+  DeletedStream = 6,
 }
 
 /// <summary>
@@ -105,6 +111,17 @@ public class PreparedPerspectiveApply {
 
   /// <summary>Why the pair runs the per-pair path, or <see cref="PerspectivePerPairReason.None"/>.</summary>
   public PerspectivePerPairReason PerPairReason { get; }
+
+  /// <summary>
+  /// The model this pair's <see cref="Write"/> writes, held for the write-behind mode (#2247): null unless the batch
+  /// asked the runner to keep its models (<see cref="IPerspectiveBatchState.KeepsModels"/>) and the pair has a write that
+  /// is not a purge. The default keeps none, so a hand-written runner is never held.
+  /// </summary>
+  /// <docs>fundamentals/perspectives/write-modes#write-behind</docs>
+  public virtual PerspectiveWriteBehindRow? WriteBehindRow => null;
+
+  /// <summary>How many events the pair holds until it is completed: its own, and those of other streams folded among them.</summary>
+  internal virtual int FoldedEventCount => Events.Count;
 
   /// <summary>Whether the pair runs the per-pair path when it is completed.</summary>
   public bool RunsPerPair => PerPairReason != PerspectivePerPairReason.None;

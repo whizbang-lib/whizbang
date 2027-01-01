@@ -15,10 +15,29 @@
     <WhizbangReleaseTargetFrameworks>net10.0;net11.0</WhizbangReleaseTargetFrameworks>
     <TargetFrameworks Condition="'$(WhizbangReleaseBuild)' == 'true' or '$(MSBuildIsRestoring)' == 'true'">$(WhizbangReleaseTargetFrameworks)</TargetFrameworks>
     <TargetFrameworks Condition="'$(TargetFrameworks)' == ''">$(WhizbangDevelopmentTargetFramework)</TargetFrameworks>
+    <!-- The framework whose SDK compiler the baseline Roslyn build serves (#2989, Directory.Packages.props). -->
+    <WhizbangRoslynBaselineTargetFramework>net10.0</WhizbangRoslynBaselineTargetFramework>
+  </PropertyGroup>
+
+  <!-- The baseline Roslyn build of an analyzer or generator (#2989): <name>.RoslynBaseline.csproj, beside <name>.csproj,
+       imports that project and builds the same source against the baseline Roslyn (Directory.Packages.props). It is the
+       same assembly, so its outputs, intermediates and lock file are kept apart from the project's own; the lock file
+       keeps the name packages.lock.json, so the lock file tooling handles it like any other. Set here because the SDK
+       derives its paths from these before the project file is read. Directory.Build.targets does the rest. -->
+  <PropertyGroup Condition="$(MSBuildProjectName.EndsWith('.RoslynBaseline'))">
+    <WhizbangRoslynBaseline>true</WhizbangRoslynBaseline>
+    <AssemblyName>$(MSBuildProjectName.Replace('.RoslynBaseline', ''))</AssemblyName>
+    <BaseOutputPath>bin/RoslynBaseline/</BaseOutputPath>
+    <BaseIntermediateOutputPath>obj/RoslynBaseline/</BaseIntermediateOutputPath>
+    <NuGetLockFilePath>RoslynBaseline/packages.lock.json</NuGetLockFilePath>
+    <DefaultItemExcludes>$(DefaultItemExcludes);bin/**;obj/**</DefaultItemExcludes>
   </PropertyGroup>
 
   <PropertyGroup>
     <LangVersion>latest</LangVersion>
+    <!-- Guid interception is on by default (#2528): the generated interceptors live in this namespace, which the
+         compiler must allow. The package's props does the same for consumers. -->
+    <InterceptorsNamespaces>$(InterceptorsNamespaces);Whizbang.Generators.Generated</InterceptorsNamespaces>
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
     <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
@@ -65,7 +84,7 @@
     <!-- Use SoftwareExtravaganza prefix to avoid NuGet naming conflicts -->
     <PackageId>SoftwareExtravaganza.$(MSBuildProjectName)</PackageId>
     <!-- Local-only version — CI/CD build server overrides this. Do NOT commit non-local versions. -->
-    <Version>0.4521.0</Version>
+    <Version>0.8901.0</Version>
     <Authors>Phil Carbone</Authors>
     <Company>whizbang-lib</Company>
     <Product>Whizbang</Product>
@@ -86,8 +105,18 @@
     <IncludeSymbols>true</IncludeSymbols>
     <SymbolPackageFormat>snupkg</SymbolPackageFormat>
 
-    <!-- Deterministic builds -->
+    <!-- Reproducible builds (#2484): two builds of one commit produce byte-identical packages. The reproducible-build
+         check (.github/workflows/reusable-reproducible-build.yml) proves it on every release branch and weekly, and
+         .github/scripts/tests/ReproducibleBuildSettings.Tests.ps1 fails if any of these settings flips.
+         - Deterministic: the compiler's output depends only on its inputs (the SDK default, stated so it cannot drift).
+         - ContinuousIntegrationBuild (every CI build, or -p:ContinuousIntegrationBuild=true to reproduce one locally):
+           the repository root is mapped to /_/ in every path the compiler writes, and generators map the paths they
+           emit the same way.
+         - DeterministicTimestamp: every package entry carries this one time. NuGet's default stamps each entry with its
+           file's time, and "true" with the time of the pack, so only a fixed timestamp makes two packs identical. -->
+    <Deterministic>true</Deterministic>
     <ContinuousIntegrationBuild Condition="'$(CI)' == 'true'">true</ContinuousIntegrationBuild>
+    <DeterministicTimestamp Condition="'$(DeterministicTimestamp)' == ''">2000-01-01T00:00:00Z</DeterministicTimestamp>
   </PropertyGroup>
 
   <!-- Strong naming: identity, not security — the modern .NET runtime never validates
@@ -132,11 +161,10 @@
   </ItemGroup>
 
   <!-- AOT Compatibility Settings (Production Code Only) -->
-  <!-- TEMP: Excluding Whizbang.Core while completing Phases 4-5 (JSON + Dispatcher) -->
   <!-- Exclude all source generator projects (netstandard2.0) - they run at compile-time, not runtime -->
   <!-- Exclude test and benchmark projects - they may use reflection for test infrastructure -->
   <!-- Only apply to .NET 8.0+ targets (AOT is not supported on netstandard2.0) -->
-  <PropertyGroup Condition="'$(IsTestProject)' != 'true' and !$(MSBuildProjectName.Contains('Generators')) and !$(MSBuildProjectName.Contains('.Tests')) and !$(MSBuildProjectName.Contains('Benchmarks')) and '$(MSBuildProjectName)' != 'Whizbang.Core' and $([MSBuild]::IsTargetFrameworkCompatible('$(TargetFramework)', 'net8.0'))">
+  <PropertyGroup Condition="'$(IsTestProject)' != 'true' and !$(MSBuildProjectName.Contains('Generators')) and !$(MSBuildProjectName.Contains('.Tests')) and !$(MSBuildProjectName.Contains('Benchmarks')) and $([MSBuild]::IsTargetFrameworkCompatible('$(TargetFramework)', 'net8.0'))">
     <!-- Enable AOT analyzers to detect reflection and trim incompatibilities -->
     <IsAotCompatible>true</IsAotCompatible>
     <EnableAotAnalyzer>true</EnableAotAnalyzer>
@@ -146,7 +174,8 @@
     <!-- IL2026: RequiresUnreferencedCode usage -->
     <!-- IL2046: RequiresUnreferencedCode mismatch in implementations -->
     <!-- IL2075: DynamicallyAccessedMembers mismatch -->
-    <WarningsAsErrors>$(WarningsAsErrors);IL2026;IL2046;IL2075</WarningsAsErrors>
+    <!-- IL3050: RequiresDynamicCode usage (MakeGenericMethod and friends) -->
+    <WarningsAsErrors>$(WarningsAsErrors);IL2026;IL2046;IL2075;IL3050</WarningsAsErrors>
   </PropertyGroup>
 
   <!-- CA2263 (prefer the generic overload) is off while net10.0 is a release target (#2135). .NET 11 added
@@ -197,6 +226,10 @@
     <AdditionalFiles Include="$(MSBuildThisFileDirectory)BannedSymbols.txt" Condition="'$(IsTestProject)' != 'true' and !$(MSBuildProjectName.Contains('.Tests')) and !$(MSBuildProjectName.Contains('Benchmarks'))" />
     <!-- Generator projects also ban the raw Roslyn display APIs outside TypeNameUtilities (issue #698) -->
     <AdditionalFiles Include="$(MSBuildThisFileDirectory)BannedSymbols.Generators.txt" Condition="'$(IsTestProject)' != 'true' and !$(MSBuildProjectName.Contains('.Tests')) and $(MSBuildProjectName.Contains('Generators'))" />
+    <!-- Test projects wait for a PostgreSQL notification only through PgNotificationWait (#3126): Npgsql's own wait can lose
+         its cancel (#3124) and hang a test to the run's timeout. The helper and a [CharacterizesNpgsqlWait] class are the
+         only exceptions, each with a scoped pragma that says why. -->
+    <AdditionalFiles Include="$(MSBuildThisFileDirectory)BannedSymbols.Tests.Npgsql.txt" Condition="'$(IsTestProject)' == 'true' or $(MSBuildProjectName.Contains('.Tests'))" />
   </ItemGroup>
 
   <!-- Repository-only analyzers (tools/Whizbang.RepoAnalyzers, never packed): rules this repository enforces on
@@ -208,7 +241,8 @@
                       OutputItemType="Analyzer" ReferenceOutputAssembly="false" PrivateAssets="all" />
   </ItemGroup>
 
-  <!-- WHIZ607/WHIZ608 (#2267) apply to the library only: every project outside src/ turns them off. -->
+  <!-- WHIZ607/WHIZ608 (#2267), WHIZ610 (#2548), WHIZ612 (#2613) and WHIZ614 (#3019) apply to the library only: every project outside src/
+       turns them off. -->
   <ItemGroup Condition="!$([System.IO.Path]::GetFullPath('$(MSBuildProjectDirectory)/').StartsWith($([System.IO.Path]::GetFullPath('$(MSBuildThisFileDirectory)src/'))))">
     <GlobalAnalyzerConfigFiles Include="$(MSBuildThisFileDirectory)TypeNaming.OutsideLibrary.globalconfig" />
   </ItemGroup>
@@ -221,6 +255,15 @@
   <ItemGroup Condition="'$(WhizbangTestType)' != '' and '$(WhizbangTestType)' != 'Benchmark'">
     <PackageReference Include="Microsoft.Testing.Extensions.CrashDump" />
     <PackageReference Include="Microsoft.Testing.Extensions.HangDump" />
+  </ItemGroup>
+
+  <!-- The default test timeout (#2733): a test that sets no [Timeout] of its own fails after tests/DefaultTestTimeout.cs's
+       default instead of holding its module until the hang dump ends it. Keyed like the dumps, so every test project,
+       samples included, gets it without asking; .github/scripts/tests/DefaultTestTimeout.Tests.ps1 fails one that does not. -->
+  <ItemGroup Condition="'$(WhizbangTestType)' != '' and '$(WhizbangTestType)' != 'Benchmark'">
+    <Compile Include="$(MSBuildThisFileDirectory)tests/DefaultTestTimeout.cs" Link="DefaultTestTimeout.cs" />
+    <!-- The least hook timeout (#3306): no hook gives up before the container starts it waits on report their own failure. -->
+    <Compile Include="$(MSBuildThisFileDirectory)tests/DefaultHookTimeout.cs" Link="DefaultHookTimeout.cs" />
   </ItemGroup>
 
   <!-- Analyzers. SonarAnalyzer is here so Sonar's own rules fail the build locally and in CI

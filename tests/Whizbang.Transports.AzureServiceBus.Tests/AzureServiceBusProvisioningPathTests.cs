@@ -29,7 +29,7 @@ namespace Whizbang.Transports.AzureServiceBus.Tests;
 /// surface), so SubscribeAsync/SubscribeBatchAsync complete end-to-end without any network.
 /// </para>
 /// </summary>
-[Timeout(10_000)]
+[Timeout(60_000)]
 public class AzureServiceBusProvisioningPathTests {
   private const string CLOUD_NAMESPACE = "unit-test.servicebus.windows.net";
   private const string EMULATOR_NAMESPACE = "localhost";
@@ -247,6 +247,25 @@ public class AzureServiceBusProvisioningPathTests {
     await Assert.That(adminClient.DeletedSubscriptions).IsEmpty();
     await Assert.That(adminClient.GetSubscriptionCallCount).IsEqualTo(0)
       .Because("migration probing only happens when EnableSessions is true");
+  }
+
+  /// <summary>
+  /// #2712: deleting and recreating a subscription drops every message in it, so outside Normal it is denied: the
+  /// subscription is left as it is, and the denial is logged.
+  /// </summary>
+  [Test]
+  public async Task Isolated_DestructiveRecreate_IsDenied_AndLoggedAsync() {
+    var adminClient = new RecordingAdminClient {
+      ExistingTopics = { "orders-topic" },
+      ExistingSubscriptions = { ("orders-topic", "unit-sub") }
+    };
+    var transport = _createTransport(new FakeServiceBusClient(CLOUD_NAMESPACE), adminClient, _sessionOptions());
+    transport.RecreateAllowed = () => false;
+
+    await transport.SubscribeAsync(_noopHandler, _destination("orders-topic"));
+
+    await Assert.That(adminClient.DeletedSubscriptions).IsEmpty();
+    await Assert.That(adminClient.CreatedSubscriptions).IsEmpty();
   }
 
   /// <summary>

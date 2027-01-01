@@ -29,7 +29,7 @@ namespace Whizbang.Core.Workers;
 /// in <see cref="ClaimWorker"/>; the DB-flush half lives in <see cref="OutboxCompletionFlushWorker"/>.
 /// Picks bulk vs singular path from <see cref="IMessagePublishStrategy.SupportsBulkPublish"/>.
 /// </remarks>
-/// <docs>fundamentals/work-coordinator/outbox-publish</docs>
+/// <docs>messaging/outbox-pattern#publish-pipeline</docs>
 /// <remarks>
 /// Constructor. A host with no transport receives <see cref="NullMessagePublishStrategy"/>, whose
 /// <see cref="IMessagePublishStrategy.IsConfigured"/> is false; <see cref="ExecuteAsync"/> then logs a
@@ -100,7 +100,7 @@ public sealed partial class OutboxPublishWorker(
   /// <c>WorkCoordinatorPublisherWorker.OnOutboxMessagePublished</c> contract — test fixtures use it
   /// for deterministic synchronization.
   /// </summary>
-  /// <docs>operations/workers/outbox-publish-worker#processing-hooks</docs>
+  /// <docs>messaging/outbox-pattern#processing-hooks</docs>
   public event OutboxMessagePublishedHandler? OnOutboxMessagePublished;
 
   /// <summary>
@@ -108,7 +108,7 @@ public sealed partial class OutboxPublishWorker(
   /// Mirrors the legacy <c>WorkCoordinatorPublisherWorker.OnWorkProcessingIdle</c> contract —
   /// test fixtures use it as a "this worker has no pending work" signal.
   /// </summary>
-  /// <docs>operations/workers/outbox-publish-worker#processing-hooks</docs>
+  /// <docs>messaging/outbox-pattern#processing-hooks</docs>
   public event WorkProcessingIdleHandler? OnWorkProcessingIdle;
 
   /// <summary>
@@ -759,6 +759,6 @@ public sealed class OutboxPublishWorkerOptions {
   /// stuck-row pattern. Set to <c>null</c> explicitly to restore the pre-Slice-3b
   /// "retry forever" behavior.
   /// </summary>
-  /// <docs>operations/dead-letter-queue/outbox-dlq-promotion</docs>
+  /// <docs>operations/dead-letter-queue/recovery#outbox-perspective-reentry</docs>
   public int? MaxOutboxAttempts { get; set; } = 10;
 }

@@ -7,6 +7,7 @@ using System.Linq;
 using System.Text;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
+using Whizbang.Generators.Shared.Models;
 using Whizbang.Generators.Shared.Utilities;
 using Whizbang.Generators.Utilities;
 
@@ -164,6 +165,12 @@ public class PerspectiveRunnerRegistryGenerator : IIncrementalGenerator {
     // The runtime format matches TypeNameFormatter.Format() -- critical for _isEventWithoutPerspectives.
     var (eventTypes, eventTypesCodeGen) = _extractEventTypes(singleStreamInterfaces, globalInterfaces);
 
+    ITypeSymbol[] appliedEvents = [
+      .. singleStreamInterfaces.SelectMany(i => i.TypeArguments.Skip(1))
+        .Concat(globalInterfaces.SelectMany(i => i.TypeArguments.Skip(2)))
+        .Distinct<ITypeSymbol>(SymbolEqualityComparer.Default)
+    ];
+
     return new PerspectiveRegistryInfo(
         ClassName: className,
         SimpleName: simpleName,
@@ -174,8 +181,30 @@ public class PerspectiveRunnerRegistryGenerator : IIncrementalGenerator {
         EventTypesCodeGen: [.. eventTypesCodeGen.Distinct()],
         AllowsMixed: _allowsMixedEphemeralAndSourced(classSymbol),
         AllowsMixedStreams: MixedStreamOptIn.AllowsStreams(classSymbol),
-        MixedStreamPairs: _mixedStreamPairs(singleStreamInterfaces, globalInterfaces)
+        MixedStreamPairs: _mixedStreamPairs(singleStreamInterfaces, globalInterfaces),
+        UnconditionalPurges: _unconditionalPurges(classSymbol, singleStreamInterfaces, globalInterfaces),
+        // #3013: a keyed perspective's rows are keyed by the stream and a row key, so it has no fold on read of one row.
+        IsSingleStream: globalInterfaces.Count == 0 && KeyedModelDiscovery.KeyedModelsOf(classSymbol).Count == 0,
+        KeepsNoRewindFloor: EphemeralConsumption.KeepsNoRewindFloor(classSymbol, appliedEvents)
     );
+  }
+
+  /// <summary>
+  /// The events whose implementing Apply can only purge the row, in the stored names the runtime compares (#2314), by
+  /// the runner's own terminal-purge rule (<see cref="PerspectiveRunnerGenerator.CanOnlyPurge"/>), or null when none can.
+  /// Each event's Apply is the first interface member named Apply that takes it as its second parameter, as the runner
+  /// dispatches it; an event no such member takes (an interface that applies it by another name) is never listed.
+  /// </summary>
+  private static EquatableArray<string>? _unconditionalPurges(
+      INamedTypeSymbol classSymbol, List<INamedTypeSymbol> singleStreamInterfaces, List<INamedTypeSymbol> globalInterfaces) {
+    var declared = classSymbol.AllInterfaces.SelectMany(static i => i.GetMembers("Apply").OfType<IMethodSymbol>()).ToList();
+    string[] purges = [.. singleStreamInterfaces.SelectMany(i => i.TypeArguments.Skip(1))
+      .Concat(globalInterfaces.SelectMany(i => i.TypeArguments.Skip(2)))
+      .Distinct<ITypeSymbol>(SymbolEqualityComparer.Default)
+      .Where(e => declared.FirstOrDefault(m => SymbolEqualityComparer.Default.Equals(m.Parameters.Skip(1).Select(static p => p.Type).FirstOrDefault(), e)) is { } member
+        && PerspectiveRunnerGenerator.CanOnlyPurge(classSymbol.FindImplementationForInterfaceMember(member) as IMethodSymbol))
+      .Select(TypeNameUtilities.FormatTypeNameForRuntime)];
+    return purges.Length == 0 ? null : purges;
   }
 
   /// <summary>
@@ -275,7 +304,7 @@ public class PerspectiveRunnerRegistryGenerator : IIncrementalGenerator {
     var source = new StringBuilder();
 
     _appendFileHeader(source, namespaceName);
-    _appendRegistryClass(source, perspectives, collectiveEventTypes);
+    _appendRegistryClass(source, perspectives, collectiveEventTypes, assemblyName);
     _appendExtensionsClass(source, perspectives);
     _appendModuleInitializerClass(source, perspectives.Length, assemblyName);
 
@@ -333,7 +362,7 @@ public class PerspectiveRunnerRegistryGenerator : IIncrementalGenerator {
   /// <summary>
   /// Appends the PerspectiveRunnerRegistry class with GetRunner, GetRegisteredPerspectives, and GetEventTypes.
   /// </summary>
-  private static void _appendRegistryClass(StringBuilder source, ImmutableArray<PerspectiveRegistryInfo> perspectives, ImmutableArray<string?> collectiveEventTypes) {
+  private static void _appendRegistryClass(StringBuilder source, ImmutableArray<PerspectiveRegistryInfo> perspectives, ImmutableArray<string?> collectiveEventTypes, string assemblyName) {
     source.AppendLine("/// <summary>");
     source.AppendLine($"/// Auto-generated registry for {perspectives.Length} perspective runner(s).");
     source.AppendLine("/// Provides zero-reflection lookup for PerspectiveWorker (AOT-compatible).");
@@ -355,7 +384,7 @@ public class PerspectiveRunnerRegistryGenerator : IIncrementalGenerator {
     source.AppendLine("      IServiceProvider serviceProvider) {");
     source.AppendLine();
     source.AppendLine("    return perspectiveName switch {");
-    foreach (var perspective in perspectives.OrderBy(p => p.ClrTypeName)) {
+    foreach (var perspective in perspectives.OrderBy(p => p.ClrTypeName, StringComparer.Ordinal)) {
       source.AppendLine($"      \"{perspective.ClrTypeName}\" => serviceProvider.GetRequiredService<{perspective.RunnerName}>(),");
     }
     source.AppendLine("      _ => null");
@@ -365,14 +394,14 @@ public class PerspectiveRunnerRegistryGenerator : IIncrementalGenerator {
 
     // GetRegisteredPerspectives()
     source.AppendLine("  private static readonly PerspectiveRegistrationInfo[] _registeredPerspectives = [");
-    foreach (var perspective in perspectives.OrderBy(p => p.ClrTypeName)) {
+    foreach (var perspective in perspectives.OrderBy(p => p.ClrTypeName, StringComparer.Ordinal)) {
       var eventTypesArray = string.Join(", ", perspective.EventTypes.Select(e => $"\"{e}\""));
       source.AppendLine("    new PerspectiveRegistrationInfo(");
       source.AppendLine($"      \"{perspective.ClrTypeName}\",");
       source.AppendLine($"      \"{perspective.ClassName}\",");
       source.AppendLine($"      \"{perspective.ModelType}\",");
       source.AppendLine($"      [{eventTypesArray}]");
-      source.AppendLine(_initializer(perspective));
+      source.AppendLine(_initializer(perspective, assemblyName));
     }
     source.AppendLine("  ];");
     source.AppendLine();
@@ -420,10 +449,12 @@ public class PerspectiveRunnerRegistryGenerator : IIncrementalGenerator {
 
   /// <summary>
   /// The close of one registration with its object initializer: the mixing opt-in (#2250), the stream allowance and the
-  /// mixed pairs it applies (#2255), each only when set.
+  /// mixed pairs it applies (#2255), and the event types whose Apply can only purge (#2314), each only when set.
   /// </summary>
-  private static string _initializer(PerspectiveRegistryInfo perspective) {
-    var members = new List<string>(3);
+  private static string _initializer(PerspectiveRegistryInfo perspective, string assemblyName) {
+    var members = new List<string>(6) {
+      $"ServiceName = \"{assemblyName}\"",
+    };
     if (perspective.AllowsMixed) {
       members.Add("AllowsMixedEphemeralAndSourced = true");
     }
@@ -433,7 +464,13 @@ public class PerspectiveRunnerRegistryGenerator : IIncrementalGenerator {
     if (perspective.MixedStreamPairs is { } pairs) {
       members.Add($"MixedStreamPairs = [{string.Join(", ", pairs)}]");
     }
-    return members.Count == 0 ? "    )," : $"    ) {{ {string.Join(", ", members)} }},";
+    if (perspective.UnconditionalPurges is { } purges) {
+      members.Add($"UnconditionalPurgeEventTypes = [{string.Join(", ", purges.Select(static p => $"\"{p}\""))}]");
+    }
+    if (perspective.KeepsNoRewindFloor) {
+      members.Add("KeepsNoRewindFloor = true");
+    }
+    return $"    ) {{ {string.Join(", ", members)} }},";
   }
 
   /// <summary>
@@ -462,10 +499,14 @@ public class PerspectiveRunnerRegistryGenerator : IIncrementalGenerator {
     source.AppendLine("    global::Whizbang.Core.Perspectives.PerspectiveRunnerRegistryServiceCollectionExtensions.AddPerspectiveRunnerRegistryContribution<PerspectiveRunnerRegistry>(services);");
     source.AppendLine();
 
-    foreach (var perspective in perspectives.OrderBy(p => p.SimpleName)) {
+    foreach (var perspective in perspectives.OrderBy(p => p.SimpleName, StringComparer.Ordinal)) {
       source.AppendLine($"    services.AddScoped<{perspective.ClassName}>();");
       source.AppendLine($"    services.AddScoped<{perspective.RunnerName}>();");
     }
+    foreach (var modelType in perspectives.Select(static p => p.ModelType).Distinct(StringComparer.Ordinal).OrderBy(static m => m, StringComparer.Ordinal)) {
+      source.AppendLine($"    global::Whizbang.Core.Perspectives.PerspectiveStoreServiceCollectionExtensions.TryAddPerspectiveStore<{modelType}>(services);");
+    }
+    _appendStreamModelRegistrations(source, perspectives);
 
     source.AppendLine();
     source.AppendLine("    // TURNKEY: Register shutdown service BEFORE workers (LIFO: stops AFTER workers)");
@@ -489,6 +530,34 @@ public class PerspectiveRunnerRegistryGenerator : IIncrementalGenerator {
     source.AppendLine("  }");
     source.AppendLine("}");
     source.AppendLine();
+  }
+
+  /// <summary>
+  /// The fold on read of each perspective keyed by a single stream (#2640): IStreamModel of its model, over its runner, so
+  /// a receptor injects it with nothing to wire. A model a global perspective maintains is keyed by its partition, not a
+  /// stream, and a model two perspectives maintain has two folds, neither of them the model's; neither gets one, and a
+  /// request for one is WHIZ901. TryAdd, because every perspective assembly a host loads generates this registration.
+  /// </summary>
+  /// <tests>tests/Whizbang.Generators.Tests/PerspectiveStreamModelRegistrationTests.cs</tests>
+  private static void _appendStreamModelRegistrations(StringBuilder source, ImmutableArray<PerspectiveRegistryInfo> perspectives) {
+    var foldable = perspectives
+      .GroupBy(p => p.ModelType, StringComparer.Ordinal)
+      .Where(g => g.Count() == 1 && g.First().IsSingleStream)
+      .Select(g => g.First())
+      .OrderBy(p => p.SimpleName, StringComparer.Ordinal)
+      .ToList();
+    if (foldable.Count == 0) {
+      return;
+    }
+    source.AppendLine();
+    source.AppendLine("    // The fold on read of each perspective keyed by a single stream (#2640)");
+    foreach (var perspective in foldable) {
+      source.AppendLine(
+        "    global::Microsoft.Extensions.DependencyInjection.Extensions.ServiceCollectionDescriptorExtensions"
+        + $".TryAddScoped<global::Whizbang.Core.Perspectives.IStreamModel<{perspective.ModelType}>>(services, "
+        + $"sp => new global::Whizbang.Core.Perspectives.StreamModel<{perspective.ModelType}>("
+        + $"global::Microsoft.Extensions.DependencyInjection.ServiceProviderServiceExtensions.GetRequiredService<{perspective.RunnerName}>(sp), sp));");
+    }
   }
 
   /// <summary>
@@ -534,6 +603,8 @@ public class PerspectiveRunnerRegistryGenerator : IIncrementalGenerator {
 /// <param name="AllowsMixed">Whether the perspective carries [DangerouslyAllowMixedEphemeralAndSourcedEvents] (#2250)</param>
 /// <param name="AllowsMixedStreams">Whether that attribute sets Streams = MixedStreams.Allow (#2255)</param>
 /// <param name="MixedStreamPairs">The generated MixedStreamPair constructions of the (ephemeral, Sourced) pairs it applies, or null (#2255)</param>
+/// <param name="UnconditionalPurges">Runtime-format event types whose Apply can only purge the row, or null (#2314)</param>
+/// <param name="IsSingleStream">Whether every interface the perspective implements keys its rows by one stream (#2640)</param>
 internal sealed record PerspectiveRegistryInfo(
     string ClassName,
     string SimpleName,
@@ -544,5 +615,8 @@ internal sealed record PerspectiveRegistryInfo(
     EquatableArray<string> EventTypesCodeGen,
     bool AllowsMixed = false,
     bool AllowsMixedStreams = false,
-    EquatableArray<string>? MixedStreamPairs = null
+    EquatableArray<string>? MixedStreamPairs = null,
+    EquatableArray<string>? UnconditionalPurges = null,
+    bool IsSingleStream = true,
+    bool KeepsNoRewindFloor = false
 );

@@ -8,6 +8,7 @@ using Npgsql;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
 using TUnit.Core;
+using Whizbang.Data.EFCore.Postgres.Tests.TestSupport;
 using Whizbang.Data.Postgres;
 using Whizbang.Generators.Shared.Models;
 using Whizbang.Testing.Containers;
@@ -32,35 +33,45 @@ namespace Whizbang.Data.EFCore.Postgres.Tests.Migrations;
 /// A fleet that started together once left every table unconverted that way, without a line above
 /// debug level to say so.
 /// </para>
+/// <para>
+/// On the cleanup-horizon server, not the shared container. After a rewrite the phase waits for every writing
+/// transaction older than it in any database of the server, because while one runs every new snapshot, the index
+/// build's included, still sees the rows the rewrite superseded. On the shared container that is every other test's
+/// transaction: a full run held one past the phase's 30 seconds, the phase warned and returned as designed, and the
+/// index built next met the old rendering. See <see cref="CleanupHorizonServer"/>.
+/// </para>
 /// </remarks>
 /// <docs>operations/infrastructure/migrations#statements-that-need-a-commit-between-them</docs>
 [Category("Integration")]
 [Category("Shard1")]
-public class CanonicalTemporalRewritePhaseTests : IAsyncDisposable {
+public class CanonicalTemporalRewritePhaseTests {
   private const long LOCK_ID = 987654321;
   private const int TIMEOUT_SECONDS = 30;
 
+  private string _server = null!;
   private string _databaseName = null!;
   private string _connectionString = null!;
 
   [Before(Test)]
   public async Task SetupAsync() {
-    await SharedPostgresContainer.InitializeAsync();
-
-    var database = await PerTestDatabaseFactory.CreateAsync("rewritephase");
+    _server = await CleanupHorizonServer.ConnectionStringAsync(CancellationToken.None);
+    var database = await PerTestDatabaseFactory.CreateOnServerAsync(_server, "rewritephase");
     _databaseName = database.Name;
     _connectionString = database.ConnectionString;
+
+    await using (var db = new NpgsqlConnection(_connectionString)) {
+      await db.OpenAsync();
+      await CleanupHorizonServer.RefuseAnyOtherServerAsync(db, CancellationToken.None);
+    }
 
     await _executeAsync("CREATE TABLE marker (note text NOT NULL)");
   }
 
   [After(Test)]
-  public async ValueTask DisposeAsync() {
+  public async Task TeardownAsync() {
     if (_databaseName is not null) {
-      await PerTestDatabaseFactory.DropAsync(_databaseName);
+      await PerTestDatabaseFactory.DropFromServerAsync(_server, _databaseName);
     }
-
-    GC.SuppressFinalize(this);
   }
 
   private async Task _executeAsync(string sql) {
@@ -328,11 +339,16 @@ public class CanonicalTemporalRewritePhaseTests : IAsyncDisposable {
       FROM generate_series(1, 200);
       """);
 
-    return [("fence", """
-      UPDATE wh_per_fence
-      SET data = data || jsonb_build_object('OccurredAt',
-            (EXTRACT(EPOCH FROM (data ->> 'OccurredAt')::timestamptz) * 1000000)::bigint)
-      WHERE jsonb_typeof(data -> 'OccurredAt') = 'string';
+    // Marked as rewritten, as every rewrite the phase runs marks a table it changed: the mark is what says row versions
+    // were superseded (#2419).
+    return [("fence", $"""
+      DO $fence$ BEGIN
+        UPDATE wh_per_fence
+        SET data = data || jsonb_build_object('OccurredAt',
+              (EXTRACT(EPOCH FROM (data ->> 'OccurredAt')::timestamptz) * 1000000)::bigint)
+        WHERE jsonb_typeof(data -> 'OccurredAt') = 'string';
+        {IndexStatistics.MarkRewrittenSql("'public'", "'wh_per_fence'")}
+      END $fence$;
       """)];
   }
 
@@ -444,6 +460,37 @@ public class CanonicalTemporalRewritePhaseTests : IAsyncDisposable {
     await Assert.That(ran).IsTrue();
     await Assert.That(log.Entries.Any(e => e.Message.Contains("older than", StringComparison.Ordinal)))
       .IsFalse();
+  }
+
+  /// <summary>
+  /// #2419: a pass that converted no row but recorded its bookkeeping (the temporal ledger's row for a table it has not
+  /// seen settled, a stored-form journal entry) superseded nothing an index reads, so it waits for no one either.
+  /// </summary>
+  /// <remarks>
+  /// The record is a write, so the transaction has an id, and the fence waited for every older transaction that has
+  /// written, in any database of the server. On a busy shared server that stalled a restart's schema pass for as long
+  /// as an unrelated transaction ran, up to the command timeout, with nothing above Information in the log. The holder
+  /// here has written, so it is older than the pass by construction, and it stays open until the test ends.
+  /// </remarks>
+  [Test]
+  public async Task APassThatOnlyRecordsItsBookkeepingWaitsForNoOneAsync() {
+    await using var holder = _connect();
+    await holder.OpenAsync();
+    await using var writer = await holder.BeginTransactionAsync();
+    await using (var write = new NpgsqlCommand("INSERT INTO marker (note) VALUES ('older writer')", holder, writer)) {
+      await write.ExecuteNonQueryAsync();
+    }
+    var log = new SignalingListLogger();
+
+    var run = CanonicalTemporalRewritePhase.ApplyAsync(
+      _connect, LOCK_ID, [("ledger only", "INSERT INTO marker (note) VALUES ('ledger row');")], TIMEOUT_SECONDS, log);
+    var first = await Task.WhenAny(run, log.WaitForAsync("older than")).WaitAsync(_signalTimeout);
+
+    await Assert.That(first).IsSameReferenceAs(run)
+      .Because("no table was rewritten, so no superseded row version can meet an index, and the older writer is unrelated");
+    await Assert.That(await run).IsTrue();
+    await Assert.That(log.Entries.Any(e => e.Message.Contains("older than", StringComparison.Ordinal))).IsFalse();
+    await writer.RollbackAsync();
   }
 
   /// <summary>Nothing to rewrite takes no lock and opens no connection.</summary>

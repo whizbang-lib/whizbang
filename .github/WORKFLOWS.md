@@ -23,8 +23,12 @@ names, the version rules, and recovery. This file is only a map of the workflow 
 | Mutation Testing | `mutation.yml` | dispatch | Stryker mutation runs (see `ai-docs/mutation-testing.md`) |
 | Analyzer Sweep | `analyzer-sweep.yml` | dispatch | Runs every analyzer across the solution |
 | Build Cost Timing | `build-cost-timing.yml` | PRs and `develop` pushes that change a generator project, the repository's analyzers or the benchmark; schedule (weekly); dispatch | Advisory: times every generator and analyzer over a large generated consumer against `build-cost-thresholds.json` (#1651). Not required and not read by `Gate · CI result`; moved out of CI so it no longer runs on every event (#2068) |
+| Reproducible Build | `reproducible-build.yml` | schedule (weekly, `develop`); dispatch | Builds the commit twice, independently (two runners, two checkout paths), and fails unless every package is byte-identical (#2484). `ci.yml` runs the same check (`Build · Reproducible build`) on every release-branch push, where a failure blocks the beta, rc and stable publishes. See `docs/RELEASING.md`, "Reproducible builds" |
 | Test Shard Report | `test-shard-report.yml` | schedule (monthly), dispatch | Measures every test suite and the EFCore shards, and posts the report on the tracking issue (`ai-docs/test-sharding.md`) |
 | Cache Cleanup | `cache-cleanup-scheduled.yml` | schedule, dispatch | Prunes stale Actions caches |
+| Samples with native AOT | `samples-aot.yml` | schedule (nightly, `develop`); dispatch | Publishes every runnable sample with native AOT and fails on any publish error or trim/AOT warning not in `.github/samples-aot-known-failures.txt` (#3117). Too long for every pull request (about 45 minutes); a failing night opens or rewrites one `ci-nightly` issue with the samples table, and a passing night closes it (`.github/scripts/Update-NightlyFailureIssue.ps1`). The library's own native AOT paths are checked on every change by `Test · Native AOT` in `ci.yml` |
+| Samples on Windows and macOS | `samples-cross-os.yml` | PRs and `develop` pushes that change the samples, the library, the build settings or the SDK setup; dispatch | Builds the samples on Windows and macOS (#3119); ci.yml builds them on Linux through `Whizbang.slnx`, so there is no Linux leg. Windows builds on every run; macOS on every push and dispatch, and on a pull request only when it touches `.github/samples-macos-paths.txt`. A macOS leg GitHub never gives a runner is re-run by `CI runner fallback`; not a required check |
+| Upstream workaround fixes | `upstream-workarounds.yml` | schedule (weekly, Mondays); dispatch | Asks GitHub about every upstream issue or pull request in `.github/upstream-workarounds.txt`; one closed as completed or merged gets one `upstream-fixed` issue naming the paths and what to remove (the open one is rewritten, a closed one is left closed, so never a duplicate). A failed API call fails the run. Writes only on `develop`; a dispatch from a branch reports what it would do (`.github/scripts/Update-UpstreamFixedIssue.ps1`). The list is kept in step with the code's `upstream-workaround:` markers by `Test-UpstreamWorkarounds.ps1` in Test · Pipeline scripts |
 | Mirror CI images | `mirror-ci-images.yml` | dispatch, schedule (weekly), `develop` pushes and PRs that change `.github/ci-images.txt` | Copies the Docker Hub images CI pulls to `ghcr.io/whizbang-lib/ci-mirror` (`ai-docs/ci-image-mirror.md`) |
 | Notify PR Created / Merged | `notify-pr-created.yml`, `notify-pr-merged.yml` | PRs | Push notifications |
 
@@ -33,10 +37,11 @@ names, the version rules, and recovery. This file is only a map of the workflow 
 | File | Used by | Purpose |
 |---|---|---|
 | `reusable-build.yml` | CI | Compile, hash the assemblies (determinism manifest), upload the build, instrument the test-side copies for coverage while it uploads |
-| `reusable-test-*.yml` | CI | One suite each: unit, component, PostgreSQL, InMemory, RabbitMQ, Service Bus, Azure Blob, general integration. One leg per target framework the build names (`test-frameworks`): `Run suite (net10.0)` and `Run suite (net11.0)` on a release build, `Run suite` otherwise |
+| `reusable-test-*.yml` | CI | One suite each: unit, component, PostgreSQL, InMemory, RabbitMQ, Service Bus, Azure Blob, general integration. One leg per target framework the build names (`test-frameworks`): `Run suite (net10.0)` and `Run suite (net11.0)` on a release build, `Run suite` otherwise. Only the leg on the coverage framework (`coverage-framework`, net11.0) collects and uploads coverage (#2135) |
 | `reusable-quality-build.yml` | CI | Quality's first half, where the scanner runs (a PR, or main): SonarScanner begin and the analysis build, beside the suites; hands its analysis state to the second half |
 | `reusable-quality.yml` | CI | Quality's second half, once every suite has finished: the coverage merge and gates, SonarScanner end and the PR comment, on this run's or a covering run's coverage |
 | `reusable-pack.yml` | CI, Release Prerelease | Pack a tested build without rebuilding |
+| `reusable-reproducible-build.yml` | CI (release-branch pushes), Reproducible Build | Two independent builds of what ships at one version, compared entry by entry (`.github/scripts/Compare-PackageSets.ps1`); the differing entries are uploaded when they differ |
 | `reusable-version.yml` | CI | Resolve the version (release PR title, release branch name, or GitVersion) |
 | `reusable-mutation.yml` | Mutation Testing | One mutation run |
 | `nuget-push.yml` | every publish path | The only workflow nuget.org's trusted publishing accepts; attests, then pushes |
@@ -56,6 +61,11 @@ Shared data: `.github/nuget-packages.txt` (the packages every full publish ships
 `.github/inert-paths.txt` (paths that cannot affect the build or tests, read through
 `.github/scripts/Test-InertDiff.ps1`). The rules of the one required check, `Gate · CI result`, are
 `.github/scripts/Test-CiResult.ps1`, with tests in `.github/scripts/tests/` run by `Test · Pipeline scripts`.
+Those tests also fail a workflow that reads a step output (`steps.<id>.outputs.<name>`) its step never writes,
+which Actions would otherwise read as an empty string (`.github/scripts/Find-UnwrittenStepOutputs.ps1`, #2648):
+a step writes an output on a `$GITHUB_OUTPUT` line, through a local action's `outputs:`, through a third-party
+action listed in that script with its declared outputs, or by a `# Step outputs: a, b` line on a repository
+script, or in a run block, that builds its names at run time.
 The build, test and analysis reusables take a `runs-on` input (JSON, default `"ubuntu-latest"`) that CI fills
 from `Plan · Pick runners` (below); every other caller leaves it unset.
 
@@ -129,7 +139,8 @@ a table saying which tier each class got and, for a GitHub-hosted class, why the
    requests never reach the pool. The runner-pool app can read the runner group; the group lets this
    repository in (visibility "all", or "selected" with this repository selected), allows public
    repositories, and is not restricted to selected workflows; an online, idle runner carries every label
-   of the class; and this repository's jobs already queued for those runners leave one spare.
+   of the class and has a recent passing self-check showing what the class needs (below); and this
+   repository's jobs already queued for those runners leave one spare.
 2. **`ubuntu-latest`.** Anything else: an untrusted run, a missing token, an API error, a timeout (10
    seconds a request, 60 for the whole picker), or an unexpected response.
 
@@ -143,6 +154,52 @@ a table saying which tier each class got and, for a GitHub-hosted class, why the
 | `analyze` | none: never the pool | Analyze · Quality build, Analyze · Quality | The two halves of Quality (#2068) must check out at the same path, since the scan's state names files absolutely, which GitHub-hosted runners guarantee; and on a release PR the second half still waits up to an hour for its release-branch run's coverage, holding whatever machine it is on |
 | `linux` | `self-hosted`, `whizbang`, `Linux`, `X64` | none today | For a Linux-only job with no containers |
 
+**Self-checks: capability, not just liveness (#1880).** A machine can be online and idle and still unable
+to do the job (no PowerShell, a full disk, an upload too slow for the compile's artifacts, a broken
+Docker). `Runner self-check` (`runner-self-check.yml`, every 6 hours and by hand) runs
+`.github/scripts/Test-CiRunnerCapability.ps1` on each online pool machine and records the result as an
+Actions cache entry, `ci-runner-check/v1/<runner>/<ok|fail>/up-<MB/s>/docker-<yes|no>/<nonce>`; the key is
+the record and its creation time says when. The picker sends a job only to a machine whose latest record
+passed within `RUNNER_POOL_CHECK_MAX_AGE_HOURS`; `compile` also needs an upload speed of at least
+`RUNNER_POOL_MIN_UPLOAD_MBPS` (it uploads the build, about 1 GB), and `linux-docker` a working Docker. A
+machine passes with PowerShell 7 or later and `RUNNER_POOL_MIN_DISK_GB` free. A machine with no record
+(new, or where the check could not even start, such as one without pwsh) gets no job, so missing is as
+safe as failing; the summary of Pick runners names each skipped machine and why. The weekly cache cleanup
+leaves these records alone. The upload speed includes the upload action's start-up, so it is a lower bound.
+
+**Fallback when a pool machine never starts a job or is lost during one (#1880).** GitHub cannot move a
+queued job to another runner, nor re-run one job while its run is going, so the fallback works at the
+run's edges. Rules: `.github/scripts/Invoke-CiRunnerFallback.ps1`.
+
+- `Plan · Watch self-hosted jobs` (`ci.yml`, job `runner-watch`) runs on `ubuntu-latest` only when the
+  plan sent a class to the pool. A pool job is stuck once it has been queued 10 minutes with no online
+  machine carrying its labels, or 45 minutes whatever the machines say. When a job is stuck and no other
+  job of the run is still running, the watcher starts `CI runner fallback` and cancels the run.
+- `CI runner fallback` (`ci-runner-fallback.yml`, from the default branch) re-runs the run's failed jobs
+  when the watcher canceled it, or when CI failed and every failed job was a pool job whose machine was
+  lost (its annotations say it lost communication, received a shutdown signal, exceeded its time, or was
+  never acquired), or the gate failing after it. If any job failed for another reason, nothing is re-run:
+  a re-run would not change the result, and no flaky test gets a second try. At most 3 attempts. It also
+  re-runs a failed `Samples on Windows and macOS` run whose every failed job was never acquired by a
+  GitHub-hosted runner: no step ran and its annotation says no runner took it. A leg that ran a step and
+  failed is a build failure, and nothing is re-run.
+- The re-run jobs take `ubuntu-latest` (next paragraph), and must pass there: no gate is relaxed.
+
+The trade-off: the watcher never touches a running job, so a slow but alive machine is left to the job's
+own timeout rather than run twice, and it cancels only once nothing else is running, so no finished work
+is thrown away; the cost is that a stuck job is noticed up to the run's longest job later. A job queued
+behind a busy but alive machine waits its turn up to 45 minutes before it counts as stuck. A job that times
+out on a pool machine is treated as lost and re-run on `ubuntu-latest` once. **The merge queue is not
+covered:** the queue removes the pull request when its run fails or is canceled, and a re-run of that run
+cannot put it back, so the pull request must be queued again.
+
+**Re-runs re-plan (#1880).** The picker's `attempt` output says which attempt its plan is for, and every
+routed job (and every reusable workflow, through its `runner-plan-attempt` input) takes the plan only in
+that attempt. "Re-run failed jobs" does not re-run the picker, so the jobs it re-runs go to
+`ubuntu-latest` instead of labels chosen for an earlier attempt, which may name a machine that has since
+left the pool. "Re-run all jobs" re-runs the picker, so its plan is fresh. A test fails if a routed job
+reads the plan without the attempt check.
+
 **Coverage from another checkout.** The build's coverage source-root mappings name the build machine's
 checkout. A suite that checks out anywhere else (a team machine, Windows, macOS) rewrites them first
 with `.github/scripts/Update-CoverageSourceRoots.ps1`, or the collector writes empty reports while every
@@ -151,7 +208,7 @@ Windows paths; the quality gate's merge normalizes them to repository-relative p
 
 Not routed, always `ubuntu-latest`: the planning and gate jobs (small, and the gate must not depend on a
 machine), `Build · Generator and analyzer timing` (`build-cost-timing.yml`; its thresholds were measured on GitHub-hosted runners),
-`Build · Verify rebuild matches the tested build`, `Build · Pack` and every publish, release, signing and
+`Build · Verify rebuild matches the tested build`, `Build · Reproducible build` (its two builds are the independent rebuild a consumer can repeat), `Build · Pack` and every publish, release, signing and
 attestation job (what reaches nuget.org is built and attested on GitHub-hosted runners), and the report
 and notification jobs.
 
@@ -166,6 +223,9 @@ runner group is `Default` unless the `RUNNER_POOL_GROUP` variable names another.
 |---|---|
 | `RUNNER_POOL_DISABLED` | `true` turns the self-hosted tier off without touching the secrets |
 | `RUNNER_POOL_GROUP` | The runner group holding the pool. Default `Default` |
+| `RUNNER_POOL_CHECK_MAX_AGE_HOURS` | How old a machine's latest passing self-check may be. Default `24` |
+| `RUNNER_POOL_MIN_UPLOAD_MBPS` | The upload speed, in MB/s, a self-check must have measured for the `compile` class. Default `10` |
+| `RUNNER_POOL_MIN_DISK_GB` | The free disk a machine needs to pass its self-check. Default `20` |
 
 **One-time setup for the self-hosted tier (owner).** All three are needed; until then the tier is skipped.
 
@@ -194,11 +254,15 @@ runner group is `Default` unless the `RUNNER_POOL_GROUP` variable names another.
   `git config --system core.longpaths true`): the test output paths are deep.
 - A machine that is not wiped between jobs is fine for the `any-os` jobs: the checkout's clean removes
   the previous job's build and test results, and `dotnet-coverage` is installed with `update`.
-- Register it in the runner group, then add `whizbang` (and `docker` where it applies). Watch one run's
-  Pick runners summary to confirm the class it serves.
+- Register it in the runner group, then add `whizbang` (and `docker` where it applies). Run
+  `Runner self-check` by hand (Actions > Runner self-check > Run workflow): until it passes there, the
+  machine gets no job. Watch one run's Pick runners summary to confirm the class it serves.
+- A machine that leaves the pool (sleeps, is rebuilt, loses its network) needs no label change: it drops
+  out when it goes offline or its self-check goes stale, and the fallback above covers the jobs it held.
 
 **Limits.** The picker decides once, at the start of the run, so a machine that is idle then may be busy
-when a later job of the run starts, and that job waits for it rather than falling back. Every job of a
+when a later job of the run starts, and that job waits for it (up to the watcher's 45 minutes) rather than
+falling back. Every job of a
 class in the run goes to the same label set, so one pool machine serves a run's jobs of that class one
 at a time; the pool pays off when it has a machine per concurrent job. Only this repository's queue is
 visible; other repositories' load shows up only as busy runners.

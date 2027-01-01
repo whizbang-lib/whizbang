@@ -98,6 +98,36 @@ public class CutsCarryTheirDigestCoordinatorTests : EFCoreTestBase {
       .IsEmpty().Because("a carried part of another type is not added to a type the answer was not asked for");
   }
 
+  /// <summary>
+  /// The rule the owner accepted for #2927, locked in: a bucket whose carried detail rolled off still adds what its cut
+  /// removed to a whole-history recompute (its stored digest without its live events), not nothing. The bucket is the
+  /// origin's exact record of what it cut; were it to add nothing, the whole-history answer would be the survivors alone,
+  /// and every consumer that holds the cut events would read them as a surplus that no repair or re-check ever heals.
+  /// </summary>
+  /// <docs>resilience/stream-integrity#cuts-carry-their-digest</docs>
+  [Test]
+  public async Task ARolledOffBucket_StillAddsWhatItsCutRemoved_SoAWholeHistoryComparisonFindsNoSurplusAsync() {
+    await using var ctx = CreateDbContext();
+    var coordinator = new EFCoreWorkCoordinator<WorkCoordinationDbContext>(ctx, _json());
+    var stream = (Guid)TrackedGuid.New();
+    var ids = await _emitAsync(stream, 4);
+    var beforeTheCut = await coordinator.ComputeStreamDigestsAsync(null, [TYPE], TimeSpan.Zero);
+
+    await _carryAsync(stream, through: ids[1]);
+    await _executeAsync("SELECT wh_roll_off_carried_detail(INTERVAL '0 seconds', 1000)");
+    await Assert.That(await _scalarAsync(
+        "SELECT COUNT(*) FROM wh_stream_digests WHERE stream_id = @s AND carried_at IS NOT NULL AND carried_count IS NULL", ("s", stream)))
+      .IsEqualTo(1L).Because("precondition: the cut carried the stream and its detail rolled off");
+
+    var wholeHistory = await coordinator.ComputeStreamDigestsAsync(null, [TYPE], TimeSpan.Zero);
+
+    await Assert.That(wholeHistory.Single().EventCount).IsEqualTo(4)
+      .Because("the rolled-off bucket adds the two events its cut removed; adding nothing would answer the two survivors, "
+        + "and a consumer holding all four would record a surplus that never heals");
+    await Assert.That(_describe(wholeHistory)).IsEqualTo(_describe(beforeTheCut))
+      .Because("the whole-history answer after the cut and the roll-off is the answer from before the cut, every lane");
+  }
+
   [Test]
   public async Task ComputeStreamDigestsForChunkAsync_FullHistoryAddsTheCarriedPart_AWindowDoesNotAsync() {
     await using var ctx = CreateDbContext();

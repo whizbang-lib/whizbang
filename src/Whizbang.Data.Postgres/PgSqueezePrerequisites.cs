@@ -84,7 +84,7 @@ public static class PgSqueezePrerequisites {
       DbConnection connection, string table, CancellationToken cancellationToken) {
     ArgumentNullException.ThrowIfNull(connection);
     ArgumentException.ThrowIfNullOrWhiteSpace(table);
-    await using var command = connection.CreateCommand();
+    await using var command = connection.CreateWhizbangCommand();
     command.CommandText = SQL;
     var parameter = command.CreateParameter();
     parameter.ParameterName = "q";

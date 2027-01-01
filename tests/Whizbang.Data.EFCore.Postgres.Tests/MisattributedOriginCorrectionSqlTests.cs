@@ -37,7 +37,7 @@ namespace Whizbang.Data.EFCore.Postgres.Tests;
 /// <docs>resilience/stream-integrity#an-origin-that-does-not-own-the-type</docs>
 [Category("Integration")]
 [Category("Shard5")]
-public class MisattributedOriginCorrectionSqlTests : EFCoreTestBase {
+public partial class MisattributedOriginCorrectionSqlTests : EFCoreTestBase {
   private const string ORDERS_TYPE = "App.Contracts.Orders.Placed, App.Contracts";
   private const string RELAY_TYPE = "App.Contracts.Relay.Forwarded, App.Contracts";
   private const string TENANT = "tenant-a";
@@ -328,6 +328,81 @@ public class MisattributedOriginCorrectionSqlTests : EFCoreTestBase {
     await Assert.That((await _originOfAsync(conn, row)).Origin).IsEqualTo(_orders);
   }
 
+  // ── #3047: another service's events in the local lane ─────────────────
+
+  [Test]
+  public async Task Step_ReturnsAnotherServicesEventsFromTheLocalLane_AndThenOnlyThoseWrittenSinceAsync() {
+    await using var conn = await _openAsync();
+    await _claimAsync(conn, "app.contracts.orders", _orders, "orders-svc");
+    var stream = TrackedGuid.New().Value;
+    var first = await _storeWrittenByAsync(conn, stream, 1, "orders-svc");
+    var second = await _storeWrittenByAsync(conn, stream, 2, "orders-svc");
+    var mine = await _storeWrittenByAsync(conn, stream, 3, "this-svc");
+    var relayed = await _storeWrittenByAsync(conn, stream, 4, "relay-svc");   // relay is not a known service yet
+    var logger = new ListLogger();
+    var measured = new List<long>();
+    using var listener = _listen(measured);
+    var services = _services(new StreamIntegrityOptions { ReattributionBatchSize = 1, MaxReattributionBatchesPerPass = 1 });
+    var step = new MisattributedOriginCorrectionStep(logger);
+
+    var cycle1 = await step.CorrectAsync(services, CancellationToken.None);
+    var cycle2 = await step.CorrectAsync(services, CancellationToken.None);
+    var cycle3 = await step.CorrectAsync(services, CancellationToken.None);
+    var cycle4 = await step.CorrectAsync(services, CancellationToken.None);
+
+    await Assert.That((cycle1.ReturnedToWriters, cycle2.ReturnedToWriters, cycle3.ReturnedToWriters, cycle4.ReturnedToWriters))
+      .IsEqualTo((1L, 1L, 0L, 0L)).Because("each cycle reads one page of its bound, lowest position first");
+    await Assert.That((await _originOfAsync(conn, first)).Origin).IsEqualTo(_orders).Because("its first hop names orders, which wrote it");
+    await Assert.That((await _originOfAsync(conn, second)).Origin).IsEqualTo(_orders);
+    await Assert.That((await _originOfAsync(conn, mine)).Origin).IsNull().Because("its first hop names no known service");
+    await Assert.That((await _originOfAsync(conn, relayed)).Origin).IsNull().Because("relay is not a known service under this map");
+
+    // #3087: the walk parked at the lane's end reads what is written above it, under the same map.
+    var late = await _storeWrittenByAsync(conn, stream, 5, "orders-svc");
+    var same = await step.CorrectAsync(services, CancellationToken.None);
+    await Assert.That(same.ReturnedToWriters).IsEqualTo(1L).Because("a row written after the walk parked is read by the next cycle");
+    await Assert.That((await _originOfAsync(conn, late)).Origin).IsEqualTo(_orders);
+
+    // A changed map walks the lane again from its start: a service it now knows names rows the walk had passed.
+    await _claimAsync(conn, "app.contracts.relay", _relay, "relay-svc");
+    long changed = 0;
+    for (var cycle = 0; cycle < 5; cycle++) {
+      changed += (await step.CorrectAsync(services, CancellationToken.None)).ReturnedToWriters;
+    }
+    await Assert.That(changed).IsEqualTo(1L).Because("the five rows are walked again, one page per cycle");
+    await Assert.That((await _originOfAsync(conn, relayed)).Origin).IsEqualTo(_relay)
+      .Because("its first hop names relay, known once relay announced its domain");
+
+    await Assert.That(logger.Entries.Count(e => e.Level == LogLevel.Warning && e.Message.Contains(ORDERS_TYPE, StringComparison.Ordinal)
+      && e.Message.Contains(_orders.ToString(), StringComparison.Ordinal) && e.Message.Contains("#3047", StringComparison.Ordinal)))
+      .IsEqualTo(3).Because("every return is named at Warning: the type and the service that wrote it");
+    listener.RecordObservableInstruments();
+    await Assert.That(measured).IsEquivalentTo([4L]).Because("and counted with the corrections");
+  }
+
+  [Test]
+  public async Task Step_WithOnlyTheDatabaseRegistered_ReturnsAnotherServicesEventsAsync() {
+    await using var conn = await _openAsync();
+    await _claimAsync(conn, "app.contracts.orders", _orders, "orders-svc");
+    var row = await _storeWrittenByAsync(conn, TrackedGuid.New().Value, 1, "orders-svc");
+    var bare = new ServiceCollection().AddSingleton(_connection(schema: null)).BuildServiceProvider();
+
+    var result = await new MisattributedOriginCorrectionStep(NullLogger.Instance).CorrectAsync(bare, CancellationToken.None);
+
+    await Assert.That(result.ReturnedToWriters).IsEqualTo(1L);
+    await Assert.That((await _originOfAsync(conn, row)).Origin).IsEqualTo(_orders);
+  }
+
+  /// <summary>#3047: a row of this service's own lane whose stored first hop names <paramref name="writer"/>.</summary>
+  private static async Task<Guid> _storeWrittenByAsync(NpgsqlConnection conn, Guid stream, int version, string writer) {
+    var id = await _storeAsync(conn, stream, version, ORDERS_TYPE, origin: null, originSequence: null);
+    await _executeAsync(conn, """
+      INSERT INTO wh_event_body (event_id, event_data, metadata)
+      VALUES (@id, '{}'::jsonb, jsonb_build_object('Hops', jsonb_build_array(jsonb_build_object('si', jsonb_build_object('sn', @writer::text)))))
+      """, ("id", id), ("writer", writer));
+    return id;
+  }
+
   [Test]
   public async Task FromServices_AndItsArguments_AreCheckedAsync() {
     await Assert.That(MisattributedOriginCorrectionStep.FromServices(new ServiceCollection().AddLogging().BuildServiceProvider())).IsNotNull();
@@ -375,10 +450,11 @@ public class MisattributedOriginCorrectionSqlTests : EFCoreTestBase {
       return connection;
     }, schema);
 
-  private ServiceProvider _services(StreamIntegrityOptions options, RoutingOptions? routing = null) {
+  private ServiceProvider _services(
+      StreamIntegrityOptions options, RoutingOptions? routing = null, PostgresArchiveConnection? connection = null) {
     var metrics = new StreamIntegrityMetrics(new WhizbangMetrics(meterFactory: _meters.GetRequiredService<IMeterFactory>()));
     return new ServiceCollection()
-      .AddSingleton(_connection())
+      .AddSingleton(connection ?? _connection())
       .AddSingleton(Options.Create(options))
       .AddSingleton(Options.Create(routing ?? new RoutingOptions()))
       .AddSingleton(metrics)
@@ -405,8 +481,10 @@ public class MisattributedOriginCorrectionSqlTests : EFCoreTestBase {
     return listener;
   }
 
+  // The seeds are fixture setup (the volume cell writes 82,000 rows in one statement), so the command timeout is a hang
+  // guard only: the 30 s default failed a seed on a loaded server. What a cell measures is each call's plan, never time.
   private async Task<NpgsqlConnection> _openAsync() {
-    var conn = new NpgsqlConnection(ConnectionString);
+    var conn = new NpgsqlConnection(new NpgsqlConnectionStringBuilder(ConnectionString) { CommandTimeout = 300 }.ConnectionString);
     await conn.OpenAsync();
     return conn;
   }

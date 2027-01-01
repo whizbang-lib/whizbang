@@ -126,6 +126,9 @@ public class MessageTypeCatalogGenerator : IIncrementalGenerator {
     // value; #2124: and the superseding group, registered with the type so the write paths stamp it beside the key.
     var superseding = kind == EVENT_KIND ? SupersedingResolver.Resolve(typeSymbol) : default;
 
+    // #2542: the type's sequence integrity, read here so the runtime policy needs no reflection.
+    var sequenceIntegrity = _sequenceIntegrity(typeSymbol);
+
     return new MessageTypeCatalogEntryInfo(
         TypeName: fullTypeName,
         ClrTypeName: clrTypeName,
@@ -141,11 +144,16 @@ public class MessageTypeCatalogGenerator : IIncrementalGenerator {
         IsComposite: _implementsInterface(typeSymbol, COMPOSITE_EVENT_INTERFACE),
         IsCompacted: _implementsInterface(typeSymbol, COMPACTED_EVENT_INTERFACE),
         MaxPayloadBytes: _maxPayloadBytes(typeSymbol),
+        SequenceIntegrity: sequenceIntegrity?.Mode,
+        SequenceHoldMilliseconds: sequenceIntegrity?.HoldMilliseconds ?? 0,
+        SequenceGapWaitMilliseconds: sequenceIntegrity?.GapWaitMilliseconds ?? 0,
         DefaultRouting: _defaultRouting(typeSymbol),
         // WS-3 S4: a terminal event ends its stream. Only an event is stored on a stream, so only an event can be one.
         IsTerminal: kind == EVENT_KIND && _isTerminal(typeSymbol),
         // #1740: the end-of-life policy of the streams an event opens. Only an event opens a stream.
         StreamEndOfLife: kind == EVENT_KIND ? _streamEndOfLife(typeSymbol, clrTypeName) : null,
+        // #3359: an event only a run's stream holds, so every service that references the contracts knows a run by it.
+        RunStreamEvent: kind == EVENT_KIND ? _runStreamEvent(typeSymbol, clrTypeName) : null,
         IsSuperseding: superseding.IsSuperseding,
         SupersedingKey: superseding.Key,
         SupersedingKeyJsonName: superseding.KeyJsonName,
@@ -209,6 +217,39 @@ public class MessageTypeCatalogGenerator : IIncrementalGenerator {
     return null;
   }
 
+  private const string SEQUENCE_INTEGRITY_ATTRIBUTE = "global::Whizbang.Core.Attributes.SequenceIntegrityAttribute";
+  private const string SEQUENCE_INTEGRITY = "global::Whizbang.Core.Messaging.SequenceIntegrity";
+
+  // The type's [SequenceIntegrity] (on it or the nearest base type that declares one; the attribute is inherited),
+  // rendered as the enum member, the hold time and the gap wait (#1627) it names, or null when none does and the configured
+  // default applies.
+  private static (string Mode, int HoldMilliseconds, int GapWaitMilliseconds)? _sequenceIntegrity(INamedTypeSymbol typeSymbol) {
+    for (var type = typeSymbol; type is not null; type = type.BaseType) {
+      var attribute = type.GetAttributes().FirstOrDefault(a =>
+        TypeNameUtilities.IsFullyQualifiedNamed(a.AttributeClass, SEQUENCE_INTEGRITY_ATTRIBUTE));
+      if (attribute?.ConstructorArguments.FirstOrDefault().Value is { } value) {
+        var mode = System.Convert.ToInt32(value, System.Globalization.CultureInfo.InvariantCulture);
+        var literal = mode switch {
+          0 => $"{SEQUENCE_INTEGRITY}.None",
+          1 => $"{SEQUENCE_INTEGRITY}.Bounded",
+          2 => $"{SEQUENCE_INTEGRITY}.UntilStamped",
+          _ => $"({SEQUENCE_INTEGRITY}){mode.ToString(System.Globalization.CultureInfo.InvariantCulture)}",
+        };
+        // The hold time is the optional second argument, which Roslyn supplies with its default when it is omitted.
+        var hold = attribute.ConstructorArguments.Skip(1)
+          .Select(a => System.Convert.ToInt32(a.Value, System.Globalization.CultureInfo.InvariantCulture))
+          .FirstOrDefault();
+        // #1627: the gap wait is a named argument; absent, the receiver takes the configured one.
+        var gapWait = attribute.NamedArguments
+          .Where(a => a.Key == "GapWaitMilliseconds")
+          .Select(a => System.Convert.ToInt32(a.Value.Value, System.Globalization.CultureInfo.InvariantCulture))
+          .FirstOrDefault();
+        return (literal, hold, gapWait);
+      }
+    }
+    return null;
+  }
+
   private const string TERMINAL_EVENT_ATTRIBUTE = "global::Whizbang.Core.Attributes.TerminalEventAttribute";
 
   // [TerminalEvent] on the type or a base type (the attribute is inherited).
@@ -244,6 +285,41 @@ public class MessageTypeCatalogGenerator : IIncrementalGenerator {
       }
     }
     return null;
+  }
+
+  private const string SAGA_INITIATED_EVENT = "global::Whizbang.Sagas.ISagaInitiatedEvent";
+
+  // The saga contracts whose events are stored on the run's own stream, beside the one that opens it. ISagaEvent alone says
+  // only which saga an event belongs to, and ISagaCompensatingEvent is a domain event on a stream of its own.
+  private static readonly string[] _runEventInterfaces = [
+    "global::Whizbang.Sagas.ISagaItemsDispatchedEvent",
+    "global::Whizbang.Sagas.ISagaCompletedEvent",
+    "global::Whizbang.Sagas.ISagaHookEvent",
+    "global::Whizbang.Sagas.ISagaOutcomeEvent",
+    "global::Whizbang.Sagas.ISagaCompletionStalledEvent",
+    "global::Whizbang.Sagas.ISagaCompletionWatchdogTickEvent",
+    "global::Whizbang.Sagas.ISagaContinuationRequestedEvent",
+    "global::Whizbang.Sagas.ISagaStreamEvent",
+  ];
+
+  // The contracts that name an item, whose event may be stored on the item's own stream: never a run's, whatever else it is.
+  private static readonly string[] _itemEventInterfaces = [
+    "global::Whizbang.Sagas.ISagaItemEvent",
+    "global::Whizbang.Sagas.ISagaResetEvent",
+  ];
+
+  // The arguments of the RunStreamEvent an event is registered as (#3359), or null when it is not a run's. An event that
+  // opens a run is its own run stream type, a derived one of its own; any other says only that a stream is some run's,
+  // because contracts do not say which saga an event several of them can store belongs to.
+  private static string? _runStreamEvent(INamedTypeSymbol typeSymbol, string clrTypeName) {
+    if (System.Array.Exists(_itemEventInterfaces, i => _implementsInterface(typeSymbol, i))) {
+      return null;
+    }
+    var name = _literal(clrTypeName);
+    if (_implementsInterface(typeSymbol, SAGA_INITIATED_EVENT)) {
+      return $"{name}, {name}";
+    }
+    return System.Array.Exists(_runEventInterfaces, i => _implementsInterface(typeSymbol, i)) ? $"null, {name}" : null;
   }
 
   // A C# string literal of the value.
@@ -411,7 +487,7 @@ public class MessageTypeCatalogGenerator : IIncrementalGenerator {
     source.AppendLine("  [global::System.Runtime.CompilerServices.ModuleInitializer]");
     source.AppendLine("  internal static void Initialize() {");
     // #2243: named by this assembly, so a host's catalog unions only its own service's
-    source.AppendLine($"    ServiceRegistrationCallbacks.RegisterMessageTypeCatalog({ServiceAssemblyFactsGenerator.Literal(assemblyName)}, static services =>");
+    source.AppendLine($"    ServiceRegistrationCallbacks.RegisterMessageTypeCatalog({CSharpStringLiteral.Of(assemblyName)}, static services =>");
     source.AppendLine("      services.AddSingleton<IMessageTypeCatalog, GeneratedMessageTypeCatalog>());");
     // Message-type [DefaultRouting], registered without DI so the cascade can read it without
     // reflection from any dispatcher, however it was built.
@@ -426,6 +502,16 @@ public class MessageTypeCatalogGenerator : IIncrementalGenerator {
     // [StreamEndOfLife] (#1740), registered without DI so the lifecycle options start from it however they were built.
     foreach (var info in ordered.Where(i => i.StreamEndOfLife is not null)) {
       source.AppendLine($"    global::Whizbang.Core.Archival.StreamEndOfLifeDeclarations.Register(new global::Whizbang.Core.Archival.StreamEndOfLifeDeclaration({info.StreamEndOfLife}));");
+    }
+    // A run's events (#3359), registered without DI and without a closed claim: only the service that runs the saga has one.
+    // An array, so the call compiles in any language version.
+    var runEvents = ordered.Where(i => i.RunStreamEvent is not null).ToList();
+    if (runEvents.Count > 0) {
+      source.AppendLine("    global::Whizbang.Core.Archival.RunStreamDeclarations.RegisterEvents(new global::Whizbang.Core.Archival.RunStreamEvent[] {");
+      foreach (var info in runEvents) {
+        source.AppendLine($"      new global::Whizbang.Core.Archival.RunStreamEvent({info.RunStreamEvent}),");
+      }
+      source.AppendLine("    });");
     }
     // [Superseding] (#1729), with a generated accessor for its [SupersedingKey], so the flag and the key are stamped on
     // every path without reflection. A keyed type also registers its key member and [JsonPropertyName] (#2123), so a JSON
@@ -476,8 +562,21 @@ public class MessageTypeCatalogGenerator : IIncrementalGenerator {
     return formerByPinnedId;
   }
 
+  private const string SNIPPETS_FILE = "MessageTypeCatalogSnippets.cs";
+
+  // The snippets file, read once: every entry of every catalog takes several snippets from it.
+  private static readonly System.Lazy<string> _snippets = new(() => TemplateUtilities.GetEmbeddedTemplate(
+    typeof(MessageTypeCatalogGenerator).Assembly, SNIPPETS_FILE, "Whizbang.Generators.Templates.Snippets"));
+
+  /// <summary>A snippet of <see cref="SNIPPETS_FILE"/>, its placeholder (<c>__VALUE__</c> unless named) replaced.</summary>
+  private static string _snippet(string region, string value, string placeholder = "__VALUE__") =>
+    TemplateUtilities.ExtractSnippetFrom(_snippets.Value, region, SNIPPETS_FILE).Trim().Replace(placeholder, value);
+
+  private static string _number(long value) => value.ToString(System.Globalization.CultureInfo.InvariantCulture);
+
   /// <summary>
-  /// One <c>new(typeof(...), ...) { ... }</c> element of the generated catalog array, without the line break.
+  /// One <c>new(typeof(...), ...) { ... }</c> element of the generated catalog array, without the line break, from the
+  /// <c>CATALOG_ENTRY</c> snippet and the <c>INIT_*</c> snippets of the parts the type declares.
   /// </summary>
   private static string _buildCatalogEntryLine(
       MessageTypeCatalogEntryInfo info,
@@ -487,44 +586,47 @@ public class MessageTypeCatalogGenerator : IIncrementalGenerator {
     if (info.PinnedId is not null &&
         formerByPinnedId.TryGetValue(info.PinnedId, out var formers) &&
         formers.Count > 0) {
-      var arr = string.Join(", ", formers.Select(f => $"\"{f}\""));
-      initParts.Add($"FormerNames = new string[] {{ {arr} }}");
+      initParts.Add(_snippet("INIT_FORMER_NAMES", string.Join(", ", formers.Select(f => $"\"{f}\""))));
     }
     if (info.EphemeralDestruction is not null) {
-      initParts.Add(
-        "Ephemeral = new global::Whizbang.Core.Attributes.EphemeralInfo(" +
-        $"global::Whizbang.Core.Attributes.Destruction.{info.EphemeralDestruction}, " +
-        $"global::Whizbang.Core.Attributes.TransientStorage.{info.EphemeralStorage}, " +
-        $"{info.EphemeralRewindGraceSeconds}, " +
-        $"{info.EphemeralTtlSeconds})");
+      initParts.Add(_snippet("INIT_EPHEMERAL", info.EphemeralDestruction, "__DESTRUCTION__")
+        .Replace("__STORAGE__", info.EphemeralStorage)
+        .Replace("__REWIND_GRACE_SECONDS__", _number(info.EphemeralRewindGraceSeconds))
+        .Replace("__TTL_SECONDS__", _number(info.EphemeralTtlSeconds)));
     }
-    if (info.IsCollective) {
-      initParts.Add("IsCollective = true");
-    }
-    if (info.IsComposite) {
-      initParts.Add("IsComposite = true");
-    }
-    if (info.IsCompacted) {
-      initParts.Add("IsCompacted = true");
-    }
-    if (info.IsTerminal) {
-      initParts.Add("IsTerminal = true");
-    }
-    if (info.IsSuperseding) {
-      initParts.Add("IsSuperseding = true");
+    foreach (var (flag, set) in new[] {
+      ("IsCollective", info.IsCollective), ("IsComposite", info.IsComposite), ("IsCompacted", info.IsCompacted),
+      ("IsTerminal", info.IsTerminal), ("IsSuperseding", info.IsSuperseding),
+    }) {
+      if (set) {
+        initParts.Add(_snippet("INIT_FLAG", flag, "__NAME__"));
+      }
     }
     if (info.MaxPayloadBytes is { } maxPayloadBytes) {
-      initParts.Add($"MaxPayloadBytes = {maxPayloadBytes.ToString(System.Globalization.CultureInfo.InvariantCulture)}L");
+      initParts.Add(_snippet("INIT_MAX_PAYLOAD_BYTES", _number(maxPayloadBytes)));
+    }
+    if (info.SequenceIntegrity is { } sequenceIntegrity) {
+      initParts.Add(_snippet("INIT_SEQUENCE_INTEGRITY", sequenceIntegrity));
+    }
+    if (info.SequenceHoldMilliseconds > 0) {
+      initParts.Add(_snippet("INIT_SEQUENCE_HOLD_MILLISECONDS", _number(info.SequenceHoldMilliseconds)));
+    }
+    // #1627: the receiver's gap wait for the type's missing predecessor.
+    if (info.SequenceGapWaitMilliseconds > 0) {
+      initParts.Add(_snippet("INIT_SEQUENCE_GAP_WAIT_MILLISECONDS", _number(info.SequenceGapWaitMilliseconds)));
     }
     if (info.DefaultRouting is { } defaultRouting) {
-      initParts.Add($"DefaultRouting = {defaultRouting}");
+      initParts.Add(_snippet("INIT_DEFAULT_ROUTING", defaultRouting));
     }
     // Type-definition fingerprint (F-3): every entry carries its deterministic settings + schema hashes.
     // These two are always added, so initParts is never empty — the initializer is unconditional.
-    initParts.Add($"SettingsHash = \"{info.SettingsHash}\"");
-    initParts.Add($"SchemaHash = \"{info.SchemaHash}\"");
-    var initializer = $" {{ {string.Join(", ", initParts)} }}";
-    return $"    new(typeof({info.TypeName}), \"{info.ClrTypeName}\", \"{info.Kind}\", {pinnedIdLiteral}){initializer},";
+    initParts.Add(_snippet("INIT_SETTINGS_HASH", info.SettingsHash));
+    initParts.Add(_snippet("INIT_SCHEMA_HASH", info.SchemaHash));
+    return "    " + _snippet("CATALOG_ENTRY", info.TypeName, "__TYPE__")
+      .Replace("__CLR_TYPE_NAME__", info.ClrTypeName)
+      .Replace("__KIND__", info.Kind)
+      .Replace("__PINNED_ID__", pinnedIdLiteral)
+      .Replace("__INITIALIZER__", string.Join(", ", initParts));
   }
 }
 
@@ -547,9 +649,13 @@ internal sealed record MessageTypeCatalogEntryInfo(
     bool IsComposite = false,
     bool IsCompacted = false,
     long? MaxPayloadBytes = null,
+    string? SequenceIntegrity = null,
+    int SequenceHoldMilliseconds = 0,
+    int SequenceGapWaitMilliseconds = 0,
     string? DefaultRouting = null,
     bool IsTerminal = false,
     string? StreamEndOfLife = null,
+    string? RunStreamEvent = null,
     bool IsSuperseding = false,
     string? SupersedingKey = null,
     string? SupersedingKeyJsonName = null,

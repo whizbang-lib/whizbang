@@ -32,6 +32,7 @@ public class EFCoreServiceRegistrationGeneratorCoverageTests {
       reported.Add,
       out var infrastructureSnippet,
       out var perspectiveSnippet,
+      out _,
       typeof(object).Assembly);
 
     await Assert.That(loaded).IsFalse()
@@ -76,12 +77,15 @@ public class EFCoreServiceRegistrationGeneratorCoverageTests {
     var loaded = Whizbang.Data.EFCore.Postgres.Generators.EFCoreServiceRegistrationGenerator.TryLoadRegistrationSnippets(
       reported.Add,
       out var infrastructureSnippet,
-      out var perspectiveSnippet);
+      out var perspectiveSnippet,
+      out var blockSnippets);
 
     await Assert.That(loaded).IsTrue();
     await Assert.That(reported).IsEmpty();
     await Assert.That(infrastructureSnippet).IsNotEmpty();
     await Assert.That(perspectiveSnippet).IsNotEmpty();
+    await Assert.That(blockSnippets.All.Where(string.IsNullOrEmpty)).IsEmpty()
+      .Because("#2382: every registration kind of the block comes from a snippet of its own");
   }
 
   // Minimal perspective boilerplate (class model per coverage-test conventions - records
@@ -556,7 +560,13 @@ public class EFCoreServiceRegistrationGeneratorCoverageTests {
     var registrationText = registration!.SourceText.ToString();
     await Assert.That(registrationText).Contains("connectionStringNameOverride ?? \"db\"");
     await Assert.That(registrationText).Contains("ResolveConnectionStringName(config, \"db\",");
-    await Assert.That(registrationText).Contains("GetConnectionString(initConnectionStringKey + \"-init\")");
+    // #2917: both connections resolve through the one resolver, as the pooled and the schema-initialization roles.
+    await Assert.That(registrationText).Contains("SchemaInitConnection.FromConfiguration(config, initConnectionStringKey, null, logger)");
+    await Assert.That(registrationText).Contains("WhizbangConnectionStrings.Resolve(");
+    await Assert.That(registrationText).Contains("ConnectionRole.Pooled, resolvedConnectionStringKey");
+    await Assert.That(turnkey!.SourceText.ToString()).Contains("ConnectionRole.Pooled, resolvedConnectionStringKey");
+    await Assert.That(registrationText).DoesNotContain("GetConnectionString(")
+      .Because("no generated connection reads configuration around the resolver");
     await Assert.That(registrationText).DoesNotContain("?? \"orderservice-db\"")
       .Because("the derived name is only a fallback, never the default");
   }
@@ -789,7 +799,7 @@ public class EFCoreServiceRegistrationGeneratorCoverageTests {
     await Assert.That(schemaExtensions).IsNotNull();
 
     var sourceText = schemaExtensions!.SourceText.ToString();
-    await Assert.That(sourceText).Contains("ext_id TEXT")
+    await Assert.That(sourceText).Contains("\"\"ext_id\"\" TEXT")
       .Because("ColumnName = \"ext_id\" should override snake_case \"external_id\"");
     await Assert.That(sourceText).DoesNotContain("external_id")
       .Because("Default snake_case column name must not be emitted when ColumnName is set");
@@ -848,12 +858,12 @@ public class EFCoreServiceRegistrationGeneratorCoverageTests {
     await Assert.That(schemaExtensions).IsNotNull();
 
     var sourceText = schemaExtensions!.SourceText.ToString();
-    await Assert.That(sourceText).Contains("title_vec vector(768)")
+    await Assert.That(sourceText).Contains("\"\"title_vec\"\" vector(768)")
       .Because("ColumnName = \"title_vec\" should override snake_case and keep the dimensions");
     // Default config strips the "Model" suffix: SearchModel => wh_per_search
     await Assert.That(sourceText).Contains("idx_search_title_vec_vec")
       .Because("Indexed vector field should get a vector index over the custom column");
-    await Assert.That(sourceText).Contains("body_embedding vector(512)")
+    await Assert.That(sourceText).Contains("\"\"body_embedding\"\" vector(512)")
       .Because("Second vector field should use default snake_case column name");
     await Assert.That(sourceText).DoesNotContain("idx_search_body_embedding_vec")
       .Because(" must suppress the vector index");
@@ -972,13 +982,13 @@ public class EFCoreServiceRegistrationGeneratorCoverageTests {
     await Assert.That(schemaExtensions).IsNotNull();
 
     var sourceText = schemaExtensions!.SourceText.ToString();
-    await Assert.That(sourceText).Contains("payload BYTEA")
+    await Assert.That(sourceText).Contains("\"\"payload\"\" BYTEA")
       .Because("byte[] should map to BYTEA");
-    await Assert.That(sourceText).Contains("scores REAL[]")
+    await Assert.That(sourceText).Contains("\"\"scores\"\" REAL[]")
       .Because("float[] (non-vector) should map to REAL[]");
-    await Assert.That(sourceText).Contains("averages DOUBLE PRECISION[]")
+    await Assert.That(sourceText).Contains("\"\"averages\"\" DOUBLE PRECISION[]")
       .Because("double[] should map to DOUBLE PRECISION[]");
-    await Assert.That(sourceText).Contains("duration TEXT")
+    await Assert.That(sourceText).Contains("\"\"duration\"\" TEXT")
       .Because("Unmapped types (TimeSpan) should fall back to TEXT");
   }
 
@@ -1102,6 +1112,7 @@ public class EFCoreServiceRegistrationGeneratorCoverageTests {
   #endregion
 
   #region Perspective data coalescing (dotnet/efcore#38625 workaround)
+  // upstream-workaround: dotnet/efcore#38625
 
   // EF Core 10 materializes a JSON-absent complex collection as null rather than empty. That
   // happens on every row written before a collection property was added, so a schema evolution
@@ -1478,7 +1489,7 @@ public class EFCoreServiceRegistrationGeneratorCoverageTests {
     var ddl = schemaExtensions!.SourceText.ToString();
 
     // The closed model's physical field still becomes a column - proves the extraction ran at all
-    await Assert.That(ddl).Contains("ext_id TEXT")
+    await Assert.That(ddl).Contains("\"\"ext_id\"\" TEXT")
       .Because("the closed sibling's physical field must still reach the DDL");
 
     // The open perspective was discovered too, so its model went through the same extraction

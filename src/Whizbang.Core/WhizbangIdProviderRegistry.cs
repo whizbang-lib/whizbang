@@ -4,7 +4,6 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
-using System.Linq.Expressions;
 using System.Reflection;
 using Microsoft.Extensions.DependencyInjection;
 
@@ -39,8 +38,11 @@ public static class WhizbangIdProviderRegistry {
   private static readonly Dictionary<Type, Func<IWhizbangIdProvider, object>> _factories = [];
   private static readonly List<Action<IServiceCollection, IWhizbangIdProvider>> _diRegistrations = [];
   private static readonly Dictionary<Type, Func<Guid, object>> _guidConversions = [];
-  private static readonly Dictionary<Type, MemberInfo> _valueMembers = [];
   private static readonly Lock _lock = new();
+  private static readonly System.Collections.Concurrent.ConcurrentDictionary<Type, byte> _anyVersionIds = new();
+
+  /// <summary>Each id type's own rule, as its generated <c>IsAccepted</c>: never throws for a value it refuses (#2516, #2517).</summary>
+  private static readonly System.Collections.Concurrent.ConcurrentDictionary<Type, Func<Guid, bool>> _acceptance = new();
 
   /// <summary>
   /// Registers a factory for creating IWhizbangIdProvider{TId} instances.
@@ -69,36 +71,6 @@ public static class WhizbangIdProviderRegistry {
 
     lock (_lock) {
       _diRegistrations.Add(callback);
-    }
-  }
-
-  /// <summary>
-  /// Test seam: removes every DI registration callback and hands them back so the caller can
-  /// restore them.
-  /// </summary>
-  /// <remarks>
-  /// The callback list is process-global and append-only, and every assembly carrying a
-  /// <c>[WhizbangId]</c> struct fills it from a module initializer before any other code runs.
-  /// That makes the "nothing registered" answer in <see cref="InvokeDICallbacks"/> — the one a
-  /// host with no id types gets, and the only thing that keeps <c>AddWhizbang</c> from adding a
-  /// base provider nobody asked for — unreachable in any process that has one. Callers must
-  /// restore with <see cref="RestoreDICallbacksForTests"/> in a finally, and must serialize
-  /// against anything else that touches this registry.
-  /// </remarks>
-  internal static Action<IServiceCollection, IWhizbangIdProvider>[] TakeDICallbacksForTests() {
-    lock (_lock) {
-      var taken = _diRegistrations.ToArray();
-      _diRegistrations.Clear();
-      return taken;
-    }
-  }
-
-  /// <summary>Puts back the callbacks taken by <see cref="TakeDICallbacksForTests"/>.</summary>
-  internal static void RestoreDICallbacksForTests(Action<IServiceCollection, IWhizbangIdProvider>[] callbacks) {
-    ArgumentNullException.ThrowIfNull(callbacks);
-    lock (_lock) {
-      _diRegistrations.Clear();
-      _diRegistrations.AddRange(callbacks);
     }
   }
 
@@ -168,6 +140,72 @@ public static class WhizbangIdProviderRegistry {
   }
 
   /// <summary>
+  /// Records that the id type was declared with <c>[WhizbangId(AcceptAnyVersion = true)]</c>, so a stream id of that type
+  /// is never reported as not time-ordered (#2528).
+  /// Called automatically by generated ModuleInitializer - users should not call this directly.
+  /// </summary>
+  /// <typeparam name="TId">The WhizbangId struct type</typeparam>
+  /// <tests>tests/Whizbang.Core.Tests/Validation/GuidOrderingEntryPointValidationTests.cs:ReportStreamId_AnIdTypeThatAcceptsAnyVersion_IsNeverReportedAsync</tests>
+  public static void RegisterAcceptsAnyVersion<TId>() where TId : struct, IWhizbangId =>
+    _anyVersionIds.TryAdd(typeof(TId), 0);
+
+  /// <summary>
+  /// Records an id type's own rule, its generated <c>IsAccepted</c>, so a stream id of that type is never reported for a
+  /// value the rule accepts: a version its <c>Versions</c> list holds (#2516) or a grandfathered value (#2517).
+  /// Called automatically by generated ModuleInitializer - users should not call this directly.
+  /// </summary>
+  /// <typeparam name="TId">The WhizbangId struct type</typeparam>
+  /// <param name="isAccepted">The id's <c>IsAccepted(Guid)</c>, which never throws for a value it refuses.</param>
+  /// <tests>tests/Whizbang.Core.Tests/Validation/GuidOrderingStreamIdByTypeTests.cs</tests>
+  public static void RegisterAcceptance<TId>(Func<Guid, bool> isAccepted) where TId : struct, IWhizbangId {
+    ArgumentNullException.ThrowIfNull(isAccepted);
+    _acceptance[typeof(TId)] = isAccepted;
+  }
+
+  /// <summary>
+  /// Whether <paramref name="idType"/>'s own rule accepts <paramref name="value"/>, so a stream id of that type carrying it
+  /// is never reported as not time-ordered (#2528, #2516, #2517): an id declared to accept any version, or one whose
+  /// <c>IsAccepted</c> says yes. Lock-free and without exceptions: it is asked on every append of a stream id that is not
+  /// UUIDv7. A grandfathered-values hook that throws is the id type's fault, not the append's: the value counts as not
+  /// accepted and is reported. Not for <see cref="Guid.Empty"/>, which the caller refuses first.
+  /// </summary>
+  /// <param name="idType">The stream id's declared type, or null when unknown.</param>
+  /// <param name="value">The stream id.</param>
+  /// <returns>True when the type's rule accepts the value; false for a null or unregistered type.</returns>
+  /// <tests>tests/Whizbang.Core.Tests/Validation/GuidOrderingStreamIdByTypeTests.cs</tests>
+  public static bool AcceptsStreamId(Type? idType, Guid value) => AcceptsStreamId(idType, value, out _);
+
+  /// <summary>
+  /// Whether <paramref name="idType"/>'s own rule accepts <paramref name="value"/>, as
+  /// <see cref="AcceptsStreamId(Type, Guid)"/>, and what the id type's hook threw when it threw, so the caller can say so.
+  /// </summary>
+  /// <param name="idType">The stream id's declared type, or null when unknown.</param>
+  /// <param name="value">The stream id.</param>
+  /// <param name="hookFailure">What the id type's <c>IsAccepted</c> threw, or null.</param>
+  /// <returns>True when the type's rule accepts the value; false for a null or unregistered type, or a hook that threw.</returns>
+  /// <tests>tests/Whizbang.Core.Tests/Validation/GuidOrderingStreamIdByTypeTests.cs:AcceptsStreamId_AHookThatThrows_IsLoggedAtWarningNamingTheIdTypeAndStreamIdAsync</tests>
+  public static bool AcceptsStreamId(Type? idType, Guid value, out Exception? hookFailure) {
+    hookFailure = null;
+    if (idType is null) {
+      return false;
+    }
+    if (_anyVersionIds.ContainsKey(idType)) {
+      return true;
+    }
+    if (!_acceptance.TryGetValue(idType, out var isAccepted)) {
+      return false;
+    }
+    try {
+      return isAccepted(value);
+    } catch (Exception ex) when (ex is not OutOfMemoryException) {
+      // The id type's own hook threw: the report says what the rule could not, the caller logs what failed, and the
+      // append goes on.
+      hookFailure = ex;
+      return false;
+    }
+  }
+
+  /// <summary>
   /// Gets the Guid conversion of every id type that has one, recorded by <see cref="RegisterGuidConversion{TId}"/>:
   /// every generated WhizbangId in the loaded assemblies. Each conversion returns the boxed id and throws
   /// <see cref="ArgumentException"/> for a Guid the id refuses.
@@ -176,39 +214,6 @@ public static class WhizbangIdProviderRegistry {
   public static IReadOnlyDictionary<Type, Func<Guid, object>> GetGuidConversions() {
     lock (_lock) {
       return new Dictionary<Type, Func<Guid, object>>(_guidConversions);
-    }
-  }
-
-  /// <summary>
-  /// Records the id's <c>Value</c> property, read from a member access the compiler builds, so that an integration
-  /// that composes queries over the id (a GraphQL filter comparing the Guid inside a perspective document) can read
-  /// the Guid without looking the property up by name.
-  /// Called automatically by generated ModuleInitializer - users should not call this directly.
-  /// </summary>
-  /// <typeparam name="TId">The WhizbangId struct type</typeparam>
-  /// <param name="value">The read of the id's Guid, <c>id =&gt; id.Value</c></param>
-  /// <exception cref="ArgumentNullException">Thrown when value is null</exception>
-  /// <exception cref="ArgumentException">Thrown when value is not a member read</exception>
-  public static void RegisterValueMember<TId>(Expression<Func<TId, Guid>> value)
-    where TId : struct, IWhizbangId {
-    ArgumentNullException.ThrowIfNull(value);
-    if (value.Body is not MemberExpression read) {
-      throw new ArgumentException($"The read of {TypeNameFormatter.SimpleName(typeof(TId))}'s Guid has to be a member read, such as id => id.Value.", nameof(value));
-    }
-
-    lock (_lock) {
-      _valueMembers[typeof(TId)] = read.Member;
-    }
-  }
-
-  /// <summary>
-  /// Gets the <c>Value</c> member of every id type that has one, recorded by
-  /// <see cref="RegisterValueMember{TId}"/>: every generated WhizbangId in the loaded assemblies.
-  /// </summary>
-  /// <returns>The members by id type, as a snapshot</returns>
-  public static IReadOnlyDictionary<Type, MemberInfo> GetValueMembers() {
-    lock (_lock) {
-      return new Dictionary<Type, MemberInfo>(_valueMembers);
     }
   }
 
@@ -241,32 +246,46 @@ public static class WhizbangIdProviderRegistry {
   /// </para>
   /// </remarks>
   internal static void InvokeDICallbacks(IServiceCollection services) {
+    lock (_lock) {
+      InvokeDICallbacks(services, _diRegistrations);
+    }
+  }
+
+  /// <summary>
+  /// The body of <see cref="InvokeDICallbacks(IServiceCollection)"/>, over the registrations it is handed.
+  /// </summary>
+  /// <remarks>
+  /// The process-wide list is never empty in a process that declares a <c>[WhizbangId]</c> struct, so the
+  /// "nothing registered" answer is reached through this overload. Tests pass their own list rather than
+  /// emptying the shared one, which every host and every other test reads.
+  /// </remarks>
+  /// <param name="services">The service collection to register providers with.</param>
+  /// <param name="registrations">The DI registration callbacks to run.</param>
+  /// <tests>tests/Whizbang.Core.Tests/WhizbangIdProviderRegistryCoverageTests.cs:InvokeDICallbacks_WithNoRegistrationsAtAll_RegistersNothingAsync</tests>
+  /// <tests>tests/Whizbang.Core.Tests/WhizbangIdProviderRegistryCoverageTests.cs:InvokeDICallbacks_WithARegistration_AddsTheBaseProviderAndRunsItAsync</tests>
+  internal static void InvokeDICallbacks(
+      IServiceCollection services,
+      IReadOnlyList<Action<IServiceCollection, IWhizbangIdProvider>> registrations) {
     ArgumentNullException.ThrowIfNull(services);
 
-    lock (_lock) {
-      // If no DI registrations, nothing to do
-      if (_diRegistrations.Count == 0) {
-        return;
-      }
+    // If no DI registrations, nothing to do
+    if (registrations.Count == 0) {
+      return;
+    }
 
-      // Check if base provider is already registered (user called AddWhizbangIdProviders manually)
-      var existingDescriptor = services.FirstOrDefault(d => d.ServiceType == typeof(IWhizbangIdProvider));
-      IWhizbangIdProvider baseProvider;
+    // Check if base provider is already registered (user called AddWhizbangIdProviders manually).
+    // RegisterAllWithDI is idempotent; skip re-registration to avoid duplicate service descriptors.
+    if (services.Any(d => d.ServiceType == typeof(IWhizbangIdProvider))) {
+      return;
+    }
 
-      if (existingDescriptor != null) {
-        // Base provider already registered - this is fine, RegisterAllWithDI is idempotent
-        // Skip re-registration to avoid duplicate service descriptors
-        return;
-      }
+    // Use default Uuid7 provider
+    IWhizbangIdProvider baseProvider = new Uuid7IdProvider();
+    services.AddSingleton(baseProvider);
 
-      // Use default Uuid7 provider
-      baseProvider = new Uuid7IdProvider();
-      services.AddSingleton(baseProvider);
-
-      // Register all typed providers
-      foreach (var registration in _diRegistrations) {
-        registration(services, baseProvider);
-      }
+    // Register all typed providers
+    foreach (var registration in registrations) {
+      registration(services, baseProvider);
     }
   }
 }

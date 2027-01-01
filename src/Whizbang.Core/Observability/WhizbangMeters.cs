@@ -33,7 +33,7 @@ namespace Whizbang.Core.Observability;
 /// locks its literal to the real constant so a rename cannot desync silently.
 /// </para>
 /// </remarks>
-/// <docs>fundamentals/observability</docs>
+/// <docs>operations/observability/metrics</docs>
 /// <tests>tests/Whizbang.Core.Tests/Observability/WhizbangMetersTests.cs</tests>
 public static class WhizbangMeters {
   private static readonly Lock _lock = new();
@@ -46,6 +46,7 @@ public static class WhizbangMeters {
     EphemeralBlockerMetrics.METER_NAME,
     EventCategoryMetrics.METER_NAME,
     GovernorMetrics.METER_NAME,
+    GuidOrderingMetrics.METER_NAME,
     HousekeepingMetrics.METER_NAME,
     LifecycleCoordinatorMetrics.METER_NAME,
     LifecycleMetrics.METER_NAME,
@@ -67,13 +68,20 @@ public static class WhizbangMeters {
     TransportDeadLetterDrainWorker.METER_NAME,
     TransportMetrics.METER_NAME,
     TypeRegistryMetrics.METER_NAME,
+    Whizbang.Core.Addressing.AddressedDeliveryMetrics.METER_NAME,
     WorkCoordinatorMetrics.METER_NAME,
     DbStatementMetrics.METER_NAME,
+    SequenceHoldMetrics.METER_NAME,
+    Whizbang.Core.Temporal.TemporalMetrics.METER_NAME,
+    Whizbang.Core.DataProtection.SubjectDataProtectionMetrics.METER_NAME,
+    Whizbang.Core.OperatingMode.OperatingStateEngine.METER_NAME,
+    Whizbang.Core.Locks.LockMetrics.METER_NAME,
     // Optional-package meters, as literals (see remarks). Each package's tests lock its
     // literal to the owning METER_NAME constant.
     "Whizbang.Sagas",                    // Whizbang.Sagas — SagaMetrics
     "Whizbang.Postgres.Notifications",   // Whizbang.Data.Postgres — NotifyMetrics
-    "Whizbang.Archive.AzureBlob",        // Whizbang.Archive.AzureBlob: ArchiveSweepMetrics
+    "Whizbang.Archive.AzureBlob",        // Whizbang.Data.Postgres: ArchiveSweepMetrics (name kept from its first package, #2503)
+    "Whizbang.Transports.AzureServiceBus", // Whizbang.Transports.AzureServiceBus: AsbAcceptorMetrics (#2654)
   ];
 
   /// <summary>

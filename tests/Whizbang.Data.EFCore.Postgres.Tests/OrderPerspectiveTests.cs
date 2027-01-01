@@ -3,6 +3,7 @@
 
 using System.Text.Json;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Diagnostics;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
 using TUnit.Core;
@@ -22,8 +23,10 @@ public class OrderPerspectiveTests {
   private readonly IWhizbangIdProvider<TestOrderId> _orderIdProvider = TestOrderId.CreateProvider(new Uuid7IdProvider());
 
   private static DbContextOptions<TestDbContext> CreateInMemoryOptions() {
+    // EF Core fails the 21st provider a process builds; ignore it so this result never depends on what shares the shard (#2748).
     return new DbContextOptionsBuilder<TestDbContext>()
       .UseInMemoryDatabase(databaseName: Guid.NewGuid().ToString())
+      .ConfigureWarnings(w => w.Ignore(CoreEventId.ManyServiceProvidersCreatedWarning))
       .Options;
   }
 

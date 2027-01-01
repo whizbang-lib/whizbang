@@ -31,6 +31,10 @@ internal static class EphemeralFlagDeriver {
     if (payload is ICompactedEvent) {
       return EventFlags.Compacted;
     }
+    // #3013: a type a keyed perspective routes stream-wide is kept whole, so it is never stored ephemeral (reaped).
+    if (Perspectives.KeyedReachCatalog.KeepsEveryEvent(payload.GetType())) {
+      return EventFlags.None;
+    }
     if (payload is IEphemeralEvent) {
       return EventFlags.Ephemeral;
     }

@@ -150,6 +150,32 @@ public class SchemaInitializationRunnersTests {
   }
 
   [Test]
+  public async Task AnApplicationStandDown_RunsTheRunnersForTheWMigrations_ThenStandsDown_WithTheGateClosedAsync() {
+    // #2553: W! first, and an application stand-down never blocks it: the runners run (each applies the W! migrations
+    // alone, reading HoldsApplication), then the instance stands down, recording the application's reason.
+    var gate = new SchemaReadyGate();
+    var order = new List<string>();
+    var coordinator = new BeatingCoordinator();
+    var stages = new StageLog();
+    var service = _standingDown(gate, new StartupAssessment(StartupVerdict.StandDown, "application schema: newer columns") {
+      Platform = new SchemaSideVerdict(Whizbang.Core.Versioning.SchemaChangeKind.Platform, StartupVerdict.Serve, "nothing applied since"),
+      Application = new SchemaSideVerdict(Whizbang.Core.Versioning.SchemaChangeKind.Application, StartupVerdict.StandDown, "newer columns"),
+    }, coordinator, stages, new RecordingRunner("runner", order, gate));
+
+    await service.StartAsync(CancellationToken.None);
+    await coordinator.FirstBeat.Task;
+    await service.StopAsync(CancellationToken.None);
+    await service.StandDownTask!;
+
+    await Assert.That(order).IsEquivalentTo(["runner"]).Because("the W! migrations run first, whatever the application's verdict");
+    await Assert.That(gate.IsReady).IsFalse().Because("the instance serves only when both sides can");
+    await Assert.That(stages.Calls).Contains("Enter Preflight: standing down: application schema: newer columns");
+    await Assert.That(stages.Calls).Contains("Phase StandingBy");
+    await Assert.That(stages.Calls.Any(c => c.StartsWith("Enter Coordinate", StringComparison.Ordinal))).IsFalse()
+      .Because("a stood-down instance does not coordinate");
+  }
+
+  [Test]
   public async Task StandDown_WithNoInstanceIdentity_StillAppliesNothingAsync() {
     var gate = new SchemaReadyGate();
     var order = new List<string>();
@@ -229,7 +255,7 @@ public class SchemaInitializationRunnersTests {
 
     await service.StartAsync(CancellationToken.None);
 
-    var request = exit.Requests.Single();
+    var request = exit.GetRequests().Single();
     await Assert.That(request.Cause).IsEqualTo(Whizbang.Core.RunControl.ExitCause.StartupFailure);
     await Assert.That(request.Exception).IsTypeOf<StartupAssessmentException>();
     await Assert.That(request.Reason).StartsWith("schema initialization failed, and with NonBlockingSchemaInit = false");
@@ -249,7 +275,7 @@ public class SchemaInitializationRunnersTests {
 
     await service.StartAsync(CancellationToken.None);
 
-    var request = exit.Requests.Single();
+    var request = exit.GetRequests().Single();
     await Assert.That(request.Cause).IsEqualTo(Whizbang.Core.RunControl.ExitCause.SchemaIncompatible);
     await Assert.That(Whizbang.Core.RunControl.ExitCauses.ExitCodeOf(request.Cause)).IsEqualTo(5);
     await Assert.That(request.Reason).Contains("the schema is at 2.0.0, this binary is 1.0.0");
@@ -270,11 +296,11 @@ public class SchemaInitializationRunnersTests {
     var aTimeout = _bound(provider, gate, new RecordingRunner("runner", [], gate, new OperationCanceledException("a command timed out")));
 
     await Assert.That(async () => await hostsOwn.StartAsync(start.Token)).Throws<OperationCanceledException>();
-    var exitsAfterTheHostsCancellation = exit.Requests.Count;
+    var exitsAfterTheHostsCancellation = exit.GetRequests().Count;
     await aTimeout.StartAsync(CancellationToken.None);
 
     await Assert.That(exitsAfterTheHostsCancellation).IsEqualTo(0).Because("the host canceling its own start is not a failure");
-    await Assert.That(exit.Requests.Single().Cause).IsEqualTo(Whizbang.Core.RunControl.ExitCause.StartupFailure);
+    await Assert.That(exit.GetRequests().Single().Cause).IsEqualTo(Whizbang.Core.RunControl.ExitCause.StartupFailure);
   }
 
   private static WhizbangDatabaseInitializerService _standingDown(

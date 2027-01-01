@@ -45,12 +45,19 @@ public sealed partial class ManagedSchemaReconcileStep(
   public string Name => "managed-schema-objects";
 
   /// <inheritdoc />
-  public async Task RunAsync(IServiceProvider services, CancellationToken cancellationToken) {
+  public Task RunAsync(MaintenanceRunContext context) {
+    ArgumentNullException.ThrowIfNull(context);
+    return _runStepAsync(context.Services, context.CancellationToken);
+  }
+
+  private async Task _runStepAsync(IServiceProvider services, CancellationToken cancellationToken) {
     ArgumentNullException.ThrowIfNull(services);
     if (services.GetKeyedService<ManagedSchemaManifest>(_dbContextType) is not { } manifest) {
-#pragma warning disable CA1873 // TypeNameFormatter.ForLog reads Type.Name: no cost to defer (#2267)
-      LogNoManifest(_logger, TypeNameFormatter.ForLog(_dbContextType));
+      if (_logger.IsEnabled(LogLevel.Debug)) {
+#pragma warning disable CA1873 // guarded by the IsEnabled check above, which the rule does not see through (#2548)
+        LogNoManifest(_logger, TypeNameFormatter.ForLog(_dbContextType));
 #pragma warning restore CA1873
+      }
       return;
     }
     var settings = ManagedSchemaReconcile.Settings(services);
@@ -72,10 +79,14 @@ public sealed partial class ManagedSchemaReconcileStep(
       return;
     }
 
+    // #2910: on the maintenance lane the reconcile runs on the lane's slot, not on a connection of its own from the pooled
+    // data source; the schema-initialization role, when one is configured, still gets its own connection.
+    var initConnectionString = SchemaInitConnection.For(services, _dbContextType);
+    var connections = initConnectionString is null && MaintenanceLaneConnection.IsOnLane(services)
+      ? null
+      : SchemaBoundaryConnections.Resolve(context, initConnectionString, services);
     await ManagedSchemaReconcile.RunAsync(
-      context, manifest, settings,
-      SchemaBoundaryConnections.Resolve(context, SchemaInitConnection.For(services, _dbContextType), services), services, _logger,
-      cancellationToken).ConfigureAwait(false);
+      context, manifest, settings, connections, services, _logger, cancellationToken).ConfigureAwait(false);
   }
 
   [LoggerMessage(Level = LogLevel.Debug,

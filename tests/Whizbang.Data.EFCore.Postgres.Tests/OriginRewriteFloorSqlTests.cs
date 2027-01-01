@@ -44,6 +44,11 @@ public class OriginRewriteFloorSqlTests : EFCoreTestBase {
     await cmd.ExecuteNonQueryAsync();
   }
 
+  // #2964: the answer's floor, as (since, floor); the rewrites by type beside it (IntegrityHistoryRewrite.Scope) are
+  // OriginRewriteTypeScopeSqlTests' subject.
+  private static (long Since, long? From)? _floor(IntegrityHistoryRewrite? rewrite) =>
+    rewrite is null ? null : (rewrite.SinceGeneration, rewrite.RewrittenFrom);
+
   private static async Task<long> _generationAsync(NpgsqlConnection conn) {
     await using var cmd = conn.CreateCommand();
     cmd.CommandText = "SELECT COALESCE((SELECT setting_value::bigint FROM wh_settings WHERE setting_key = 'integrity_origin_generation'), 0)";
@@ -275,14 +280,14 @@ public class OriginRewriteFloorSqlTests : EFCoreTestBase {
     await _rewriteAsync(conn, (_localLane, 900, 910));
     var coordinator = _coordinator(ctx);
 
-    await Assert.That(await coordinator.GetIntegrityHistoryRewriteAsync(start))
-      .IsEqualTo(new IntegrityHistoryRewrite(start, 200L))
+    await Assert.That(_floor(await coordinator.GetIntegrityHistoryRewriteAsync(start)))
+      .IsEqualTo(((long, long?)?)(start, 200L))
       .Because("a consumer that last saw the start generation missed all three rewrites; the lowest of them bounds what it must re-verify");
-    await Assert.That(await coordinator.GetIntegrityHistoryRewriteAsync(start + 2))
-      .IsEqualTo(new IntegrityHistoryRewrite(start + 2, 900L))
+    await Assert.That(_floor(await coordinator.GetIntegrityHistoryRewriteAsync(start + 2)))
+      .IsEqualTo(((long, long?)?)(start + 2, 900L))
       .Because("one that already absorbed the first two missed only the third");
-    await Assert.That(await coordinator.GetIntegrityHistoryRewriteAsync(start + 3))
-      .IsEqualTo(new IntegrityHistoryRewrite(start + 3, null))
+    await Assert.That(_floor(await coordinator.GetIntegrityHistoryRewriteAsync(start + 3)))
+      .IsEqualTo(((long, long?)?)(start + 3, null))
       .Because("nothing was rewritten after the current generation");
   }
 
@@ -299,8 +304,8 @@ public class OriginRewriteFloorSqlTests : EFCoreTestBase {
 
     await Assert.That(await coordinator.GetIntegrityHistoryRewriteAsync(start + 1)).IsNull()
       .Because("the rewrites after it are no longer all in the log, so the origin cannot say how far they reached");
-    await Assert.That(await coordinator.GetIntegrityHistoryRewriteAsync(start + 2))
-      .IsEqualTo(new IntegrityHistoryRewrite(start + 2, 300L));
+    await Assert.That(_floor(await coordinator.GetIntegrityHistoryRewriteAsync(start + 2)))
+      .IsEqualTo(((long, long?)?)(start + 2, 300L));
   }
 
   [Test]
@@ -315,8 +320,8 @@ public class OriginRewriteFloorSqlTests : EFCoreTestBase {
 
     await Assert.That(await coordinator.GetIntegrityHistoryRewriteAsync(start + 29)).IsNull()
       .Because("a bump from before the log recorded no floor");
-    await Assert.That(await coordinator.GetIntegrityHistoryRewriteAsync(start + 30))
-      .IsEqualTo(new IntegrityHistoryRewrite(start + 30, null));
+    await Assert.That(_floor(await coordinator.GetIntegrityHistoryRewriteAsync(start + 30)))
+      .IsEqualTo(((long, long?)?)(start + 30, null));
   }
 
   // ── the consumer: what a new generation does to its seal ─────────────────────────────────────

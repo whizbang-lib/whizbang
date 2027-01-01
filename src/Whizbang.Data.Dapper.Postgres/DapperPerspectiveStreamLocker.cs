@@ -5,6 +5,7 @@ using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 using Npgsql;
 using Whizbang.Core.Perspectives;
+using Whizbang.Data.Postgres;
 
 namespace Whizbang.Data.Dapper.Postgres;
 
@@ -37,7 +38,7 @@ public sealed partial class DapperPerspectiveStreamLocker(
              OR stream_lock_instance_id = @p_instance_id)
       """;
 
-    await using var cmd = new NpgsqlCommand(sql, connection);
+    await using var cmd = new WhizbangNpgsqlCommand(sql, connection);
     cmd.Parameters.AddWithValue("p_stream_id", streamId);
     cmd.Parameters.AddWithValue("p_perspective_name", perspectiveName);
     cmd.Parameters.AddWithValue("p_instance_id", instanceId);
@@ -71,7 +72,7 @@ public sealed partial class DapperPerspectiveStreamLocker(
         AND stream_lock_instance_id = @p_instance_id
       """;
 
-    await using var cmd = new NpgsqlCommand(sql, connection);
+    await using var cmd = new WhizbangNpgsqlCommand(sql, connection);
     cmd.Parameters.AddWithValue("p_stream_id", streamId);
     cmd.Parameters.AddWithValue("p_perspective_name", perspectiveName);
     cmd.Parameters.AddWithValue("p_instance_id", instanceId);
@@ -93,7 +94,7 @@ public sealed partial class DapperPerspectiveStreamLocker(
         AND stream_lock_instance_id = @p_instance_id
       """;
 
-    await using var cmd = new NpgsqlCommand(sql, connection);
+    await using var cmd = new WhizbangNpgsqlCommand(sql, connection);
     cmd.Parameters.AddWithValue("p_stream_id", streamId);
     cmd.Parameters.AddWithValue("p_perspective_name", perspectiveName);
     cmd.Parameters.AddWithValue("p_instance_id", instanceId);

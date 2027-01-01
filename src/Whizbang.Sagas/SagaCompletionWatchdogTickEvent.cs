@@ -33,7 +33,7 @@ namespace Whizbang.Sagas;
 /// <tests>tests/Whizbang.Sagas.Tests/Services/TryRecoverViaWatchdogTickAsyncTests.cs:FirstReArm_NoSnapshot_UsesInitialBudgetAsync</tests>
 /// <tests>tests/Whizbang.Sagas.Tests/Services/TryRecoverViaWatchdogTickAsyncTests.cs:NoProgressBetweenTicks_StallCounterIncrementsAndBacksOffAsync</tests>
 /// <tests>tests/Whizbang.Sagas.Tests/Generated/SagasJsonContextTests.cs:SagasJsonContext_RoundTripsSagaCompletionWatchdogTickEventAsync</tests>
-public class SagaCompletionWatchdogTickEvent : SagaEventBase, ISagaCompletionWatchdogTickEvent {
+public class SagaCompletionWatchdogTickEvent : SagaEventBase, ISagaCompletionWatchdogTickEvent, Whizbang.Core.Messaging.ISelfAddressedEvent {
 
   /// <summary>The name of the saga whose completion this tick is checking.</summary>
   public string SagaName { get; set; } = string.Empty;
@@ -90,7 +90,7 @@ public class SagaCompletionWatchdogTickEvent : SagaEventBase, ISagaCompletionWat
   /// Number of consecutive watchdog ticks that have observed zero progress
   /// (no new terminal events) since the previous tick. Once this reaches
   /// <see cref="Whizbang.Sagas.SagaOptions.MaxConsecutiveStalls"/> the
-  /// framework emits <see cref="Whizbang.Sagas.SagaCompletionAbandonedEvent"/>
+  /// framework emits <see cref="Whizbang.Sagas.SagaCompletionStalledEvent"/>
   /// instead of re-arming. Progress resets it to zero — slow sagas don't
   /// trigger abandon, only stuck ones.
   /// </summary>

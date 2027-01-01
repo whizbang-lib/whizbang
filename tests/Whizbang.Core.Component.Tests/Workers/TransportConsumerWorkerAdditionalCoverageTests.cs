@@ -435,18 +435,17 @@ public class TransportConsumerWorkerAdditionalCoverageTests {
     // Act - per-message error isolation catches the exception; _populateDeliveredAtTimestamp is exercised first
     await transport.SimulateMessageReceivedAsync(envelope, envelopeType);
 
-    await cts.CancelAsync();
+    // Assert - the envelope is stored, which is only possible if the timestamp populator returned early: with a
+    // non-MessageEnvelope<JsonElement> envelope it must skip rather than try to parse the envelope type and rewrite a
+    // payload it cannot address. The untyped serializer member then writes the payload under its runtime type (#3137).
+    // Asserted BEFORE the worker is canceled: on shutdown the worker logs its OperationCanceledException, so asserting
+    // after the cancel raced that log line and failed whenever shutdown won.
+    await Assert.That(logger.Exceptions).IsEmpty()
+      .Because("nothing before or at serialization may fail for an envelope the populator cannot address");
+    await Assert.That(noOpCoordinator.StoredInboxCount).IsEqualTo(1)
+      .Because("reaching the inbox store is what proves _populateDeliveredAtTimestamp skipped");
 
-    // Assert - the run reached the SERIALIZER step (which rejects this fake envelope type), which is
-    // only possible if the timestamp populator returned early: with a non-MessageEnvelope<JsonElement>
-    // envelope it must skip rather than try to parse the envelope type and rewrite a payload it
-    // cannot address.
-    var contained = logger.Exceptions.OfType<ArgumentException>().ToList();
-    await Assert.That(contained.Count).IsEqualTo(1);
-    await Assert.That(contained[0].Message).Contains("NonJsonEnvelope")
-      .Because("failing at serialization and not earlier is what proves _populateDeliveredAtTimestamp skipped.");
-    await Assert.That(noOpCoordinator.StoredInboxCount).IsEqualTo(0)
-      .Because("an envelope that cannot be serialized must never produce an inbox row.");
+    await cts.CancelAsync();
   }
 
   // ========================================

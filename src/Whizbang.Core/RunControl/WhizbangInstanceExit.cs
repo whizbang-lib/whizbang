@@ -37,7 +37,10 @@ public sealed partial class WhizbangInstanceExit : IWhizbangInstanceExit {
   /// <summary>The event id of the one entry an exit writes.</summary>
   public static readonly EventId ExitEventId = new(1, "InstanceExit");
 
-  /// <summary>The event id of the entry a faulted task nobody observed writes; it does not end the process.</summary>
+  /// <summary>
+  /// The event id of the one entry a host writes for a faulted task nobody observed, whether this path or
+  /// <see cref="UnobservedExceptionDiagnostics"/> writes it (#3337); it does not end the process.
+  /// </summary>
   public static readonly EventId UnobservedTaskEventId = new(2, "UnobservedTaskException");
 
   /// <summary>
@@ -150,7 +153,11 @@ public sealed partial class WhizbangInstanceExit : IWhizbangInstanceExit {
     // A crash on any thread takes this path too (#2126). Subscribed here, once, by the exit path itself, so a host
     // that can exit cannot lack it; given back when the exit completes.
     _crashEvents.UnhandledException += _onUnhandledException;
-    _crashEvents.UnobservedTaskException += _onUnobservedTaskException;
+    // One listener per host says an unobserved task (#3337): the diagnostics, where the worker pipeline registers it, and
+    // this path in a host without one. Resolving it here starts its listening now, ahead of its own warm-up service.
+    if (_services.GetService<UnobservedExceptionDiagnostics>() is null) {
+      _crashEvents.UnobservedTaskException += _onUnobservedTaskException;
+    }
   }
 
   /// <summary>
@@ -173,9 +180,12 @@ public sealed partial class WhizbangInstanceExit : IWhizbangInstanceExit {
       }
       using var budget = new CancellationTokenSource(CrashExitBudget, _time);
       // Bounded on the clock as well as by the token, so a step that ignores the token cannot hold the dying process.
-      var bound = Task.Delay(CrashExitBudget, _time, CancellationToken.None);
-      var exiting = _crashExitAsync(budget.Token);
-      Task.WhenAny(exiting, bound).GetAwaiter().GetResult();
+      // The bound starts before the exit does, as the delay it replaces did: a step that parks the exit at once
+      // cannot push the bound's start past the time the budget is measured from.
+      using var bound = new Whizbang.Core.Async.WakeSet(_time, CancellationToken.None);
+      bound.StartTimeout(CrashExitBudget);
+      bound.Add(_crashExitAsync(budget.Token));
+      bound.WaitAsync().AsTask().GetAwaiter().GetResult();
     } catch (Exception) {
       // intentionally swallowed: see the pragma's justification; the exit's own entry says what it could
     }
@@ -184,9 +194,11 @@ public sealed partial class WhizbangInstanceExit : IWhizbangInstanceExit {
 
   /// <summary>
   /// A faulted task nobody observed. The runtime does not end the process for it, so neither does the exit path: it is
-  /// said at Error, with the exception, and the instance goes on.
+  /// said at Error, with the exception, and the instance goes on. Called only in a host without
+  /// <see cref="UnobservedExceptionDiagnostics"/>, which says it otherwise, so a host says it once (#3337).
   /// </summary>
   /// <param name="exception">The task's exception.</param>
+  /// <tests>tests/Whizbang.Core.Component.Tests/RunControl/UnobservedTaskReportedOnceTests.cs</tests>
   /// <tests>tests/Whizbang.Core.Component.Tests/RunControl/WhizbangInstanceExitCrashTests.cs:AnUnobservedTaskException_IsSaid_AndDoesNotExitAsync</tests>
   internal void ReportUnobservedTask(AggregateException exception) {
 #pragma warning disable CA1031, RCS1075 // raised on the finalizer thread: nothing thrown here may escape
@@ -327,7 +339,7 @@ public sealed partial class WhizbangInstanceExit : IWhizbangInstanceExit {
       _services.GetService<IWhizbangLifecycleState>()?.Phase.ToString(),
       startedAt is { } started ? (now - started).TotalSeconds : null,
       lastBeat is { } beat ? (now - beat).TotalSeconds : null,
-      [.. _services.GetServices<IReleasesHeldRoles>().SelectMany(r => r.HeldRoles).Order(StringComparer.Ordinal)],
+      [.. _services.GetServices<IReleasesHeldRoles>().SelectMany(r => r.GetHeldRoles()).Order(StringComparer.Ordinal)],
       _services.GetServices<IReleasesHeldWork>().Sum(w => w.HeldLeases),
       _runControl?.Permit.Held ?? 0,
       _services.GetService<ILibraryVersionProvider>()?.LibraryVersion);

@@ -19,7 +19,6 @@ namespace Whizbang.Data.Dapper.Postgres.Tests;
 /// </summary>
 /// <docs>fundamentals/perspectives/table-naming#renaming-perspectives</docs>
 /// <code-under-test>src/Whizbang.Data.Dapper.Postgres/PostgresSchemaInitializer.cs</code-under-test>
-[NotInParallel(nameof(PerspectiveRegistryPayloads))]
 public class DapperPerspectiveTableRenameTests {
   private const string OLD_TABLE = "wh_per_order_summary_perspective";
   private const string NEW_TABLE = "wh_per_order_summary";
@@ -102,6 +101,31 @@ public class DapperPerspectiveTableRenameTests {
       "SELECT count(*) FROM pg_indexes WHERE schemaname = current_schema() AND tablename = @NEW_TABLE",
       new { NEW_TABLE })).IsEqualTo(3)
       .Because("the primary key and the two indexes, each once, under the new name");
+  }
+
+  /// <summary>
+  /// #2773: an earlier release's table under the read model's name is renamed to its store at the next start, a view of
+  /// it takes the name in the same statement, and the start says so.
+  /// </summary>
+  [Test]
+  public async Task Initializer_OpensTheReadContract_OfATableAnEarlierReleaseLeftUnderTheReadModelsNameAsync() {
+    await _initializer(NEW_TABLE).InitializeSchemaAsync();
+    var id = await _seedAsync(NEW_TABLE, "42");
+    const string store = NEW_TABLE + "__store";
+    var logger = new RecordingLogger();
+
+    await new PostgresSchemaInitializer(_database.ConnectionString, [new("OrderSummaryPerspective", _entry(store))]) {
+      PerspectiveRegistry = [new PerspectiveRegistryPayload(SERVICE,
+        $$"""[{"ClrTypeName":"{{MODEL}}","TableName":"{{store}}","ContractName":"{{NEW_TABLE}}","SchemaJson":{},"SchemaHash":"probe-hash","ServiceName":"{{SERVICE}}","PerspectiveName":"{{PERSPECTIVE}}"}]""")],
+      Logger = logger,
+    }.InitializeSchemaAsync();
+
+    await using var db = new NpgsqlConnection(_database.ConnectionString);
+    await Assert.That(await db.ExecuteScalarAsync<string>("SELECT relkind::text FROM pg_class WHERE oid = to_regclass(@t)", new { t = NEW_TABLE }))
+      .IsEqualTo("v");
+    await Assert.That(await db.ExecuteScalarAsync<int>($"SELECT count(*) FROM {store} WHERE id = @id", new { id })).IsEqualTo(1);
+    await Assert.That(logger.Information.SingleOrDefault(m => m.Contains("Opened the read contract", StringComparison.Ordinal)))
+      .IsNotNull().And.Contains(NEW_TABLE).And.Contains(store);
   }
 
   [Test]
@@ -237,13 +261,17 @@ public class DapperPerspectiveTableRenameTests {
 
   private sealed class RecordingLogger : ILogger {
     private readonly System.Collections.Concurrent.ConcurrentQueue<string> _warnings = new();
+    private readonly System.Collections.Concurrent.ConcurrentQueue<string> _information = new();
     public IReadOnlyList<string> Warnings => [.. _warnings];
+    public IReadOnlyList<string> Information => [.. _information];
     public IDisposable BeginScope<TState>(TState state) where TState : notnull => new Scope();
     public bool IsEnabled(LogLevel logLevel) => true;
     public void Log<TState>(LogLevel logLevel, EventId eventId,
         TState state, Exception? exception, Func<TState, Exception?, string> formatter) {
       if (logLevel == LogLevel.Warning) {
         _warnings.Enqueue(formatter(state, exception));
+      } else if (logLevel == LogLevel.Information) {
+        _information.Enqueue(formatter(state, exception));
       }
     }
     private sealed class Scope : IDisposable { public void Dispose() { } }

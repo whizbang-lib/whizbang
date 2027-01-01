@@ -445,6 +445,58 @@ public class EphemeralPointerPruneSqlTests : EFCoreTestBase {
     await Assert.That(debug).IsNull();
   }
 
+  [Test]
+  public async Task Pending_ReadsAtMostTheCapPlusOnePointers_AndSaysAtLeastWhatItFoundAsync() {
+    // #2912: the count read every pointer past the horizon until it found cap + 1 that qualified, with a MAX(version)
+    // probe each: 87,037 entries read to report 10,001. It now reads at most cap + 1 pointers, in the index's order,
+    // and reports what those held as a lower bound.
+    await using var dbContext = CreateDbContext();
+    var connection = await _openAsync(dbContext);
+    for (var i = 0; i < 3; i++) {
+      // The oldest pointers are each the only event of their stream, so the prune keeps them all.
+      var only = await _ancientStreamAsync(connection, Guid.NewGuid(), 1);
+      await _agePointerAsync(connection, only[0], 300);
+    }
+    await _ancientStreamAsync(connection, Guid.NewGuid(), 3);
+    await _enableDeepMaintenanceAsync(connection, true);
+
+    var (pending, capped) = (await _pendingRowAsync(connection, cap: 2))!.Value;
+    var (all, allCapped) = (await _pendingRowAsync(connection, cap: 100))!.Value;
+
+    await Assert.That(pending).IsEqualTo(0L).Because("the three pointers read are kept; the two that qualify lie past them");
+    await Assert.That(capped).IsTrue().Because("the read stopped at cap + 1 pointers, so the count is a lower bound");
+    await Assert.That(all).IsEqualTo(2L);
+    await Assert.That(allCapped).IsFalse();
+  }
+
+  [Test]
+  public async Task Pending_IsReadOnlyWhileThePruneIsDueAsync() {
+    // #2912: a prune that is not due removes nothing now, and the count is not worth its read until it is; a prune that
+    // took a full batch leaves itself due, so a backlog is still counted.
+    await using var dbContext = CreateDbContext();
+    var connection = await _openAsync(dbContext);
+    await _ancientStreamAsync(connection, Guid.NewGuid(), 3);
+    await _enableDeepMaintenanceAsync(connection, true);
+
+    await _execAsync(connection,
+      "UPDATE wh_settings SET setting_value = NOW()::TEXT WHERE setting_key = 'ephemeral_pointer_prune_last_run'");
+    var notDue = await _pendingRowAsync(connection, cap: 100);
+    await _execAsync(connection,
+      "UPDATE wh_settings SET setting_value = (NOW() - INTERVAL '400 days')::TEXT WHERE setting_key = 'ephemeral_pointer_prune_last_run'");
+    var due = await _pendingRowAsync(connection, cap: 100);
+
+    await Assert.That(notDue).IsNull().Because("a prune that ran within its interval is not behind");
+    await Assert.That(due).IsEqualTo((2L, false));
+  }
+
+  private static async Task<(long Pending, bool Capped)?> _pendingRowAsync(NpgsqlConnection connection, int cap) {
+    await using var cmd = connection.CreateCommand();
+    cmd.CommandText = "SELECT pending, capped FROM wh_pending_reclamation(@cap) WHERE task_name = 'prune_ancient_ephemeral_pointers'";
+    cmd.Parameters.AddWithValue(nameof(cap), cap);
+    await using var reader = await cmd.ExecuteReaderAsync();
+    return await reader.ReadAsync() ? (reader.GetInt64(0), reader.GetBoolean(1)) : null;
+  }
+
   private static async Task<long?> _pendingAsync(NpgsqlConnection connection) {
     await using var cmd = connection.CreateCommand();
     cmd.CommandText = "SELECT pending FROM wh_pending_reclamation(100) WHERE task_name = 'prune_ancient_ephemeral_pointers'";
@@ -505,4 +557,69 @@ public class EphemeralPointerPruneSqlTests : EFCoreTestBase {
       .Because("debug_mode retains forensic rows, so the pointer prune is skipped entirely — like the tier-1 reaper.");
     await Assert.That(await _pointerCountAsync(connection, e1)).IsEqualTo(1L);
   }
+  // #2574: a perspective's cursor rests on the last event IT applied, which is often not the newest pointer of its stream
+  // (a later event another perspective applies, or a sourced event, sits above it). fk_perspective_cursors_event is
+  // RESTRICT, so pruning that pointer failed the whole call, the watermark claim rolled back with it, and the prune
+  // failed again on every cycle while no pointer was ever removed.
+  [Test]
+  public async Task Prune_APointerACursorRestsOn_IsKept_AndTheRestOfTheBatchPrunesAsync() {
+    await using var dbContext = CreateDbContext();
+    var connection = await _openAsync(dbContext);
+    var streamId = Guid.NewGuid();
+    var e1 = Guid.NewGuid();
+    var e2 = Guid.NewGuid();
+    var e3 = Guid.NewGuid();
+    var e4 = Guid.NewGuid();
+    await _commitAsync(connection, e1, streamId, PRUNE_CURSOR_TYPE, flags: 8);
+    await _commitAsync(connection, e2, streamId, PRUNE_CURSOR_TYPE, flags: 8);
+    await _commitAsync(connection, e3, streamId, PRUNE_CURSOR_TYPE, flags: 8);
+    await _commitAsync(connection, e4, streamId, "Whizbang.Tests.PruneCursorOther", flags: 8);
+    foreach (var e in new[] { e1, e2, e3, e4 }) {
+      await _reapBodyAsync(connection, e);
+      await _agePointerAsync(connection, e, 200);
+    }
+    // The perspective that applies only the first type rests on e2; e4, another perspective's, is the stream's newest.
+    await _execAsync(connection,
+      "INSERT INTO wh_perspective_cursors (stream_id, perspective_name, last_event_id, status, processed_at) VALUES (@s, 'CursorPerspective', @e, 2, NOW())",
+      ("s", streamId), ("e", e2));
+    await _enableDeepMaintenanceAsync(connection, true);
+
+    var (rows, status) = await _pruneAsync(connection);
+
+    await Assert.That(status).IsEqualTo("ok");
+    await Assert.That(rows).IsEqualTo(2L).Because("e1 and e3 prune; e2 is the cursor's and e4 is the stream's newest");
+    await Assert.That(await _remainingVersionsAsync(connection, streamId)).IsEquivalentTo((List<int>)[2, 4]);
+  }
+
+  // #2574: a rewind restores a snapshot and moves the cursor onto the snapshot's event, so a pointer a snapshot rests on
+  // is kept for the same reason as the cursor's own (as the superseded-copy reaper keeps it, 532).
+  [Test]
+  public async Task Prune_APointerASnapshotRestsOn_IsKeptAsync() {
+    await using var dbContext = CreateDbContext();
+    var connection = await _openAsync(dbContext);
+    var streamId = Guid.NewGuid();
+    var e1 = Guid.NewGuid();
+    var e2 = Guid.NewGuid();
+    var e3 = Guid.NewGuid();
+    await _commitAsync(connection, e1, streamId, PRUNE_CURSOR_TYPE, flags: 8);
+    await _commitAsync(connection, e2, streamId, PRUNE_CURSOR_TYPE, flags: 8);
+    await _commitAsync(connection, e3, streamId, PRUNE_CURSOR_TYPE, flags: 8);
+    foreach (var e in new[] { e1, e2, e3 }) {
+      await _reapBodyAsync(connection, e);
+      await _agePointerAsync(connection, e, 200);
+    }
+    await _execAsync(connection,
+      "INSERT INTO wh_perspective_snapshots (stream_id, perspective_name, snapshot_event_id, snapshot_data, sequence_number, snapshot_version) " +
+      "VALUES (@s, 'SnapshotPerspective', @e, '{}'::jsonb, 1, 1)",
+      ("s", streamId), ("e", e1));
+    await _enableDeepMaintenanceAsync(connection, true);
+
+    var (rows, status) = await _pruneAsync(connection);
+
+    await Assert.That(status).IsEqualTo("ok");
+    await Assert.That(rows).IsEqualTo(1L).Because("only e2 prunes: e1 is the snapshot's and e3 is the stream's newest");
+    await Assert.That(await _remainingVersionsAsync(connection, streamId)).IsEquivalentTo((List<int>)[1, 3]);
+  }
+
+  private const string PRUNE_CURSOR_TYPE = "Whizbang.Tests.PruneCursor";
 }

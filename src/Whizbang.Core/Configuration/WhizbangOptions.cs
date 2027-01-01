@@ -15,10 +15,29 @@ public class WhizbangOptions {
   public bool DisableGuidTracking { get; set; }
 
   /// <summary>
-  /// Severity level for time-ordering violations in IDs.
+  /// What happens when an event or message id that is not a UUIDv7 enters the framework (#2528): at a dispatch, a
+  /// transport receive, an outbox or inbox write, or an event store append. Version assignment, apply order, replay and
+  /// lifecycle partitioning read the time in these ids, so the default is <see cref="GuidOrderingSeverity.Error"/>: the id
+  /// is refused with a <see cref="Validation.GuidOrderingException"/>. At <see cref="GuidOrderingSeverity.Warning"/> or
+  /// <see cref="GuidOrderingSeverity.Info"/> each such id is logged once and counted, so the count can be driven to
+  /// zero. <see cref="Guid.Empty"/> is refused at every severity.
+  /// Default: Error
+  /// </summary>
+  /// <docs>fundamentals/identity/whizbang-ids#time-ordering-checks</docs>
+  /// <tests>tests/Whizbang.Core.Tests/Validation/GuidOrderingEntryPointValidationTests.cs:Default_SeverityIsError_AndTheStreamSeverityIsWarningAsync</tests>
+  public GuidOrderingSeverity GuidOrderingViolationSeverity { get; set; } = GuidOrderingSeverity.Error;
+
+  /// <summary>
+  /// What happens when a stream id that is not a UUIDv7 enters the framework (#2528). A stream id is hashed and sorted
+  /// for a total order, never read for its time, so a non-v7 stream id costs only index locality: by default it is
+  /// reported (<see cref="GuidOrderingSeverity.Warning"/>: logged once per stream and counted), not refused. Raise it to
+  /// <see cref="GuidOrderingSeverity.Error"/> for strict stream ids. A strong id declared with
+  /// <c>[WhizbangId(AcceptAnyVersion = true)]</c> is never reported.
   /// Default: Warning
   /// </summary>
-  public GuidOrderingSeverity GuidOrderingViolationSeverity { get; set; } = GuidOrderingSeverity.Warning;
+  /// <docs>fundamentals/identity/whizbang-ids#stream-id-versions</docs>
+  /// <tests>tests/Whizbang.Core.Tests/Validation/GuidOrderingEntryPointValidationTests.cs:Default_SeverityIsError_AndTheStreamSeverityIsWarningAsync</tests>
+  public GuidOrderingSeverity StreamIdOrderingViolationSeverity { get; set; } = GuidOrderingSeverity.Warning;
 
   /// <summary>
   /// When true, the Whizbang ASCII art banner is displayed on service startup.
@@ -98,6 +117,19 @@ public class WhizbangGuardrailsOptions {
   /// that would otherwise require real crashes or external timing manipulation to exercise.
   /// </summary>
   public bool EnableChaosHooks { get; set; }
+
+  /// <summary>
+  /// How long a receptor handling may hold its outbox writes before a warning is logged when it releases them (#2782). A
+  /// handling's writes are written only when its receptor returns, so a receptor doing long work holds everything it
+  /// sent for the whole run; past this threshold the release logs a warning naming the receptor, the handled message,
+  /// the hold and the number of writes, and counts it on <c>whizbang.dispatcher.held_writes.long_holds</c>. Zero or less
+  /// turns the warning off; the hold is still recorded on <c>whizbang.dispatcher.held_writes.duration</c>.
+  /// Default: 5 seconds
+  /// </summary>
+  /// <docs>fundamentals/receptors/command-refusal#long-work-holds-its-writes</docs>
+  /// <tests>tests/Whizbang.Core.Tests/Configuration/ProcessWideOptionsBindingTests.cs:HeldWritesWarningThreshold_Unconfigured_IsFiveSeconds_AndTheKeyMovesItAsync</tests>
+  /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/HeldWritesWarningTests.cs:InvokeAsync_ThresholdConfigured_WarnsPastItAsync</tests>
+  public TimeSpan HeldWritesWarningThreshold { get; set; } = TimeSpan.FromSeconds(5);
 }
 
 /// <summary>
@@ -149,12 +181,12 @@ public enum GuidOrderingSeverity {
   Info,
 
   /// <summary>
-  /// Log at Warning level (default).
+  /// Log at Warning level and count (the default for stream ids).
   /// </summary>
   Warning,
 
   /// <summary>
-  /// Log at Error level and throw exception.
+  /// Log at Error level and throw exception (the default for event and message ids).
   /// </summary>
   Error
 }

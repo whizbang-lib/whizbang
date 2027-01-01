@@ -32,85 +32,7 @@ public static class GeneratorTestHelper {
     // Parse the source code
     var syntaxTree = CSharpSyntaxTree.ParseText(source);
 
-    // Get references to assemblies we need
-    var references = new List<MetadataReference>();
-
-    // Add reference to System.Runtime and other basic assemblies
-    var assemblyPath = Path.GetDirectoryName(typeof(object).Assembly.Location)!;
-    references.Add(SharedMetadataReferences.FromFile(typeof(object).Assembly.Location));
-    references.Add(SharedMetadataReferences.FromFile(Path.Combine(assemblyPath, "System.Runtime.dll")));
-    references.Add(SharedMetadataReferences.FromFile(Path.Combine(assemblyPath, "System.Collections.dll")));
-    // ImmutableList<T> and friends: without it a source naming one compiles to an error type, and a test about how
-    // an immutable collection is judged passes without the type ever being resolved (#2112).
-    references.Add(SharedMetadataReferences.FromFile(Path.Combine(assemblyPath, "System.Collections.Immutable.dll")));
-    references.Add(SharedMetadataReferences.FromFile(Path.Combine(assemblyPath, "System.Linq.dll")));
-    // IQueryable lives in these two, not in System.Linq. Without them a source using it still parses,
-    // so a generator test over a queryable-returning surface finds no symbol and reports nothing
-    // generated, which reads exactly like a generator that declined to emit.
-    references.Add(SharedMetadataReferences.FromFile(Path.Combine(assemblyPath, "System.Linq.Expressions.dll")));
-    references.Add(SharedMetadataReferences.FromFile(Path.Combine(assemblyPath, "System.Linq.Queryable.dll")));
-    references.Add(SharedMetadataReferences.FromFile(Path.Combine(assemblyPath, "System.ComponentModel.Primitives.dll")));
-
-    // Add reference to System.Text.Json (for [JsonPolymorphic], [JsonDerivedType], etc.)
-    references.Add(SharedMetadataReferences.FromFile(typeof(System.Text.Json.JsonSerializer).Assembly.Location));
-
-    // Add reference to Whizbang.Core (for ICommand, IEvent, etc.)
-    // Load by name since it's referenced by this test project
-    try {
-      var coreAssembly = System.Reflection.Assembly.Load("Whizbang.Core");
-      references.Add(SharedMetadataReferences.FromFile(coreAssembly.Location));
-    } catch {
-      // If assembly can't be loaded, try to find it in current directory
-      var coreAssemblyPath = Path.Combine(
-          Path.GetDirectoryName(System.Reflection.Assembly.GetExecutingAssembly().Location)!,
-          "Whizbang.Core.dll"
-      );
-      if (File.Exists(coreAssemblyPath)) {
-        references.Add(SharedMetadataReferences.FromFile(coreAssemblyPath));
-      }
-    }
-
-    // Add reference to Whizbang.Transports.HotChocolate (for GraphQLLensAttribute)
-    try {
-      var hotChocolateAssembly = System.Reflection.Assembly.Load("Whizbang.Transports.HotChocolate");
-      references.Add(SharedMetadataReferences.FromFile(hotChocolateAssembly.Location));
-    } catch {
-      var hotChocolateAssemblyPath = Path.Combine(
-          Path.GetDirectoryName(System.Reflection.Assembly.GetExecutingAssembly().Location)!,
-          "Whizbang.Transports.HotChocolate.dll"
-      );
-      if (File.Exists(hotChocolateAssemblyPath)) {
-        references.Add(SharedMetadataReferences.FromFile(hotChocolateAssemblyPath));
-      }
-    }
-
-    // Add reference to Whizbang.Transports.FastEndpoints (for RestLensAttribute)
-    try {
-      var fastEndpointsAssembly = System.Reflection.Assembly.Load("Whizbang.Transports.FastEndpoints");
-      references.Add(SharedMetadataReferences.FromFile(fastEndpointsAssembly.Location));
-    } catch {
-      var fastEndpointsAssemblyPath = Path.Combine(
-          Path.GetDirectoryName(System.Reflection.Assembly.GetExecutingAssembly().Location)!,
-          "Whizbang.Transports.FastEndpoints.dll"
-      );
-      if (File.Exists(fastEndpointsAssemblyPath)) {
-        references.Add(SharedMetadataReferences.FromFile(fastEndpointsAssemblyPath));
-      }
-    }
-
-    // Add reference to Whizbang.Transports.Mutations (for CommandEndpointAttribute)
-    try {
-      var mutationsAssembly = System.Reflection.Assembly.Load("Whizbang.Transports.Mutations");
-      references.Add(SharedMetadataReferences.FromFile(mutationsAssembly.Location));
-    } catch {
-      var mutationsAssemblyPath = Path.Combine(
-          Path.GetDirectoryName(System.Reflection.Assembly.GetExecutingAssembly().Location)!,
-          "Whizbang.Transports.Mutations.dll"
-      );
-      if (File.Exists(mutationsAssemblyPath)) {
-        references.Add(SharedMetadataReferences.FromFile(mutationsAssemblyPath));
-      }
-    }
+    var references = _defaultReferences();
 
     // Create compilation
     var compilation = CSharpCompilation.Create(
@@ -135,6 +57,26 @@ public static class GeneratorTestHelper {
 
     // Get the results
     return driver.GetRunResult();
+  }
+
+  /// <summary>
+  /// Runs a source generator over one source file at <paramref name="filePath"/>, compiled with the build's path map
+  /// (<c>-pathmap</c>, which ContinuousIntegrationBuild sets so the repository root reads <c>/_/</c>). Two builds of
+  /// one commit from different directories must produce the same output (#2484).
+  /// </summary>
+  [RequiresAssemblyFiles()]
+  public static GeneratorDriverRunResult RunGenerator<TGenerator>(
+      string source, string filePath, IEnumerable<KeyValuePair<string, string>> pathMap)
+      where TGenerator : IIncrementalGenerator, new() {
+    var syntaxTree = CSharpSyntaxTree.ParseText(source, path: filePath);
+    var resolver = new SourceFileResolver([], baseDirectory: null, [.. pathMap]);
+    var compilation = CSharpCompilation.Create(
+        assemblyName: "TestAssembly",
+        syntaxTrees: [syntaxTree],
+        references: _defaultReferences(),
+        options: new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary).WithSourceReferenceResolver(resolver));
+    var driver = CSharpGeneratorDriver.Create([new TGenerator().AsSourceGenerator()], additionalTexts: null, parseOptions: null, optionsProvider: null);
+    return driver.RunGenerators(compilation).GetRunResult();
   }
 
   /// <summary>
@@ -263,6 +205,31 @@ public static class GeneratorTestHelper {
     return result.GeneratedTrees
         .FirstOrDefault(t => Path.GetFileName(t.FilePath) == fileName)
         ?.ToString();
+  }
+
+  /// <summary>
+  /// The code a generated perspective runner runs: the runner file and the runner base it derives from, which holds the
+  /// runner logic every perspective shares and is Whizbang.Core source (#2401, #2469). Null when the run wrote no such
+  /// runner.
+  /// </summary>
+  /// <remarks>
+  /// For an assertion about that shared logic, which a runner used to repeat in full. An assertion about what one
+  /// perspective varies reads the runner file alone, through <see cref="GetGeneratedSource"/>.
+  /// </remarks>
+  public static string? GetRunnerSource(GeneratorDriverRunResult result, string runnerFileName) {
+    var runner = GetGeneratedSource(result, runnerFileName);
+    return runner is null ? null : runner + "\n" + RunnerBaseSource();
+  }
+
+  /// <summary>
+  /// The source of Whizbang.Core's perspective runner base (#2469), the runner logic every generated runner derives,
+  /// embedded into this assembly at build time so no test reads a file at run time.
+  /// </summary>
+  public static string RunnerBaseSource() {
+    using var stream = typeof(GeneratorTestHelper).Assembly.GetManifestResourceStream("WhizbangCore/PerspectiveRunnerBase.cs")
+        ?? throw new InvalidOperationException("The runner base source is not embedded (see Whizbang.Generators.Tests.csproj).");
+    using var reader = new StreamReader(stream);
+    return reader.ReadToEnd();
   }
 
   /// <summary>
@@ -450,13 +417,15 @@ public static class GeneratorTestHelper {
   /// <param name="source">The compilation's only source file.</param>
   /// <param name="assemblyName">The compilation's assembly name.</param>
   /// <param name="additionalReferences">References beyond the full set, or null.</param>
+  /// <param name="additionalFiles">Additional files the generators read (a pinned-type ledger, say), or null.</param>
   /// <returns>The run result and the compilation with the generated sources added.</returns>
   [RequiresAssemblyFiles()]
   public static (GeneratorDriverRunResult Result, Compilation Output) RunGeneratorsWithFullReferences(
       IReadOnlyList<IIncrementalGenerator> generators,
       string source,
-      string assemblyName = "TestAssembly",
-      IEnumerable<MetadataReference>? additionalReferences = null) {
+      string? assemblyName = "TestAssembly",
+      IEnumerable<MetadataReference>? additionalReferences = null,
+      (string path, string? content)[]? additionalFiles = null) {
     ArgumentNullException.ThrowIfNull(generators);
     var references = _fullFrameworkReferences();
     references.AddRange(additionalReferences ?? []);
@@ -467,12 +436,28 @@ public static class GeneratorTestHelper {
         options: new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary)
     );
     var ran = CSharpGeneratorDriver.Create(
-            generators: [.. generators.Select(static g => g.AsSourceGenerator())], additionalTexts: [])
+            generators: [.. generators.Select(static g => g.AsSourceGenerator())],
+            additionalTexts: [.. (additionalFiles ?? []).Select(f => (AdditionalText)new TestAdditionalText(f.path, f.content))])
         .RunGeneratorsAndUpdateCompilation(compilation, out var output, out _);
     var result = ran.GetRunResult();
     _throwIfAnyGeneratorFailed(result);
     return (result, output);
   }
+
+  /// <summary>
+  /// A compilation of several source files against the full reference set (framework, Whizbang.Core), for a test whose
+  /// subject spans files (a partial type) or that emits one assembly for another to reference.
+  /// </summary>
+  /// <param name="assemblyName">The compilation's assembly name.</param>
+  /// <param name="sources">The source files, one syntax tree each.</param>
+  /// <returns>The compilation.</returns>
+  [RequiresAssemblyFiles()]
+  public static CSharpCompilation CreateCompilationWithFullReferences(string assemblyName, params string[] sources) =>
+    CSharpCompilation.Create(
+        assemblyName: assemblyName,
+        syntaxTrees: [.. sources.Select(static source => CSharpSyntaxTree.ParseText(source))],
+        references: _fullFrameworkReferences(),
+        options: new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary));
 
   /// <summary>
   /// Turns a generator that threw into a loud failure instead of a clean compile.
@@ -500,6 +485,48 @@ public static class GeneratorTestHelper {
         $"The generator {name} threw instead of generating. It emitted no source, {consequence}.",
         generatorResult.Exception);
     }
+  }
+
+  /// <summary>
+  /// Compiles <paramref name="source"/> with <paramref name="generator"/> the way a consumer build does, with the
+  /// interceptors feature turned on for <paramref name="interceptorsNamespace"/> and the given MSBuild global options
+  /// (null: none set, the default configuration), emits the result and loads it.
+  /// </summary>
+  /// <param name="generator">The generator to run.</param>
+  /// <param name="source">The compilation's only source file.</param>
+  /// <param name="interceptorsNamespace">The namespace the build enables interceptors in.</param>
+  /// <param name="globalOptions">MSBuild global options, or null for none.</param>
+  /// <returns>The loaded assembly.</returns>
+  /// <exception cref="InvalidOperationException">The compilation, generated code included, does not compile.</exception>
+  [RequiresAssemblyFiles()]
+  public static System.Reflection.Assembly CompileAndLoadWithInterceptors(
+      IIncrementalGenerator generator,
+      string source,
+      string interceptorsNamespace,
+      Dictionary<string, string>? globalOptions = null) {
+    ArgumentNullException.ThrowIfNull(generator);
+    var parseOptions = CSharpParseOptions.Default
+      .WithLanguageVersion(LanguageVersion.Preview)
+      .WithFeatures([new KeyValuePair<string, string>("InterceptorsNamespaces", interceptorsNamespace)]);
+    var compilation = CSharpCompilation.Create(
+        assemblyName: "InterceptedProbe" + Guid.CreateVersion7().ToString("N"),
+        syntaxTrees: [CSharpSyntaxTree.ParseText(source, parseOptions, path: "/probe/Probe.cs")],
+        references: _fullFrameworkReferences(),
+        options: new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary));
+    var driver = CSharpGeneratorDriver.Create(
+        generators: [generator.AsSourceGenerator()],
+        parseOptions: parseOptions,
+        optionsProvider: new TestAnalyzerConfigOptionsProvider(globalOptions ?? []));
+    var ran = driver.RunGeneratorsAndUpdateCompilation(compilation, out var output, out _);
+    _throwIfAnyGeneratorFailed(ran.GetRunResult());
+    using var image = new MemoryStream();
+    var emitted = output.Emit(image);
+    if (!emitted.Success) {
+      throw new InvalidOperationException(
+        "The intercepted probe does not compile: "
+        + string.Join(Environment.NewLine, emitted.Diagnostics.Where(d => d.Severity == DiagnosticSeverity.Error)));
+    }
+    return System.Reflection.Assembly.Load(image.ToArray());
   }
 
   /// <summary>
@@ -560,5 +587,92 @@ public static class GeneratorTestHelper {
     public override bool TryGetValue(string key, [System.Diagnostics.CodeAnalysis.NotNullWhen(true)] out string? value) {
       return _options.TryGetValue(key, out value!);
     }
+  }
+
+  /// <summary>
+  /// The references every default generator run compiles against: the runtime, System.Text.Json and the Whizbang
+  /// assemblies the generators look for.
+  /// </summary>
+  [RequiresAssemblyFiles()]
+  private static List<MetadataReference> _defaultReferences() {
+    var references = new List<MetadataReference>();
+
+    // Add reference to System.Runtime and other basic assemblies
+    var assemblyPath = Path.GetDirectoryName(typeof(object).Assembly.Location)!;
+    references.Add(SharedMetadataReferences.FromFile(typeof(object).Assembly.Location));
+    references.Add(SharedMetadataReferences.FromFile(Path.Combine(assemblyPath, "System.Runtime.dll")));
+    references.Add(SharedMetadataReferences.FromFile(Path.Combine(assemblyPath, "System.Collections.dll")));
+    // ImmutableList<T> and friends: without it a source naming one compiles to an error type, and a test about how
+    // an immutable collection is judged passes without the type ever being resolved (#2112).
+    references.Add(SharedMetadataReferences.FromFile(Path.Combine(assemblyPath, "System.Collections.Immutable.dll")));
+    references.Add(SharedMetadataReferences.FromFile(Path.Combine(assemblyPath, "System.Linq.dll")));
+    // IQueryable lives in these two, not in System.Linq. Without them a source using it still parses,
+    // so a generator test over a queryable-returning surface finds no symbol and reports nothing
+    // generated, which reads exactly like a generator that declined to emit.
+    references.Add(SharedMetadataReferences.FromFile(Path.Combine(assemblyPath, "System.Linq.Expressions.dll")));
+    references.Add(SharedMetadataReferences.FromFile(Path.Combine(assemblyPath, "System.Linq.Queryable.dll")));
+    references.Add(SharedMetadataReferences.FromFile(Path.Combine(assemblyPath, "System.ComponentModel.Primitives.dll")));
+
+    // Add reference to System.Text.Json (for [JsonPolymorphic], [JsonDerivedType], etc.)
+    references.Add(SharedMetadataReferences.FromFile(typeof(System.Text.Json.JsonSerializer).Assembly.Location));
+
+    // Add reference to Whizbang.Core (for ICommand, IEvent, etc.)
+    // Load by name since it's referenced by this test project
+    try {
+      var coreAssembly = System.Reflection.Assembly.Load("Whizbang.Core");
+      references.Add(SharedMetadataReferences.FromFile(coreAssembly.Location));
+    } catch {
+      // If assembly can't be loaded, try to find it in current directory
+      var coreAssemblyPath = Path.Combine(
+          Path.GetDirectoryName(System.Reflection.Assembly.GetExecutingAssembly().Location)!,
+          "Whizbang.Core.dll"
+      );
+      if (File.Exists(coreAssemblyPath)) {
+        references.Add(SharedMetadataReferences.FromFile(coreAssemblyPath));
+      }
+    }
+
+    // Add reference to Whizbang.Transports.HotChocolate (for GraphQLLensAttribute)
+    try {
+      var hotChocolateAssembly = System.Reflection.Assembly.Load("Whizbang.Transports.HotChocolate");
+      references.Add(SharedMetadataReferences.FromFile(hotChocolateAssembly.Location));
+    } catch {
+      var hotChocolateAssemblyPath = Path.Combine(
+          Path.GetDirectoryName(System.Reflection.Assembly.GetExecutingAssembly().Location)!,
+          "Whizbang.Transports.HotChocolate.dll"
+      );
+      if (File.Exists(hotChocolateAssemblyPath)) {
+        references.Add(SharedMetadataReferences.FromFile(hotChocolateAssemblyPath));
+      }
+    }
+
+    // Add reference to Whizbang.Transports.FastEndpoints (for RestLensAttribute)
+    try {
+      var fastEndpointsAssembly = System.Reflection.Assembly.Load("Whizbang.Transports.FastEndpoints");
+      references.Add(SharedMetadataReferences.FromFile(fastEndpointsAssembly.Location));
+    } catch {
+      var fastEndpointsAssemblyPath = Path.Combine(
+          Path.GetDirectoryName(System.Reflection.Assembly.GetExecutingAssembly().Location)!,
+          "Whizbang.Transports.FastEndpoints.dll"
+      );
+      if (File.Exists(fastEndpointsAssemblyPath)) {
+        references.Add(SharedMetadataReferences.FromFile(fastEndpointsAssemblyPath));
+      }
+    }
+
+    // Add reference to Whizbang.Transports.Mutations (for CommandEndpointAttribute)
+    try {
+      var mutationsAssembly = System.Reflection.Assembly.Load("Whizbang.Transports.Mutations");
+      references.Add(SharedMetadataReferences.FromFile(mutationsAssembly.Location));
+    } catch {
+      var mutationsAssemblyPath = Path.Combine(
+          Path.GetDirectoryName(System.Reflection.Assembly.GetExecutingAssembly().Location)!,
+          "Whizbang.Transports.Mutations.dll"
+      );
+      if (File.Exists(mutationsAssemblyPath)) {
+        references.Add(SharedMetadataReferences.FromFile(mutationsAssemblyPath));
+      }
+    }
+    return references;
   }
 }

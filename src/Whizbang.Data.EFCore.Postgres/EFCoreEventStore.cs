@@ -20,7 +20,9 @@ using Whizbang.Core.Messaging;
 using Whizbang.Core.Observability;
 using Whizbang.Core.Security;
 using Whizbang.Core.ValueObjects;
+using Whizbang.Data.EFCore.Postgres.Configuration;
 using Whizbang.Data.EFCore.Postgres.Serialization;
+using Whizbang.Data.Postgres;
 
 namespace Whizbang.Data.EFCore.Postgres;
 
@@ -35,8 +37,15 @@ public sealed class EFCoreEventStore<TDbContext>(
   TDbContext context,
   JsonSerializerOptions? jsonOptions = null,
   ILogger<EFCoreEventStore<TDbContext>>? logger = null,
-  Whizbang.Core.IEphemeralModeResolver? ephemeralModeResolver = null) : IEventStore
+  Whizbang.Core.IEphemeralModeResolver? ephemeralModeResolver = null,
+  Whizbang.Core.Validation.GuidOrderingValidator? guidOrdering = null,
+  Whizbang.Core.DataProtection.ProtectedPayloadLeases? protectedPayloads = null) : IEventStore
   where TDbContext : DbContext {
+  // #2850: resolves the keys of a protected payload before it is written or read; none refuses such a payload.
+  private readonly Whizbang.Core.DataProtection.ProtectedPayloadLeases _protectedPayloads =
+    protectedPayloads ?? Whizbang.Core.DataProtection.ProtectedPayloadLeases.None;
+  // #2528: an appended event id must be a UUIDv7; checked before anything is stored.
+  private readonly Whizbang.Core.Validation.GuidOrderingValidator _guidOrdering = guidOrdering ?? Whizbang.Core.Validation.GuidOrderingValidator.Default;
 
   private const string APPEND_EVENT_FUNCTION = "wh_append_event";
 
@@ -65,6 +74,7 @@ public sealed class EFCoreEventStore<TDbContext>(
     public long? CommitSequence { get; init; }
     public Guid? OriginServiceId { get; init; }
     public long? OriginCommitSequence { get; init; }
+    public long? OriginStreamVersion { get; init; }
     public JsonElement? EventData { get; init; }
     public EnvelopeMetadata? Metadata { get; init; }
     public PerspectiveScope? Scope { get; init; }
@@ -96,6 +106,7 @@ public sealed class EFCoreEventStore<TDbContext>(
       CommitSequence = e.CommitSequence,
       OriginServiceId = e.OriginServiceId,
       OriginCommitSequence = e.OriginCommitSequence,
+      OriginStreamVersion = e.OriginStreamVersion,
       Scope = e.Scope,
       // #13b4-3 (078): the inline columns are dropped — the body table IS the body. A missing body
       // row (reaped ephemeral) surfaces as NULL and the caller skips it.
@@ -125,6 +136,7 @@ public sealed class EFCoreEventStore<TDbContext>(
       CancellationToken cancellationToken = default) {
 
     ArgumentNullException.ThrowIfNull(envelope);
+    _guidOrdering.ValidateAppend(streamId, envelope, "EFCoreEventStore.Append");
     return _appendCoreAsync(streamId, envelope, cancellationToken);
   }
 
@@ -143,11 +155,18 @@ public sealed class EFCoreEventStore<TDbContext>(
       CancellationToken cancellationToken) {
     // Serialize envelope.Payload for type-erased storage
     var typeInfo = (JsonTypeInfo<TMessage>)_jsonOptions.GetTypeInfo(typeof(TMessage));
-    var eventDataJson = JsonSerializer.Serialize(envelope.Payload, typeInfo);
+    string eventDataJson;
+    // #2850: a protected payload is sealed under its keys, resolved before it is serialized.
+    await using (var keys = await _protectedPayloads.AcquireForWriteAsync(envelope.Payload, cancellationToken).ConfigureAwait(false)) {
+      using (keys.Enter()) {
+        eventDataJson = JsonSerializer.Serialize(envelope.Payload, typeInfo);
+      }
+    }
 
-    // Envelope metadata is bound as the same POCO EF Core's jsonb mapping wrote, so the stored
-    // document is produced by the same serializer as before (the data source's JSON options).
-    var metadata = EFCoreEventStoreRows.MetadataOf(envelope);
+    // Envelope metadata is serialized with the options the data source is configured with, the default profile of the
+    // registry, so the stored document is the one the column's converter reads. Bound as text, not as the object:
+    // binding the object needs Npgsql's dynamic JSON, which native AOT cannot run (#3105).
+    var metadata = InfrastructureDocumentSerialization.Serialize(EFCoreEventStoreRows.MetadataOf(envelope));
 
     // The append used to ride SaveChangesAsync, which also flushed whatever else the shared, scoped
     // context was tracking. Callers may depend on that, so pending changes are still saved first.
@@ -166,7 +185,7 @@ public sealed class EFCoreEventStore<TDbContext>(
     // current transaction, so an ambient transaction covers the append.
     await _context.Database.OpenConnectionAsync(cancellationToken);
     try {
-      await using var command = _context.Database.GetDbConnection().CreateCommand();
+      await using var command = _context.Database.GetDbConnection().CreateWhizbangCommand();
       command.Transaction = _context.Database.CurrentTransaction?.GetDbTransaction();
 #pragma warning disable S2077 // The function name is schema-qualified from the EF model, never from input.
       command.CommandText = $"SELECT {functionName}(@p_event_id, @p_stream_id, @p_aggregate_id, @p_aggregate_type, @p_event_type, @p_event_data, @p_metadata, @p_scope, @p_created_at, @p_flags)";
@@ -254,29 +273,24 @@ public sealed class EFCoreEventStore<TDbContext>(
   }
 
   /// <summary>
-  /// Reads events from a stream with strong typing starting after a specific event ID.
-  /// Returns events in UUIDv7 order (time-ordered) - no sequence numbers needed.
-  /// Supports perspective checkpoint processing where last processed event ID is tracked.
-  /// Uses IAsyncEnumerable for efficient streaming of large event sequences.
+  /// Reads events from a stream with strong typing starting after a specific event, in the order the stream was written
+  /// (its version) and after that event's place in it (#2801). An id is identity, never a stream position: ids derived
+  /// inside one cascade sort by a hash. An anchor the stream does not hold has no place in it, so the read keeps the order
+  /// it always had for one: after its id.
   /// </summary>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/EFCoreEventStoreTests.cs:ReadAsync_ByEventId_ReadsTheStreamInTheOrderItWasWritten_WhateverTheIdsAsync</tests>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/EFCoreEventStoreTests.cs:ReadAsync_ByEventId_AfterAnEventTheStreamDoesNotHold_ReadsAfterItsIdAsync</tests>
   [SuppressMessage("Major Bug", "S2955:Generic could be value type", Justification = "Event payload types in Whizbang are always reference types (records/classes implementing IEvent). Adding `class` constraint would break IEventStore.ReadAsync public contract.")]
   public async IAsyncEnumerable<MessageEnvelope<TMessage>> ReadAsync<TMessage>(
       Guid streamId,
       Guid? fromEventId,
       [EnumeratorCancellation] CancellationToken cancellationToken = default) {
 
-    // Query events from the specified event ID onwards (body-aware).
-    // UUIDv7 is time-ordered, so we can order by Id directly
-    var query = _bodyAwareRows(fromEventId == null
-      ? _context.Set<EventStoreRecord>()
-          .AsNoTracking()
-          .Where(e => e.StreamId == streamId)
-          .OrderBy(e => e.Id)
-      : _context.Set<EventStoreRecord>()
-          .AsNoTracking()
-          .Where(e => e.StreamId == streamId && e.Id.CompareTo(fromEventId.Value) > 0)
-          .OrderBy(e => e.Id))
-      .AsAsyncEnumerable();
+    // #2801: in stream order, after the anchor's place in the stream (body-aware).
+    var pointers = fromEventId is { } from
+      ? _afterInStream(streamId, from)
+      : _context.Set<EventStoreRecord>().AsNoTracking().Where(e => e.StreamId == streamId);
+    var query = _bodyAwareRows(pointers.OrderBy(e => e.Version).ThenBy(e => e.Id)).AsAsyncEnumerable();
 
     await foreach (var record in query.WithCancellation(cancellationToken)) {
       if (record.EventData is null || record.Metadata is null) {
@@ -305,17 +319,31 @@ public sealed class EFCoreEventStore<TDbContext>(
   }
 
   /// <summary>
-  /// Slice 26.11 — resolves the commit_sequence stamped on a given event_id. Cheap
-  /// single-row query used at snapshot creation time so the snapshot anchors on
-  /// commit_sequence for deterministic rewind.
+  /// Slice 26.11: the commit_sequence stamped on a given event_id, used at snapshot creation time so the snapshot anchors
+  /// on commit_sequence for deterministic rewind, and where a replay starts. #3193: read wherever the event lives (the hot
+  /// store, else the table archive, else an object archive's position index, <c>ArchivedStreamHistorySql.CommitSequenceOf</c>),
+  /// so a replay from a snapshot whose event was archived does not read it as unstamped.
   /// </summary>
+  /// <docs>fundamentals/events/archive-store#version-questions</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/EventCommitSequenceLookupTests.cs:AHotEvent_AnswersItsStamp_OrNoneWhileUnstampedAsync</tests>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/EventCommitSequenceLookupTests.cs:AnEventInTheTableArchive_AnswersTheStampItWasArchivedWithAsync</tests>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/EventCommitSequenceLookupTests.cs:AnEventInAnObjectArchive_AnswersTheStampItsPositionIndexKeepsAsync</tests>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/EventCommitSequenceLookupTests.cs:InsideTheContextsTransaction_TheLookupReadsWhatThatTransactionWroteAsync</tests>
   public async Task<long?> GetCommitSequenceAsync(Guid eventId, CancellationToken cancellationToken = default) {
-    var record = await _context.Set<EventStoreRecord>()
-      .AsNoTracking()
-      .Where(e => e.Id == eventId)
-      .Select(e => new { e.CommitSequence })
-      .FirstOrDefaultAsync(cancellationToken);
-    return record?.CommitSequence;
+    var prefix = Whizbang.Data.Postgres.PgIdentifier.QualifyPrefix(
+      EFCoreWorkCoordinator<TDbContext>.ResolveSchema(_context.Model, typeof(EventStoreRecord), logger: null));
+    await _context.Database.OpenConnectionAsync(cancellationToken);
+    try {
+      await using var command = _context.Database.GetDbConnection().CreateWhizbangCommand();
+      command.Transaction = _context.Database.CurrentTransaction?.GetDbTransaction();
+#pragma warning disable S2077 // The schema prefix is quoted from the EF model, never from input; values are parameters.
+      command.CommandText = Whizbang.Data.Postgres.ArchivedStreamHistorySql.CommitSequenceOf(prefix);
+#pragma warning restore S2077
+      command.Parameters.Add(new NpgsqlParameter("EventId", NpgsqlDbType.Uuid) { Value = eventId });
+      return await command.ExecuteScalarAsync(cancellationToken) as long?;
+    } finally {
+      await _context.Database.CloseConnectionAsync();
+    }
   }
 
   /// <summary>
@@ -406,7 +434,7 @@ public sealed class EFCoreEventStore<TDbContext>(
     var storedByStream = new Dictionary<Guid, List<string?>>();
     await _context.Database.OpenConnectionAsync(cancellationToken);
     try {
-      await using var command = _context.Database.GetDbConnection().CreateCommand();
+      await using var command = _context.Database.GetDbConnection().CreateWhizbangCommand();
       command.Transaction = _context.Database.CurrentTransaction?.GetDbTransaction();
 #pragma warning disable S2077 // The schema prefix is quoted from the EF model, never from input; values are parameters.
       command.CommandText = Whizbang.Data.Postgres.ArchivedStreamHistorySql.EventTypesBeforeMany(prefix);
@@ -460,7 +488,7 @@ public sealed class EFCoreEventStore<TDbContext>(
     T result;
     await _context.Database.OpenConnectionAsync(cancellationToken);
     try {
-      await using var command = _context.Database.GetDbConnection().CreateCommand();
+      await using var command = _context.Database.GetDbConnection().CreateWhizbangCommand();
       command.Transaction = _context.Database.CurrentTransaction?.GetDbTransaction();
 #pragma warning disable S2077 // The schema prefix is quoted from the EF model, never from input; values are parameters.
       command.CommandText = sql(prefix);
@@ -481,6 +509,7 @@ public sealed class EFCoreEventStore<TDbContext>(
   /// Reads events from a stream polymorphically, deserializing each event to its concrete type.
   /// Uses the EventType column to determine which concrete type to deserialize to.
   /// </summary>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/StoredMetadataRowValuesReadTests.cs:EveryReader_ReadsATrimmedRow_AsItReadTheSameRowInTheSlimFormAsync</tests>
   public async IAsyncEnumerable<MessageEnvelope<IEvent>> ReadPolymorphicAsync(
       Guid streamId,
       Guid? fromEventId,
@@ -524,6 +553,7 @@ public sealed class EFCoreEventStore<TDbContext>(
   /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/EventStoreReadAfterVersionTests.cs:ReadPolymorphicManyAsync_CutsEachStreamAtItsAnchorsVersion_FromTheEarliestByVersionAsync</tests>
   /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/EventStoreReadAfterVersionTests.cs:ReadPolymorphicManyAsync_AnAnchorItsStreamDoesNotHold_LeavesEachPairToItsOwnReadAsync</tests>
   /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/EFCoreEventStoreTests.cs:ReadPolymorphicManyAsync_ReadsEveryStreamAsThePerStreamReadDoesAsync</tests>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/StoredMetadataRowValuesReadTests.cs:EveryReader_ReadsATrimmedRow_AsItReadTheSameRowInTheSlimFormAsync</tests>
   public async Task<IReadOnlyDictionary<Guid, IReadOnlyList<MessageEnvelope<IEvent>>>?> ReadPolymorphicManyAsync(
       IReadOnlyList<(Guid StreamId, Guid? FromEventId)> streams, IReadOnlyList<Type> eventTypes,
       CancellationToken cancellationToken = default) {
@@ -654,7 +684,7 @@ public sealed class EFCoreEventStore<TDbContext>(
     // metadata.CommitSequence, required to keep UUIDv7 generation-time inversions
     // from silently dropping late events (production forensic G5).
     var envelope = new MessageEnvelope<IEvent> {
-      MessageId = record.Metadata.MessageId,
+      MessageId = EnvelopeMetadata.MessageIdOf(record.Metadata, record.Id),
       Payload = (IEvent)eventData,
       Hops = hops,
       DispatchContext = record.Metadata.DispatchContext ?? new MessageDispatchContext { Mode = DispatchModes.Outbox, Source = MessageSource.Local },
@@ -670,6 +700,8 @@ public sealed class EFCoreEventStore<TDbContext>(
       // local-commit order and re-applies stragglers last.
       SourceServiceId = record.OriginServiceId ?? Guid.Empty,
       SourceCommitSequence = record.OriginCommitSequence ?? 0,
+      // #2800: and the version its origin appended it at, which places an event received before its origin's stamp.
+      SourceStreamVersion = record.OriginStreamVersion,
     };
 
     return envelope;
@@ -683,6 +715,7 @@ public sealed class EFCoreEventStore<TDbContext>(
   /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/EFCoreEventStoreTests.cs:GetEventsBetweenAsync_NullAfterEventId_ReturnsFromStartAsync</tests>
   /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/EFCoreEventStoreTests.cs:GetEventsBetweenAsync_NoEventsInRange_ReturnsEmptyListAsync</tests>
   /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/EFCoreEventStoreTests.cs:GetEventsBetweenAsync_MultipleEvents_ReturnsInUuidV7OrderAsync</tests>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/StoredMetadataRowValuesReadTests.cs:EveryReader_ReadsATrimmedRow_AsItReadTheSameRowInTheSlimFormAsync</tests>
   public async Task<List<MessageEnvelope<TMessage>>> GetEventsBetweenAsync<TMessage>(
       Guid streamId,
       Guid? afterEventId,
@@ -704,7 +737,7 @@ public sealed class EFCoreEventStore<TDbContext>(
       var hops = _restoreScopeInHops(record.Metadata, record.Scope);
 
       envelopes.Add(new MessageEnvelope<TMessage> {
-        MessageId = record.Metadata.MessageId,
+        MessageId = EnvelopeMetadata.MessageIdOf(record.Metadata, record.Id),
         Payload = eventData,
         Hops = hops,
         DispatchContext = record.Metadata.DispatchContext ?? new MessageDispatchContext { Mode = DispatchModes.Outbox, Source = MessageSource.Local },
@@ -727,6 +760,7 @@ public sealed class EFCoreEventStore<TDbContext>(
   /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/EFCoreEventStoreTests.cs:GetEventsBetweenPolymorphicAsync_NullAfterEventId_ReturnsFromStartAsync</tests>
   /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/EFCoreEventStoreTests.cs:GetEventsBetweenPolymorphicAsync_NoEventsInRange_ReturnsEmptyListAsync</tests>
   /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/EFCoreEventStoreTests.cs:GetEventsBetweenPolymorphicAsync_UnknownEventType_SkipsUnknownEventsAsync</tests>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/StoredMetadataRowValuesReadTests.cs:EveryReader_ReadsATrimmedRow_AsItReadTheSameRowInTheSlimFormAsync</tests>
   public Task<List<MessageEnvelope<IEvent>>> GetEventsBetweenPolymorphicAsync(
       Guid streamId,
       Guid? afterEventId,
@@ -767,7 +801,7 @@ public sealed class EFCoreEventStore<TDbContext>(
       var hops = _restoreScopeInHops(record.Metadata, record.Scope);
 
       envelopes.Add(new MessageEnvelope<IEvent> {
-        MessageId = record.Metadata.MessageId,
+        MessageId = EnvelopeMetadata.MessageIdOf(record.Metadata, record.Id),
         Payload = (IEvent)eventData,
         Hops = hops,
         DispatchContext = record.Metadata.DispatchContext ?? new MessageDispatchContext { Mode = DispatchModes.Outbox, Source = MessageSource.Local },
@@ -797,6 +831,17 @@ public sealed class EFCoreEventStore<TDbContext>(
       }, cancellationToken);
   }
 
+  /// <inheritdoc/>
+  /// <remarks>Reads <c>wh_stream_head</c>, the head the append's check reads (#2659).</remarks>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/StreamVersionCheckSqlTests.cs:Store_AStreamOnlyItsLedgerRowRecords_ReadThroughTheEventStore_ThenAppended_IsStoredAsync</tests>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/StreamVersionCheckSqlTests.cs:GetStreamHead_OfAStreamArchivedWhole_IsTheVersionItsLedgerRowRecordsAsync</tests>
+  public Task<long> GetStreamHeadAsync(Guid streamId, CancellationToken cancellationToken = default) =>
+    _queryHistoryAsync(Whizbang.Data.Postgres.StreamHeadSql.Head, streamId, beforeEventId: null,
+      async reader => {
+        _ = await reader.ReadAsync(cancellationToken);
+        return reader.GetInt64(0);
+      }, cancellationToken);
+
   /// <summary>
   /// Restores scope from the dedicated scope column into the first hop's ScopeDelta.
   /// Returns the (possibly modified) hops list.
@@ -810,6 +855,8 @@ public sealed class EFCoreEventStore<TDbContext>(
   private object _deserializePayload(EventRow record, JsonElement eventData, Type payloadType) {
     // The row's payload column was already parsed once into a JsonElement when the row was materialized;
     // this is the second parse, from its raw text into the event's own type.
+    // #2850: a protected payload is read under its keys.
+    using var keys = _protectedPayloads.EnterForRead(payloadType, eventData);
     var payload = JsonSerializer.Deserialize(eventData.GetRawText(), _jsonOptions.GetTypeInfo(payloadType))
       ?? throw new InvalidOperationException(
         $"Failed to deserialize event ID {record.Id} at version {record.Version} of type {record.EventType}: the stored payload is JSON null.");
@@ -865,6 +912,7 @@ public sealed class EFCoreEventStore<TDbContext>(
 
   /// <inheritdoc />
   /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/DeserializeStreamEventsTests.cs:DeserializeStreamEvents_WhenEventDataIsCorrupt_LogsWarningAndKeepsGoodEventsAsync</tests>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/StoredMetadataRowValuesReadTests.cs:EveryReader_ReadsATrimmedRow_AsItReadTheSameRowInTheSlimFormAsync</tests>
   public List<MessageEnvelope<IEvent>> DeserializeStreamEvents(
       IReadOnlyList<StreamEventData> streamEvents,
       IReadOnlyList<Type> eventTypes) {
@@ -922,7 +970,11 @@ public sealed class EFCoreEventStore<TDbContext>(
     }
 
     var typeInfo = _jsonOptions.GetTypeInfo(concreteType);
-    var eventData = JsonSerializer.Deserialize(raw.EventData, typeInfo);
+    // #2850: a protected payload is read under its keys; the drain resolved them for the whole batch, so this is a hit.
+    object? eventData;
+    using (_protectedPayloads.EnterForRead(concreteType, raw.EventData)) {
+      eventData = JsonSerializer.Deserialize(raw.EventData, typeInfo);
+    }
     MessageParseDiagnostics.Record(raw.EventId, MessageParseSource.EventStoreRead, MessageParseKind.Payload);
     if (eventData is null) {
       return null;
@@ -936,7 +988,7 @@ public sealed class EFCoreEventStore<TDbContext>(
     // fixed while the shared one kept dropping scope for events with no hops.
     var hops = _restoreScopeInHops(metadata, scope);
     return new MessageEnvelope<IEvent> {
-      MessageId = metadata?.MessageId ?? new Whizbang.Core.ValueObjects.MessageId(raw.EventId),
+      MessageId = EnvelopeMetadata.MessageIdOf(metadata, raw.EventId),
       Payload = (IEvent)eventData,
       Hops = hops,
       DispatchContext = metadata?.DispatchContext ?? new MessageDispatchContext { Mode = DispatchModes.Outbox, Source = MessageSource.Local },
@@ -946,6 +998,8 @@ public sealed class EFCoreEventStore<TDbContext>(
       LocalCommitSequence = raw.CommitSequence,
       // The drain query decided it from the event's position (264, #1878).
       IsFirstInLocalStream = raw.IsFirstInStream,
+      // 576 (#2551): the event's stream position, which the drain applies the stream in, never its id.
+      LocalStreamVersion = raw.Version,
     };
   }
 

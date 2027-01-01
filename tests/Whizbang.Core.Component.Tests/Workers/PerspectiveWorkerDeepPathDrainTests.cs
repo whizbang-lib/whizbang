@@ -1029,7 +1029,9 @@ public partial class PerspectiveWorkerDeepPathDrainTests {
       CompositeMetrics? compositeMetrics = null,
       bool withoutRegistry = false,
       bool withoutEventStore = false,
-      IConsumerRegistry? consumerRegistry = null) {
+      IConsumerRegistry? consumerRegistry = null,
+      IPerspectiveFanOutRegistry? fanOutRegistry = null,
+      PerspectiveRewindOptions? rewindOptions = null) {
     var instanceProvider = new FakeInstanceProvider();
     var harness = new PerspectiveWorkerTestHarness();
 
@@ -1056,6 +1058,9 @@ public partial class PerspectiveWorkerDeepPathDrainTests {
     }
     if (receptorInvoker is not null) {
       services.AddSingleton(receptorInvoker);
+    }
+    if (fanOutRegistry is not null) {
+      services.AddSingleton(fanOutRegistry);
     }
     services.AddLogging();
     var provider = services.BuildServiceProvider();
@@ -1091,7 +1096,7 @@ public partial class PerspectiveWorkerDeepPathDrainTests {
       streamAffinityOptions: Options.Create(new PerspectiveStreamAffinityOptions()),
       processedEventCacheObserver: NullProcessedEventCacheObserver.Instance,
       workChannelWriter: new WorkChannelWriter(),
-      rewindOptions: Options.Create(new PerspectiveRewindOptions()),
+      rewindOptions: Options.Create(rewindOptions ?? new PerspectiveRewindOptions()),
       perspectiveChannelWriter: harness.ChannelWriter,
       perspectiveCompletionChannel: harness.CompletionCapture,
       failureChannel: failureChannelOverride ?? harness.FailureCapture,
@@ -1198,7 +1203,21 @@ public partial class PerspectiveWorkerDeepPathDrainTests {
     public Task ReportPerspectiveCompletionAsync(PerspectiveCursorCompletion completion, CancellationToken cancellationToken = default) {
       Completions.Enqueue(completion);
       _firstCompletion.TrySetResult();
+      foreach (var waiter in _completionWaiters.Where(w => Completions.Count >= w.Key)) {
+        waiter.Value.TrySetResult();
+      }
       return Task.CompletedTask;
+    }
+
+    private readonly ConcurrentDictionary<int, TaskCompletionSource> _completionWaiters = new();
+
+    /// <summary>Completes once <paramref name="count"/> completions have been reported.</summary>
+    public Task CompletionsReached(int count) {
+      var tcs = _completionWaiters.GetOrAdd(count, _ => new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously));
+      if (Completions.Count >= count) {
+        tcs.TrySetResult();
+      }
+      return tcs.Task;
     }
 
     public Task ReportPerspectiveFailureAsync(PerspectiveCursorFailure failure, CancellationToken cancellationToken = default) {
@@ -1265,7 +1284,10 @@ public partial class PerspectiveWorkerDeepPathDrainTests {
     public Task<long> GetLastSequenceAsync(Guid streamId, CancellationToken cancellationToken = default) => Task.FromResult(-1L);
   }
 
-  private sealed class MultiRunnerRegistry(IReadOnlyList<Type> eventTypes) : IPerspectiveRunnerRegistry {
+  /// <summary>A runner registry over the given runners, every one of them applying <paramref name="readTypes"/>.</summary>
+  /// <param name="eventTypes">The event types the service registers.</param>
+  /// <param name="readTypes">The event types each perspective applies; every registered type when null.</param>
+  private sealed class MultiRunnerRegistry(IReadOnlyList<Type> eventTypes, IReadOnlyList<Type>? readTypes = null) : IPerspectiveRunnerRegistry {
     private readonly ConcurrentDictionary<string, IPerspectiveRunner> _runners = new(StringComparer.Ordinal);
 
     public void Add(string perspectiveName, IPerspectiveRunner runner) => _runners[perspectiveName] = runner;
@@ -1278,7 +1300,7 @@ public partial class PerspectiveWorkerDeepPathDrainTests {
         name,
         $"global::{name}",
         "global::Test.DrainDeepModel",
-        [.. eventTypes.Select(TypeNameFormatter.Format)]))];
+        [.. (readTypes ?? eventTypes).Select(TypeNameFormatter.Format)]))];
 
     public IReadOnlyList<Type> GetEventTypes() => eventTypes;
     public IReadOnlySet<LifecycleStage> LifecycleStagesWithReceptors { get; } = new HashSet<LifecycleStage>();
@@ -1290,6 +1312,18 @@ public partial class PerspectiveWorkerDeepPathDrainTests {
     private int _runWithEventsCallCount;
 
     public Exception? RunWithEventsException { get; init; }
+
+    /// <summary>#2788: the cursor fence in scope at each run and rewind, in order.</summary>
+    public ConcurrentQueue<PerspectiveCursorFence?> ObservedFences { get; } = new();
+
+    /// <summary>#2788: the first runs that end as a strict write whose cursor moved on.</summary>
+    public int CursorMovedOnFirstRuns { get; init; }
+
+    /// <summary>#2788: runs as a hit is reported, where a test raises the stored cursor's generation.</summary>
+    public Action? BeforeCursorMoved { get; set; }
+
+    /// <summary>#2788: every rewind ends as a strict write whose cursor moved on.</summary>
+    public bool RewindCursorMoves { get; init; }
     /// <summary>Runs immediately before <see cref="RunWithEventsException"/> is thrown.</summary>
     public Action? BeforeThrow { get; init; }
     public bool BlockUntilCanceled { get; init; }
@@ -1312,6 +1346,11 @@ public partial class PerspectiveWorkerDeepPathDrainTests {
         Guid streamId, string perspectiveName, Guid? lastProcessedEventId,
         IReadOnlyList<MessageEnvelope<IEvent>> events, CancellationToken cancellationToken = default) {
       var call = Interlocked.Increment(ref _runWithEventsCallCount);
+      ObservedFences.Enqueue(PerspectiveCursorFences.Current);
+      if (call <= CursorMovedOnFirstRuns) {
+        BeforeCursorMoved?.Invoke();
+        throw new PerspectiveCursorMovedException(streamId, perspectiveName);
+      }
       ReceivedBatches.Enqueue([.. events.Select(e => e.MessageId.Value)]);
       ObservedCursors.Enqueue(lastProcessedEventId);
       _started.TrySetResult();
@@ -1408,8 +1447,49 @@ public partial class PerspectiveWorkerDeepPathDrainTests {
 
     public Task<PerspectiveCursorCompletion> RewindAndRunAsync(Guid streamId, string perspectiveName, Guid triggeringEventId, long? triggeringCommitSequence, CancellationToken cancellationToken = default) {
       RewindCalls.Enqueue((triggeringEventId, triggeringCommitSequence));
-      return Task.FromResult(_rewound(streamId, perspectiveName, triggeringEventId));
+      ObservedFences.Enqueue(PerspectiveCursorFences.Current);
+      _rewindsStarted.GetOrAdd(triggeringEventId, _ => new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)).TrySetResult();
+      if (BlockRewindsOf.Contains(triggeringEventId) && RewindGate is { } gate) {
+        return _afterGateAsync(gate, streamId, perspectiveName, triggeringEventId);
+      }
+      return _rewindResult(streamId, perspectiveName, triggeringEventId);
     }
+
+    /// <summary>#3256: the rewinds of these triggers wait for <see cref="RewindGate"/>, as a long replay does.</summary>
+    public HashSet<Guid> BlockRewindsOf { get; init; } = [];
+
+    /// <summary>#3256: what a blocked rewind waits for; set it to release every blocked rewind.</summary>
+    public Task? RewindGate { get; init; }
+
+    private readonly ConcurrentDictionary<Guid, TaskCompletionSource> _rewindsStarted = new();
+
+    /// <summary>#3256: completes once a rewind from <paramref name="trigger"/> has started.</summary>
+    public Task RewindStartedFor(Guid trigger) {
+      var started = _rewindsStarted.GetOrAdd(trigger, _ => new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously));
+      return started.Task;
+    }
+
+    private async Task<PerspectiveCursorCompletion> _afterGateAsync(Task gate, Guid streamId, string perspectiveName, Guid trigger) {
+      await gate;
+      return await _rewindResult(streamId, perspectiveName, trigger);
+    }
+
+    private Task<PerspectiveCursorCompletion> _rewindResult(Guid streamId, string perspectiveName, Guid triggeringEventId) {
+      if (RewindCursorMoves) {
+        return Task.FromException<PerspectiveCursorCompletion>(new PerspectiveCursorMovedException(streamId, perspectiveName));
+      }
+      if (RewindException is not null) {
+        return Task.FromException<PerspectiveCursorCompletion>(RewindException);
+      }
+      var rewound = _rewound(streamId, perspectiveName, triggeringEventId);
+      return Task.FromResult(rewound.DroppedStragglers.Length > 0 ? rewound : rewound with { Status = RewindCompletionStatus });
+    }
+
+    /// <summary>When set, every rewind throws it.</summary>
+    public Exception? RewindException { get; init; }
+
+    /// <summary>The status a rewind reports: one that does not complete is a lock held elsewhere, for instance.</summary>
+    public PerspectiveProcessingStatus RewindCompletionStatus { get; init; } = PerspectiveProcessingStatus.Completed;
 
     private PerspectiveCursorCompletion _rewound(Guid streamId, string perspectiveName, Guid triggeringEventId) =>
       Stragglers.Contains(triggeringEventId)
@@ -1447,8 +1527,13 @@ public partial class PerspectiveWorkerDeepPathDrainTests {
     public ConcurrentQueue<(Guid EventId, string PerspectiveName)> PerspectiveSignals { get; } = new();
     public Task FirstPerspectiveSignal => _firstPerspectiveSignal.Task;
 
-    public ILifecycleTracking BeginTracking(LifecycleTrackingPath path, Guid eventId, IMessageEnvelope envelope, LifecycleStage entryStage, MessageSource source, Guid? streamId = null, Type? perspectiveType = null) =>
-      new NoOpTracking(eventId);
+    /// <summary>The events the drain began tracking, in order.</summary>
+    public ConcurrentQueue<Guid> Tracked { get; } = new();
+
+    public ILifecycleTracking BeginTracking(LifecycleTrackingPath path, Guid eventId, IMessageEnvelope envelope, LifecycleStage entryStage, MessageSource source, Guid? streamId = null, Type? perspectiveType = null) {
+      Tracked.Enqueue(eventId);
+      return new NoOpTracking(eventId);
+    }
 
     public ILifecycleTracking? GetTracking(LifecycleTrackingPath path, Guid eventId) => null;
     public void ExpectCompletionsFrom(LifecycleTrackingPath path, Guid eventId, params PostLifecycleCompletionSource[] sources) { }

@@ -23,7 +23,7 @@ namespace Whizbang.Data.Tests;
 /// </summary>
 /// <docs>fundamentals/messaging/message-priority#on-the-wire</docs>
 /// <code-under-test>src/Whizbang.Data.Dapper.Sqlite/DapperSqliteEventStore.cs</code-under-test>
-public sealed class DapperSqliteEventStorePriorityTests : IDisposable {
+public sealed class DapperSqliteEventStorePriorityTests {
   private DapperTestBase _testBase = null!;
 
   [Before(Test)]
@@ -37,13 +37,8 @@ public sealed class DapperSqliteEventStorePriorityTests : IDisposable {
     _testBase?.Cleanup();
   }
 
-  public void Dispose() {
-    _testBase?.DisposeAsync().AsTask().Wait();
-    GC.SuppressFinalize(this);
-  }
-
   private DapperSqliteEventStore _store() =>
-    new(_testBase.ConnectionFactory, _testBase.Executor, JsonOptionsHelper.CreateOptions(), new PolicyEngine());
+    new(_testBase.ConnectionFactory, JsonOptionsHelper.CreateOptions(), new PolicyEngine());
 
   private static async Task<MessageEnvelope<TestEvent>> _firstAsync(DapperSqliteEventStore store, Guid streamId) {
     // FirstAsync throws InvalidOperationException on an empty stream, which is the setup failure this guards.

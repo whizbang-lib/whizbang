@@ -31,7 +31,7 @@ public interface IMessageEnvelope : Whizbang.Core.Priority.IPrioritized {
   /// <summary>
   /// Context describing how this message was dispatched (mode + source).
   /// Used by ReceptorInvoker to prevent double-firing across lifecycle stages.
-  /// Defaults to <see cref="MessageDispatchContext.Default"/> for v1 envelopes.
+  /// The v1 context (Outbox from Local) for an envelope stored without one.
   /// </summary>
   /// <docs>fundamentals/dispatcher/routing#dispatch-context</docs>
   /// <tests>tests/Whizbang.Core.Tests/Observability/MessageEnvelopeVersionTests.cs</tests>
@@ -106,6 +106,38 @@ public interface IMessageEnvelope : Whizbang.Core.Priority.IPrioritized {
   long SourceCommitSequence => 0;
 
   /// <summary>
+  /// #2800: the version the origin's store appended this event at in its stream; null by default (an older producer,
+  /// or a message that is not an event).
+  /// </summary>
+  /// <docs>fundamentals/event-store/version-ordering#the-precedence</docs>
+  [JsonPropertyName("sver")]
+  long? SourceStreamVersion => null;
+
+  /// <summary>
+  /// #2832: a fingerprint of the inputs this message's id was derived from; null by default (a minted id, or an older
+  /// producer).
+  /// </summary>
+  /// <docs>fundamentals/dispatcher/message-cascade#a-collision-is-refused</docs>
+  [JsonPropertyName("dfp")]
+  int? DerivationFingerprint => null;
+
+  /// <summary>
+  /// #3216: for an ordinary composite, each child's commit sequence at its origin, by ordinal (zero for none); null by
+  /// default (any other message, or a composite from an older producer).
+  /// </summary>
+  /// <docs>fundamentals/messaging/composite-events#each-child-carries-its-origin-position</docs>
+  [JsonPropertyName("iseq")]
+  IReadOnlyList<long>? InnerSourceCommitSequences => null;
+
+  /// <summary>
+  /// #3216: for an ordinary composite, each child's stream version at its origin, by ordinal (zero for none); null by
+  /// default.
+  /// </summary>
+  /// <docs>fundamentals/messaging/composite-events#each-child-carries-its-origin-position</docs>
+  [JsonPropertyName("iver")]
+  IReadOnlyList<long>? InnerSourceStreamVersions => null;
+
+  /// <summary>
   /// Slice 26 — optional causality reference (forensic only, not enforced).
   /// </summary>
   /// <docs>fundamentals/work-coordinator/commit-sequence</docs>
@@ -118,6 +150,21 @@ public interface IMessageEnvelope : Whizbang.Core.Priority.IPrioritized {
   /// <docs>fundamentals/work-coordinator/commit-sequence</docs>
   [JsonPropertyName("cbseq")]
   long? CausedByCommitSequence => null;
+
+  /// <summary>
+  /// #1627: for an order-critical event, the commit sequence of its stream's previous published event at the
+  /// producer; null by default and for every other event.
+  /// </summary>
+  /// <docs>fundamentals/messaging/sequence-integrity#ordered-delivery</docs>
+  /// <tests>tests/Whizbang.Core.Tests/Observability/EnvelopePredecessorWireTests.cs:AnEnvelopeThatIsNotAMessageEnvelope_NamesNoPredecessorAsync</tests>
+  [JsonPropertyName("pseq")]
+  long? PredecessorCommitSequence => null;
+
+  /// <summary>#1627: the type of the event <see cref="PredecessorCommitSequence"/> names; null by default.</summary>
+  /// <docs>fundamentals/messaging/sequence-integrity#ordered-delivery</docs>
+  /// <tests>tests/Whizbang.Core.Tests/Observability/EnvelopePredecessorWireTests.cs:AnEnvelopeThatIsNotAMessageEnvelope_NamesNoPredecessorAsync</tests>
+  [JsonPropertyName("ptyp")]
+  string? PredecessorType => null;
 
   /// <summary>
   /// Returns the <see cref="ReceptorInvocations"/> list, creating and assigning it on the

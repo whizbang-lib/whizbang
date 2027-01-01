@@ -119,4 +119,48 @@ public sealed record ClaimWorkRequest(
   Whizbang.Core.Workers.PartitionAssignmentVersion? PartitionAssignment = null,
   bool AliveLockHeld = false,
   string? LifecyclePhase = null,
-  bool AcquireInbox = true);
+  bool AcquireInbox = true) {
+  /// <summary>
+  /// Whether the caller's drain stores the received events of the streams it fetches (#2958): the claim loop's inbox drain
+  /// fetches through <see cref="IWorkCoordinator.FetchInboxBatchStoredAsync"/>, which stores a held, unstored event before
+  /// it returns the stream's rows. A claim that is told so runs no store pass of its own and offers the streams whose events
+  /// are still unstored, which the drain then stores. False, the default, is a caller whose drain's fetch does not store:
+  /// the claim stores the events it holds, as it always has, so none is left unstored for a fetch that cannot return it.
+  /// </summary>
+  /// <docs>fundamentals/work-coordinator/per-stream-drain#the-drain-stores-what-it-fetches</docs>
+  /// <tests>tests/Whizbang.Core.Component.Tests/Workers/ClaimWorkerAcquisitionBoundsTests.cs:Claim_SaysItsDrainStoresWhatItFetches_SoTheClaimRunsNoStorePassAsync</tests>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/ClaimDrainStoresSqlTests.cs:ACoordinatorsClaim_SaysWhetherItsDrainStores_AndTheClaimStoresOnlyWhenItDoesNotAsync</tests>
+  /// <tests>tests/Whizbang.Data.Dapper.Postgres.Tests/DapperClaimDrainStoresTests.cs:ACoordinatorsClaim_SaysWhetherItsDrainStores_AndTheClaimStoresOnlyWhenItDoesNotAsync</tests>
+  public bool DrainStores { get; init; }
+
+  /// <summary>
+  /// The share of the inbox acquisition's row bound that fresh rows (unowned) and re-taken rows (under a lease that
+  /// lapsed) are each guaranteed while both have rows (#3007); the rest goes in the claim's lane order. Defaults to
+  /// <see cref="Whizbang.Core.Workers.ClaimWorkerOptions.DEFAULT_MINIMUM_WORK_SHARE"/>, as the store does for a caller that
+  /// passes none.
+  /// </summary>
+  /// <docs>fundamentals/work-coordinator/claim-loop#fresh-and-re-taken-work</docs>
+  /// <tests>tests/Whizbang.Core.Component.Tests/Workers/ClaimWorkerAcquisitionBoundsTests.cs:Claim_CarriesTheConfiguredMinimumWorkShareAsync</tests>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/HeldSetFairShareClaimSqlTests.cs:ACoordinatorsClaim_PassesItsMinimumWorkShareAsync</tests>
+  public double MinimumWorkShare { get; init; } = Whizbang.Core.Workers.ClaimWorkerOptions.DEFAULT_MINIMUM_WORK_SHARE;
+
+  /// <summary>
+  /// How many candidate outbox heads the claim reads for each head it may take (#2845), so a claimer that finds a stream
+  /// taken by a concurrent claim moves on to the next. Defaults to
+  /// <see cref="Whizbang.Core.Workers.ClaimWorkerOptions.DEFAULT_OUTBOX_HEAD_OVERFETCH"/>, as the store does for a caller
+  /// that passes none.
+  /// </summary>
+  /// <docs>fundamentals/work-coordinator/claim-loop</docs>
+  /// <tests>tests/Whizbang.Core.Component.Tests/Workers/ClaimWorkerAcquisitionBoundsTests.cs:Claim_CarriesTheConfiguredOutboxHeadOverfetchAsync</tests>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/OutboxHeadOverfetchClaimSqlTests.cs:ACoordinatorsClaim_PassesItsOutboxHeadOverfetchAsync</tests>
+  public int OutboxHeadOverfetch { get; init; } = Whizbang.Core.Workers.ClaimWorkerOptions.DEFAULT_OUTBOX_HEAD_OVERFETCH;
+
+  /// <summary>Outbox stream IDs whose drain is actively in flight on this instance and should not be re-offered (#3194).</summary>
+  public IReadOnlyList<Guid>? InFlightOutboxStreams { get; init; }
+
+  /// <summary>Inbox stream IDs whose drain or dispatch is actively in flight on this instance and should not be re-offered (#3194).</summary>
+  public IReadOnlyList<Guid>? InFlightInboxStreams { get; init; }
+
+  /// <summary>Perspective stream IDs whose drain or rewind is actively in flight on this instance and should not be re-offered (#3194).</summary>
+  public IReadOnlyList<Guid>? InFlightPerspectiveStreams { get; init; }
+}

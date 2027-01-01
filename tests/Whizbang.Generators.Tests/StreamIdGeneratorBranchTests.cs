@@ -52,7 +52,9 @@ public class StreamIdGeneratorBranchTests {
 
     await Assert.That(source).Contains("OrderClosed")
       .Because("the control: the stream id is still extracted");
-    await Assert.That(source).DoesNotContain("(true, ");
+    await Assert.That(source).DoesNotContain("(true, (")
+      .Because("no generation policy case is emitted for a type with no [GenerateStreamId]");
+    await Assert.That(source).DoesNotContain("shouldGenerate: true");
   }
 
   /// <summary>

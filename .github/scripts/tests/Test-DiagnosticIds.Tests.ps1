@@ -37,6 +37,20 @@ Describe 'Get-DiagnosticDescriptor' {
     $d[0].Title | Should -Be 'Model discovered'
   }
 
+  It 'reads a runtime diagnostic the way it reads a descriptor' {
+    $text = @'
+  public static readonly WhizbangRuntimeDiagnostic RestoredCopy =
+    new("WHIZ704", "Database restored or moved");
+  private static readonly WhizbangRuntimeDiagnostic _inline = new WhizbangRuntimeDiagnostic("WHIZ705", "Foreign broker");
+'@
+    $d = @(Get-DiagnosticDescriptor -Text $text -Path 'src/Whizbang.Core/D.cs')
+    $d.Count | Should -Be 2
+    $d[0].Id | Should -Be 'WHIZ704'
+    $d[0].Title | Should -Be 'Database restored or moved'
+    $d[1].Id | Should -Be 'WHIZ705'
+    $d[1].Title | Should -Be 'Foreign broker'
+  }
+
   It 'reads a title that contains an escaped quote' {
     $text = 'static readonly DiagnosticDescriptor X = new(id: "WHIZ002", title: "Use \"this\"", messageFormat: "x");'
     (Get-DiagnosticDescriptor -Text $text -Path 'a.cs').Title | Should -Be 'Use \"this\"'

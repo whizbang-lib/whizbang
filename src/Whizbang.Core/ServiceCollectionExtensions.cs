@@ -91,7 +91,7 @@ public static class ServiceCollectionExtensions {
   /// </code>
   /// </example>
   /// </remarks>
-  /// <docs>operations/configuration/dependency-injection#multiple-addwhizbang-calls</docs>
+  /// <docs>operations/dependency-injection/registration-validation#multiple-addwhizbang-calls</docs>
   /// <tests>tests/Whizbang.Core.Tests/ServiceCollectionExtensionsTests.cs:AddWhizbang_CalledMultipleTimes_PreservesHooksFromFirstCall_Async</tests>
   /// <tests>tests/Whizbang.Core.Tests/ServiceCollectionExtensionsTests.cs:AddWhizbang_CalledMultipleTimes_MergesHooksFromBothCalls_Async</tests>
   /// <tests>tests/Whizbang.Core.Tests/ServiceCollectionExtensionsTests.cs:AddWhizbang_ServiceDescriptor_HasImplementationInstance_Async</tests>
@@ -118,7 +118,13 @@ public static class ServiceCollectionExtensions {
 
     // Register startup logger (logs Whizbang version via ILogger on first call only)
     if (!services.Any(s => s.ServiceType == typeof(WhizbangCoreOptions))) {
-      services.AddSingleton<IHostedService, WhizbangStartupLogger>();
+      // It warns about the .NET runtime the process runs on (#3391); a registered JitRuntime stands in for it in a test.
+      services.AddSingleton<IHostedService, WhizbangStartupLogger>(sp => new WhizbangStartupLogger(
+        sp.GetRequiredService<Microsoft.Extensions.Logging.ILoggerFactory>(),
+        sp.GetRequiredService<Observability.IServiceInstanceProvider>(),
+        sp.GetRequiredService<WhizbangCoreOptions>()) {
+        Runtime = sp.GetService<Diagnostics.JitRuntime>() ?? Diagnostics.JitRuntime.Current,
+      });
     }
 
     // Create and configure options
@@ -169,6 +175,13 @@ public static class ServiceCollectionExtensions {
 
     // #2251: once the service is running, every setting it reads is logged with its value and where it came from.
     services.AddWhizbangStartupSettingsReport();
+
+    // #2712: the application's operating state (Whizbang:OperatingMode; missing means Normal), which every transport
+    // registration and every Whizbang seam that reaches outside obeys.
+    OperatingMode.OperatingModeServiceCollectionExtensions.AddWhizbangOperatingState(services);
+
+    // #1390: named locks (Whizbang:Locks): in process until a database driver registers its engine.
+    Locks.LockServiceCollectionExtensions.AddWhizbangLocks(services);
 
     // #2285: the service-wide defaults for streaming events into composites, with a byte limit derived from the transport
     // and the body-offload threshold.
@@ -269,6 +282,16 @@ public static class ServiceCollectionExtensions {
     if (coreOptions.AutoRegisterAspNetHosting) {
       ServiceRegistrationCallbacks.HostingIntegration?.Invoke(services);
     }
+
+    // Turnkey (#2502): every loaded storage provider package (Whizbang.Storage.AzureBlob) registers itself; each of its
+    // features activates when its configuration names an account. Opt out via AutoRegisterStorageProviders = false. The
+    // startup report names the provider each feature uses, and warns when configuration names an account for a package
+    // that is not loaded.
+    if (coreOptions.AutoRegisterStorageProviders) {
+      ServiceRegistrationCallbacks.InvokeStorageProviders(services);
+    }
+    services.TryAddEnumerable(ServiceDescriptor.Singleton<IHostedService, Configuration.StorageProviderStartupReport>(
+      sp => new Configuration.StorageProviderStartupReport(sp)));
 
     // Auto-invoke WhizbangId provider DI callbacks if any were registered
     WhizbangIdProviderRegistry.InvokeDICallbacks(services);
@@ -401,12 +424,12 @@ public static class ServiceCollectionExtensions {
 
     services.AddSingleton<Messaging.ILifecycleMessageDeserializer>(sp => {
       var jsonOptions = sp.GetService<System.Text.Json.JsonSerializerOptions>();
-      return new Messaging.JsonLifecycleMessageDeserializer(jsonOptions);
+      return new Messaging.JsonLifecycleMessageDeserializer(jsonOptions, sp.GetService<DataProtection.ProtectedPayloadLeases>());
     });
 
     services.AddSingleton<Messaging.IEnvelopeSerializer>(sp => {
       var jsonOptions = sp.GetService<System.Text.Json.JsonSerializerOptions>();
-      return new Messaging.EnvelopeSerializer(jsonOptions);
+      return new Messaging.EnvelopeSerializer(jsonOptions, sp.GetService<DataProtection.ProtectedPayloadLeases>());
     });
 
     services.TryAddSingleton<IServiceInstanceProvider>(sp => {
@@ -452,6 +475,15 @@ public static class ServiceCollectionExtensions {
     // (idle footprint per periodic worker): both passive, every series present at zero.
     services.TryAddSingleton<InstanceLivenessMetrics>();
     services.TryAddSingleton<CompositeMetrics>();
+    // #2528: the time-ordering check every event and message id entry point runs, with the configured severity and
+    // the counters for what it accepts below Error.
+    services.TryAddSingleton<GuidOrderingMetrics>();
+    services.TryAddSingleton(static sp => new Whizbang.Core.Validation.GuidOrderingValidator(
+      sp.GetService<Microsoft.Extensions.Options.IOptions<Whizbang.Core.Configuration.WhizbangOptions>>()?.Value
+        ?? new Whizbang.Core.Configuration.WhizbangOptions(),
+      sp.GetService<Microsoft.Extensions.Logging.ILogger<Whizbang.Core.Validation.GuidOrderingValidator>>()
+        ?? (Microsoft.Extensions.Logging.ILogger)Microsoft.Extensions.Logging.Abstractions.NullLogger.Instance,
+      sp.GetService<GuidOrderingMetrics>()));
     services.AddWhizbangPriority();
     services.TryAddSingleton<ProbeCadenceMetrics>();
     // Turn-key: registered here so a governor's decisions and the evidence behind them reach

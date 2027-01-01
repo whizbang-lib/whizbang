@@ -121,6 +121,27 @@ public record RebuildResult(
   public int StreamsRequested { get; init; }
 
   /// <summary>
+  /// The collectives the rebuild could not fold because their payload is gone (#3031): applied before stamping, so no
+  /// record says which rows they reached, and their stream later archived and its archive deleted, or purged, by an
+  /// operator. Each is recorded once on its apply, alerted once and counted; the rebuild completes without it.
+  /// </summary>
+  /// <docs>fundamentals/perspectives/rebuild#reading-the-result</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/Convergence/CollectivePayloadLossTests.cs:ACollectiveAppliedBeforeStamping_WhosePayloadIsGone_IsLeftOut_RecordedOnceNamingIt_AlertedAndCounted_AndTheRebuildReportsItAsync</tests>
+  public IReadOnlyList<CollectiveLoss> RecordedLosses { get; init; } = [];
+
+  /// <summary>
+  /// How the rebuild ended: failed, completed, or completed with recorded losses (<see cref="RecordedLosses"/>), which is
+  /// never reported as a plain success.
+  /// </summary>
+  /// <docs>fundamentals/perspectives/rebuild#reading-the-result</docs>
+  /// <tests>tests/Whizbang.Core.Unit.Perspectives.Tests/Perspectives/CollectiveReplayLossesTests.cs:ARebuildResult_SaysHowItEnded_LossesNeverAPlainSuccessAsync</tests>
+  public RebuildOutcome Outcome => (Success, RecordedLosses.Count) switch {
+    (false, _) => RebuildOutcome.Failed,
+    (true, 0) => RebuildOutcome.Completed,
+    _ => RebuildOutcome.CompletedWithRecordedLosses,
+  };
+
+  /// <summary>
   /// How many of the streams were refused because they are state-based (ephemeral or compacted) and so not a
   /// rebuildable source of truth. Their rows are left as they are.
   /// </summary>
@@ -147,8 +168,9 @@ public record RebuildResult(
   public int StreamsSkipped { get; init; }
 
   /// <summary>
-  /// How many streams folded to exactly the row already stored (#2252): the store wrote nothing because the read model
-  /// was already right. Each is counted in <see cref="StreamsProcessed"/> as rebuilt and verified, so the rows the
+  /// How many streams folded to exactly the row already stored (#2252), or folded to no model and so owe no row
+  /// (#3081): the store wrote nothing because the read model was already right. Each is counted in
+  /// <see cref="StreamsProcessed"/> as rebuilt and verified, so the rows the
   /// rebuild actually rewrote are <see cref="StreamsProcessed"/> minus this.
   /// </summary>
   /// <docs>fundamentals/perspectives/rebuild#reading-the-result</docs>
@@ -164,10 +186,16 @@ public record RebuildResult(
   public int StreamsWriteRefused { get; init; }
 
   /// <summary>
-  /// How many streams folded without any event producing a model, so there was nothing to write (#2252).
+  /// How many streams folded without any event producing a model and had no stored row, so there was nothing to write
+  /// (#2252). The perspective owes such a stream no row, so each is also counted in <see cref="StreamsProcessed"/> and
+  /// <see cref="StreamsAlreadyCorrect"/>: rebuilt and verified, never a failure (#3081). A stream whose fold produces no
+  /// model over a stored row has that stale row removed, and is counted rebuilt, not here.
   /// </summary>
   /// <docs>fundamentals/perspectives/rebuild#reading-the-result</docs>
-  /// <tests>tests/Whizbang.Core.Unit.Perspectives.Tests/Perspectives/PerspectiveRebuilderUnchangedReasonTests.cs:RebuildStreamsAsync_AFoldThatProducedNoModel_FailsAndIsToldApartFromARefusalAsync</tests>
+  /// <tests>tests/Whizbang.Core.Unit.Perspectives.Tests/Perspectives/PerspectiveRebuilderUnchangedReasonTests.cs:RebuildOfAStreamWhoseFoldYieldsNoModel_SucceedsAsNoRowOwedAsync</tests>
+  /// <tests>tests/Whizbang.Core.Unit.Perspectives.Tests/Perspectives/PerspectiveRebuilderUnchangedReasonTests.cs:RebuildStreamOfRunAsync_AFoldThatYieldsNoModel_SucceedsSoTheRunDoesNotRetryItAsync</tests>
+  /// <tests>tests/Whizbang.Core.Unit.Perspectives.Tests/Perspectives/RunnerBase/RunnerBaseLiveApplyTests.cs:ARebuildWhoseFoldYieldsNoModel_OverAStaleStoredRow_RemovesTheRow_AsARepairAsync</tests>
+  /// <tests>tests/Whizbang.Core.Unit.Perspectives.Tests/Perspectives/RunnerBase/RunnerBaseLiveApplyTests.cs:ARebuildWhoseFoldYieldsNoModel_WithNoStoredRow_IsAlreadyCorrectAsync</tests>
   public int StreamsWithoutModel { get; init; }
 
   /// <summary>
@@ -264,7 +292,12 @@ public enum RebuildTrigger {
   /// The maintenance cycle rewrote the perspective's table by a blue-green rebuild, because no online rewrite extension
   /// was usable (#2301).
   /// </summary>
-  TableRewrite = 4
+  TableRewrite = 4,
+  /// <summary>
+  /// The erasure cascade (#2980): a subject's keys were destroyed, and the streams that name the subject are rebuilt so a
+  /// projection that holds a protected member in plaintext reads it as redacted.
+  /// </summary>
+  Erasure = 5
 }
 
 /// <summary>
@@ -276,5 +309,14 @@ public enum RebuildMode {
   /// <summary>Truncate active table, replay events in place.</summary>
   InPlace,
   /// <summary>Replay events for specific streams only.</summary>
-  SelectedStreams
+  SelectedStreams,
+  /// <summary>
+  /// Rebuild only the streams the perspective has a coverage gap on (#3294): settled history it should fold and holds no
+  /// cursor for. Run by the rebuild queue as one operation that walks the store for the perspective's gap streams and
+  /// rebuilds them in batches, each admitted as heavy work. The integrity audit queues one for a perspective whose
+  /// backlog passes <c>CoverageCatchUpThreshold</c>; an operator can send it too. A request that names streams rebuilds
+  /// those streams.
+  /// </summary>
+  /// <docs>resilience/stream-integrity#a-large-backlog-is-caught-up-in-bulk</docs>
+  CoverageCatchUp,
 }

@@ -15,7 +15,7 @@ using Whizbang.Testing.Containers;
 namespace Whizbang.Data.Dapper.Postgres.Tests;
 
 /// <summary>
-/// Resolution coverage for the <c>IEventStore</c> factory lambda that appears — identically —
+/// Resolution coverage for the <c>IEventStore</c> factory lambda that appears, identically,
 /// inside both full <c>AddWhizbangPostgres</c> overloads (the perspectiveEntries overload and the
 /// perspectiveSchemaSql overload). Registering <c>services.AddScoped&lt;IEventStore&gt;(sp => ...)</c>
 /// only creates a <c>ServiceDescriptor</c>; nothing inside the lambda body runs until something
@@ -25,21 +25,21 @@ namespace Whizbang.Data.Dapper.Postgres.Tests;
 /// descriptor and re-registers it behind an <c>InnerEventStoreHolder</c> factory that invokes the
 /// ORIGINAL factory delegate to build the inner store before wrapping it in the decorator stack.
 /// So resolving <c>IEventStore</c> from a built provider is also the only way to prove the wrapped
-/// factory's dependency graph — <c>IDbConnectionFactory</c>, <c>IDbExecutor</c>,
+/// factory's dependency graph (<c>IDbConnectionFactory</c>,
 /// <c>JsonSerializerOptions</c>, the JSONB adapter, <c>JsonbSizeValidator</c>, <c>IPolicyEngine</c>,
-/// the optional <c>IPerspectiveInvoker</c>, and <c>ILogger&lt;DapperPostgresEventStore&gt;</c> — is
+/// the optional <c>IPerspectiveInvoker</c>, and <c>ILogger&lt;DapperPostgresEventStore&gt;</c>) is
 /// actually satisfiable, rather than merely asserting the descriptor exists.
 /// </para>
 /// <para>
 /// Both full overloads eagerly wait for a live PostgreSQL connection
 /// (<c>PostgresConnectionRetry.WaitForConnectionAsync</c>) before registering anything, so even
 /// though the <c>IEventStore</c> factory body itself performs no I/O (every constructor in the
-/// decorator chain only stashes its dependencies), calling either overload at all — and therefore
-/// reaching the factory lambda — still requires the shared container, matching the sibling
+/// decorator chain only stashes its dependencies), calling either overload at all (and therefore
+/// reaching the factory lambda) still requires the shared container, matching the sibling
 /// <c>ServiceCollectionExtensions_FullOverloadRegistrationTests</c>.
 /// </para>
 /// </summary>
-public class ServiceCollectionExtensionsCoverageTests : IAsyncDisposable {
+public class ServiceCollectionExtensionsCoverageTests {
   private static readonly KeyValuePair<string, string>[] _emptyEntries = [];
 
   private string? _testDatabaseName;
@@ -49,10 +49,7 @@ public class ServiceCollectionExtensionsCoverageTests : IAsyncDisposable {
   public async Task SetupAsync() {
     await SharedPostgresContainer.InitializeAsync();
 
-    _testDatabaseName = $"test_{Guid.NewGuid():N}";
-    await using var adminConnection = new NpgsqlConnection(SharedPostgresContainer.ConnectionString);
-    await adminConnection.OpenAsync();
-    await adminConnection.ExecuteAsync($"CREATE DATABASE {_testDatabaseName}");
+    _testDatabaseName = (await PerTestDatabaseFactory.CreateAsync("dpsvccollcov")).Name;
 
     var builder = new NpgsqlConnectionStringBuilder(SharedPostgresContainer.ConnectionString) {
       Database = _testDatabaseName,
@@ -64,31 +61,19 @@ public class ServiceCollectionExtensionsCoverageTests : IAsyncDisposable {
 
   [After(Test)]
   public async Task TeardownAsync() {
-    if (_testDatabaseName != null) {
-      try {
-        await using var adminConnection = new NpgsqlConnection(SharedPostgresContainer.ConnectionString);
-        await adminConnection.OpenAsync();
-        await adminConnection.ExecuteAsync($@"
-          SELECT pg_terminate_backend(pg_stat_activity.pid)
-          FROM pg_stat_activity
-          WHERE pg_stat_activity.datname = '{_testDatabaseName}'
-          AND pid <> pg_backend_pid()");
-        await adminConnection.ExecuteAsync($"DROP DATABASE IF EXISTS {_testDatabaseName} WITH (FORCE)");
-      } catch { /* ignore cleanup errors */ }
-      _testDatabaseName = null;
-      _connectionString = null;
+    if (_testDatabaseName is null) {
+      return;
     }
-  }
-
-  public async ValueTask DisposeAsync() {
-    await TeardownAsync();
-    GC.SuppressFinalize(this);
+    // Ends the test's sessions and drops its database under the setup guard, never failing the test for tidying up (#3174).
+    await PerTestDatabaseFactory.DropAsync(_testDatabaseName);
+    _testDatabaseName = null;
+    _connectionString = null;
   }
 
   // If the IEventStore factory inside the perspectiveEntries overload stops being able to resolve
-  // one of its dependencies (IDbConnectionFactory, IDbExecutor, the JSONB adapter,
+  // one of its dependencies (IDbConnectionFactory, the JSONB adapter,
   // JsonbSizeValidator, IPolicyEngine, or ILogger<DapperPostgresEventStore>), an application that
-  // registers this overload at startup never sees the problem there — registration only builds a
+  // registers this overload at startup never sees the problem there: registration only builds a
   // ServiceDescriptor. The break only surfaces the first time some handler asks the container for
   // IEventStore, as an unhandled DI resolution exception in production.
   [Test]
@@ -110,7 +95,7 @@ public class ServiceCollectionExtensionsCoverageTests : IAsyncDisposable {
     await Assert.That(firstResolution).IsTypeOf<AppendAndWaitEventStoreDecorator>()
       .Because("DecorateEventStoreWithSyncTracking must wrap the DapperPostgresEventStore built by the factory lambda so callers get AppendAndWaitAsync support.");
     await Assert.That(secondResolutionSameScope).IsSameReferenceAs(firstResolution)
-      .Because("IEventStore is registered Scoped — the same scope must reuse the same instance rather than re-running the factory on every resolution.");
+      .Because("IEventStore is registered Scoped: the same scope must reuse the same instance rather than re-running the factory on every resolution.");
 
     using var scopeTwo = provider.CreateScope();
     var resolutionInOtherScope = scopeTwo.ServiceProvider.GetRequiredService<IEventStore>();
@@ -121,8 +106,8 @@ public class ServiceCollectionExtensionsCoverageTests : IAsyncDisposable {
 
   // Same factory body, duplicated verbatim in the perspectiveSchemaSql overload. The two overloads
   // are independent method bodies, so a regression here (a missing dependency, a swapped
-  // constructor argument, a wrong lifetime) breaks applications using THIS overload the same way —
-  // at first IEventStore use, not at startup — even while the entries-overload test above still
+  // constructor argument, a wrong lifetime) breaks applications using THIS overload the same way
+  // (at first IEventStore use, not at startup), even while the entries-overload test above still
   // passes untouched.
   [Test]
   public async Task AddWhizbangPostgres_SchemaSqlOverload_EventStoreFactory_ResolvesScopedDecoratedStoreAsync() {
@@ -143,7 +128,7 @@ public class ServiceCollectionExtensionsCoverageTests : IAsyncDisposable {
     await Assert.That(firstResolution).IsTypeOf<AppendAndWaitEventStoreDecorator>()
       .Because("DecorateEventStoreWithSyncTracking must wrap the DapperPostgresEventStore built by this overload's factory lambda so callers get AppendAndWaitAsync support.");
     await Assert.That(secondResolutionSameScope).IsSameReferenceAs(firstResolution)
-      .Because("IEventStore is registered Scoped — the same scope must reuse the same instance rather than re-running the factory on every resolution.");
+      .Because("IEventStore is registered Scoped: the same scope must reuse the same instance rather than re-running the factory on every resolution.");
 
     using var scopeTwo = provider.CreateScope();
     var resolutionInOtherScope = scopeTwo.ServiceProvider.GetRequiredService<IEventStore>();

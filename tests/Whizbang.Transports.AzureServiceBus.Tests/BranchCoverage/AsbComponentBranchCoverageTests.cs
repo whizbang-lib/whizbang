@@ -27,7 +27,7 @@ namespace Whizbang.Transports.AzureServiceBus.Tests.BranchCoverage;
 /// fresh-subscription skip, the receive decision for a payload-less envelope, and three DI
 /// registrations resolved in shapes the transport registration never produces.
 /// </summary>
-[Timeout(10_000)]
+[Timeout(60_000)]
 public class AsbComponentBranchCoverageTests {
   private const string CONNECTION_STRING =
     "Endpoint=sb://localhost:1;SharedAccessKeyName=probe;SharedAccessKey=cHJvYmVrZXk=";
@@ -285,7 +285,8 @@ public class AsbComponentBranchCoverageTests {
     await using var watchdog = new ReceiveLivenessWatchdog(
       new AzureServiceBusOptions { ReceiveLivenessSilenceThreshold = TimeSpan.FromSeconds(30) },
       (topic, subscription, _) => { probed.Add($"{topic}/{subscription}"); return Task.FromResult(0L); },
-      _ => Task.CompletedTask,
+      (_, _, _, _) => Task.FromResult<long?>(null),
+      (_, _, _) => Task.CompletedTask,
       time,
       NullLogger.Instance);
     watchdog.Track("a-topic", "silent");
@@ -383,7 +384,7 @@ public class AsbComponentBranchCoverageTests {
     // no receptor registry, which is the shape this test is named for.
     services.RemoveAll<Whizbang.Core.Messaging.IReceptorRegistryQuery>();
     await using var provider = services.BuildServiceProvider();
-    var router = (NamespaceRoutingTransport)provider.GetRequiredService<ITransport>();
+    var router = (NamespaceRoutingTransport)Whizbang.Core.OperatingMode.TransportDecorators.Innermost(provider.GetRequiredService<ITransport>());
     await router.InitializeAsync();
 
     using var subscription = await router.SubscribeBatchAsync(

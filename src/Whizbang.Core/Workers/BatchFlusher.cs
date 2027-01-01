@@ -295,7 +295,10 @@ public sealed partial class BatchFlusher<T> : IAsyncDisposable, IQueuedWriteFlus
   /// <remarks>
   /// A batch that already reached its threshold, the first item alone included, flushes without opening a window.
   /// A completed channel ends the wait at once: shutdown drains what is queued instead of sitting out each window.
+  /// An item already waiting when the window closes joins the batch, even when the window closed before the flusher
+  /// looked at the channel again.
   /// </remarks>
+  /// <tests>tests/Whizbang.Core.Component.Tests/Workers/BatchFlusherTests.cs:AnItemWaitingWhenTheWindowCloses_JoinsTheBatchEvenIfTheFlusherHadNotLookedYetAsync</tests>
   private async Task<List<T>> _coalesceAsync(T first) {
     var batch = new List<T>(_options.MaxBatchSize) { first };
     var target = Math.Min(_options.MaxBatchSize, _options.ImmediateFlushThreshold);
@@ -312,11 +315,18 @@ public sealed partial class BatchFlusher<T> : IAsyncDisposable, IQueuedWriteFlus
       if (!more.IsCompletedSuccessfully || !more.Result) {
         break;
       }
-      while (batch.Count < target && _channel.Reader.TryRead(out var next)) {
-        batch.Add(next);
-      }
+      _takeWaiting(batch, target);
     }
+    // A wait canceled by the window reports nothing about what is queued, so an item that arrived inside the window
+    // can still be waiting here when the window closed before the flusher looked again. It joins this batch.
+    _takeWaiting(batch, target);
     return batch;
+  }
+
+  private void _takeWaiting(List<T> batch, int target) {
+    while (batch.Count < target && _channel.Reader.TryRead(out var next)) {
+      batch.Add(next);
+    }
   }
 
   /// <summary>

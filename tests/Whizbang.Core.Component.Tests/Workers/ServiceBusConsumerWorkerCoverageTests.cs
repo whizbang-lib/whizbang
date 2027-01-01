@@ -60,6 +60,7 @@ public class ServiceBusConsumerWorkerCoverageTests {
       runtimeReceptorRegistry: NullReceptorRegistry.Instance,
       eventMarkerResolver: new EventMarkerResolver(NullMessageTypeCatalog.Instance),
       ephemeralModeResolver: new EphemeralModeResolver(NullMessageTypeCatalog.Instance),
+      routingOptions: Microsoft.Extensions.Options.Options.Create(new Whizbang.Core.Routing.RoutingOptions()),
       options: workerOptions);
 
     // Act & Assert — subscribing happens in the background now (behind the schema gate), so the
@@ -101,6 +102,7 @@ public class ServiceBusConsumerWorkerCoverageTests {
       runtimeReceptorRegistry: NullReceptorRegistry.Instance,
       eventMarkerResolver: new EventMarkerResolver(NullMessageTypeCatalog.Instance),
       ephemeralModeResolver: new EphemeralModeResolver(NullMessageTypeCatalog.Instance),
+      routingOptions: Microsoft.Extensions.Options.Options.Create(new Whizbang.Core.Routing.RoutingOptions()),
       options: workerOptions);
 
     // Act - Start then stop (triggers OperationCanceledException in ExecuteAsync)
@@ -474,6 +476,7 @@ public class ServiceBusConsumerWorkerCoverageTests {
       runtimeReceptorRegistry: NullReceptorRegistry.Instance,
       eventMarkerResolver: new EventMarkerResolver(NullMessageTypeCatalog.Instance),
       ephemeralModeResolver: new EphemeralModeResolver(NullMessageTypeCatalog.Instance),
+      routingOptions: Microsoft.Extensions.Options.Options.Create(new Whizbang.Core.Routing.RoutingOptions()),
       options: options);
   }
 
@@ -728,6 +731,7 @@ public class ServiceBusConsumerWorkerCoverageTests {
       runtimeReceptorRegistry: runtimeRegistry,
       eventMarkerResolver: new EventMarkerResolver(NullMessageTypeCatalog.Instance),
       ephemeralModeResolver: new EphemeralModeResolver(NullMessageTypeCatalog.Instance),
+      routingOptions: Microsoft.Extensions.Options.Options.Create(new Whizbang.Core.Routing.RoutingOptions()),
       options: new ServiceBusConsumerOptions { Subscriptions = [] });
 
     var forUnresolvedType = worker.RuntimeHasReceptors(null, LifecycleStage.PreInboxDetached);

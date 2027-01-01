@@ -59,7 +59,7 @@ public class ManagedSchemaManifestGenerationTests {
   public async Task TheManifest_DeclaresTheIndexesTheTablesDdlBuildsAsync() {
     var (schema, _) = await _generateAsync();
 
-    await Assert.That(schema).Contains("objects.Index(\"wh_per_ledger\", \"idx_ledger_status_json\", \"TestApp.LedgerModel\");");
+    await Assert.That(schema).Contains("objects.Index(\"wh_per_ledger__store\", \"idx_ledger_status_json\", \"TestApp.LedgerModel\");");
   }
 
   [Test]
@@ -67,9 +67,9 @@ public class ManagedSchemaManifestGenerationTests {
     var (schema, _) = await _generateAsync();
 
     await Assert.That(schema).Contains(
-      "objects.Pin(\"wh_per_ledger\", \"idx_ledger_legacy\", \"the \\\"monthly\\\" report reads it\", \"TestApp.LedgerModel [KeepSchemaObject]\");");
+      "objects.Pin(\"wh_per_ledger__store\", \"idx_ledger_legacy\", \"the \\\"monthly\\\" report reads it\", \"TestApp.LedgerModel [KeepSchemaObject]\");");
     await Assert.That(schema).Contains(
-      "objects.Pin(\"wh_per_ledger\", \"idx_ledger_other\", null, \"TestApp.LedgerModel [KeepSchemaObject]\");");
+      "objects.Pin(\"wh_per_ledger__store\", \"idx_ledger_other\", null, \"TestApp.LedgerModel [KeepSchemaObject]\");");
   }
 
   [Test]

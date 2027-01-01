@@ -38,7 +38,12 @@ public sealed class StreamLifecycleBackfillMaintenanceStep(
   public string Name => "stream-lifecycle-backfill";
 
   /// <inheritdoc />
-  public async Task RunAsync(IServiceProvider services, CancellationToken cancellationToken) {
+  public Task RunAsync(MaintenanceRunContext context) {
+    ArgumentNullException.ThrowIfNull(context);
+    return _runStepAsync(context.Services, context.CancellationToken);
+  }
+
+  private async Task _runStepAsync(IServiceProvider services, CancellationToken cancellationToken) {
     ArgumentNullException.ThrowIfNull(services);
     var context = (DbContext)services.GetRequiredService(_dbContextType);
     // The schema the work coordinator resolves for the same context, with its fallback for a model mapped without one.

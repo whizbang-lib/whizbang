@@ -82,9 +82,11 @@ public static class RoleAssignmentServiceCollectionExtensions {
     services.TryAddEnumerable(ServiceDescriptor.Singleton<
       IConfigureOptions<RoleAssignmentOptions>, ConfigureRoleAssignmentOptionsFromConfiguration>());
 
+    services.AddWhizbangRoleCatalog();
     services.AddMetrics();
     services.TryAddSingleton<WhizbangMetrics>();
     services.TryAddSingleton<RoleAssignmentMetrics>();
+    services.TryAddSingleton(TimeProvider.System);
 
     services.AddSingleton(sp => new PgRoleElector(
       sp.GetRequiredService<IOptions<WhizbangNotificationOptions>>(),
@@ -94,10 +96,12 @@ public static class RoleAssignmentServiceCollectionExtensions {
       sp.GetRequiredService<ILogger<PgRoleElector>>(),
       sp.GetService<ILibraryVersionProvider>(),
       sp.GetService<INotificationConnectionStringFallback>(),
-      sp.GetService<INotificationDataSource>(),
+      sp.GetService<ICoordinationDataSource>(),
       metrics: sp.GetRequiredService<RoleAssignmentMetrics>(),
       // #2045: the instance's one run permit, when the host runs the worker pipeline (which registers it).
-      runPermit: sp.GetService<Whizbang.Core.RunControl.WhizbangRunPermit>()));
+      runPermit: sp.GetService<Whizbang.Core.RunControl.WhizbangRunPermit>(),
+      // #2594: the one declared catalog; an undeclared role is refused before it reaches the vote.
+      roleCatalog: sp.GetRequiredService<RoleCatalog>()));
     services.AddSingleton<IRoleAssignmentReader>(sp => sp.GetRequiredService<PgRoleElector>());
     // The health source reads through a deferred reader: listing health sources must not build the
     // elector, whose construction resolves the notification data source (and through it, under
@@ -106,7 +110,10 @@ public static class RoleAssignmentServiceCollectionExtensions {
       new RoleAssignmentHealthSource(
         new DeferredRoleAssignmentReader(sp),
         sp.GetRequiredService<IOptions<RoleAssignmentOptions>>(),
-        sp.GetService<IStartupStageGate>())));
+        sp.GetService<IStartupStageGate>(),
+        // #2935: a read answers the probes of one observe interval, not one probe each.
+        sp.GetRequiredService<TimeProvider>(),
+        sp.GetRequiredService<IOptions<InstanceAssignmentOptions>>().Value.ObserveInterval)));
 
     // Pending duty work, and the holder loop that runs it: a skipped duty step is owed to the role
     // (the startup pipeline resolves this store), and whichever instance holds the role runs it.
@@ -116,7 +123,7 @@ public static class RoleAssignmentServiceCollectionExtensions {
       sp.GetRequiredService<IConfiguration>(),
       sp.GetRequiredService<IServiceInstanceProvider>(),
       sp.GetService<INotificationConnectionStringFallback>(),
-      sp.GetService<INotificationDataSource>()));
+      sp.GetService<ICoordinationDataSource>()));
     services.AddSingleton(sp => new DutyHolderWorker(
       sp.GetRequiredService<IDutyElector>(),
       sp.GetRequiredService<IPendingDutyWorkStore>(),

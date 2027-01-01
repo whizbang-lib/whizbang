@@ -79,8 +79,10 @@ public sealed partial class MetadataDistillationStep : IMaintenanceStep {
   public string Name => "metadata-distillation";
 
   /// <inheritdoc />
-  public async Task RunAsync(IServiceProvider services, CancellationToken cancellationToken) =>
-    await DistillAsync(services, cancellationToken).ConfigureAwait(false);
+  public async Task RunAsync(MaintenanceRunContext context) {
+    ArgumentNullException.ThrowIfNull(context);
+    await DistillAsync(context.Services, context.CancellationToken).ConfigureAwait(false);
+  }
 
   /// <summary>Runs one cycle and says what it did.</summary>
   /// <param name="services">The maintenance cycle's services; the database is reached through
@@ -89,7 +91,7 @@ public sealed partial class MetadataDistillationStep : IMaintenanceStep {
   /// <returns>What the cycle did.</returns>
   public async Task<MetadataDistillationResult> DistillAsync(IServiceProvider services, CancellationToken cancellationToken) {
     ArgumentNullException.ThrowIfNull(services);
-    var database = services.GetRequiredService<PostgresArchiveConnection>();
+    var database = PostgresArchiveConnection.For(services);
     var prefix = database.Schema is null ? string.Empty : SqlText.Identifier(database.Schema) + ".";
     var total = new MetadataDistillationResult(0, 0, 0, 0, 0, "ok");
     while (total.Batches < _maxBatches) {
@@ -111,7 +113,7 @@ public sealed partial class MetadataDistillationStep : IMaintenanceStep {
 
   private async Task<MetadataDistillationResult> _distillOnceAsync(PostgresArchiveConnection database, string prefix, CancellationToken cancellationToken) {
     await using var connection = await database.Open(cancellationToken).ConfigureAwait(false);
-    await using var command = new NpgsqlCommand(
+    await using var command = new WhizbangNpgsqlCommand(
       $"SELECT staged_consumed, routes_added, routes_updated, traces_written, status FROM {prefix}wh_distill_event_metadata($1)", connection);
     command.Parameters.AddWithValue(_batchSize);
     await using var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);

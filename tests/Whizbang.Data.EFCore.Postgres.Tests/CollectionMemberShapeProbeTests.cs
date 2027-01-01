@@ -3,6 +3,7 @@
 
 using System.Collections.Immutable;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Diagnostics;
 using TUnit.Assertions.Extensions;
 using Whizbang.Core;
 using Whizbang.Core.Lenses;
@@ -93,8 +94,9 @@ public class CollectionMemberShapeProbeTests {
   private static string? _buildError<TContext>(Func<DbContextOptions<TContext>, TContext> make, Type rowType)
     where TContext : DbContext {
     try {
+      // EF Core fails the 21st provider a process builds; ignore it so this result never depends on what shares the shard (#2748).
       using var context = make(new DbContextOptionsBuilder<TContext>()
-        .UseNpgsql("Host=localhost;Database=probe;Username=u;Password=p").Options);
+        .UseNpgsql("Host=localhost;Database=probe;Username=u;Password=p").ConfigureWarnings(w => w.Ignore(CoreEventId.ManyServiceProvidersCreatedWarning)).Options);
       _ = context.Model.FindEntityType(rowType);
       return null;
     } catch (InvalidOperationException ex) {
@@ -169,8 +171,9 @@ public class CollectionMemberShapeProbeTests {
     await Assert.That(_mapped<RecursiveModel>()).IsNull()
       .Because("the model builds, so nothing at startup says anything is wrong");
 
+    // EF Core fails the 21st provider a process builds; ignore it so this result never depends on what shares the shard (#2748).
     await using var context = new MappedContext<RecursiveModel>(new DbContextOptionsBuilder<MappedContext<RecursiveModel>>()
-      .UseNpgsql("Host=localhost;Database=probe;Username=u;Password=p").Options);
+      .UseNpgsql("Host=localhost;Database=probe;Username=u;Password=p").ConfigureWarnings(w => w.Ignore(CoreEventId.ManyServiceProvidersCreatedWarning)).Options);
     var data = context.Model.FindEntityType(typeof(PerspectiveRow<RecursiveModel>))!.FindComplexProperty("Data")!;
     var skeleton = data.ComplexType.FindComplexProperty("Skeleton")!;
     var children = skeleton.ComplexType.FindComplexProperty("Children");
@@ -188,8 +191,9 @@ public class CollectionMemberShapeProbeTests {
   public async Task TheMappedPathMapsARecursiveObjectOneLevelDeepAsync() {
     await Assert.That(_mapped<ChainModel>()).IsNull();
 
+    // EF Core fails the 21st provider a process builds; ignore it so this result never depends on what shares the shard (#2748).
     await using var context = new MappedContext<ChainModel>(new DbContextOptionsBuilder<MappedContext<ChainModel>>()
-      .UseNpgsql("Host=localhost;Database=probe;Username=u;Password=p").Options);
+      .UseNpgsql("Host=localhost;Database=probe;Username=u;Password=p").ConfigureWarnings(w => w.Ignore(CoreEventId.ManyServiceProvidersCreatedWarning)).Options);
     var data = context.Model.FindEntityType(typeof(PerspectiveRow<ChainModel>))!.FindComplexProperty("Data")!;
     var head = data.ComplexType.FindComplexProperty("Head")!;
     var next = head.ComplexType.FindComplexProperty("Next");

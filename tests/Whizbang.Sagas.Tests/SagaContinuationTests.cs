@@ -109,6 +109,60 @@ public class SagaContinuationTests {
     await Assert.That(continuation.StartsAfter(SagaStatus.Completed)).IsFalse();
   }
 
+  /// <summary>
+  /// A canceled run starts a continuation only when its trigger names <see cref="SagaContinuationTriggers.Canceled"/>:
+  /// a stopped run left a half-written set, so the default and the failure trigger do not cover it. Driven through a
+  /// real cancel, so the request is what the cancel actually publishes.
+  /// </summary>
+  /// <docs>fundamentals/sagas/closing-the-books#design-no-continuation-after-a-stop</docs>
+  [Test]
+  public async Task Continuation_CanceledParent_StartsOnlyWhenTheTriggerNamesCanceledAsync() {
+    var parent = $"ContinuationTestsCanceled-{Guid.CreateVersion7():N}";
+    SagaContinuationRegistry.Register(parent, new SagaContinuation("CanceledFollowOnDefault"));
+    SagaContinuationRegistry.Register(parent, new SagaContinuation("CanceledFollowOnFailed", SagaContinuationTriggers.Failed));
+    SagaContinuationRegistry.Register(parent, new SagaContinuation("CanceledCleanup", SagaContinuationTriggers.Canceled));
+    var claims = new ClaimTable(new ManualClock(new DateTimeOffset(2026, 12, 1, 0, 0, 0, TimeSpan.Zero)));
+    var emitter = new ClaimTableEmitter(claims);
+    var svc = new ClosingSagaService(parent, emitter, null, (BaseSagaModel?)null, new SagaOptions { TimeProvider = claims.Clock }, null);
+    var ctx = new SagaContext(Guid.CreateVersion7(), Guid.CreateVersion7());
+
+    await svc.CancelSagaAsync(ctx, "stop", CancellationToken.None);
+
+    var requested = emitter.Published.OfType<SagaContinuationRequestedEvent>().ToList();
+    await Assert.That(requested.Select(r => r.SagaName)).IsEquivalentTo(["CanceledCleanup"]);
+    await Assert.That(requested[0].ParentFinalStatus).IsEqualTo(SagaStatus.Canceled);
+    await Assert.That(new SagaContinuation(CHILD).StartsAfter(SagaStatus.Canceled)).IsFalse();
+  }
+
+  /// <summary>
+  /// An abandoned run starts a continuation only when its trigger names <see cref="SagaContinuationTriggers.Abandoned"/>
+  /// (#2693, decision 11): the deadline stopped the run partway, so neither the default, the failure trigger nor the
+  /// cancel trigger covers it. Driven through a real abandonment.
+  /// </summary>
+  /// <docs>fundamentals/sagas/closing-the-books#design-no-continuation-after-a-stop</docs>
+  [Test]
+  public async Task Continuation_AbandonedParent_StartsOnlyWhenTheTriggerNamesAbandonedAsync() {
+    var parent = $"ContinuationTestsAbandoned-{Guid.CreateVersion7():N}";
+    SagaContinuationRegistry.Register(parent, new SagaContinuation("AbandonedFollowOnDefault"));
+    SagaContinuationRegistry.Register(parent, new SagaContinuation("AbandonedFollowOnCanceled", SagaContinuationTriggers.Canceled | SagaContinuationTriggers.Failed));
+    SagaContinuationRegistry.Register(parent, new SagaContinuation("AbandonedCleanup", SagaContinuationTriggers.Abandoned));
+    var claims = new ClaimTable(new ManualClock(new DateTimeOffset(2026, 12, 1, 0, 0, 0, TimeSpan.Zero)));
+    var emitter = new ClaimTableEmitter(claims);
+    var svc = new ClosingSagaService(parent, emitter, null, (BaseSagaModel?)null, new SagaOptions { TimeProvider = claims.Clock }, null);
+    var ctx = new SagaContext(Guid.CreateVersion7(), Guid.CreateVersion7());
+
+    await svc.AbandonAtDeadlineAsync(
+      new SagaAbandonDeadlineEvent { SagaName = parent, StreamId = ctx.SagaId, EntityId = ctx.EntityId, AbandonAfter = TimeSpan.FromHours(1) },
+      CancellationToken.None);
+
+    var requested = emitter.Published.OfType<SagaContinuationRequestedEvent>().ToList();
+    await Assert.That(requested.Select(r => r.SagaName)).IsEquivalentTo(["AbandonedCleanup"]);
+    await Assert.That(requested[0].ParentFinalStatus).IsEqualTo(SagaStatus.Abandoned);
+    await Assert.That(new SagaContinuation(CHILD).StartsAfter(SagaStatus.Abandoned)).IsFalse();
+    await Assert.That(new SagaContinuation(CHILD, SagaContinuationTriggers.Abandoned).StartsAfter(SagaStatus.Stalled)).IsFalse()
+      .Because("a stalled run is not final");
+  }
+
   /// <summary>A non-terminal status never starts a continuation.</summary>
   /// <remarks>
   /// <see cref="SagaStatus.Reset"/> is a transition marker and <see cref="SagaStatus.Running"/> means
@@ -223,7 +277,7 @@ public class SagaContinuationTests {
 
     await Assert.That(emitter.PublishedOnce.Select(p => p.Event)
       .OfType<SagaContinuationRequestedEvent>()).IsEmpty();
-    await Assert.That(emitter.PublishedOnce.Count).IsEqualTo(1)
+    await Assert.That(emitter.PublishedOnce.Count(p => p.Event is not SagaClosedEvent)).IsEqualTo(1)
       .Because("the completion event itself is still published");
   }
 
@@ -246,12 +300,13 @@ public class SagaContinuationTests {
   }
 
   /// <summary>
-  /// A caller that loses the completion claim still asks for the continuation.
+  /// A caller that loses the completion claim to another completion still asks for the continuation.
   /// </summary>
   /// <remarks>
   /// This is the loss window the separate claim key exists to close. If only the completion winner
-  /// attempted the continuation, a process dying between the two publishes would strand the chain
-  /// forever, because the completion claim is already taken and no retry or watchdog tick re-emits it.
+  /// attempted the continuation, a process dying between the two publishes would strand the chain until a
+  /// watchdog tick repaired it. The loser reads the finality claim's holder first (#2690): only a
+  /// completion's follow-ups are its to finish, never another ending's.
   /// </remarks>
   [Test]
   public async Task LosingTheCompletionClaimStillRequestsTheContinuationAsync() {
@@ -325,6 +380,15 @@ public class SagaContinuationTests {
 
     public Task PublishAsync<TEvent>(TEvent eventData) where TEvent : IEvent => Task.CompletedTask;
 
+    /// <summary>The holder each key was last claimed under, read back as the winner's.</summary>
+    private readonly Dictionary<string, Guid> _holders = new(StringComparer.Ordinal);
+
+    public Task<bool> PublishOnceAsync<TEvent>(
+        string claimKey, TEvent eventData, Guid holderId, CancellationToken cancellationToken) where TEvent : IEvent {
+      _holders[claimKey] = holderId;
+      return PublishOnceAsync(claimKey, eventData, cancellationToken);
+    }
+
     public Task<bool> PublishOnceAsync<TEvent>(
         string claimKey, TEvent eventData, CancellationToken cancellationToken) where TEvent : IEvent {
       if (ThrowOnContinuation && eventData is SagaContinuationRequestedEvent) {
@@ -334,6 +398,9 @@ public class SagaContinuationTests {
       PublishedOnce.Add((claimKey, eventData!));
       return Task.FromResult(WinClaims);
     }
+
+    public Task<Guid?> GetClaimHolderAsync(string claimKey, CancellationToken cancellationToken)
+      => Task.FromResult(_holders.TryGetValue(claimKey, out var holder) ? holder : (Guid?)null);
   }
 
   private sealed class ChainInitiatedEvent : ISagaInitiatedEvent {
@@ -408,7 +475,7 @@ public class SagaContinuationTests {
     : BaseSagaService<ChainInitiatedEvent, ChainItemsDispatchedEvent, ChainItemStartedEvent,
                       ChainItemCompletedEvent, ChainItemFailedEvent, ChainCompletedEvent,
                       ChainResetEvent, ChainHookStartedEvent, ChainHookCompletedEvent>(
-        sagaName, emitter, NullLogger<ChainTestSagaService>.Instance) {
+        sagaName, emitter, itemRepository: null, terminalReader: null, new SagaOptions(), NullLogger<ChainTestSagaService>.Instance) {
 
     protected override ChainInitiatedEvent BuildInitiatedEvent(SagaContext ctx, IReadOnlyList<string> itemIdentifiers, IReadOnlyList<string>? hookNames, DateTimeOffset sentAt) =>
       new() { EntityId = ctx.EntityId, ItemIdentifiers = itemIdentifiers, TotalItems = itemIdentifiers.Count, HookNames = hookNames };

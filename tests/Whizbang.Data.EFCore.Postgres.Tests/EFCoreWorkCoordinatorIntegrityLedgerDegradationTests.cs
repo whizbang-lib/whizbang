@@ -9,6 +9,7 @@ using TUnit.Core;
 using Whizbang.Core.Messaging;
 using Whizbang.Core.Observability;
 using Whizbang.Core.Serialization;
+using Whizbang.Core.ValueObjects;
 
 namespace Whizbang.Data.EFCore.Postgres.Tests;
 
@@ -190,7 +191,7 @@ public class EFCoreWorkCoordinatorIntegrityLedgerDegradationTests : EFCoreTestBa
   [Test]
   public async Task IntegrityStampRepairWindows_WithTheLedgerUnavailable_DoesNotThrowAsync() {
     await using var ctx = CreateDbContext();
-    await _dropFunctionAsync("wh_integrity_stamp_repair_windows");
+    await _dropFunctionAsync("wh_integrity_stamp_repair_window_digests");
 
     // Stamping is an optimization: without it the drain derives a coarser range per origin, so
     // the work still happens. Failing the caller would turn a slower repair into no repair.
@@ -260,7 +261,7 @@ public class EFCoreWorkCoordinatorIntegrityLedgerDegradationTests : EFCoreTestBa
   [Test]
   public async Task IntegrityRecordBundleAnswer_WithTheLedgerUnavailable_ReturnsNullAsync() {
     await using var ctx = CreateDbContext();
-    await _dropFunctionAsync("wh_integrity_record_bundle_answer");
+    await _dropFunctionAsync("wh_integrity_record_bundle_answer_with_heals");
 
     var answer = await _build(ctx).IntegrityRecordBundleAnswerAsync(
       _originId, [Guid.Parse("55555555-5555-5555-5555-555555555555")], [3], _fixedNow);
@@ -268,6 +269,293 @@ public class EFCoreWorkCoordinatorIntegrityLedgerDegradationTests : EFCoreTestBa
     await Assert.That(answer).IsNull()
       .Because("null leaves the reconcile to judge the bundle as it did before, never a bundle judged on no evidence");
     await _assertDegradedLoudlyAsync();
+  }
+
+  [Test]
+  public async Task IntegrityHealTypeLanesThrough_WithTheLedgerUnavailable_ReturnsNullAsync() {
+    await using var ctx = CreateDbContext();
+    await _dropFunctionAsync("wh_integrity_heal_type_lanes_through");
+
+    var ages = await ((IWorkCoordinator)_build(ctx)).IntegrityHealTypeLanesThroughAsync(_originId, 300);
+
+    await Assert.That(ages).IsNull().Because("a failed heal forgets nothing; the next proof asks again");
+    await _assertDegradedLoudlyAsync();
+  }
+
+  [Test]
+  public async Task IntegrityHealTypeLanesThrough_WhenTheHostStops_PropagatesTheCancellationAsync() {
+    await using var ctx = CreateDbContext();
+    using var stopping = new CancellationTokenSource();
+    await stopping.CancelAsync();
+
+    await Assert.That(async () => await ((IWorkCoordinator)_build(ctx)).IntegrityHealTypeLanesThroughAsync(_originId, 300, stopping.Token))
+      .Throws<OperationCanceledException>();
+  }
+
+  [Test]
+  public async Task IntegrityHealStreamRowsThrough_WithTheLedgerUnavailable_ReturnsNullAsync() {
+    await using var ctx = CreateDbContext();
+    await _dropFunctionAsync("wh_integrity_heal_stream_rows_through");
+
+    var ages = await ((IWorkCoordinator)_build(ctx)).IntegrityHealStreamRowsThroughAsync(_originId, 300);
+
+    await Assert.That(ages).IsNull().Because("a failed heal forgets nothing; the next seal advance asks again");
+    await _assertDegradedLoudlyAsync();
+  }
+
+  [Test]
+  public async Task IntegrityHealStreamRowsThrough_WhenTheHostStops_PropagatesTheCancellationAsync() {
+    await using var ctx = CreateDbContext();
+    using var stopping = new CancellationTokenSource();
+    await stopping.CancelAsync();
+
+    await Assert.That(async () => await ((IWorkCoordinator)_build(ctx)).IntegrityHealStreamRowsThroughAsync(_originId, 300, stopping.Token))
+      .Throws<OperationCanceledException>();
+  }
+
+  [Test]
+  public async Task IntegrityHealTypesAbsentOnBothSides_WithTheLedgerUnavailable_ReturnsNullAsync() {
+    await using var ctx = CreateDbContext();
+    await _dropFunctionAsync("wh_integrity_heal_types_absent_on_both_sides");
+
+    var ages = await ((IWorkCoordinator)_build(ctx)).IntegrityHealTypesAbsentOnBothSidesAsync(_originId, ["Contracts.T"]);
+
+    await Assert.That(ages).IsNull().Because("a failed heal forgets nothing; the next re-check asks again");
+    await _assertDegradedLoudlyAsync();
+  }
+
+  [Test]
+  public async Task IntegrityHealTypesAbsentOnBothSides_WhenTheHostStops_PropagatesTheCancellationAsync() {
+    await using var ctx = CreateDbContext();
+    using var stopping = new CancellationTokenSource();
+    await stopping.CancelAsync();
+
+    await Assert.That(async () => await ((IWorkCoordinator)_build(ctx)).IntegrityHealTypesAbsentOnBothSidesAsync(
+      _originId, ["Contracts.T"], stopping.Token)).Throws<OperationCanceledException>();
+  }
+
+  [Test]
+  public async Task ComputeCutPrefixDigests_WithTheFoldUnavailable_LeavesNothingOutAsync() {
+    await using var ctx = CreateDbContext();
+    await _dropFunctionAsync("_wh_digest_lane");
+
+    var prefix = await ((IWorkCoordinator)_build(ctx)).ComputeCutPrefixDigestsAsync(
+      _originId, [new StreamCutFloor(Guid.NewGuid(), 5)], 0, 100, TimeSpan.Zero);
+
+    await Assert.That(prefix).IsNull().Because("a fold that fails leaves nothing out, so the surplus stays visible");
+    await _assertDegradedLoudlyAsync();
+  }
+
+  [Test]
+  public async Task ComputeCutPrefixDigests_WhenTheHostStops_PropagatesTheCancellationAsync() {
+    await using var ctx = CreateDbContext();
+    using var stopping = new CancellationTokenSource();
+    await stopping.CancelAsync();
+
+    await Assert.That(async () => await ((IWorkCoordinator)_build(ctx)).ComputeCutPrefixDigestsAsync(
+      _originId, [new StreamCutFloor(Guid.NewGuid(), 5)], 0, 100, TimeSpan.Zero, stopping.Token)).Throws<OperationCanceledException>();
+  }
+
+  [Test]
+  public async Task IntegrityUncarriedCutFloors_WithTheLedgerUnavailable_AnnouncesNoneAsync() {
+    await using var ctx = CreateDbContext();
+    await _dropFunctionAsync("wh_integrity_uncarried_cut_floors");
+
+    var floors = await ((IWorkCoordinator)_build(ctx)).IntegrityUncarriedCutFloorsAsync(null, 10);
+
+    await Assert.That(floors).IsEmpty().Because("an answer that cannot read its cuts announces none, as before 1033");
+    await _assertDegradedLoudlyAsync();
+  }
+
+  [Test]
+  public async Task GetIntegrityEpochGrid_WithTheFrontiersUnavailable_AnswersTheExactWindowAsync() {
+    await using var ctx = CreateDbContext();
+    await using (var conn = new NpgsqlConnection(ConnectionString)) {
+      await conn.OpenAsync();
+      await using var cmd = conn.CreateCommand();
+      cmd.CommandText = "DROP TABLE wh_digest_epoch_frontiers CASCADE";
+      await cmd.ExecuteNonQueryAsync();
+    }
+
+    var grid = await ((IWorkCoordinator)_build(ctx)).GetIntegrityEpochGridAsync();
+
+    await Assert.That(grid).IsNull().Because("an origin that cannot read its epoch grid answers the window asked, as before #2927");
+    await _assertDegradedLoudlyAsync();
+  }
+
+  [Test]
+  public async Task GetIntegrityEpochGrid_WhenTheHostStops_PropagatesTheCancellationAsync() {
+    await using var ctx = CreateDbContext();
+    using var stopping = new CancellationTokenSource();
+    await stopping.CancelAsync();
+
+    await Assert.That(async () => await ((IWorkCoordinator)_build(ctx)).GetIntegrityEpochGridAsync(stopping.Token))
+      .Throws<OperationCanceledException>();
+  }
+
+  [Test]
+  public async Task StreamStarts_WithTheirFunctionsUnavailable_AskAnswerAndSettleNothing_LoudlyAsync() {
+    await using var ctx = CreateDbContext();
+    await _dropFunctionAsync("wh_integrity_claim_stream_start_questions");
+    await _dropFunctionAsync("wh_integrity_stream_starts");
+    await _dropFunctionAsync("wh_integrity_settle_stream_starts");
+    var coordinator = (IWorkCoordinator)_build(ctx);
+
+    var asked = await coordinator.IntegrityClaimStreamStartQuestionsAsync(_originId, Guid.NewGuid(), DateTimeOffset.UnixEpoch, TimeSpan.FromDays(7), 500);
+    var answered = await coordinator.IntegrityStreamStartsAsync([Guid.NewGuid()]);
+    var settled = await coordinator.IntegritySettleStreamStartsAsync(_originId, Guid.NewGuid(), [new StreamStartAnswer(Guid.NewGuid(), 1, null)], DateTimeOffset.UnixEpoch);
+
+    await Assert.That(asked).IsEmpty().Because("an ask that cannot claim its questions carries none; they are asked on a later audit");
+    await Assert.That(answered).IsEmpty().Because("an answer that cannot read its starts names none, and its asker never guesses");
+    await Assert.That(settled).IsEmpty().Because("the starts stay open and are asked about again");
+    await Assert.That(_log.MessagesFor(LogLevel.Warning).Count(m => m.Contains("stream start", StringComparison.OrdinalIgnoreCase)))
+      .IsEqualTo(3).Because("each of the three failures is logged, never silent");
+  }
+
+  [Test]
+  public async Task StreamStarts_WhenTheHostStops_PropagateTheCancellationAsync() {
+    await using var ctx = CreateDbContext();
+    using var stopping = new CancellationTokenSource();
+    await stopping.CancelAsync();
+    var coordinator = (IWorkCoordinator)_build(ctx);
+
+    await Assert.That(async () => await coordinator.IntegrityClaimStreamStartQuestionsAsync(
+      _originId, Guid.NewGuid(), DateTimeOffset.UnixEpoch, TimeSpan.FromDays(7), 500, stopping.Token)).Throws<OperationCanceledException>();
+    await Assert.That(async () => await coordinator.IntegrityStreamStartsAsync([Guid.NewGuid()], stopping.Token))
+      .Throws<OperationCanceledException>();
+    await Assert.That(async () => await coordinator.IntegritySettleStreamStartsAsync(
+      _originId, Guid.NewGuid(), null, DateTimeOffset.UnixEpoch, stopping.Token)).Throws<OperationCanceledException>();
+  }
+
+  [Test]
+  public async Task IntegrityUncarriedCutFloors_WhenTheHostStops_PropagatesTheCancellationAsync() {
+    await using var ctx = CreateDbContext();
+    using var stopping = new CancellationTokenSource();
+    await stopping.CancelAsync();
+
+    await Assert.That(async () => await ((IWorkCoordinator)_build(ctx)).IntegrityUncarriedCutFloorsAsync(null, 10, stopping.Token))
+      .Throws<OperationCanceledException>();
+  }
+
+  [Test]
+  public async Task IntegrityStoredDigestsMatch_WithTheLedgerUnavailable_ReturnsNullAsync() {
+    await using var ctx = CreateDbContext();
+    await _dropFunctionAsync("wh_integrity_stored_digests_match");
+
+    var flags = await ((IWorkCoordinator)_build(ctx)).IntegrityStoredDigestsMatchAsync(_originId, [_storedDigest()]);
+
+    await Assert.That(flags).IsNull().Because("a failed read proves nothing; the rows stay for the next re-check");
+    await _assertDegradedLoudlyAsync();
+  }
+
+  [Test]
+  public async Task IntegrityStoredDigestsMatch_WhenTheHostStops_PropagatesTheCancellationAsync() {
+    await using var ctx = CreateDbContext();
+    using var stopping = new CancellationTokenSource();
+    await stopping.CancelAsync();
+
+    await Assert.That(async () => await ((IWorkCoordinator)_build(ctx)).IntegrityStoredDigestsMatchAsync(_originId, [_storedDigest()], stopping.Token))
+      .Throws<OperationCanceledException>();
+  }
+
+  [Test]
+  public async Task IntegrityRearmTypeLanesForWindow_WithTheLedgerUnavailable_ReArmsNothingAsync() {
+    await using var ctx = CreateDbContext();
+    await _dropFunctionAsync("wh_integrity_rearm_type_lanes_for_window");
+
+    var rearmed = await ((IWorkCoordinator)_build(ctx)).IntegrityRearmTypeLanesForWindowAsync(
+      _originId, [new IntegrityRepairLedger.DivergenceKey(_originId, null, "OrderCreated", Guid.Empty)], 0, 300, 8, _fixedNow);
+
+    await Assert.That(rearmed).IsEqualTo(0).Because("the row keeps its window until the next comparison reports the other one");
+    await _assertDegradedLoudlyAsync();
+  }
+
+  [Test]
+  public async Task IntegrityRearmTypeLanesForWindow_WhenTheHostStops_PropagatesTheCancellationAsync() {
+    await using var ctx = CreateDbContext();
+    using var stopping = new CancellationTokenSource();
+    await stopping.CancelAsync();
+
+    await Assert.That(async () => await ((IWorkCoordinator)_build(ctx)).IntegrityRearmTypeLanesForWindowAsync(
+        _originId, [new IntegrityRepairLedger.DivergenceKey(_originId, null, "OrderCreated", Guid.Empty)], 0, 300, 8,
+        _fixedNow, stopping.Token))
+      .Throws<OperationCanceledException>();
+  }
+
+  private static StreamDigest _storedDigest() => new() {
+    TenantScope = "tenant-a",
+    EventType = "OrderCreated",
+    StreamId = TrackedGuid.New().Value,
+    DigestLo = 1,
+    DigestHi = 2,
+    EventCount = 1,
+  };
+
+  [Test]
+  public async Task IntegrityHealBucketsAbsentOnBothSides_WithTheLedgerUnavailable_ReturnsNullAsync() {
+    await using var ctx = CreateDbContext();
+    await _dropFunctionAsync("wh_integrity_heal_absent_buckets");
+
+    var ages = await ((IWorkCoordinator)_build(ctx)).IntegrityHealBucketsAbsentOnBothSidesAsync(_originId, ["OrderCreated"], 0, 300, []);
+
+    await Assert.That(ages).IsNull().Because("a failed heal forgets nothing; the next re-check asks again");
+    await _assertDegradedLoudlyAsync();
+  }
+
+  [Test]
+  public async Task IntegrityHealBucketsAbsentOnBothSides_WhenTheHostStops_PropagatesTheCancellationAsync() {
+    await using var ctx = CreateDbContext();
+    using var stopping = new CancellationTokenSource();
+    await stopping.CancelAsync();
+
+    await Assert.That(async () => await ((IWorkCoordinator)_build(ctx)).IntegrityHealBucketsAbsentOnBothSidesAsync(
+        _originId, ["OrderCreated"], null, null, [], stopping.Token))
+      .Throws<OperationCanceledException>();
+  }
+
+  [Test]
+  public async Task IntegrityProveRecheckWindow_WithTheLedgerUnavailable_ReturnsNullAsync() {
+    await using var ctx = CreateDbContext();
+    await _dropFunctionAsync("wh_integrity_prove_recheck_window");
+
+    var outcome = await ((IWorkCoordinator)_build(ctx)).IntegrityProveRecheckWindowAsync(
+      new IntegrityRecheckWindowProof { OriginServiceId = _originId, Since = 0, Through = 300 });
+
+    await Assert.That(outcome).IsNull().Because("a failed proof moves nothing; the next re-check asks again");
+    await _assertDegradedLoudlyAsync();
+  }
+
+  [Test]
+  public async Task IntegrityProveRecheckWindow_WhenTheHostStops_PropagatesTheCancellationAsync() {
+    await using var ctx = CreateDbContext();
+    using var stopping = new CancellationTokenSource();
+    await stopping.CancelAsync();
+
+    await Assert.That(async () => await ((IWorkCoordinator)_build(ctx)).IntegrityProveRecheckWindowAsync(
+        new IntegrityRecheckWindowProof { OriginServiceId = _originId, Since = 0, Through = 300 }, stopping.Token))
+      .Throws<OperationCanceledException>();
+  }
+
+  [Test]
+  public async Task IntegrityForgetUndecidedWithinWindow_WithTheLedgerUnavailable_ReturnsNullAsync() {
+    await using var ctx = CreateDbContext();
+    await _dropFunctionAsync("wh_integrity_forget_undecided_within_window");
+
+    var ages = await ((IWorkCoordinator)_build(ctx)).IntegrityForgetUndecidedWithinWindowAsync(_originId, 0, 300, [_key()]);
+
+    await Assert.That(ages).IsNull().Because("null tells the comparison to forget its undecided keys as before");
+    await _assertDegradedLoudlyAsync();
+  }
+
+  [Test]
+  public async Task IntegrityForgetUndecidedWithinWindow_WhenTheHostStops_PropagatesTheCancellationAsync() {
+    await using var ctx = CreateDbContext();
+    using var stopping = new CancellationTokenSource();
+    await stopping.CancelAsync();
+
+    await Assert.That(async () => await ((IWorkCoordinator)_build(ctx)).IntegrityForgetUndecidedWithinWindowAsync(
+        _originId, 0, 300, [_key()], stopping.Token))
+      .Throws<OperationCanceledException>();
   }
 
   [Test]

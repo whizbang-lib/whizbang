@@ -27,10 +27,10 @@ namespace Whizbang.Data.EFCore.Postgres.Collective;
 /// apply-hook registry. DI supplies both; the parameterless defaults are used by tests (a null registry falls
 /// back to the framework defaults, i.e. the whizbang.timestamps stamping).</remarks>
 public sealed class EFCoreCollectiveEventExecutor<TModel>(
-    CollectiveApplyOptions? options = null, CollectiveApplyHookRegistry? hookRegistry = null) : ICollectiveEventExecutor
+    CollectiveDefaults? options = null, CollectiveApplyHookRegistry? hookRegistry = null) : ICollectiveEventExecutor
     where TModel : class {
 
-  private readonly CollectiveApplyOptions _options = options ?? CollectiveApplyOptions.Default;
+  private readonly CollectiveDefaults _options = options ?? CollectiveDefaults.BuiltIn();
   private readonly CollectiveApplyHookRegistry? _hookRegistry = hookRegistry;
 
   /// <inheritdoc />
@@ -59,4 +59,16 @@ public sealed class EFCoreCollectiveEventExecutor<TModel>(
       entry, handlerInstance, evt, resolver, dbContext,
       collectiveEventId, _options, _hookRegistry, onBatchApplied, cancellationToken);
   }
+  /// <inheritdoc/>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/Collective/CollectiveFingerprintTests.cs:TheRenderedFingerprints_EqualTheOnesTheApplyRecordedAsync</tests>
+  public Task<CollectiveSpecFingerprints?> FingerprintAsync(
+      CollectiveApplyEntry entry,
+      object handlerInstance,
+      ICollectiveEvent evt,
+      ICollectiveScopeResolver resolver,
+      object dbContextOrSession,
+      CancellationToken cancellationToken = default) =>
+    dbContextOrSession is DbContext dbContext
+      ? CollectiveEventApplier<TModel>.FingerprintAsync(entry, handlerInstance, evt, resolver, dbContext, _hookRegistry, cancellationToken)
+      : Task.FromResult<CollectiveSpecFingerprints?>(null);
 }

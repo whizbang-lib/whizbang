@@ -24,9 +24,9 @@ namespace Whizbang.Data.Dapper.Postgres.Tests.Perspectives;
 /// values, silently, on every event that does not set them.
 /// </summary>
 /// <remarks>Driven through the generated runner, so the load, the apply and the write are the ones an application runs.</remarks>
-[NotInParallel("PostgreSQL")]
+[NotInParallel("SplitPhysicalFieldRegistry.VectorModel")] // its tests register different process-wide split maps for the one test-local VectorModel
 public class DapperSplitPhysicalFieldReloadTests : PostgresTestBase {
-  private const string TABLE_NAME = "wh_per_dapper_split_reload";
+  private const string TABLE_NAME = "wh_per_dapper_split_reload__store";
   private static readonly float[] _components = [1f, 2f, 3f];
   private static readonly DateTimeOffset _placedAt = new(2026, 3, 4, 5, 6, 7, TimeSpan.Zero);
 
@@ -172,7 +172,7 @@ public class DapperSplitPhysicalFieldReloadTests : PostgresTestBase {
           return model;
         }));
 
-  private DapperPostgresPerspectiveStore<VectorModel> _vectorStore() => new(ConnectionString, "wh_per_dapper_split_vector", new JsonSerializerOptions {
+  private DapperPostgresPerspectiveStore<VectorModel> _vectorStore() => new(ConnectionString, "wh_per_dapper_split_vector__store", new JsonSerializerOptions {
     TypeInfoResolver = JsonTypeInfoResolver.Combine(DapperSplitVectorJsonContext.Default, global::Whizbang.Core.Generated.InfrastructureJsonContext.Default),
   });
 
@@ -180,11 +180,77 @@ public class DapperSplitPhysicalFieldReloadTests : PostgresTestBase {
     await using var connection = new NpgsqlConnection(ConnectionString);
     await connection.OpenAsync();
     await using var command = new NpgsqlCommand($$"""
-      CREATE TABLE wh_per_dapper_split_vector (id UUID PRIMARY KEY, data JSONB NOT NULL, embedding REAL[]);
-      INSERT INTO wh_per_dapper_split_vector (id, data, embedding) VALUES (@id, '{"Label":"v"}', {{embedding}});
+      CREATE TABLE wh_per_dapper_split_vector__store (id UUID PRIMARY KEY, data JSONB NOT NULL, embedding REAL[]);
+      INSERT INTO wh_per_dapper_split_vector__store (id, data, embedding) VALUES (@id, '{"Label":"v"}', {{embedding}});
       """, connection);
     command.Parameters.AddWithValue(nameof(id), id);
     await command.ExecuteNonQueryAsync();
+  }
+
+  /// <summary>
+  /// Issue #2670: a promoted column named by a reserved word is selected quoted, so the reload reads it rather than
+  /// failing on the keyword.
+  /// </summary>
+  [Test]
+  public async Task GetByStreamIdAsync_AColumnNamedByAReservedWord_LoadsItAsync() {
+    var id = Guid.CreateVersion7();
+    await using (var connection = new NpgsqlConnection(ConnectionString)) {
+      await connection.OpenAsync();
+      await using var command = new NpgsqlCommand("""
+        CREATE TABLE wh_per_dapper_split_vector__store (id UUID PRIMARY KEY, data JSONB NOT NULL, "table" REAL[]);
+        INSERT INTO wh_per_dapper_split_vector__store (id, data, "table") VALUES (@id, '{"Label":"v"}', '{1,2,3}');
+        """, connection);
+      command.Parameters.AddWithValue(nameof(id), id);
+      await command.ExecuteNonQueryAsync();
+    }
+    SplitPhysicalFieldRegistry.Register(new SplitPhysicalFieldMap<VectorModel>(
+        [new SplitPhysicalColumn("table", IsVector: true)],
+        static (model, read) => {
+          model.Embedding = read.GetVector("table");
+          return model;
+        }));
+
+    var model = await _vectorStore().GetByStreamIdAsync(id);
+
+    await Assert.That(model!.Embedding).IsEquivalentTo(_components);
+  }
+
+  // #3063: a Split model's deleted record archived apart from its stream keeps its promoted columns in the archive, and
+  // both archive reads put them back, the latest deleted record's read included.
+  [Test]
+  public async Task ArchivedLives_OfASplitModel_AreReadWithTheirPromotedColumnsAsync() {
+    const string LIVES_TABLE = "wh_per_dapper_split_lives__store";
+    var id = Guid.CreateVersion7();
+    var deleting = Guid.CreateVersion7();
+    await using (var connection = new NpgsqlConnection(ConnectionString)) {
+      await connection.OpenAsync();
+      await using var command = new NpgsqlCommand($$"""
+        CREATE TABLE {{LIVES_TABLE}} (
+          id UUID NOT NULL, deleted_id UUID NOT NULL DEFAULT '00000000-0000-0000-0000-000000000000', deleted_at TIMESTAMPTZ,
+          data JSONB NOT NULL, metadata JSONB NOT NULL DEFAULT '{}', scope JSONB NOT NULL DEFAULT '{}',
+          created_at TIMESTAMPTZ NOT NULL DEFAULT now(), updated_at TIMESTAMPTZ NOT NULL DEFAULT now(), version INTEGER NOT NULL DEFAULT 1,
+          embedding REAL[], PRIMARY KEY (id, deleted_id));
+        INSERT INTO {{LIVES_TABLE}} (id, deleted_id, deleted_at, data, embedding)
+          VALUES (@id, @deleting, '1970-01-02T00:00:00Z', '{"Label":"v"}', '{1,2,3}');
+        SELECT wh_archive_deleted_lives('{{LIVES_TABLE}}', interval '1 day', 10);
+        """, connection);
+      command.Parameters.AddWithValue(nameof(id), id);
+      command.Parameters.AddWithValue(nameof(deleting), deleting);
+      await command.ExecuteNonQueryAsync();
+    }
+    _registerVectorMap("embedding");
+    var store = new DapperPostgresPerspectiveStore<VectorModel>(ConnectionString, LIVES_TABLE, new JsonSerializerOptions {
+      TypeInfoResolver = JsonTypeInfoResolver.Combine(DapperSplitVectorJsonContext.Default, global::Whizbang.Core.Generated.InfrastructureJsonContext.Default),
+    });
+
+    var archived = await store.ReadArchivedLivesAsync(id);
+    var latest = await store.ReadLatestDeletedLifeAsync(id);
+
+    await Assert.That(archived.Count).IsEqualTo(1);
+    await Assert.That(archived[0].Model.Embedding).IsEquivalentTo(_components)
+      .Because("a promoted column lives only in its column, which the archive keeps with the record");
+    await Assert.That(latest!.DeletedId).IsEqualTo(deleting);
+    await Assert.That(latest.Model.Embedding).IsEquivalentTo(_components);
   }
 
   [Test]

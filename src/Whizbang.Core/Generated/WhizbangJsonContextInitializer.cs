@@ -89,11 +89,19 @@ public static class WhizbangJsonContextInitializer {
     JsonContextRegistry.RegisterConverter(new Perspectives.CanonicalTemporalJsonConverters.TimeOfDayConverter(), priority: 100, SerializationProfile.Persistence);
     JsonContextRegistry.RegisterConverter(new Perspectives.CanonicalTemporalJsonConverters.DurationConverter(), priority: 100, SerializationProfile.Persistence);
 
-    // Register type name mappings for infrastructure types
-    // This enables Azure Service Bus and other transports to deserialize messages by assembly-qualified name
-    JsonContextRegistry.RegisterTypeName(
-      "Whizbang.Core.Observability.MessageEnvelope`1[[System.Text.Json.JsonElement, System.Text.Json]], Whizbang.Core",
-      typeof(Observability.MessageEnvelope<System.Text.Json.JsonElement>),
-      InfrastructureJsonContext.Default);
+    // Register type name mappings for concrete wire-routable infrastructure types.
+    // Interface/object envelopes (MessageEnvelope<IEvent>, ICommand, IMessage, object) are
+    // intentionally omitted so GetTypeInfoByName returns null and callers fall back to
+    // JsonContextRegistry.GetPolymorphicEnvelopeTypeInfo<T>() (which carries $type metadata).
+    _registerInfrastructureTypeName<System.Text.Json.JsonElement>();
+    _registerInfrastructureTypeName<Observability.MessageEnvelope<System.Text.Json.JsonElement>>();
+    _registerInfrastructureTypeName<Offloads.BodyClaimEnvelopePayload>();
+    _registerInfrastructureTypeName<Observability.MessageEnvelope<Offloads.BodyClaimEnvelopePayload>>();
   }
+
+  private static void _registerInfrastructureTypeName<T>() =>
+    JsonContextRegistry.RegisterTypeName(
+      TypeNameFormatter.Format(typeof(T)),
+      typeof(T),
+      InfrastructureJsonContext.Default);
 }

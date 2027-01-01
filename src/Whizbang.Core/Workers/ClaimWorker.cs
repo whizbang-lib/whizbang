@@ -88,7 +88,33 @@ public sealed partial class ClaimWorker : BackgroundService, Whizbang.Core.RunCo
   private readonly SignalBusLivenessState? _busLiveness;
   private readonly WorkCompletionMeter? _completionMeter;
   private int _doorbellSinceLastClaim;
+
+  /// <summary>
+  /// Every new-work doorbell ever rung (#2958). Read before and after a claim, it says whether one rang while the claim
+  /// ran: only such a doorbell is kept for the next claim; one that rang before the claim is spent by it.
+  /// </summary>
+  private long _doorbellsRung;
   private bool _lastClaimWasEmpty;
+
+  /// <summary>The streams in flight the last claim named to <c>claim_work</c> (#3194).</summary>
+  private ClaimInFlightStreams _lastClaimInFlight;
+
+  /// <summary>
+  /// The streams in flight the last EMPTY claim named (#3218). A claim that then offers only those streams again found
+  /// nothing new: it is the stream coming back once its drain ended, not work a doorbell should have announced.
+  /// </summary>
+  private ClaimInFlightStreams _emptyClaimInFlight;
+
+  /// <summary>
+  /// The drain lanes' in-flight streams the last claim was told of, the inbox work channel's dispatches left out (#3314):
+  /// a doorbell's claim owes each of them a claim once its drain ends. A dispatch in flight ends in a completion, which
+  /// already wakes the loop.
+  /// </summary>
+  private ClaimInFlightStreams _lastClaimDrainsInFlight;
+
+  private readonly StreamsOwedAClaim _owedOutbox;
+  private readonly StreamsOwedAClaim _owedInbox;
+  private readonly StreamsOwedAClaim _owedPerspective;
   private ISignalSubscription? _outboxSignalSub;
   private ISignalSubscription? _inboxSignalSub;
   private ISignalSubscription? _perspectiveSignalSub;
@@ -99,13 +125,21 @@ public sealed partial class ClaimWorker : BackgroundService, Whizbang.Core.RunCo
   // during a NOTIFY outage, never sits out the nap; completion-feedback wakes
   // (RequestImmediatePoll) deliberately cannot reach it. Null outside the nap window.
   private CancellationTokenSource? _napCts;
+
+  // #2770: set by every nap-interrupting wake (SignalNewWork, a gate transition), cleared as each claim
+  // begins. The nap's cancel reaches only a nap that has already published its token, so a wake that
+  // lands after the claim began and before the nap starts would otherwise be lost to the nap. The loop
+  // re-reads this after publishing the token, and the waker sets it before reading the token: with
+  // both writes fenced, at least one side sees the other, so the wake is never lost.
+  private int _napInterruptPending;
   private int _consecutiveEmptyPolls;
 
-  // #665 drain linger: TickCount64 of the last claim that found FRESH work. While within
+  // #665 drain linger: _time.GetTimestamp() of the last claim that found FRESH work. While within
   // NotifyDrainLingerSeconds of it, empty polls run at LINGER_POLL_MS so a doorbell the SQL
   // debounce suppressed is picked up inside the margin. Repeats do not stamp — re-offer
   // damping must not hold the tight cadence open.
-  private long _lastFreshWorkTicks = long.MinValue / 2;
+  private long _lastFreshWorkTimestamp;
+  private int _hasFreshWorkTimestamp;
 
   // Half the debounce margin (linger 8 s minus SQL window 7 s): the loop can serve a nap AND
   // a wake wait between claims, so the per-wait value must be half the worst-case spacing.
@@ -119,6 +153,9 @@ public sealed partial class ClaimWorker : BackgroundService, Whizbang.Core.RunCo
 
   /// <summary>True when the most recent claim re-offered the previous claim's work set.</summary>
   private bool _lastClaimWasRepeat;
+
+  /// <summary>First timestamp at which each repeating stream began its current repeat streak (#3194).</summary>
+  private readonly Dictionary<Guid, long> _repeatingStreamFirstSeen = [];
 
   /// <summary>
   /// Set once the work coordinator has been asked for outstanding work and answered that it cannot
@@ -200,6 +237,13 @@ public sealed partial class ClaimWorker : BackgroundService, Whizbang.Core.RunCo
     _perspectiveDrainChannel = perspectiveDrainChannel;
     _outboxDrainChannel = outboxDrainChannel;
     _inboxDrainChannel = inboxDrainChannel;
+    // #3314: a doorbell whose claim found its stream in flight is answered when that stream's drain ends.
+    _owedOutbox = new StreamsOwedAClaim(outboxDrainChannel.IsInFlight, _wakeForDrainEnd);
+    _owedInbox = new StreamsOwedAClaim(inboxDrainChannel.IsInFlight, _wakeForDrainEnd);
+    _owedPerspective = new StreamsOwedAClaim(perspectiveDrainChannel.IsInFlight, _wakeForDrainEnd);
+    outboxDrainChannel.StreamDrained += _owedOutbox.Answer;
+    inboxDrainChannel.StreamDrained += _owedInbox.Answer;
+    perspectiveDrainChannel.StreamDrained += _owedPerspective.Answer;
     _pinnedPool = pinnedPool;
     _signalBus = signalBus;
     _busLiveness = busLiveness;
@@ -339,6 +383,12 @@ public sealed partial class ClaimWorker : BackgroundService, Whizbang.Core.RunCo
   internal event Action<int>? SpacingNapStarted;
 
   /// <summary>
+  /// Raised as the loop starts waiting for a wake, with the wait's timeout in milliseconds. The signal a test reads to
+  /// know the loop reached its wait, and how long it would wait without a wake, without waiting on a clock.
+  /// </summary>
+  internal event Action<int>? WakeWaitStarted;
+
+  /// <summary>
   /// Wake for NEW work (a store-level doorbell or a strategy persisting fresh rows) — as opposed
   /// to <see cref="RequestImmediatePoll"/>, which the system's own completion-feedback traffic
   /// also pulls. The distinction matters to the repeat-claim spacing: completion feedback must
@@ -346,6 +396,7 @@ public sealed partial class ClaimWorker : BackgroundService, Whizbang.Core.RunCo
   /// must not sit out the spacing nap either.
   /// </summary>
   public void SignalNewWork() {
+    Interlocked.Increment(ref _doorbellsRung);
     Volatile.Write(ref _doorbellSinceLastClaim, 1);
     _wakeNow();
   }
@@ -357,8 +408,10 @@ public sealed partial class ClaimWorker : BackgroundService, Whizbang.Core.RunCo
   /// tight loop.
   /// </summary>
   /// <tests>tests/Whizbang.Core.Component.Tests/Workers/ClaimWorkerGateCadenceTests.cs:GateFlipsToAvailable_TriggersImmediatePollAsync</tests>
+  /// <tests>tests/Whizbang.Core.Component.Tests/Workers/ClaimWorkerGateCadenceTests.cs:GateFlipsToAvailableWhileClaimIsInFlight_StillWakesTheLoopAsync</tests>
   private void _wakeNow() {
     RequestImmediatePoll();
+    Interlocked.Exchange(ref _napInterruptPending, 1);
     CancelNapIgnoringDisposal(Volatile.Read(ref _napCts));
   }
 
@@ -379,6 +432,20 @@ public sealed partial class ClaimWorker : BackgroundService, Whizbang.Core.RunCo
     } catch (ObjectDisposedException) {
       // The nap ended between the read and the cancel — the permit above covers the wake.
     }
+  }
+
+  /// <summary>How many times a drain's end woke the loop for a doorbell whose claim passed its stream over (#3314).</summary>
+  internal int DrainEndWakes => Volatile.Read(ref _drainEndWakes);
+
+  private int _drainEndWakes;
+
+  /// <summary>
+  /// Wakes the loop for a doorbell whose claim passed a stream over while its drain was in flight, now that the drain has
+  /// ended (#3314). The doorbell announced new work, so the wake reaches a spacing nap as a doorbell does.
+  /// </summary>
+  private void _wakeForDrainEnd() {
+    Interlocked.Increment(ref _drainEndWakes);
+    _wakeNow();
   }
 
   /// <summary>External wake — call from notification listener or local channel writer.</summary>
@@ -415,7 +482,7 @@ public sealed partial class ClaimWorker : BackgroundService, Whizbang.Core.RunCo
     if (!_options.Enabled) {
       LogDisabled(_logger);
       try {
-        await Task.Delay(Timeout.Infinite, stoppingToken);
+        await Task.Delay(Timeout.InfiniteTimeSpan, _time, stoppingToken);
       } catch (OperationCanceledException) {
         // expected on shutdown
       }
@@ -448,7 +515,7 @@ public sealed partial class ClaimWorker : BackgroundService, Whizbang.Core.RunCo
     // rows; a second claim_work caller would lease those rows first.
     if (_options.PerspectiveOnly) {
       try {
-        await Task.Delay(Timeout.Infinite, stoppingToken);
+        await Task.Delay(Timeout.InfiniteTimeSpan, _time, stoppingToken);
       } catch (OperationCanceledException) {
         // expected on shutdown
       }
@@ -467,6 +534,11 @@ public sealed partial class ClaimWorker : BackgroundService, Whizbang.Core.RunCo
         // #2045: no claim while the run permit is closed, and the claim and its hand-off are a hold the run-control path
         // waits for. A stopped permit cancels the wait and ends the loop below.
         using var hold = await RunPermit.EnterAsync(stoppingToken);
+        // A wake before this claim is served by it; only one that lands from here on must cut the next nap.
+        Interlocked.Exchange(ref _napInterruptPending, 0);
+        // #2958: which doorbells ring while this claim runs. One that rang before it is spent by it, whatever it finds;
+        // only one that rings during it can have raced past it, and only that one is kept for the next claim (below).
+        var doorbellsBeforeClaim = Volatile.Read(ref _doorbellsRung);
         var batch = await _claimOnceAsync(stoppingToken);
         Volatile.Write(ref _lastClaimed, batch);
         // The claim reached the database and came back: whatever run of failures came before has ended.
@@ -490,7 +562,8 @@ public sealed partial class ClaimWorker : BackgroundService, Whizbang.Core.RunCo
         // (instance_id = me AND lease_expiry > NOW() AND processed_at IS NULL), so a row that
         // is leased and awaiting its completion flush is re-emitted on every poll — by design,
         // because the in-memory in-flight filter that used to suppress it proved unrecoverable
-        // (see _distributeAsync). Treating "non-empty" as "there was work" therefore pins the
+        // (see _distributeAsync); since #3194 only a stream whose drain is in flight is held back, and
+        // only until its marker lapses (#3218). Treating "non-empty" as "there was work" therefore pins the
         // empty-poll streak at zero forever: the backoff never engages and the loop re-claims as
         // fast as the database can answer, a rate set by query latency rather than by workload.
         //
@@ -511,7 +584,8 @@ public sealed partial class ClaimWorker : BackgroundService, Whizbang.Core.RunCo
         // so the backlog cannot drain even though the process is healthy and polling. From outside
         // that is indistinguishable from an idle service — modest CPU, no errors, no restarts — so
         // nothing reports it today. See ClaimCycleReport.
-        _cycleReport.Record(hadWork, _lastClaimWasRepeat, _logger);
+        var repeatDetails = _buildRepeatDetails(batch, hadWork, _lastClaimWasRepeat);
+        _cycleReport.Record(hadWork, _lastClaimWasRepeat, _logger, repeatDetails);
         _lastWorkSignature = signature;
 
         // Doorbell-liveness accounting (issue #505): on the empty→non-empty edge the store
@@ -521,6 +595,15 @@ public sealed partial class ClaimWorker : BackgroundService, Whizbang.Core.RunCo
         // resets the streak. Startup catch-up never counts: it requires a previously-observed
         // empty claim, and _lastClaimWasEmpty starts false.
         var doorbellRang = Interlocked.Exchange(ref _doorbellSinceLastClaim, 0) == 1;
+        // #3314: the doorbell that brought this claim may be for a stream the claim passed over because its drain is in
+        // flight, and that drain may have read the stream before the doorbell's work was visible. Each such stream is owed
+        // a claim when its drain ends; nothing else would run one.
+        if (doorbellRang) {
+          _owedOutbox.Owe(_lastClaimDrainsInFlight.Outbox);
+          _owedInbox.Owe(_lastClaimDrainsInFlight.Inbox);
+          _owedPerspective.Owe(_lastClaimDrainsInFlight.Perspective);
+        }
+        var rangDuringClaim = Volatile.Read(ref _doorbellsRung) != doorbellsBeforeClaim;
         // A doorbell that lands DURING an empty claim raced past the claim it was meant to cause:
         // an empty batch cannot have served it. Consuming it here would both charge the NEXT
         // discovery as a missed doorbell and let the idle spacing below nap through a genuinely
@@ -532,10 +615,17 @@ public sealed partial class ClaimWorker : BackgroundService, Whizbang.Core.RunCo
         // it reads the doorbell only on a fresh claim after an empty one, so a doorbell put back here is
         // credited to the next such claim, the one it caused. Completion-feedback wakes
         // (RequestImmediatePoll) never set the flag, so they still cannot shorten the spacing (#635).
-        if ((!hadWork || _lastClaimWasRepeat) && doorbellRang) {
+        // #2958: only a doorbell that rang DURING this claim is put back. One that rang before it brought this claim and
+        // is spent by it: putting it back after every repeat kept one ring alive through a whole streak of repeats, so
+        // none was spaced and a service re-claimed many times a second on its own drains' wakes.
+        if ((!hadWork || _lastClaimWasRepeat) && rangDuringClaim) {
           Volatile.Write(ref _doorbellSinceLastClaim, 1);
         }
+        // #3218: a claim is empty when every stream the instance holds is in flight, and the claim after the drains end
+        // offers those streams again. That return is no discovery and rings no doorbell, so it is not judged; a claim that
+        // also found a stream not in flight then is judged as before.
         if (_busLiveness is not null && _lastClaimWasEmpty && hadWork && !_lastClaimWasRepeat
+            && !_emptyClaimInFlight.OnlyReoffers(batch)
             && _signalingGate.IsAvailable) {
           if (doorbellRang) {
             _busLiveness.RecordDoorbellWake();
@@ -547,6 +637,9 @@ public sealed partial class ClaimWorker : BackgroundService, Whizbang.Core.RunCo
           }
         }
         _lastClaimWasEmpty = !hadWork;
+        if (!hadWork) {
+          _emptyClaimInFlight = _lastClaimInFlight;
+        }
 
         if (hadWork) {
           if (_lastClaimWasRepeat) {
@@ -559,7 +652,10 @@ public sealed partial class ClaimWorker : BackgroundService, Whizbang.Core.RunCo
           } else {
             _consecutiveEmptyPolls = 0;
             _releasedThisStreak = false;
-            Volatile.Write(ref _lastFreshWorkTicks, Environment.TickCount64);
+            _inboxConsumersIdleSince = null;
+            _perspectiveConsumersIdleSince = null;
+            Volatile.Write(ref _lastFreshWorkTimestamp, _time.GetTimestamp());
+            Volatile.Write(ref _hasFreshWorkTimestamp, 1);
           }
           await _distributeAsync(batch, stoppingToken);
           OnBatchClaimed?.Invoke(batch);
@@ -600,7 +696,8 @@ public sealed partial class ClaimWorker : BackgroundService, Whizbang.Core.RunCo
       // backstop isn't wired on every host (in-process transport). So keep a max-interval backstop poll
       // even when bus-wired, so claim_work/claim_orphaned still run periodically and no work can wedge
       // forever waiting on a signal that never fires. The interval (PollingMaxIntervalMs, ~10 s) is far
-      // longer than the bus-wake tests' wait window, so signal-driven behavior is unchanged for them.
+      // longer than the bus-wake tests' wait window, so signal-driven behavior is unchanged for them. Inside the drain
+      // linger (#665) the wait is the linger cadence instead (#2958): the linger is a tail of real polls after work.
       // When the bus isn't wired (legacy DI), fall back to the adaptive backoff.
       try {
         // A pending wake permit short-circuits both waits below, and the system's own completion
@@ -634,10 +731,15 @@ public sealed partial class ClaimWorker : BackgroundService, Whizbang.Core.RunCo
             // is already pending. Completion-feedback wakes cannot reach this token — letting
             // them would reintroduce the re-offer spin loop this spacing exists to damp.
             using var napCts = CancellationTokenSource.CreateLinkedTokenSource(stoppingToken);
-            Volatile.Write(ref _napCts, napCts);
+            Interlocked.Exchange(ref _napCts, napCts);
+            // #2770: a wake that landed after the claim began read no nap token to cancel. Its flag is
+            // set; honor it here, so the nap ends at once and the wait below takes the pending permit.
+            if (Volatile.Read(ref _napInterruptPending) == 1) {
+              await napCts.CancelAsync();
+            }
             SpacingNapStarted?.Invoke(floorMs);
             try {
-              await Task.Delay(floorMs, napCts.Token);
+              await Task.Delay(TimeSpan.FromMilliseconds(floorMs), _time, napCts.Token);
             } catch (OperationCanceledException) when (!stoppingToken.IsCancellationRequested) {
               // Nap cut short by new work — fall through to the wake wait.
             } finally {
@@ -646,9 +748,21 @@ public sealed partial class ClaimWorker : BackgroundService, Whizbang.Core.RunCo
           }
         }
         if (_signalBus.IsConfigured) {
-          _ = await _wake.WaitAsync(TimeSpan.FromMilliseconds(_options.PollingMaxIntervalMilliseconds), stoppingToken);
+          var wakeWaitMs = _options.PollingMaxIntervalMilliseconds;
+          // #2958, restoring #665: inside the drain linger the wake wait is the linger cadence, so the loop really
+          // polls while producers may be suppressing doorbells toward it (its watermark is fresh). Waiting out the
+          // backstop here let a suppressed doorbell's work sit until some other wake or the 10 s timeout, past the 7 s
+          // debounce window the linger exists to outlast. A repeat claim does not linger (the nap above damps re-offer
+          // spin), and the backstop stays the longest wait, never the shortest.
+          if (!_lastClaimWasRepeat && _withinDrainLinger()) {
+            wakeWaitMs = Math.Min(LINGER_POLL_MS, wakeWaitMs);
+          }
+          WakeWaitStarted?.Invoke(wakeWaitMs);
+          await _waitForWakeAsync(wakeWaitMs, stoppingToken);
         } else {
-          _ = await _wake.WaitAsync(TimeSpan.FromMilliseconds(_computeAdaptivePollWaitMs()), stoppingToken);
+          var adaptiveWaitMs = _computeAdaptivePollWaitMs();
+          WakeWaitStarted?.Invoke(adaptiveWaitMs);
+          await _waitForWakeAsync(adaptiveWaitMs, stoppingToken);
         }
       } catch (OperationCanceledException) {
         break;
@@ -658,11 +772,24 @@ public sealed partial class ClaimWorker : BackgroundService, Whizbang.Core.RunCo
     LogStopped(_logger);
   }
 
+  /// <summary>
+  /// Waits for a wake permit on <see cref="_wake"/> bounded by <paramref name="waitMs"/> on <see cref="_time"/>,
+  /// canceling the internal wait token on timeout so no waiter stays parked on the semaphore.
+  /// </summary>
+  private async Task _waitForWakeAsync(int waitMs, CancellationToken stoppingToken) {
+    using var timeoutCts = new CancellationTokenSource(TimeSpan.FromMilliseconds(waitMs), _time);
+    using var linkedCts = CancellationTokenSource.CreateLinkedTokenSource(stoppingToken, timeoutCts.Token);
+    try {
+      await _wake.WaitAsync(linkedCts.Token);
+    } catch (OperationCanceledException) when (!stoppingToken.IsCancellationRequested) {
+      // Timeout on _time elapsed before a wake permit arrived.
+    }
+  }
+
   private async Task _distributeAsync(WorkBatch batch, CancellationToken ct) {
-    // Ordering invariant: write each category in MessageId order so downstream channel readers
-    // (which preserve enqueue order) receive same-stream items chronologically. See
-    // plans/ordered-stream-invariant.md.
-    foreach (var ow in batch.OutboxWork.OrderByMessageId()) {
+    // #2551: each category is handed on in the order the claim returned it, never re-sorted by id. A claimed item is a
+    // signal that its stream has work; the drain fetches the stream's rows in stream order (StreamOrder).
+    foreach (var ow in batch.OutboxWork) {
       await _outboxChannel.WriteAsync(ow, ct);
     }
     // The claim already charged an attempt against every row here. If this loop is cut short —
@@ -682,7 +809,6 @@ public sealed partial class ClaimWorker : BackgroundService, Whizbang.Core.RunCo
     // eligible again on its own, so the failure is self-healing rather than permanent.
     var ordered = batch.InboxWork
       .Where(w => !_inboxChannel.IsInFlight(w.MessageId))
-      .OrderByMessageId()
       .ToList();
     var handedOff = 0;
     try {
@@ -702,17 +828,21 @@ public sealed partial class ClaimWorker : BackgroundService, Whizbang.Core.RunCo
     }
     // Per-stream-drain emit: signal the drainer workers with stream_ids. The coordinator
     // populates WorkBatch.OutboxStreamIds / InboxStreamIds / PerspectiveStreamIds for us —
-    // we just forward every stream_id every poll. We deliberately do NOT consult IsInFlight
+    // we just forward every stream_id the claim returned. We deliberately do NOT consult IsInFlight
     // here — Phase H step 6 slice 5 / Part B introduced an IsInFlight write-time filter that
     // turned out to be unrecoverable in production: a drain task that hung past its try/finally
     // (or crashed before MarkDrained ran, or got canceled mid-`_drainStreamInnerAsync`) left
     // the in-memory flag stuck forever, and ClaimWorker silently discarded every subsequent
     // claim_work emit for that stream. Observed in production — thousands of inbox rows leased to a
-    // healthy instance with zero drain progress; only restart unstuck them. The reconciliation
-    // belt is in the SQL: claim_work's eligible_* CTEs filter `instance_id = me AND lease_expiry > NOW()
-    // AND processed_at IS NULL`, so they re-emit every leased row on every poll. The drainer's
-    // session-local seen-set + idempotent fetch_*_batch (filters processed_at IS NULL) make
-    // duplicate writes harmless — a second drain returns zero rows and exits.
+    // healthy instance with zero drain progress; only restart unstuck them.
+    //
+    // #3194 moved the in-flight test into the claim itself: _claimOnceAsync names the streams in flight
+    // and claim_work does not re-offer them. What keeps that recoverable is the markers' age (#3218):
+    // a marker no drain refreshes or clears lapses after ClaimWorkerOptions.InFlightDrainMaxAgeSeconds
+    // (default 120 s), and the stream is re-offered on the next claim, so a hung drain stalls its stream
+    // for at most that long, never for the life of the process. Every leased row whose stream is not in
+    // flight is still re-offered on every poll, and the drainer's session-local seen-set + idempotent
+    // fetch_*_batch (filters processed_at IS NULL) keep a duplicate write harmless.
     foreach (var streamId in batch.PerspectiveStreamIds) {
       await _perspectiveDrainChannel.WriteAsync(streamId, ct);
     }
@@ -785,8 +915,21 @@ public sealed partial class ClaimWorker : BackgroundService, Whizbang.Core.RunCo
   /// <summary>Own-residue claims that must come back without inbox work before stealing is allowed (#725).</summary>
   internal const int STEAL_AFTER_EMPTY_CLAIMS = 2;
 
-  /// <summary>Consecutive re-offers of the same work set before leased-but-unstarted rows are released (#724).</summary>
-  internal const int RELEASE_UNSTARTED_AFTER_REPEATS = 8;
+  /// <summary>
+  /// How long an instance's consumers of a kind must have been idle, while the claim kept re-offering the same work set,
+  /// before the leased-but-unstarted rows of that kind are released (#724, #2958).
+  /// </summary>
+  /// <remarks>
+  /// Measured in time, never in claims: claims are as frequent as the loop's wakes, and counted in claims the release
+  /// fired on ordinary drain latency (a stream waits its turn, or is applied, for half a second to a dozen seconds). Thirty
+  /// seconds is well past that and a tenth of the default lease.
+  /// </remarks>
+  internal static readonly TimeSpan ReleaseUnstartedAfterIdle = TimeSpan.FromSeconds(30);
+
+  // #724, #2958: since when each kind's consumers have been idle while the claim re-offered the same work set; null while
+  // they are busy, or since the last claim that made progress.
+  private long? _inboxConsumersIdleSince;
+  private long? _perspectiveConsumersIdleSince;
 
   private int _consecutiveInboxEmptyClaims;
 
@@ -836,26 +979,51 @@ public sealed partial class ClaimWorker : BackgroundService, Whizbang.Core.RunCo
   }
 
   /// <summary>
-  /// The #724 release: when this loop has re-offered the same work set for a sustained streak, the
-  /// rows it leased but never started are given back so a sibling can take them. Streams whose drain
-  /// has begun are never released. The store does the row selection; this only names the streams.
+  /// The #724 release: when this loop keeps re-offering the same work set while the consumers of a kind have been idle for
+  /// <see cref="ReleaseUnstartedAfterIdle"/>, the rows of that kind it leased but never started are given back so a sibling
+  /// can take them. Streams whose drain has begun are never released, and nothing is released with ownership by map. The
+  /// store does the row selection; this only names the streams.
   /// </summary>
   /// <remarks>
+  /// <para>
   /// A stuck instance looks idle from outside, and today nothing else can act: siblings cannot take
   /// work from a heartbeating instance (by design, #722), so the instance itself has to let go of
   /// what it is not working on. The release is scoped to this instance's own leases, refunds the
-  /// attempt the claim charged, and ends its ownership of the released streams. One release per
-  /// streak; the streak resets on any productive claim.
+  /// attempt the claim charged, and ends its ownership of the released streams, owner included (#2545).
+  /// One release per streak; the streak resets on any productive claim.
+  /// </para>
+  /// <para>
+  /// Who takes a released stream next is the partition assignment's answer, not this release's (the
+  /// published assignment, or the claim's own ranking while none is published). An inbox stream goes to
+  /// the instance its partition is assigned to, or to an idle sibling allowed to steal (#725). A
+  /// perspective stream goes to the instance its partition is assigned to and nothing steals it, so a
+  /// stream of a partition assigned to this instance comes back to it, with its attempt refunded.
+  /// </para>
+  /// <para>
+  /// #2958: the release waits for what #724 asked for, idle consumers, measured in time. Inbox consumers are idle while no
+  /// inbox stream is draining and the inbox working set holds no row; perspective consumers while no perspective stream is
+  /// draining. A busy consumer means the held streams are queued behind its work, not stuck. With ownership by map only a
+  /// partition's owner may take its rows, which is the releaser, so a release would hand them straight back and charge
+  /// their attempts again: it never runs there.
+  /// </para>
   /// </remarks>
   private async Task _releaseUnstartedIfStuckAsync(WorkBatch batch, CancellationToken ct) {
-    var streak = _cycleReport.CurrentRepeatStreak;
-    if (streak < RELEASE_UNSTARTED_AFTER_REPEATS || _releasedThisStreak) {
+    // A map-mode claim carries the epochs of its streams' partitions.
+    if (batch.StreamEpochs.Count > 0) {
+      return;
+    }
+    var inboxIdle = _idleLongEnough(ref _inboxConsumersIdleSince,
+      busy: _inboxDrainChannel.InFlightStreams.Any() || _inboxChannel.HeldPayloadBytes > 0);
+    var perspectiveIdle = _idleLongEnough(ref _perspectiveConsumersIdleSince,
+      busy: _perspectiveDrainChannel.InFlightStreams.Any());
+    if (_releasedThisStreak || !(inboxIdle || perspectiveIdle)) {
       return;
     }
     _releasedThisStreak = true;
 
-    var inboxStreams = _notInFlight(batch.InboxStreamIds, _inboxDrainChannel.IsInFlight);
-    var perspectiveStreams = _notInFlight(batch.PerspectiveStreamIds, _perspectiveDrainChannel.IsInFlight);
+    var streak = _cycleReport.CurrentRepeatStreak;
+    List<Guid> inboxStreams = inboxIdle ? _notInFlight(batch.InboxStreamIds, _inboxDrainChannel.IsInFlight) : [];
+    List<Guid> perspectiveStreams = perspectiveIdle ? _notInFlight(batch.PerspectiveStreamIds, _perspectiveDrainChannel.IsInFlight) : [];
     if (inboxStreams.Count == 0 && perspectiveStreams.Count == 0) {
       return;
     }
@@ -880,6 +1048,11 @@ public sealed partial class ClaimWorker : BackgroundService, Whizbang.Core.RunCo
   /// has started are released, as the #724 release does, so a peer takes them over at once. A stream a drain has begun is
   /// finished here, never released under it.
   /// </summary>
+  /// <remarks>
+  /// The release clears this instance's ownership of each stream (#2545), and a pausing, standing-down or stopping
+  /// instance is no longer eligible for work, so its partitions are assigned to the peers and the peer each released
+  /// stream's partition is assigned to claims it at its next poll, perspective streams included.
+  /// </remarks>
   /// <param name="cancellationToken">Cancellation token.</param>
   /// <returns>A task that completes when the release is done.</returns>
   public async Task ReleaseHeldWorkAsync(CancellationToken cancellationToken) {
@@ -904,6 +1077,20 @@ public sealed partial class ClaimWorker : BackgroundService, Whizbang.Core.RunCo
   [LoggerMessage(EventId = 21, Level = LogLevel.Information,
     Message = "Run control: released {InboxReleased} inbox and {PerspectiveReleased} perspective rows this instance had leased and not started, so a peer takes them over")]
   private static partial void LogReleasedHeldWork(ILogger logger, int inboxReleased, int perspectiveReleased);
+
+  /// <summary>
+  /// Whether a kind's consumers have been idle for <see cref="ReleaseUnstartedAfterIdle"/>: a busy reading clears the
+  /// idle mark, an idle one starts it if it is not running, and the answer is whether it has run that long.
+  /// </summary>
+  private bool _idleLongEnough(ref long? idleSince, bool busy) {
+    if (busy) {
+      idleSince = null;
+      return false;
+    }
+    var now = _time.GetTimestamp();
+    idleSince ??= now;
+    return _time.GetElapsedTime(idleSince.Value, now) >= ReleaseUnstartedAfterIdle;
+  }
 
   // Both callers pass a drain channel's IsInFlight method group, so the predicate always exists.
   private static List<Guid> _notInFlight(List<Guid> streamIds, Func<Guid, bool> isInFlight) =>
@@ -966,8 +1153,8 @@ public sealed partial class ClaimWorker : BackgroundService, Whizbang.Core.RunCo
 
     // #1254: the assignment's version, from memory while the cached copy is current. Null when there is none, it has
     // expired, or this instance is not in it: the claim then ranks itself, so a missing assignment never stops a claim.
-    // Resolved from the claim's scope, as the coordinator is; a host without the assigner registered ranks every claim
-    // itself, as before.
+    // Resolved from the claim's scope, as the coordinator is. Every Postgres driver runs the elected assigner (#2559); a
+    // host with no source registered ranks every claim itself, as before.
     var partitionAssignments = scope.ServiceProvider.GetService<IPartitionAssignmentSource>();
     // #1286: whether this instance holds its alive-lock. A direct instance holding it beats on the slow cadence and is
     // ranked by the lock, so the claim does not ask it to re-register between beats. Resolved from the claim's scope;
@@ -982,6 +1169,13 @@ public sealed partial class ClaimWorker : BackgroundService, Whizbang.Core.RunCo
     // claim, a fetch and a release on every poll under memory pressure. Held inbox work is still re-offered.
     var acquireInbox = !_inboxChannel.InboxAcquisitionDeferred;
     _reportInboxAcquisition(acquireInbox);
+
+    var inFlightOutbox = _collectInFlightStreams(_outboxDrainChannel.InFlightStreams);
+    var drainsInFlightInbox = _collectInFlightStreams(_inboxDrainChannel.InFlightStreams);
+    var inFlightInbox = _collectInFlightStreams(drainsInFlightInbox ?? [], _inboxChannel.InFlightStreams);
+    var inFlightPerspective = _collectInFlightStreams(_perspectiveDrainChannel.InFlightStreams);
+    _lastClaimInFlight = new ClaimInFlightStreams(inFlightOutbox, inFlightInbox, inFlightPerspective);
+    _lastClaimDrainsInFlight = new ClaimInFlightStreams(inFlightOutbox, drainsInFlightInbox, inFlightPerspective);
 
     var claimStarted = _time.GetTimestamp();
     var batch = await coordinator.ClaimWorkAsync(new ClaimWorkRequest(
@@ -1008,7 +1202,19 @@ public sealed partial class ClaimWorker : BackgroundService, Whizbang.Core.RunCo
       // write again on the next accepted beat, and a registration never overwrites a recorded phase, so a claim that
       // compared the two could only report the row stale on every claim until the next transition.
       AliveLockHeld: aliveLockHeld,
-      AcquireInbox: acquireInbox), ct);
+      AcquireInbox: acquireInbox) {
+      // #2958 (D5): the inbox drain fetches through FetchInboxBatchStoredAsync, which stores what it fetches, so the claim
+      // runs no store pass of its own and hands the drain the streams whose events are still unstored.
+      DrainStores = true,
+      // #3007: the share of the acquisition's bound fresh and re-taken rows each get while both have rows.
+      MinimumWorkShare = _options.MinimumWorkShare,
+      // #2845: candidate outbox heads per head, so a claimer that loses a stream to a concurrent claim takes the next one.
+      OutboxHeadOverfetch = Math.Max(1, _options.OutboxHeadOverfetch),
+      // #3194: skip re-offering leased streams whose drain, rewind, or dispatch is actively in flight on this instance.
+      InFlightOutboxStreams = inFlightOutbox,
+      InFlightInboxStreams = inFlightInbox,
+      InFlightPerspectiveStreams = inFlightPerspective,
+    }, ct);
     var claimElapsed = _time.GetElapsedTime(claimStarted);
     _perspectiveMetrics?.ClaimDuration.Record(claimElapsed.TotalMilliseconds);
 
@@ -1110,8 +1316,12 @@ public sealed partial class ClaimWorker : BackgroundService, Whizbang.Core.RunCo
       // nothing about it and does not count toward the license to steal.
       Interlocked.Increment(ref _consecutiveInboxEmptyClaims);
     }
-    if (allowSteal && foundInbox) {
-      LogStoleWork(_logger, batch.InboxWork.Count, batch.InboxStreamIds.Count);
+    // #2958: only when stealing could have happened and the claim leased new rows. With ownership by map the store never
+    // steals (only a partition's owner claims; the epochs a map-mode claim carries say which mode it ran in), and a
+    // claim returns the streams it re-offers with the ones it acquired, so only the acquisition's own count says it took
+    // anything. A store that does not report it logs nothing.
+    if (allowSteal && batch.StreamEpochs.Count == 0 && batch.InboxRowsAcquired is int acquired and > 0) {
+      LogStoleWork(_logger, acquired);
     }
 
     // Keep the rows-per-stream estimate current. The store claims by stream while the budget is in
@@ -1302,10 +1512,89 @@ public sealed partial class ClaimWorker : BackgroundService, Whizbang.Core.RunCo
     return hash.ToHashCode();
   }
 
+  private static List<Guid>? _collectInFlightStreams(params IEnumerable<Guid>[] sources) {
+    HashSet<Guid>? seen = null;
+    List<Guid>? result = null;
+    foreach (var source in sources) {
+      foreach (var id in source) {
+        if (id == Guid.Empty) {
+          continue;
+        }
+        seen ??= [];
+        if (seen.Add(id)) {
+          result ??= [];
+          result.Add(id);
+        }
+      }
+    }
+    return result;
+  }
+
+  private ClaimRepeatDetails? _buildRepeatDetails(WorkBatch batch, bool hadWork, bool isRepeat) {
+    if (!hadWork) {
+      _repeatingStreamFirstSeen.Clear();
+      return null;
+    }
+
+    var now = _time.GetTimestamp();
+    if (!isRepeat) {
+      _repeatingStreamFirstSeen.Clear();
+      _seedFirstSeen(batch.OutboxStreamIds, now);
+      _seedFirstSeen(batch.InboxStreamIds, now);
+      _seedFirstSeen(batch.PerspectiveStreamIds, now);
+      return null;
+    }
+
+    var oldestAge = _oldestRepeatAge(batch, now);
+    var perspectives = _collectActivePerspectives(batch.PerspectiveStreamIds);
+    return new ClaimRepeatDetails(
+      batch.OutboxStreamIds,
+      batch.InboxStreamIds,
+      batch.PerspectiveStreamIds,
+      oldestAge,
+      perspectives);
+  }
+
+  private void _seedFirstSeen(IReadOnlyList<Guid> streams, long now) {
+    foreach (var id in streams) {
+      _repeatingStreamFirstSeen.TryAdd(id, now);
+    }
+  }
+
+  private TimeSpan? _oldestRepeatAge(WorkBatch batch, long now) {
+    TimeSpan? oldest = null;
+    _accumulateOldestAge(batch.OutboxStreamIds, now, ref oldest);
+    _accumulateOldestAge(batch.InboxStreamIds, now, ref oldest);
+    _accumulateOldestAge(batch.PerspectiveStreamIds, now, ref oldest);
+    return oldest;
+  }
+
+  private void _accumulateOldestAge(IReadOnlyList<Guid> streams, long now, ref TimeSpan? oldest) {
+    foreach (var id in streams) {
+      var firstSeen = _repeatingStreamFirstSeen.GetValueOrDefault(id, now);
+      var age = _time.GetElapsedTime(firstSeen);
+      if (oldest is null || age > oldest.Value) {
+        oldest = age;
+      }
+    }
+  }
+
+  private List<string> _collectActivePerspectives(IReadOnlyList<Guid> perspectiveStreams) {
+    var perspectives = new List<string>();
+    var seen = new HashSet<string>(StringComparer.Ordinal);
+    foreach (var sid in perspectiveStreams) {
+      if (_perspectiveDrainChannel.GetActivePerspective(sid) is { Length: > 0 } name && seen.Add(name)) {
+        perspectives.Add(name);
+      }
+    }
+    return perspectives;
+  }
+
   private bool _withinDrainLinger() {
     var lingerMs = (long)_options.NotifyDrainLingerSeconds * 1000;
     return lingerMs > 0
-      && Environment.TickCount64 - Volatile.Read(ref _lastFreshWorkTicks) < lingerMs;
+      && Volatile.Read(ref _hasFreshWorkTimestamp) == 1
+      && _time.GetElapsedTime(Volatile.Read(ref _lastFreshWorkTimestamp)) < TimeSpan.FromMilliseconds(lingerMs);
   }
 
   private int _computeAdaptivePollWaitMs() {
@@ -1345,6 +1634,9 @@ public sealed partial class ClaimWorker : BackgroundService, Whizbang.Core.RunCo
 
   /// <inheritdoc />
   public override void Dispose() {
+    _outboxDrainChannel.StreamDrained -= _owedOutbox.Answer;
+    _inboxDrainChannel.StreamDrained -= _owedInbox.Answer;
+    _perspectiveDrainChannel.StreamDrained -= _owedPerspective.Answer;
     _outboxSignalSub?.Dispose();
     _inboxSignalSub?.Dispose();
     _perspectiveSignalSub?.Dispose();
@@ -1390,8 +1682,8 @@ public sealed partial class ClaimWorker : BackgroundService, Whizbang.Core.RunCo
 
   [LoggerMessage(EventId = 15, Level = LogLevel.Information,
     Message = "ClaimWorker took unowned work from other residues after its own came back empty: "
-            + "{Rows} inbox rows across {Streams} streams (#725)")]
-  static partial void LogStoleWork(ILogger logger, int rows, int streams);
+            + "{Rows} inbox rows (#725)")]
+  static partial void LogStoleWork(ILogger logger, int rows);
 
   [LoggerMessage(EventId = 16, Level = LogLevel.Information,
     Message = "ClaimWorker narrowed the claim window from {Previous} to {Current} streams: the claim itself "
@@ -1399,7 +1691,7 @@ public sealed partial class ClaimWorker : BackgroundService, Whizbang.Core.RunCo
   static partial void LogClaimWindowNarrowedOnLatency(ILogger logger, int previous, int current, double elapsedMs);
 
   [LoggerMessage(EventId = 17, Level = LogLevel.Warning,
-    Message = "ClaimWorker re-offered the same work set {Streak} times with no drain progress and released its "
+    Message = "ClaimWorker re-offered the same work set {Streak} times while its consumers sat idle and released its "
             + "unstarted leases: {InboxReleased} inbox rows in {InboxStreams} streams, {PerspectiveReleased} "
             + "perspective rows in {PerspectiveStreams} streams, so a sibling may take them (#724)")]
   static partial void LogReleasedUnstarted(
@@ -1471,8 +1763,10 @@ public sealed class ClaimWorkerOptions {
 
   /// <summary>
   /// When <c>true</c> (default), the claim loop runs a safety-net poll on the
-  /// <see cref="NotifyHealthyPollingIntervalMilliseconds"/> cadence (default 30 s) even
-  /// when LISTEN/NOTIFY is healthy, to catch any work the listener might have missed.
+  /// <see cref="NotifyHealthyPollingIntervalMilliseconds"/> cadence (default 5 s, doubling per empty claim up to
+  /// <see cref="PollingMaxIntervalMilliseconds"/>) even when LISTEN/NOTIFY is healthy, to catch any work the listener
+  /// might have missed. With the signal bus wired the loop also waits at most
+  /// <see cref="PollingMaxIntervalMilliseconds"/> for a wake between claims, whatever this says.
   /// </summary>
   /// <remarks>
   /// <para>
@@ -1519,6 +1813,8 @@ public sealed class ClaimWorkerOptions {
   /// is fresher than that window, and the linger polls are the guaranteed pickup. MUST stay
   /// ABOVE the SQL window so the suppression self-expires while the drainer still polls.
   /// Default 8; 0 disables the linger (and the SQL setting should then be 0 too).
+  /// On a host with the signal bus wired the linger also shortens the wait for a wake to the same cadence (#2958); before,
+  /// that wait was the 10 s backstop whatever the linger said, so the linger polled only where the bus was not wired.
   /// </summary>
   public int NotifyDrainLingerSeconds { get; set; } = 8;
 
@@ -1539,11 +1835,11 @@ public sealed class ClaimWorkerOptions {
   /// 5 s, but workers don't poll claim_work every second on a steady-state DB.
   /// </para>
   /// <para>
-  /// Root cause of the cold-start latency: <c>notify_instance_owners</c> joins
-  /// <c>wh_active_streams</c> on the stream_id and emits <b>zero</b> per-instance
-  /// NOTIFYs for streams not yet claimed. The proper architectural fix is a broadcast
-  /// NOTIFY on first-touch (before per-instance fan-out); until that lands, this
-  /// option's value is the trade-off between cold-start latency and steady-state cost.
+  /// The cold-start latency it was tuned against came from doorbells that reached no instance for a stream nobody
+  /// had claimed yet. That is no longer so: a store rings the instance that will claim a new stream (the partition's
+  /// owner with ownership by map, the rank-deterministic owner otherwise), and the work-available pull sources ask
+  /// whether there is work the instance could take now. This value is the steady-state cost of the safety-net poll
+  /// against how late it catches a doorbell that was lost.
   /// </para>
   /// <para>
   /// Falls back to the tight <see cref="PollingIntervalMilliseconds"/> automatically the
@@ -1581,12 +1877,30 @@ public sealed class ClaimWorkerOptions {
   /// <remarks>
   /// The oldest pending rows still choose which streams move; each chosen stream then leases up to this
   /// many of its next rows, as an even share of <see cref="MaxOutboxRowsPerBatch"/> when the chosen
-  /// streams cannot all have a full run. Ordering holds because one instance holds the stream lease for
-  /// the whole run and the drain publishes a stream's rows in order; a run stops at the first row it may
-  /// not take, so it never leaves a gap.
+  /// streams cannot all have a full run (or as many as it has among the oldest rows, when that is more).
+  /// Ordering holds because one instance holds the stream lease for the whole run and the drain publishes
+  /// a stream's rows in order. At any run length what a claim leases of a stream is a prefix of its pending
+  /// rows: it starts at the first one and stops at the first it may not take, so it never leaves a gap (#2995).
   /// </remarks>
   /// <docs>fundamentals/work-coordinator/configuration-reference</docs>
   public int OutboxRunLength { get; set; } = 100;
+
+  /// <summary>The default <see cref="OutboxHeadOverfetch"/>: three candidates per head.</summary>
+  public const int DEFAULT_OUTBOX_HEAD_OVERFETCH = 3;
+
+  /// <summary>
+  /// How many candidate outbox heads a claim reads for each head it may take (#2845). Default 3; below 1 is 1.
+  /// </summary>
+  /// <remarks>
+  /// The oldest pending rows choose which outbox streams move. Claimers whose windows overlap (instances that see no live
+  /// peer, in the legacy partition mode) choose the same oldest streams, so each claim takes a stream by a transaction-scoped
+  /// token first, oldest first; a claim that finds a stream's token held by a concurrent claim skips it and takes the next
+  /// candidate, so it does not come back short. This is how many candidates there are to move on to: a claim reads this many
+  /// times its heads, within the window it already reads. In map mode only a partition's owner claims its rows, so no
+  /// token is taken and the extra candidates are not read.
+  /// </remarks>
+  /// <docs>fundamentals/work-coordinator/configuration-reference</docs>
+  public int OutboxHeadOverfetch { get; set; } = DEFAULT_OUTBOX_HEAD_OVERFETCH;
 
   /// <summary>
   /// Ceiling on the outbox rows this instance may hold claimed and unpublished. Default 10000. Sizes the
@@ -1696,4 +2010,60 @@ public sealed class ClaimWorkerOptions {
   public int PartitionCount { get; set; } = 10_000;
   /// <summary>Lease duration applied to claimed work. Default 300 s.</summary>
   public int LeaseSeconds { get; set; } = 300;
+
+  /// <summary>The default <see cref="InFlightDrainMaxAgeSeconds"/>: two minutes.</summary>
+  public const int DEFAULT_IN_FLIGHT_DRAIN_MAX_AGE_SECONDS = 120;
+
+  /// <summary>
+  /// How long, in seconds, a stream whose drain marked it in flight stays out of the claim's re-offer while the drain
+  /// neither refreshes nor clears its marker (#3218). At least 1; default 120.
+  /// </summary>
+  /// <remarks>
+  /// <para>
+  /// The claim tells <c>claim_work</c> which streams the outbox, inbox and perspective drains are working on, and those
+  /// are not re-offered (#3194). A drain marks its stream when it starts, refreshes the mark as it fetches again, and
+  /// clears it when it ends. A drain that hangs, or a task that dies before clearing its mark, leaves the stream out of
+  /// the re-offer until the mark lapses, so this is the longest such a stream waits to be offered again.
+  /// </para>
+  /// <para>
+  /// Too short costs little: a drain that runs past it has its stream re-offered on every poll, as every held stream was
+  /// before #3194, and the drain's own in-flight checks skip the rows it is already working on. Too long stalls a stream
+  /// behind a hung drain for the whole age. The default sits far above a healthy drain pass, which takes seconds, and
+  /// well inside the claim's lease.
+  /// </para>
+  /// </remarks>
+  /// <docs>fundamentals/work-coordinator/per-stream-drain</docs>
+  /// <tests>tests/Whizbang.Core.Unit.Workers.Tests/Workers/ClaimWorkerOptionsValidatorTests.cs</tests>
+  /// <tests>tests/Whizbang.Core.Unit.Workers.Tests/Workers/InFlightDrainMaxAgeBindingTests.cs</tests>
+  public int InFlightDrainMaxAgeSeconds { get; set; } = DEFAULT_IN_FLIGHT_DRAIN_MAX_AGE_SECONDS;
+
+  /// <summary>The default <see cref="MinimumWorkShare"/>: a quarter.</summary>
+  public const double DEFAULT_MINIMUM_WORK_SHARE = 0.25;
+
+  /// <summary>
+  /// The share of each inbox claim's row bound, and of the inbox dispatch's consumers, that fresh work and re-taken work
+  /// are each guaranteed while both have work (#3007). In the claim, fresh work is an unowned row and re-taken work a row
+  /// under a lease that lapsed; in dispatch, a row is re-taken work when its claim charged a second attempt or later. Above
+  /// zero and at most 0.5; default 0.25.
+  /// </summary>
+  /// <remarks>
+  /// <para>
+  /// The claim's lanes order its rows (interactive before standard before background, commands before events) but never
+  /// share them: while interactive commands kept arriving they took every row of every claim, and rows whose lease had
+  /// lapsed were re-taken only when no command was waiting; inside one lane a set of older re-taken events took every row
+  /// ahead of fresh ones. In dispatch, a command queued behind a re-taken event whose handler outran its lease waited for
+  /// that handler. With the share, each class gets at least this much of the bound while both have rows and the rest goes
+  /// in lane order; a class with nothing waiting leaves its share to the other.
+  /// </para>
+  /// <para>
+  /// In dispatch the share is counted in consumers (<see cref="InboxDispatchWorkerOptions.MaxConcurrentDispatch"/>),
+  /// rounded up, and re-taken work never takes the consumers reserved for fresh work, so a fresh row never waits behind a
+  /// slow re-taken one. With one consumer nothing can be reserved. 0.5 splits both evenly while both are busy and leaves
+  /// nothing to the lane order; a smaller share leaves more of it to the lanes.
+  /// </para>
+  /// </remarks>
+  /// <docs>fundamentals/work-coordinator/claim-loop#fresh-and-re-taken-work</docs>
+  /// <tests>tests/Whizbang.Core.Unit.Workers.Tests/Workers/ClaimWorkerOptionsValidatorTests.cs</tests>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/HeldSetFairShareClaimSqlTests.cs</tests>
+  public double MinimumWorkShare { get; set; } = DEFAULT_MINIMUM_WORK_SHARE;
 }
