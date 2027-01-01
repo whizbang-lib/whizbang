@@ -233,9 +233,27 @@ internal static class CoordinatorCatalogSql {
   /// <docs>fundamentals/perspectives/rewind#a-replay-with-nothing-to-apply</docs>
   /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/EFCoreWorkCoordinatorLifecycleAndJanitorTests.cs:SettleEmptyRewindAsync_ClearsTheFlagAndCompletesTheRow_UnlessTheGenerationMovedOnAsync</tests>
   /// <tests>tests/Whizbang.Data.Dapper.Postgres.Tests/DapperLifecycleAndCatalogTests.cs:AnEmptyRewind_IsSettledWithItsRow_AndNotTwiceUnderAnOldGenerationAsync</tests>
-  internal static async Task<bool> SettleEmptyRewindAsync(
-      DbCommand cmd, string prefix, EmptyRewind rewind, CancellationToken cancellationToken) {
-    cmd.CommandText = $"SELECT {prefix}wh_settle_empty_rewind(@stream_id, @perspective_name, @trigger_event_id, @event_work_ids, @generation)";
+  internal static Task<bool> SettleEmptyRewindAsync(
+      DbCommand cmd, string prefix, EmptyRewind rewind, CancellationToken cancellationToken) =>
+    _settleRewindAsync(cmd, $"{prefix}wh_settle_empty_rewind", rewind, cancellationToken);
+
+  /// <summary>
+  /// Finishes a flagged rewind that was refused (<c>wh_settle_refused_rewind</c>, migration 2000, #3478): its flag cleared
+  /// and its rows completed together, whatever else the stream holds. False when a writer asked for a rewind again, and then
+  /// nothing is written.
+  /// </summary>
+  /// <docs>fundamentals/perspectives/rewind#a-refused-rewind</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/EFCoreWorkCoordinatorLifecycleAndJanitorTests.cs:SettleRefusedRewindAsync_ClearsTheFlagAndCompletesTheRow_UnlessTheGenerationMovedOnAsync</tests>
+  /// <tests>tests/Whizbang.Data.Dapper.Postgres.Tests/DapperLifecycleAndCatalogTests.cs:ARefusedRewind_IsSettledWithItsRow_AndNotUnderAnOldGenerationAsync</tests>
+  internal static Task<bool> SettleRefusedRewindAsync(
+      DbCommand cmd, string prefix, RefusedRewind rewind, CancellationToken cancellationToken) =>
+    _settleRewindAsync(cmd, $"{prefix}wh_settle_refused_rewind",
+      new EmptyRewind(rewind.StreamId, rewind.PerspectiveName, rewind.DroppedEventId, rewind.EventWorkIds, rewind.Generation), cancellationToken);
+
+  /// <summary>Calls a function that settles one flagged rewind: both take the pair, its trigger, its rows and its generation.</summary>
+  private static async Task<bool> _settleRewindAsync(
+      DbCommand cmd, string function, EmptyRewind rewind, CancellationToken cancellationToken) {
+    cmd.CommandText = $"SELECT {function}(@stream_id, @perspective_name, @trigger_event_id, @event_work_ids, @generation)";
     cmd.Parameters.Add(new NpgsqlParameter("stream_id", NpgsqlDbType.Uuid) { Value = rewind.StreamId });
     cmd.Parameters.Add(new NpgsqlParameter("perspective_name", NpgsqlDbType.Text) { Value = rewind.PerspectiveName });
     cmd.Parameters.Add(new NpgsqlParameter("trigger_event_id", NpgsqlDbType.Uuid) { Value = rewind.TriggerEventId });

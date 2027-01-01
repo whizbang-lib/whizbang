@@ -1220,6 +1220,14 @@ public partial class PerspectiveWorkerDeepPathDrainTests {
       return Task.FromResult(!SettleAnswers.TryDequeue(out var answer) || answer);
     }
 
+    /// <summary>#3478: the refused rewinds the store was asked to settle; answered from <see cref="SettleAnswers"/> too.</summary>
+    public ConcurrentQueue<RefusedRewind> RefusedRewinds { get; } = new();
+
+    public Task<bool> SettleRefusedRewindAsync(RefusedRewind rewind, CancellationToken cancellationToken = default) {
+      RefusedRewinds.Enqueue(rewind);
+      return Task.FromResult(!SettleAnswers.TryDequeue(out var answer) || answer);
+    }
+
     private readonly ConcurrentDictionary<int, TaskCompletionSource> _completionWaiters = new();
 
     /// <summary>Completes once <paramref name="count"/> completions have been reported.</summary>

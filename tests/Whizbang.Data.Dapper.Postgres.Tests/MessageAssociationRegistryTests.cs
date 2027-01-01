@@ -8,6 +8,7 @@ using Dapper;
 using Npgsql;
 using TUnit.Assertions.Extensions;
 using TUnit.Core;
+using Whizbang.Core.ValueObjects;
 using Whizbang.Data.Dapper.Postgres;
 
 namespace Whizbang.Data.Dapper.Postgres.Tests;
@@ -360,7 +361,79 @@ public class MessageAssociationRegistryTests : PostgresTestBase {
     await Assert.That(count).IsEqualTo(2);
   }
 
+  /// <summary>
+  /// #3478: registering a smaller set leaves the queue alone. The caller may be a restarted pod of an older release, and the
+  /// rows a newer release's to apply; rows nobody reads are the maintenance step's to remove, once the fleet agrees.
+  /// </summary>
+  [Test]
+  public async Task RegisterMessageAssociations_ATypeAPerspectiveNoLongerReads_LeavesItsQueuedRowsAsync() {
+    await using var conn = new NpgsqlConnection(ConnectionString);
+    await conn.OpenAsync();
+    await _cleanupAssociationsAsync(conn);
+    await _registerAsync(conn, "svc-a", ("Test.Kept, Test", "Orders"), ("Test.Removed, Test", "Orders"));
+    var stream = (Guid)TrackedGuid.New();
+    var removed = await _storedEventAsync(conn, stream, 1, "Test.Removed, Test");
+    var row = await _queuedRowAsync(conn, stream, removed, "Orders");
+
+    await _registerAsync(conn, "svc-a", ("Test.Kept, Test", "Orders"));
+
+    await Assert.That(await _associationExistsAsync(conn, "Test.Removed, Test", "Orders")).IsFalse();
+    await Assert.That(await _rowIdsAsync(conn, stream)).IsEquivalentTo([row]);
+  }
+
   // Helper methods
+
+  private static async Task _registerAsync(NpgsqlConnection conn, string service, params (string Type, string Perspective)[] associations) {
+    var json = JsonSerializer.Serialize(associations.Select(a => new {
+      MessageType = a.Type,
+      AssociationType = "perspective",
+      TargetName = a.Perspective,
+      ServiceName = service
+    }));
+    await using var cmd = new NpgsqlCommand("SELECT * FROM register_message_associations(@associations, @service)", conn);
+    cmd.Parameters.AddWithValue(nameof(associations), NpgsqlTypes.NpgsqlDbType.Jsonb, json);
+    cmd.Parameters.AddWithValue(nameof(service), service);
+    await cmd.ExecuteNonQueryAsync();
+  }
+
+  private static async Task<Guid> _storedEventAsync(NpgsqlConnection conn, Guid stream, int version, string type) {
+    var id = (Guid)TrackedGuid.New();
+    await using var cmd = new NpgsqlCommand("""
+      INSERT INTO wh_event_store (event_id, stream_id, aggregate_id, aggregate_type, version, event_type, created_at)
+      VALUES ($1, $2, $2, 'Order', $3, $4, NOW())
+      """, conn);
+    cmd.Parameters.AddWithValue(id);
+    cmd.Parameters.AddWithValue(stream);
+    cmd.Parameters.AddWithValue(version);
+    cmd.Parameters.AddWithValue(type);
+    await cmd.ExecuteNonQueryAsync();
+    return id;
+  }
+
+  private static async Task<Guid> _queuedRowAsync(NpgsqlConnection conn, Guid stream, Guid eventId, string perspective) {
+    var id = (Guid)TrackedGuid.New();
+    await using var cmd = new NpgsqlCommand("""
+      INSERT INTO wh_perspective_events (event_work_id, stream_id, perspective_name, event_id, partition_number, status, attempts, created_at)
+      VALUES ($1, $2, $3, $4, 0, 1, 0, NOW())
+      """, conn);
+    cmd.Parameters.AddWithValue(id);
+    cmd.Parameters.AddWithValue(stream);
+    cmd.Parameters.AddWithValue(perspective);
+    cmd.Parameters.AddWithValue(eventId);
+    await cmd.ExecuteNonQueryAsync();
+    return id;
+  }
+
+  private static async Task<List<Guid>> _rowIdsAsync(NpgsqlConnection conn, Guid stream) {
+    await using var cmd = new NpgsqlCommand("SELECT event_work_id FROM wh_perspective_events WHERE stream_id = $1", conn);
+    cmd.Parameters.AddWithValue(stream);
+    var ids = new List<Guid>();
+    await using var reader = await cmd.ExecuteReaderAsync();
+    while (await reader.ReadAsync()) {
+      ids.Add(reader.GetGuid(0));
+    }
+    return ids;
+  }
 
   private static async Task _cleanupAssociationsAsync(NpgsqlConnection conn) {
     await using var cmd = new NpgsqlCommand("DELETE FROM wh_message_associations", conn);

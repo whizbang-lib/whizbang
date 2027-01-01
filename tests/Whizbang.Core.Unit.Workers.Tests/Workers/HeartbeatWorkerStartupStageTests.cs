@@ -45,10 +45,37 @@ public class HeartbeatWorkerStartupStageTests {
       .Because("an evicted instance's row is gone, and nothing should be written to it");
   }
 
-  private static (HeartbeatWorker Worker, RecordingStageReporter Stages) _worker(bool accepted) {
+  /// <summary>
+  /// #3478: the beat announces what the instance's perspectives read, so a row none of the fleet reads can be told from one
+  /// only another release reads.
+  /// </summary>
+  [Test]
+  public async Task ABeat_AnnouncesWhatTheInstancesPerspectivesReadAsync() {
+    var coordinator = new BeatCoordinator(accepted: true);
+    var registry = new ReadingRegistry();
+    var (worker, _) = _worker(accepted: true, coordinator, registry);
+
+    await worker.TickForTestsAsync(CancellationToken.None);
+
+    await Assert.That(coordinator.Last!.PerspectiveReads).IsEqualTo(Whizbang.Core.Perspectives.PerspectiveReads.DigestOf(registry));
+  }
+
+  private sealed class ReadingRegistry : Whizbang.Core.Perspectives.IPerspectiveRunnerRegistry {
+    public Whizbang.Core.Perspectives.IPerspectiveRunner? GetRunner(string perspectiveName, IServiceProvider serviceProvider) => null;
+    public IReadOnlyList<Whizbang.Core.Perspectives.PerspectiveRegistrationInfo> GetRegisteredPerspectives() =>
+      [new("Probe.Orders", "global::Probe.Orders", "global::Probe.Order", ["Probe.Placed, Probe"])];
+    public IReadOnlyList<Type> GetEventTypes() => [];
+    public IReadOnlySet<LifecycleStage> LifecycleStagesWithReceptors { get; } = new HashSet<LifecycleStage>();
+  }
+
+  private static (HeartbeatWorker Worker, RecordingStageReporter Stages) _worker(
+      bool accepted, BeatCoordinator? coordinator = null, Whizbang.Core.Perspectives.IPerspectiveRunnerRegistry? registry = null) {
     var stages = new RecordingStageReporter();
     var services = new ServiceCollection();
-    services.AddSingleton<IWorkCoordinator>(new BeatCoordinator(accepted));
+    services.AddSingleton<IWorkCoordinator>(coordinator ?? new BeatCoordinator(accepted));
+    if (registry is not null) {
+      services.AddSingleton(registry);
+    }
     services.AddSingleton<IStartupStageReporter>(stages);
     services.AddSingleton<IServiceInstanceProvider>(new ServiceInstanceProvider(configuration: new ConfigurationBuilder().Build()));
     var sp = services.BuildServiceProvider();
@@ -69,8 +96,11 @@ public class HeartbeatWorkerStartupStageTests {
   }
 
   private sealed class BeatCoordinator(bool accepted) : IWorkCoordinator {
-    public Task<bool> RecordHeartbeatAsync(HeartbeatRequest request, CancellationToken cancellationToken = default) =>
-      Task.FromResult(accepted);
+    public HeartbeatRequest? Last { get; private set; }
+    public Task<bool> RecordHeartbeatAsync(HeartbeatRequest request, CancellationToken cancellationToken = default) {
+      Last = request;
+      return Task.FromResult(accepted);
+    }
     public Task<WorkBatch> ClaimWorkAsync(ClaimWorkRequest request, CancellationToken cancellationToken = default) => throw new NotSupportedException();
     public Task DeregisterInstanceAsync(Guid instanceId, CancellationToken cancellationToken = default) => Task.CompletedTask;
     public Task<WorkCoordinatorStatistics> GatherStatisticsAsync(CancellationToken cancellationToken = default) => Task.FromResult(new WorkCoordinatorStatistics());

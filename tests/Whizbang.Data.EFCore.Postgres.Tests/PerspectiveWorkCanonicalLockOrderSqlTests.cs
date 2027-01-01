@@ -359,6 +359,41 @@ public class PerspectiveWorkCanonicalLockOrderSqlTests : EFCoreTestBase {
   }
 
   [Test]
+  public async Task RemoveUnreadPerspectiveRows_LocksItsRowsInCanonicalOrderAsync() {
+    // #3478: P and Q read another type now, and the one live instance says so.
+    var instance = TrackedGuid.New().Value;
+    await using var conn = await _openAsync();
+    await _registerAsync(conn, instance);
+    await using (var announce = new NpgsqlCommand(
+        "UPDATE wh_service_instances SET metadata = jsonb_build_object('perspective_reads', 'digest') WHERE instance_id = $1", conn)) {
+      announce.Parameters.AddWithValue(instance);
+      await announce.ExecuteNonQueryAsync();
+    }
+    var (first, second) = (TrackedGuid.New().Value, TrackedGuid.New().Value);
+    var (firstEvents, secondEvents) = (_eventIds(2), _eventIds(2));
+    await _storeEventsAsync(conn, first, firstEvents);
+    await _storeEventsAsync(conn, second, secondEvents);
+    var rows = new List<Guid>();
+    rows.AddRange(await _seedPairAsync(conn, second, Q, 2, instance, secondEvents));
+    rows.AddRange(await _seedPairAsync(conn, first, P, 2, leasedTo: null, firstEvents));
+    rows.AddRange(await _seedPairAsync(conn, second, P, 2, instance, secondEvents));
+    rows.AddRange(await _seedPairAsync(conn, first, Q, 2, leasedTo: null, firstEvents));
+
+    var plans = await WorkTableLockOrder.ExecutedPlansAsync(conn, async () => {
+      await using var cmd = new NpgsqlCommand("""
+        SELECT * FROM wh_remove_unread_perspective_rows('test', 'digest', ARRAY[$1, $2], ARRAY['Test.Other, Test', 'Test.Other, Test'],
+          INTERVAL '-1 minute', 100)
+        """, conn);
+      cmd.Parameters.AddWithValue(P);
+      cmd.Parameters.AddWithValue(Q);
+      await cmd.ExecuteNonQueryAsync();
+    });
+
+    await WorkTableLockOrder.AssertLockedInOrderAsync(plans, TABLE, WorkTableLockOrder.PerspectiveKey, "wh_remove_unread_perspective_rows");
+    await Assert.That(await _countAsync(conn, rows)).IsEqualTo(0).Because("no live instance reads the type, whoever held the rows");
+  }
+
+  [Test]
   public async Task ClaimAndFetchPendingPerspectiveEvents_LocksItsRowsInCanonicalOrderAsync() {
     var instance = TrackedGuid.New().Value;
     var stream = TrackedGuid.New().Value;

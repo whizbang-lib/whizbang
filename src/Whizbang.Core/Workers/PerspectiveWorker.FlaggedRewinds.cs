@@ -19,9 +19,9 @@ public partial class PerspectiveWorker {
   /// <summary>
   /// Rewinds every (stream, perspective) whose fetched rows hold no event its perspective applies and whose stored cursor
   /// is flagged RewindRequired, from the stored trigger, and completes those rows when the rewind completes. A rewind that
-  /// throws fails the rows (the bounded retry and the dead-letter bound apply); one that finds nothing to apply is settled at
-  /// the store (#3464); one that did not run leaves them for the next lease. A perspective with no runner here is left to
-  /// the unregistered-perspective cleanup.
+  /// throws fails the rows (the bounded retry and the dead-letter bound apply); one that finds nothing to apply (#3464), or is
+  /// refused because the history it needs is gone (#3478), is settled at the store; one that did not run leaves them for the
+  /// next lease. A perspective with no runner here is left to the unregistered-perspective cleanup.
   /// </summary>
   /// <remarks>
   /// The common case costs one lookup per row: rows whose perspective applies their event are skipped, and only the rest
@@ -114,7 +114,8 @@ public partial class PerspectiveWorker {
 
   /// <summary>
   /// One flagged pair's rewind under its affinity gate, holding a repair rewind slot. A replay that found nothing to apply
-  /// is finished by the store, which clears the flag and completes the rows together (<see cref="_settleEmptyRewindAsync"/>).
+  /// is finished by the store, which clears the flag and completes the rows together (<see cref="_settleEmptyRewindAsync"/>);
+  /// so is a refused one, whose late event was dropped (<see cref="_settleRefusedRewindAsync"/>).
   /// </summary>
   private async Task _rewindFlaggedPairUnderGateAsync(AsyncServiceScope scope, IPerspectiveRunner runner, IWorkCoordinator workCoordinator,
       (Guid StreamId, string PerspectiveName, Guid Trigger, long? Generation, long? CursorBefore) flag, Guid[] workIds, CancellationToken ct) {
@@ -147,6 +148,10 @@ public partial class PerspectiveWorker {
         await _settleEmptyRewindAsync(workCoordinator, new EmptyRewind(streamId, perspectiveName, trigger, workIds, generation), ct).ConfigureAwait(false);
         return;
       }
+      if (result.DroppedStragglers.Length > 0) {
+        await _settleRefusedRewindAsync(workCoordinator, new RefusedRewind(streamId, perspectiveName, trigger, workIds, generation), ct).ConfigureAwait(false);
+        return;
+      }
       // #2788: the completion names the cursor generation this rewind was read under.
       result = result with { Generation = generation };
       await _completionStrategy.ReportCompletionAsync(result, workCoordinator, ct).ConfigureAwait(false);
@@ -175,5 +180,26 @@ public partial class PerspectiveWorker {
     } else {
       LogEmptyRewindNotSettled(_logger, rewind.PerspectiveName, rewind.StreamId, rewind.TriggerEventId);
     }
+  }
+
+  /// <summary>
+  /// Finishes a flagged rewind the runner refused because the stream's history is gone (#3478): the store clears the flag and
+  /// completes the rows in one transaction, and the dropped event is then retired as one the perspective reads is (#1862):
+  /// counted, remembered so a copy queued again is covered, and its waiters released. The position is not moved. When a
+  /// writer asked for a rewind again meanwhile, nothing is written or retired, and the next lease asks again.
+  /// </summary>
+  /// <docs>fundamentals/perspectives/rewind#a-refused-rewind</docs>
+  /// <tests>tests/Whizbang.Core.Component.Tests/Workers/PerspectiveWorkerDeepPathDrainTests.RefusedRewind.cs</tests>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/ReapedBodyBatchIsolationTests.RefusedRewindLoop.cs</tests>
+  private async Task _settleRefusedRewindAsync(IWorkCoordinator workCoordinator, RefusedRewind rewind, CancellationToken ct) {
+    if (!await workCoordinator.SettleRefusedRewindAsync(rewind, ct).ConfigureAwait(false)) {
+      LogRefusedRewindNotSettled(_logger, rewind.PerspectiveName, rewind.StreamId, rewind.DroppedEventId);
+      return;
+    }
+    Guid[] dropped = [rewind.DroppedEventId];
+    _cursorCache.MarkReplayed(rewind.StreamId, rewind.PerspectiveName, dropped);
+    _syncEventTracker.MarkProcessedByPerspective(dropped, rewind.PerspectiveName);
+    _recordStragglersDropped(rewind.PerspectiveName, dropped.Length);
+    LogRefusedRewindSettled(_logger, rewind.PerspectiveName, rewind.StreamId, rewind.DroppedEventId, rewind.EventWorkIds.Count);
   }
 }

@@ -205,6 +205,21 @@ public sealed record HeartbeatRequest(
   public const string SHARED_VECTOR_FIELDS_OBSERVED_KEY = "shared_vector_fields_observed";
 
   /// <summary>
+  /// The key in the registry row's metadata that says what this instance's perspectives read (#3478): the digest of its
+  /// (perspective, event type) pairs (<see cref="Whizbang.Core.Perspectives.PerspectiveReads"/>). A release before it, or a
+  /// host without perspectives, writes none. Queued rows no perspective reads are removed only while every live instance of
+  /// the service announces one and the same digest, so an instance that says nothing holds the removal back.
+  /// </summary>
+  /// <docs>fundamentals/perspectives/rewind#event-types-no-longer-read</docs>
+  /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/HeartbeatRequestStoredFormLevelTests.cs:PerspectiveReads_AreAnnouncedWhenTheInstanceHasSome_AndNeverTheCallersAsync</tests>
+  public const string PERSPECTIVE_READS_KEY = "perspective_reads";
+
+  /// <summary>The digest announced under <see cref="PERSPECTIVE_READS_KEY"/>; null announces none.</summary>
+  /// <docs>fundamentals/perspectives/rewind#event-types-no-longer-read</docs>
+  /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/HeartbeatRequestStoredFormLevelTests.cs:PerspectiveReads_AreAnnouncedWhenTheInstanceHasSome_AndNeverTheCallersAsync</tests>
+  public string? PerspectiveReads { get; init; }
+
+  /// <summary>
   /// The metadata for an instance that has read no shared vector field state: <see cref="MetadataJson(long)"/> with zero,
   /// which holds back the drop of every field turned off.
   /// </summary>
@@ -273,7 +288,7 @@ public sealed record HeartbeatRequest(
                    .Where(p => p.Name is not (STORED_FORM_LEVEL_KEY or PARTITION_OWNERSHIP_LEVEL_KEY
                      or STRONG_ID_DOCUMENT_LEVEL_KEY or SHARED_VECTOR_FIELDS_OBSERVED_KEY or STRONG_ID_DOCUMENT_FORM_KEY
                      or READ_CONTRACT_LEVEL_KEY or STREAM_ORDER_LEVEL_KEY or PERSPECTIVE_LIVES_LEVEL_KEY
-                     or COLLECTIVE_STAMPING_LEVEL_KEY or INTEGRITY_LEVEL_KEY))) {
+                     or COLLECTIVE_STAMPING_LEVEL_KEY or INTEGRITY_LEVEL_KEY or PERSPECTIVE_READS_KEY))) {
           property.WriteTo(writer);
         }
       }
@@ -286,6 +301,9 @@ public sealed record HeartbeatRequest(
       writer.WriteNumber(COLLECTIVE_STAMPING_LEVEL_KEY, COLLECTIVE_STAMPING_LEVEL);
       writer.WriteNumber(INTEGRITY_LEVEL_KEY, Whizbang.Core.Addressing.IntegrityCapability.Negotiate(integrityLevel));
       writer.WriteNumber(SHARED_VECTOR_FIELDS_OBSERVED_KEY, sharedVectorFieldsObserved);
+      if (PerspectiveReads is not null) {
+        writer.WriteString(PERSPECTIVE_READS_KEY, PerspectiveReads);
+      }
       if (writesUuidStrings) {
         writer.WriteString(STRONG_ID_DOCUMENT_FORM_KEY, STRONG_ID_DOCUMENT_FORM_UUID_STRING);
       }

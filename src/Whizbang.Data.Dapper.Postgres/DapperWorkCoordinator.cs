@@ -473,9 +473,27 @@ public partial class DapperWorkCoordinator(
     return JsonSerializer.Serialize(completions, typeInfo);
   }
 
+  private void _logReportWithNoEventSkipped(Guid streamId, string perspectiveName, PerspectiveProcessingStatus status) {
+    if (_logger is not null) {
+      LogReportWithNoEventSkipped(_logger, streamId, perspectiveName, status);
+    }
+  }
+
+  /// <summary>
+  /// Reports a perspective cursor completion directly (out-of-band), through complete_perspective_cursor_work. A completion
+  /// that names no event leaves the cursor as it is.
+  /// </summary>
+  /// <tests>tests/Whizbang.Data.Dapper.Postgres.Tests/DapperWorkCoordinatorDeepPathTests.cs:AReportThatNamesNoEvent_LeavesTheCursorAsItIsAsync</tests>
   public async Task ReportPerspectiveCompletionAsync(
     PerspectiveCursorCompletion completion,
     CancellationToken cancellationToken = default) {
+    // #3478: a run that applied nothing names no event, so there is no position to record. Written, it took Completed and
+    // the rewind flag off the cursor; the EF Core store skips it the same way.
+    if (completion.LastEventId == Guid.Empty) {
+      _logReportWithNoEventSkipped(completion.StreamId, completion.PerspectiveName, completion.Status);
+      return;
+    }
+
     await using var __scope = await Whizbang.Data.Postgres.CoordinatorConnectionScope.AcquireAsync(_connectionString, cancellationToken);
     var connection = __scope.Attributed;
     var prefix = await _prefixAsync(connection, cancellationToken);
@@ -507,6 +525,12 @@ public partial class DapperWorkCoordinator(
   public async Task ReportPerspectiveFailureAsync(
     PerspectiveCursorFailure failure,
     CancellationToken cancellationToken = default) {
+    // #3478: a failure that names no event has no position to record it at; the EF Core store skips it the same way.
+    if (failure.LastEventId == Guid.Empty) {
+      _logReportWithNoEventSkipped(failure.StreamId, failure.PerspectiveName, failure.Status);
+      return;
+    }
+
     await using var __scope = await Whizbang.Data.Postgres.CoordinatorConnectionScope.AcquireAsync(_connectionString, cancellationToken);
     var connection = __scope.Attributed;
     var prefix = await _prefixAsync(connection, cancellationToken);
@@ -1207,6 +1231,12 @@ public partial class DapperWorkCoordinator(
     Message = "Deserialized envelope: MessageId={MessageId}, Hops={HopsCount}"
   )]
   static partial void LogDeserializedEnvelope(ILogger logger, Guid messageId, int hopsCount);
+
+  [LoggerMessage(
+    Level = LogLevel.Debug,
+    Message = "The report of {PerspectiveName} on stream {StreamId} (status {Status}) names no event, so its cursor is left as it is (#3478)"
+  )]
+  static partial void LogReportWithNoEventSkipped(ILogger logger, Guid streamId, string perspectiveName, PerspectiveProcessingStatus status);
 
   [LoggerMessage(
     Level = LogLevel.Debug,

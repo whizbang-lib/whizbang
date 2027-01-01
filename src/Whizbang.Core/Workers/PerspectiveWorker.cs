@@ -6328,6 +6328,19 @@ public partial class PerspectiveWorker(
             + "holds a newer rewind or an event the perspective reads: its queued rows are left for the next lease (#3464)")]
   private static partial void LogEmptyRewindNotSettled(ILogger logger, string perspectiveName, Guid streamId, Guid triggerEventId);
 
+  // Called from PerspectiveWorker.FlaggedRewinds.cs; declared here for the same reason (#2484).
+  [LoggerMessage(EventId = 106, Level = LogLevel.Information,
+    Message = "Rewind of {PerspectiveName} on stream {StreamId} was refused and its late event {DroppedEventId} dropped: the history "
+            + "it needs is gone. Its flag is cleared and its {RowCount} queued row(s) settled; the row and the cursor's position are "
+            + "left as they are (#3478)")]
+  private static partial void LogRefusedRewindSettled(
+    ILogger logger, string perspectiveName, Guid streamId, Guid droppedEventId, int rowCount);
+
+  [LoggerMessage(EventId = 107, Level = LogLevel.Debug,
+    Message = "Rewind of {PerspectiveName} on stream {StreamId} was refused for late event {DroppedEventId}, but a rewind was asked for "
+            + "again meanwhile: its queued rows are left for the next lease (#3478)")]
+  private static partial void LogRefusedRewindNotSettled(ILogger logger, string perspectiveName, Guid streamId, Guid droppedEventId);
+
   // Called from PerspectiveWorker.LeasedWithoutFailure.cs; declared here for the same reason (#2484).
   [LoggerMessage(EventId = 94, Level = LogLevel.Warning,
     Message = "Perspective {PerspectiveName} row for stream {StreamId}, event {EventId}, has been leased {Attempts} times with "

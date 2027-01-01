@@ -353,7 +353,11 @@ public partial class HeartbeatWorker(
     // coordinator is. A host whose driver does not say registers pooled.
     var connectionMode = scope.ServiceProvider.GetService<IInstanceConnectionModeSource>()?.ConnectionMode
       ?? InstanceConnectionMode.Pooled;
-    var request = BuildRequest() with { ConnectionMode = connectionMode };
+    var request = BuildRequest() with {
+      ConnectionMode = connectionMode,
+      // #3478: what this instance's perspectives read, so rows none of the fleet reads can be told from a newer release's.
+      PerspectiveReads = Perspectives.PerspectiveReads.DigestOf(scope.ServiceProvider.GetService<Perspectives.IPerspectiveRunnerRegistry>()),
+    };
     if (!_isSchemaReady) {
       // #2126: still starting. The beat needs only what Preflight created; it writes no stage (it does not prove the row
       // exists) and announces no join (the instance joins the working fleet once its schema is ready).

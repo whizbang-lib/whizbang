@@ -23,16 +23,27 @@ namespace Whizbang.Data.Postgres;
 /// <docs>fundamentals/perspectives/rewind#perspectives-no-longer-registered</docs>
 /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/UnregisteredPerspectiveCleanupStepTests.cs</tests>
 public readonly record struct UnregisteredPerspectiveCleanupResult(
-  int Batches, int CursorsRemoved, int RowsRemoved, int SnapshotsRemoved, IReadOnlyList<string> Perspectives, string Status);
+  int Batches, int CursorsRemoved, int RowsRemoved, int SnapshotsRemoved, IReadOnlyList<string> Perspectives, string Status) {
+  /// <summary>Queued rows it removed that no live instance reads (#3478), beside the ones removed with a cursor.</summary>
+  /// <docs>fundamentals/perspectives/rewind#event-types-no-longer-read</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/UnregisteredPerspectiveCleanupStepTests.UnreadRows.cs</tests>
+  public int UnreadRowsRemoved { get; init; }
+}
 
 /// <summary>
 /// The maintenance step that removes what is left of a perspective no service runs any more (#2601): its cursors, its
 /// queued rows and its snapshots, a batch of <see cref="UnregisteredPerspectiveCleanupOptions.BatchCursors"/> cursors at
 /// a time, at most <see cref="UnregisteredPerspectiveCleanupOptions.MaxBatchesPerCycle"/> batches a cycle
 /// (<c>wh_remove_unregistered_perspective_cursors</c>). It runs in the maintenance cycle, after startup, so the service's
-/// own registration has already written its association rows.
+/// own registration has already written its association rows. It also removes the queued rows of an event type a perspective
+/// that still runs no longer reads (<c>wh_remove_unread_perspective_rows</c>, #3478), which nothing would ever apply.
 /// </summary>
 /// <remarks>
+/// <para>
+/// Those rows are judged by what this instance's own perspectives read, not by who registered last, and only while every
+/// live instance of the service announces in its heartbeat that it reads the same: in a rolling deploy the rows may be the
+/// other release's to apply. They also have to be <see cref="UnregisteredPerspectiveCleanupOptions.UnreadRowMinAge"/> old.
+/// </para>
 /// <para>
 /// A perspective counts as no longer run only when this service's registry does not list it and no service's association
 /// rows name it. Each service writes its perspectives' association rows at its startup and deletes the rest, so a name
@@ -129,7 +140,51 @@ public sealed partial class UnregisteredPerspectiveCleanupStep : IMaintenanceSte
       services.GetService<PerspectiveMetrics>()?.UnregisteredCursorsRemoved.Add(cursors);
       LogRemoved(_logger, cursors, rows, snapshots, string.Join(", ", perspectives));
     }
-    return new UnregisteredPerspectiveCleanupResult(batches, cursors, rows, snapshots, [.. perspectives], status);
+    var unread = await _removeUnreadRowsAsync(services, registry, database, prefix, options, cancellationToken).ConfigureAwait(false);
+    return new UnregisteredPerspectiveCleanupResult(batches, cursors, rows, snapshots, [.. perspectives], status) {
+      UnreadRowsRemoved = unread,
+    };
+  }
+
+  /// <summary>
+  /// Removes the queued rows no live instance's perspectives read (#3478), within the cycle's batches; the store removes none
+  /// while the live instances read different types. A host that names no service cannot tell which instances are its own.
+  /// </summary>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/UnregisteredPerspectiveCleanupStepTests.UnreadRows.cs:Clean_RemovesTheRowsOfATypeNoLiveInstanceReads_AndLeavesTheRestAsync</tests>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/UnregisteredPerspectiveCleanupStepTests.UnreadRows.cs:Clean_WhileAnotherReleaseIsLive_LeavesTheRows_AndRemovesThemOnceItIsGoneAsync</tests>
+  private async Task<int> _removeUnreadRowsAsync(IServiceProvider services, IPerspectiveRunnerRegistry registry,
+      PostgresArchiveConnection database, string prefix, UnregisteredPerspectiveCleanupOptions options, CancellationToken cancellationToken) {
+    if (services.GetService<IServiceInstanceProvider>() is not { } instance) {
+      return 0;
+    }
+    var pairs = PerspectiveReads.PairsOf(registry);
+    var removed = new SortedDictionary<string, int>(StringComparer.Ordinal);
+    for (var batch = 0; batch < options.MaxBatchesPerCycle; batch++) {
+      var taken = 0;
+      await using var connection = await database.Open(cancellationToken).ConfigureAwait(false);
+      await using var command = new WhizbangNpgsqlCommand(
+        $"SELECT perspective_name, rows_removed FROM {prefix}wh_remove_unread_perspective_rows($1, $2, $3, $4, $5, $6)", connection);
+      command.Parameters.AddWithValue(instance.ServiceName);
+      command.Parameters.AddWithValue(PerspectiveReads.DigestOf(registry)!);
+      command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text, Value = pairs.Select(static p => p.Perspective).ToArray() });
+      command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text, Value = pairs.Select(static p => p.EventType).ToArray() });
+      command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Interval, Value = options.UnreadRowMinAge });
+      command.Parameters.AddWithValue(options.BatchRows);
+      await using var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+      while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false)) {
+        var (perspective, rows) = (reader.GetString(0), reader.GetInt32(1));
+        removed[perspective] = removed.GetValueOrDefault(perspective) + rows;
+        taken += rows;
+      }
+      if (taken < options.BatchRows) {
+        break;
+      }
+    }
+    var total = removed.Values.Sum();
+    if (total > 0) {
+      LogUnreadRowsRemoved(_logger, total, string.Join(", ", removed.Select(static r => $"{r.Key} ({r.Value})")));
+    }
+    return total;
   }
 
   private static async Task<List<(string Perspective, int Cursors, int Rows, int Snapshots)>> _batchAsync(
@@ -153,4 +208,9 @@ public sealed partial class UnregisteredPerspectiveCleanupStep : IMaintenanceSte
             + "register and no service's association rows name: {Perspectives}. Set "
             + "Whizbang:Workers:Perspective:UnregisteredPerspectiveCleanup:Enabled to false to keep them")]
   private static partial void LogRemoved(ILogger logger, int cursors, int rows, int snapshots, string perspectives);
+
+  [LoggerMessage(EventId = 2, Level = LogLevel.Warning,
+    Message = "Removed {Rows} queued rows no live instance of this service reads, of event types their perspectives no longer read or "
+            + "of perspectives no longer run: {Perspectives}. Set Whizbang:Workers:Perspective:UnregisteredPerspectiveCleanup:Enabled to false to keep them")]
+  private static partial void LogUnreadRowsRemoved(ILogger logger, int rows, string perspectives);
 }
