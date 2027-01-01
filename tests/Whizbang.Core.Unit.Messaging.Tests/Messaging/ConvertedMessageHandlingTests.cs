@@ -101,6 +101,24 @@ public class ConvertedMessageHandlingTests {
     await Assert.That(await _handledAsync(500, LifecycleStage.PreInboxInline, new PaymentUpcaster())).IsEmpty();
   }
 
+  /// <summary>#3372: an envelope's version describes the payload beside it, and a converted payload is this build's own.</summary>
+  [Test]
+  public async Task AConvertedMessagesEnvelope_NoLongerSaysTheVersionItWasSentAsAsync() {
+    var sent = new PaymentTaken { PaymentId = Guid.CreateVersion7(), Cents = 500 };
+    var stored = new MessageEnvelope<JsonElement> {
+      MessageId = MessageId.New(),
+      Payload = JsonSerializer.SerializeToElement(sent, JsonContextRegistry.CreateCombinedOptions().GetTypeInfo(typeof(PaymentTaken))),
+      Hops = [],
+      DispatchContext = new MessageDispatchContext { Mode = DispatchModes.Outbox, Source = MessageSource.Inbox },
+      Contract = new MessageContractStamp { Version = 4 },
+    };
+    IMessageEnvelope read(params IEventUpcaster[] upcasters) => stored.ReconstructWithPayload(
+      new JsonLifecycleMessageDeserializer(upcasters: new EventUpcasterPipeline(upcasters)).DeserializePayload(stored, TypeNameFormatter.Format(typeof(PaymentTaken))));
+
+    await Assert.That(read(new PaymentUpcaster()).Contract).IsNull().Because("its new type is at version 1, which is never written");
+    await Assert.That(read().Contract?.Version).IsEqualTo(4);
+  }
+
   private sealed class Handlers : IReceptorRegistry {
     public List<string> Ran { get; } = [];
 

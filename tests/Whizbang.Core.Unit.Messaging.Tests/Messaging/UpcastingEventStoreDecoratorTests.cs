@@ -133,6 +133,15 @@ public class UpcastingEventStoreDecoratorTests {
     await Assert.That(asked.Count(static c => c == _third)).IsEqualTo(3);
   }
 
+  [Test]
+  public async Task AConvertedEventsEnvelope_NoLongerSaysTheVersionItWasStoredAsAsync() {
+    var sut = new UpcastingEventStoreDecorator(new RecordingStore(yield: new OldEvent(), contract: _third), _makePipeline());
+    var untouched = new UpcastingEventStoreDecorator(new RecordingStore(yield: new NewEvent(), contract: _third), _makePipeline());
+
+    await Assert.That(sut.DeserializeStreamEvents([], [typeof(OldEvent)]).Single().Contract).IsNull();
+    await Assert.That(untouched.DeserializeStreamEvents([], [typeof(NewEvent)]).Single().Contract).IsEqualTo(_third);
+  }
+
   private static readonly MessageContractStamp _third = new() { Version = 3 };
 
   private sealed class AskingUpcaster(List<MessageContractStamp?> asked) : IEventUpcaster {
