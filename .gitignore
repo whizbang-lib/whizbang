@@ -487,7 +487,9 @@ test-slice-*.txt
 
 # Generated .whizbang/ ledgers in test projects are build output; only library projects commit theirs (#2676).
 tests/**/.whizbang/
-# Except this one (#3370): written by hand, it records the rename the independent-deploy contracts fixture makes.
+# Except these (#3370): the two builds of the independent-deploy contracts fixture. The later one records the rename it makes,
+# and both have their message contract locks.
+!tests/Whizbang.IndependentDeploy.Fixtures/Contracts.Earlier/.whizbang/
 !tests/Whizbang.IndependentDeploy.Fixtures/Contracts.Later/.whizbang/
 
 # FastEndpoints in the ECommerce API samples (#3138): the OpenAPI document a native AOT publish exports, and the local

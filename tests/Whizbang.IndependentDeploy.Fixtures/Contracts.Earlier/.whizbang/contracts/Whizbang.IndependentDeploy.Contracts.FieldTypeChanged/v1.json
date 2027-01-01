@@ -1,0 +1,14 @@
+{
+  "format": 1,
+  "message": "Whizbang.IndependentDeploy.Contracts.FieldTypeChanged",
+  "version": 1,
+  "type": "Whizbang.IndependentDeploy.Contracts.FieldTypeChanged",
+  "kind": "event",
+  "reasons": [],
+  "fields": [
+    { "name": "OrderId", "type": "guid", "streamId": true },
+    { "name": "Quantity", "type": "int" }
+  ],
+  "types": [],
+  "hash": "089e7f8b863dc8f95898eb19bf86fee387daa2fa45bdadf474c1f9a72adf497b"
+}

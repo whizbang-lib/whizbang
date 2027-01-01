@@ -8,7 +8,8 @@ using Whizbang.Core.Attributes;
 namespace Whizbang.IndependentDeploy.Contracts;
 
 // One contracts assembly, built twice: LATER is the build a service gets when it is deployed after these changes were
-// made, and the build without it is what a service that was not deployed still runs. Each type shows one kind of change.
+// made, and the build without it is what a service that was not deployed still runs. Each type shows one kind of change, made
+// as the build asks for it: with a new version of the message, and the attribute that says what changed.
 
 /// <summary>Where an order stands.</summary>
 public enum OrderStatus {
@@ -25,7 +26,8 @@ public sealed record Address {
   /// <summary>The street.</summary>
   public required string Street { get; init; }
 #if LATER
-  /// <summary>A field added inside a nested type.</summary>
+  /// <summary>The earlier build's Suite, inside a nested type.</summary>
+  [FormerName("Suite")]
   public string? Unit { get; init; }
 #else
   /// <summary>A field the later build renamed to Unit, inside a nested type.</summary>
@@ -64,17 +66,19 @@ public sealed record OptionalFieldAdded : IEvent {
   [StreamId] public Guid OrderId { get; init; }
 #if LATER
   /// <summary>Added, optional.</summary>
+  [InVersions(From = 2, Reason = "Orders can carry a note")]
   public string? Note { get; init; }
 #endif
 }
 
-/// <summary>The later build adds a required field.</summary>
+/// <summary>The later build adds a field every order has from then on. Earlier ones don't, so it can't be required.</summary>
 public sealed record RequiredFieldAdded : IEvent {
   /// <summary>The order.</summary>
   [StreamId] public Guid OrderId { get; init; }
 #if LATER
-  /// <summary>Added, required.</summary>
-  public required string Region { get; init; }
+  /// <summary>Added.</summary>
+  [InVersions(From = 2, Reason = "Orders are routed by region")]
+  public string? Region { get; init; }
 #endif
 }
 
@@ -82,7 +86,11 @@ public sealed record RequiredFieldAdded : IEvent {
 public sealed record RequiredFieldRemoved : IEvent {
   /// <summary>The order.</summary>
   [StreamId] public Guid OrderId { get; init; }
-#if !LATER
+#if LATER
+  /// <summary>Last used in version 1. Still sent, for a service that requires it.</summary>
+  [InVersions(Through = 1, Reason = "Nobody looks orders up by code")]
+  public string LegacyCode { get; init; } = "none";
+#else
   /// <summary>Removed in the later build.</summary>
   public required string LegacyCode { get; init; }
 #endif
@@ -94,6 +102,7 @@ public sealed record FieldRenamed : IEvent {
   [StreamId] public Guid OrderId { get; init; }
 #if LATER
   /// <summary>The new name.</summary>
+  [InVersions(Through = 1, Name = "CustomerName", Reason = "A buyer may not be a customer yet")]
   public string? BuyerName { get; init; }
 #else
   /// <summary>The old name.</summary>
@@ -105,12 +114,15 @@ public sealed record FieldRenamed : IEvent {
 public sealed record FieldTypeChanged : IEvent {
   /// <summary>The order.</summary>
   [StreamId] public Guid OrderId { get; init; }
-#if LATER
-  /// <summary>Now text.</summary>
-  public string? Quantity { get; init; }
-#else
   /// <summary>A whole number.</summary>
+#if LATER
+  [InVersions(Through = 1, Reason = "Quantities have units")]
+#endif
   public int Quantity { get; init; }
+#if LATER
+  /// <summary>Text, in a field of its own.</summary>
+  [InVersions(From = 2, Reason = "Quantities have units")]
+  public string? QuantityText { get; init; }
 #endif
 }
 
@@ -118,16 +130,22 @@ public sealed record FieldTypeChanged : IEvent {
 public sealed record FieldWidened : IEvent {
   /// <summary>The order.</summary>
   [StreamId] public Guid OrderId { get; init; }
-#if LATER
-  /// <summary>Now a decimal.</summary>
-  public decimal Amount { get; init; }
-#else
   /// <summary>A whole number.</summary>
+#if LATER
+  [InVersions(Through = 1, Reason = "Amounts have cents")]
+#endif
   public int Amount { get; init; }
+#if LATER
+  /// <summary>A decimal, in a field of its own.</summary>
+  [InVersions(From = 2, Reason = "Amounts have cents")]
+  public decimal? ExactAmount { get; init; }
 #endif
 }
 
 /// <summary>The later build sends an enum member the earlier one lacks.</summary>
+#if LATER
+[SchemaVersion(2, Reason = "An order can be held")]
+#endif
 public sealed record EnumMemberAdded : IEvent {
   /// <summary>The order.</summary>
   [StreamId] public Guid OrderId { get; init; }
@@ -136,6 +154,9 @@ public sealed record EnumMemberAdded : IEvent {
 }
 
 /// <summary>The later build renames a field of a nested type.</summary>
+#if LATER
+[SchemaVersion(2, Reason = "Addresses outside the US have units")]
+#endif
 public sealed record NestedFieldRenamed : IEvent {
   /// <summary>The order.</summary>
   [StreamId] public Guid OrderId { get; init; }
@@ -144,6 +165,9 @@ public sealed record NestedFieldRenamed : IEvent {
 }
 
 /// <summary>The later build sends a derived type the earlier one lacks.</summary>
+#if LATER
+[SchemaVersion(2, Reason = "Orders can be paid by transfer")]
+#endif
 public sealed record DerivedTypeAdded : IEvent {
   /// <summary>The order.</summary>
   [StreamId] public Guid OrderId { get; init; }
@@ -157,6 +181,7 @@ public sealed record CommandOptionalFieldAdded : ICommand {
   [StreamId] public Guid OrderId { get; init; }
 #if LATER
   /// <summary>Added, optional.</summary>
+  [InVersions(From = 2, Reason = "Orders can carry a note")]
   public string? Note { get; init; }
 #endif
 }

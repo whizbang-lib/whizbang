@@ -10,9 +10,9 @@ namespace Whizbang.Core.Integration.Tests.Versioning;
 
 /// <summary>
 /// Two services on different builds of one contracts assembly exchange every message, as separate processes (#3370).
-/// Each case holds the whole outcome as it is today: what was sent, the type name and payload that were stored, and
-/// whether the message was handled, refused or discarded. The cases named as known gaps are wrong, and each names the
-/// issue that will change it: when that issue lands its cases fail here, and their expectation is then corrected.
+/// Each case holds the whole outcome: what was sent, the type name and payload that were stored, and whether the message was
+/// handled, held for a later build or discarded. The later build makes each change as the build asks for it, with a new
+/// version of the message. The cases named as limits lose something by design.
 /// </summary>
 /// <remarks>
 /// The hosts read a delivery as the Azure Service Bus and RabbitMQ transports do, into the typed envelope the reader
@@ -40,14 +40,14 @@ public sealed class IndependentDeployTests(IndependentDeployHosts hosts) {
   [MethodDataSource(typeof(IndependentDeployExchange), nameof(IndependentDeployExchange.WithoutGap))]
   [DisplayName("Exchange_ArrivesWhole: $exchange")]
   public async Task Exchange_ArrivesWholeAsync(IndependentDeployExchange exchange) =>
-    await _isAsExpectedAsync(exchange, "this exchange loses nothing today, and must not start to");
+    await _isAsExpectedAsync(exchange, "this exchange loses nothing, and must not start to");
 
   [Test]
   [MethodDataSource(typeof(IndependentDeployExchange), nameof(IndependentDeployExchange.WithGap))]
-  [DisplayName("Exchange_KnownGap: $exchange")]
-  public async Task Exchange_KnownGap_IsStillWhatHappensAsync(IndependentDeployExchange exchange) =>
+  [DisplayName("Exchange_Limit: $exchange")]
+  public async Task Exchange_Limit_IsStillWhatHappensAsync(IndependentDeployExchange exchange) =>
     await _isAsExpectedAsync(exchange,
-      $"this pins a known gap, not the wanted behavior ({exchange.Gap}); if that issue changed it, correct the expectation in {nameof(IndependentDeployExchange)}");
+      $"this is a documented limit ({exchange.Gap}); when it is lifted, correct the expectation in {nameof(IndependentDeployExchange)} and the docs");
 
   private async Task _isAsExpectedAsync(IndependentDeployExchange exchange, string because) {
     var actual = hosts.Results(exchange.Sender, exchange.Reader).Single(result => (string)result["message"]! == exchange.Message);

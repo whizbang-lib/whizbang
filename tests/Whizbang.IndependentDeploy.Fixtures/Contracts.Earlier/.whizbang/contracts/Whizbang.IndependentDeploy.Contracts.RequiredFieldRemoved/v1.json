@@ -1,0 +1,14 @@
+{
+  "format": 1,
+  "message": "Whizbang.IndependentDeploy.Contracts.RequiredFieldRemoved",
+  "version": 1,
+  "type": "Whizbang.IndependentDeploy.Contracts.RequiredFieldRemoved",
+  "kind": "event",
+  "reasons": [],
+  "fields": [
+    { "name": "LegacyCode", "type": "string", "required": true },
+    { "name": "OrderId", "type": "guid", "streamId": true }
+  ],
+  "types": [],
+  "hash": "3cd11198c3c5d3f31354a3022ad44f605d263271d6206331de02112c9781e257"
+}

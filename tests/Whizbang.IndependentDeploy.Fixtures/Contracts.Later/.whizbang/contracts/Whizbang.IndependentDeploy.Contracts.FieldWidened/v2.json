@@ -1,0 +1,16 @@
+{
+  "format": 1,
+  "message": "Whizbang.IndependentDeploy.Contracts.FieldWidened",
+  "version": 2,
+  "type": "Whizbang.IndependentDeploy.Contracts.FieldWidened",
+  "kind": "event",
+  "reasons": [
+    "Amounts have cents"
+  ],
+  "fields": [
+    { "name": "ExactAmount", "type": "decimal", "nullable": true },
+    { "name": "OrderId", "type": "guid", "streamId": true }
+  ],
+  "types": [],
+  "hash": "db1a3ed997e6bbf86d52833ae76846d185070c6b9036eb1a831293bc66005b9a"
+}

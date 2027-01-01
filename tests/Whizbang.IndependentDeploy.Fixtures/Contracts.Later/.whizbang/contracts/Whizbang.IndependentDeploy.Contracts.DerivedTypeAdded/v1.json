@@ -1,0 +1,29 @@
+{
+  "format": 1,
+  "message": "Whizbang.IndependentDeploy.Contracts.DerivedTypeAdded",
+  "version": 1,
+  "type": "Whizbang.IndependentDeploy.Contracts.DerivedTypeAdded",
+  "kind": "event",
+  "reasons": [],
+  "fields": [
+    { "name": "OrderId", "type": "guid", "streamId": true },
+    { "name": "Payment", "type": "{Whizbang.IndependentDeploy.Contracts.Payment}", "nullable": true }
+  ],
+  "types": [
+    {
+      "name": "Whizbang.IndependentDeploy.Contracts.CardPayment",
+      "kind": "object",
+      "fields": [
+        { "name": "LastFour", "type": "string", "nullable": true }
+      ]
+    },
+    {
+      "name": "Whizbang.IndependentDeploy.Contracts.Payment",
+      "kind": "object",
+      "variants": [
+        { "$type": "CardPayment", "type": "{Whizbang.IndependentDeploy.Contracts.CardPayment}" }
+      ]
+    }
+  ],
+  "hash": "3a63b25e674be5d7628a926ad62d7f13e716ee6757659fe86085c2eaedce5332"
+}

@@ -1,0 +1,16 @@
+{
+  "format": 1,
+  "message": "Whizbang.IndependentDeploy.Contracts.RequiredFieldAdded",
+  "version": 2,
+  "type": "Whizbang.IndependentDeploy.Contracts.RequiredFieldAdded",
+  "kind": "event",
+  "reasons": [
+    "Orders are routed by region"
+  ],
+  "fields": [
+    { "name": "OrderId", "type": "guid", "streamId": true },
+    { "name": "Region", "type": "string", "nullable": true }
+  ],
+  "types": [],
+  "hash": "bc06d2b9fd29fb2b290110cbc90d08676234438ebabddd93a6f8fbd454ff150d"
+}

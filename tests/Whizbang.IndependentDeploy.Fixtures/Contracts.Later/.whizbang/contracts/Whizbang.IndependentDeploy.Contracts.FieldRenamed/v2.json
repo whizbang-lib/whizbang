@@ -1,0 +1,16 @@
+{
+  "format": 1,
+  "message": "Whizbang.IndependentDeploy.Contracts.FieldRenamed",
+  "version": 2,
+  "type": "Whizbang.IndependentDeploy.Contracts.FieldRenamed",
+  "kind": "event",
+  "reasons": [
+    "A buyer may not be a customer yet"
+  ],
+  "fields": [
+    { "name": "BuyerName", "type": "string", "nullable": true },
+    { "name": "OrderId", "type": "guid", "streamId": true }
+  ],
+  "types": [],
+  "hash": "ed0efa1b7da92e95f1c2615f316802c3e1e249a8b41ff735542141985db480d9"
+}

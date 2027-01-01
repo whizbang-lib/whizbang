@@ -3,6 +3,8 @@
        version for everything on the command line, which would make both builds the same version, so these stay local. -->
   <PropertyGroup>
     <IsPackable>false</IsPackable>
+    <!-- Locked on top of the Earlier build's, as a team that changed these messages has them. A renamed message is found by the key in its lock. -->
+    <WhizbangContractLocks>true</WhizbangContractLocks>
     <AssemblyName>Whizbang.IndependentDeploy.Contracts</AssemblyName>
     <RootNamespace>Whizbang.IndependentDeploy.Contracts</RootNamespace>
     <PackageId>$(MSBuildProjectName)</PackageId>

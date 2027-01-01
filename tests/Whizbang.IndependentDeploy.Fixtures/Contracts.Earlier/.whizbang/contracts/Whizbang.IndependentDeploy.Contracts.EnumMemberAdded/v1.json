@@ -1,0 +1,22 @@
+{
+  "format": 1,
+  "message": "Whizbang.IndependentDeploy.Contracts.EnumMemberAdded",
+  "version": 1,
+  "type": "Whizbang.IndependentDeploy.Contracts.EnumMemberAdded",
+  "kind": "event",
+  "reasons": [],
+  "fields": [
+    { "name": "OrderId", "type": "guid", "streamId": true },
+    { "name": "Status", "type": "{Whizbang.IndependentDeploy.Contracts.OrderStatus}" }
+  ],
+  "types": [
+    {
+      "name": "Whizbang.IndependentDeploy.Contracts.OrderStatus",
+      "kind": "enum",
+      "members": [
+        "Placed=0"
+      ]
+    }
+  ],
+  "hash": "b918974032d9967fc581735cdb74de3c36701b23334b90ea505fba47b1403f0e"
+}

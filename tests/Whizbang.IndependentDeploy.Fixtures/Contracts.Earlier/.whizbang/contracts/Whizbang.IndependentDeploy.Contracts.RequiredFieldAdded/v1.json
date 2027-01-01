@@ -1,0 +1,13 @@
+{
+  "format": 1,
+  "message": "Whizbang.IndependentDeploy.Contracts.RequiredFieldAdded",
+  "version": 1,
+  "type": "Whizbang.IndependentDeploy.Contracts.RequiredFieldAdded",
+  "kind": "event",
+  "reasons": [],
+  "fields": [
+    { "name": "OrderId", "type": "guid", "streamId": true }
+  ],
+  "types": [],
+  "hash": "7d419bf82f76cff87cf1222339088b0068ee2e7c3db75fa13ee4ed844bb84e55"
+}
