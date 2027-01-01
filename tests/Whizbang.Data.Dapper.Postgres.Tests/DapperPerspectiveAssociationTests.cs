@@ -483,6 +483,39 @@ public class DapperPerspectiveAssociationTests : PostgresTestBase {
     }
   }
 
+  /// <summary>
+  /// #2837: a perspective is queued the events a converter turns into one it applies. Only the converter is added here, so
+  /// the perspectives' own associations are unchanged and the hash has to cover it.
+  /// </summary>
+  [Test]
+  public async Task Initializer_WhenAConverterIsAdded_AssociatesThePerspectiveWithWhatItReadsAsync() {
+    const string perspective = "Sample.App.OrderPerspective";
+    var applied = TypeNameFormatter.Format(typeof(OrderPlacedAfterTheRename));
+    var registry = new FixedRunnerRegistry([
+      new PerspectiveRegistrationInfo(perspective, "global::Sample.App.OrderPerspective", "global::Sample.App.OrderModel", [applied]) { ServiceName = SERVICE },
+    ]);
+    await new PostgresSchemaInitializer(ConnectionString, _orderEntries) { PerspectiveRunnerRegistry = registry }.InitializeSchemaAsync();
+    await using var provider = new ServiceCollection().AddEventUpcaster<OrderConverter>().BuildServiceProvider();
+    var converting = new PostgresSchemaInitializer(ConnectionString, _orderEntries) { PerspectiveRunnerRegistry = registry, Services = provider };
+
+    await Assert.That(await converting.IsCurrentAsync()).IsFalse();
+    await converting.InitializeSchemaAsync();
+
+    await Assert.That(await _associationsForServiceAsync(SERVICE)).IsEquivalentTo([
+      (applied, "perspective", perspective), (TypeNameFormatter.Format(typeof(OrderPlacedBeforeTheSplit)), "perspective", perspective),
+    ]);
+    await Assert.That(await converting.IsCurrentAsync()).IsTrue();
+  }
+
+  private sealed record OrderPlacedBeforeTheSplit : IEvent;
+
+  private sealed class OrderConverter : IEventUpcaster {
+    public IReadOnlyList<Type> SourceTypes => [typeof(OrderPlacedBeforeTheSplit)];
+    public IReadOnlyList<Type> TargetTypes => [typeof(OrderPlacedAfterTheRename)];
+    public bool CanUpcast(IEvent storedEvent) => storedEvent is OrderPlacedBeforeTheSplit;
+    public IEvent Upcast(IEvent storedEvent) => storedEvent;
+  }
+
   /// <summary>#3374: an event is queued for a perspective by the name it is stored under, which for a represented one is its sender's.</summary>
   [Test]
   public async Task Initializer_WhenAnAppliedEventRepresentsAnother_AssociatesThePerspectiveWithBothAsync() {
