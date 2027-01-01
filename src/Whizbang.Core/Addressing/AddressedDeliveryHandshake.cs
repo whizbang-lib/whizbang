@@ -26,7 +26,10 @@ public static class AddressedDeliveryProtocol {
   public const int MIN = 1;
 
   /// <summary>The newest version this release speaks.</summary>
-  public const int MAX = 1;
+  public const int MAX = 2;
+
+  /// <summary>From this level on, an instance says which version of a message it reads (#3375).</summary>
+  internal const int SAYS_VERSIONS = 2;
 #pragma warning restore CA1707
 
   /// <summary>The highest version both this release and a sender speaking <paramref name="min"/> to <paramref name="max"/>

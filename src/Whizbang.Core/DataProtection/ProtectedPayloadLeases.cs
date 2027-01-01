@@ -109,13 +109,15 @@ public sealed class ProtectedPayloadLeases(ISubjectKeyCache? cache, IFieldCipher
   /// <summary>
   /// Enters the keys writing <paramref name="payload"/> needs for the synchronous serializer call that follows: the entry
   /// the envelope serializer and the event stores use. A cache hit completes at once; a miss waits for the key store.
+  /// Everything a message's payload is written with and nothing else is, is entered here: its renamed members' former names
+  /// too, while a service may still read them (<see cref="Serialization.FormerNameWriting"/>).
   /// </summary>
   /// <param name="payload">The typed payload about to be serialized.</param>
   /// <returns>Dispose it right after the serializer call; for a payload with nothing protected it does nothing.</returns>
   public IDisposable EnterForWrite(object? payload) =>
-    payload is null || !ProtectedTypes.IsProtected(payload.GetType())
+    Serialization.FormerNameWriting.WithPayload(payload is null || !ProtectedTypes.IsProtected(payload.GetType())
       ? NoScope.Instance
-      : _entered(AcquireForWriteAsync(payload));
+      : _entered(AcquireForWriteAsync(payload)));
 
   /// <summary>Enters the keys reading one stored or received payload needs, for the synchronous deserializer call that follows.</summary>
   /// <param name="type">The payload's type, or null when unresolved.</param>

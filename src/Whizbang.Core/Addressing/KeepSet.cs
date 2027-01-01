@@ -114,6 +114,7 @@ internal static class KeepSetEnumerator {
       .ToDictionary(r => r.CurrentName, r => r.FormerNames, StringComparer.Ordinal);
 
     var types = new List<string>();
+    var kept = new List<string>();
     foreach (var candidate in candidates.Select(EventTypeMatchingHelper.NormalizeTypeName)) {
       if (ReceiveConsumerGate.IsFrameworkMessage(EnvelopeTypeNameHelper.Format(candidate))) {
         continue;
@@ -122,11 +123,12 @@ internal static class KeepSetEnumerator {
           && !ReceiveConsumerGate.Keeps(candidate, sources.Registry, sources.RuntimeRegistry, sources.MarkerResolver, sources.DiscardPolicy)) {
         continue;
       }
+      kept.Add(candidate);
       // A type in an absorbed namespace is advertised by its namespace. Each name is judged by its own.
       types.AddRange(formerNames.GetValueOrDefault(candidate, []).Append(candidate)
         .Where(name => NamespaceOf(name) is not { } ns || !absorbed.Contains(ns)));
     }
-    return KeepSet.Create(types, absorbed);
+    return KeepSet.Create(types.Concat(ReaderVersions.Of(kept)), absorbed);
   }
 
   /// <summary>The lowercase namespace of a payload type, derived as the discard policy derives it for an absorbed

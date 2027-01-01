@@ -9,6 +9,7 @@ using Microsoft.Extensions.Options;
 using Whizbang.Core.Messaging;
 using Whizbang.Core.Observability;
 using Whizbang.Core.Routing;
+using Whizbang.Core.Serialization;
 using Whizbang.Core.Workers;
 
 namespace Whizbang.Core.Addressing;
@@ -157,6 +158,7 @@ internal sealed class ConsumerDirectory : IConsumerDirectory {
     _catalog = catalog;
     _metrics = metrics;
     _startedAt = timeProvider.GetUtcNow();
+    FormerNameWriting.Follow(this);
     metrics.Observe(() => (Volatile.Read(ref _snapshot).Entries.Count, State));
   }
 
@@ -183,7 +185,7 @@ internal sealed class ConsumerDirectory : IConsumerDirectory {
   /// Whether a service that reads what this one sends may be on an earlier version (#3375). True until the directory knows
   /// every one of them.
   /// </summary>
-  internal bool MayAReaderBeBehind => State == ConsumerDirectoryState.Cold;
+  internal bool MayAReaderBeBehind => State != ConsumerDirectoryState.Settled || Volatile.Read(ref _snapshot).IsAnyBehind;
 
   private bool _warmUpEnded(DateTimeOffset now) {
     lock (_gate) {
@@ -315,6 +317,9 @@ internal sealed class ConsumerDirectory : IConsumerDirectory {
 
     public IReadOnlyList<ConsumerDirectoryEntry> Entries { get; }
 
+    /// <summary>Whether a service here may read an earlier version of something than this build sends.</summary>
+    public bool IsAnyBehind { get; private init; }
+
     public Dictionary<string, string> Hashes { get; } = new(StringComparer.Ordinal);
 
     public Dictionary<string, SortedSet<string>> TypeRecipients { get; }
@@ -333,7 +338,8 @@ internal sealed class ConsumerDirectory : IConsumerDirectory {
           _add(byNamespace, ns.ToLowerInvariant(), entry.ServiceName);
         }
       }
-      var snapshot = new Snapshot(entries, byType, byNamespace);
+      // Here and not per message: what a service reads changes when it is deployed.
+      var snapshot = new Snapshot(entries, byType, byNamespace) { IsAnyBehind = ReaderVersions.IsAnyBehind(entries, MessageContracts.Registered.PastTheFirst) };
       foreach (var entry in entries.Where(e => e.Kind == ConsumerDirectoryKinds.CONSUMED)) {
         snapshot.Hashes[CommandInboxNaming.NormalizeServiceName(entry.ServiceName)] = entry.KeepSetHash;
       }

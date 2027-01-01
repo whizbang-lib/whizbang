@@ -18,6 +18,15 @@ namespace Whizbang.Core.Serialization;
 public static class FormerMemberNames {
   private static readonly ConcurrentDictionary<(Type Type, string Name), string[]> _names = new();
 
+  /// <summary>Whether any type here has a renamed member.</summary>
+  internal static bool IsAny => !_names.IsEmpty;
+
+  /// <summary>Whether <paramref name="jsonName"/> is a name some member of <paramref name="type"/> had, and not a member's now.</summary>
+  /// <param name="type">The type.</param>
+  /// <param name="jsonName">The name in JSON.</param>
+  internal static bool IsFormer(Type type, string jsonName) =>
+    _names.Any(renamed => renamed.Key.Type == type && renamed.Value.Contains(jsonName, StringComparer.Ordinal));
+
   /// <summary>
   /// Registers the names a member had, replacing any registered before: each context that registers a type derives them from
   /// the same declaration.

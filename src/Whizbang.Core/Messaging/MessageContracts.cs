@@ -105,6 +105,10 @@ public sealed class MessageContracts {
   /// <param name="contract">The version it says, or null when that isn't known.</param>
   public bool IsLaterThanThisBuilds(Type type, Observability.MessageContractStamp? contract) => contract?.Version > (StampOf(type)?.Version ?? 1);
 
+  /// <summary>Every type here that is past the first version of its message.</summary>
+  internal IEnumerable<KeyValuePair<Type, MessageContract>> PastTheFirst =>
+    (Volatile.Read(ref _tables) ?? _freeze()).ByType.Where(static c => c.Value.Version > 1);
+
   // Two generators know one half each, the key or the version, and no order is promised between them.
   private void _declare(Type type, Func<(string? Key, int Version), (string? Key, int Version)> with) {
     lock (_gate) {

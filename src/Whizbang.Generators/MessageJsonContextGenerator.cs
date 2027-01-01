@@ -2163,7 +2163,8 @@ public partial class MessageJsonContextGenerator : IIncrementalGenerator {
   }
 
   /// <summary>
-  /// Appends a member once more under a name it had, for reading only: it has no getter, so it is never written. A member a
+  /// Appends a member once more under a name it had, for reading. It is written only with a message's payload, and while a
+  /// service may still read that name (<c>FormerNameWriting</c>): never into a document or an answer to a client. A member a
   /// construction sets has its own name's value by then, or its type's default when the message lacks that name, and only
   /// then takes this one's.
   /// </summary>
@@ -2178,7 +2179,8 @@ public partial class MessageJsonContextGenerator : IIncrementalGenerator {
       ? $"static (obj, value) => {{ if (global::System.Collections.Generic.EqualityComparer<{member.Type}>.Default.Equals((({message.FullyQualifiedName})obj).{member.Name}, default!)) {{ {assign}; }} }}"
       : $"static (obj, value) => {assign}";
     sb.AppendLine($"  // {member.Name}, under a name it had in an earlier version of the message.");
-    sb.AppendLine($"  properties[{at}] = CreateProperty<{member.Type}>(options, \"{member.Name} as {_stringLiteralContent(name)}\", \"{_stringLiteralContent(name)}\", null!, {setter}, {METADATA_CLASS_CONTEXT}.GetOrCreateTypeInfo<{member.Type}>(options));");
+    sb.AppendLine($"  properties[{at}] = CreateProperty<{member.Type}>(options, \"{member.Name} as {_stringLiteralContent(name)}\", \"{_stringLiteralContent(name)}\", static obj => (({message.FullyQualifiedName})obj).{member.Name}, {setter}, {METADATA_CLASS_CONTEXT}.GetOrCreateTypeInfo<{member.Type}>(options));");
+    sb.AppendLine($"  properties[{at}].ShouldSerialize = {_formerNameCondition(member)};");
     if (_storedVectorConverterStatement(vectorConverterSnippet, member, index) is { } vectorConverter) {
       sb.AppendLine(vectorConverter);
     }
@@ -2186,6 +2188,16 @@ public partial class MessageJsonContextGenerator : IIncrementalGenerator {
       sb.AppendLine(protectedConverter);
     }
     sb.AppendLine();
+  }
+
+  // Left out wherever the member itself would be. Null always is, which the other conditions don't change.
+  private static string _formerNameCondition(PropertyInfo member) {
+    const string written = "global::Whizbang.Core.Serialization.FormerNameWriting.IsWritten";
+    return member.IgnoreCondition switch {
+      "WhenWritingDefault" => $"static (obj, value) => {written}(obj, value) && ShouldSerializeWhenNotDefault<{member.Type}>(obj, value)",
+      "WhenWriting" => "ShouldSerializeNever",
+      _ => written,
+    };
   }
 
   /// <summary>
