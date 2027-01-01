@@ -65,6 +65,34 @@ public class ContractLockCliTests {
     await Assert.That(verified.Output).Contains("version 1 of 'Shop.Cart' is released and was changed: 'Total' was decimal and is double");
   }
 
+  /// <summary>
+  /// An event's whole end, and back: its class deleted, the build refusing, the removal recorded, and the class written back
+  /// from its lock, which the build then finds to be exactly what was locked.
+  /// </summary>
+  [Test]
+  public async Task AnEventRemovedAndRestored_BuildsAtEachStepAsync() {
+    var others = string.Join("\n", MESSAGES.Split('\n').Where(static line => line.Contains(" Pay(", StringComparison.Ordinal)));
+    using var project = await ContractLockProject.CreateAsync(MESSAGES);
+    await project.RunCliAsync("lock --new");
+    var locks = project.ReadLocks();
+
+    await project.WriteAsync(others);
+    var refused = await project.BuildAsync();
+    await Assert.That(refused.Built).IsFalse();
+    await Assert.That(refused.Output).Contains("WHIZ221").And.Contains("whizbang contracts remove Shop.Cart");
+
+    var removed = await project.RunCliAsync("remove Cart --reason \"Carts are gone\"");
+    await Assert.That(removed.Exit).IsEqualTo(0).Because(removed.Output);
+    var without = await project.BuildAsync();
+    await Assert.That(without.Built).IsTrue().Because(without.Output);
+
+    var restored = await project.RunCliAsync("restore Cart");
+    await Assert.That(restored.Exit).IsEqualTo(0).Because(restored.Output);
+    var back = await project.BuildAsync();
+    await Assert.That(back.Built).IsTrue().Because(back.Output);
+    await Assert.That(project.ReadLocks()).IsEquivalentTo(locks).Because("neither touches what was locked");
+  }
+
   [Test]
   public async Task WithoutATerminal_ItNamesBothFlags_AndWhenRefusedItSaysWhyAsync() {
     using var project = await ContractLockProject.CreateAsync(MESSAGES);

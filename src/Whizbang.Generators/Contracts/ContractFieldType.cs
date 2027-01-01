@@ -23,9 +23,9 @@ internal sealed record ContractFieldType(string Name, bool IsDescribed, bool IsN
 
   /// <summary>Takes <paramref name="text"/> apart.</summary>
   public static ContractFieldType Parse(string text) {
-    var isNullable = text.EndsWith("?", System.StringComparison.Ordinal);
+    var isNullable = text.Length > 0 && text[^1] == '?';
     var type = isNullable ? text[..^1] : text;
-    if (type.StartsWith("{", System.StringComparison.Ordinal)) {
+    if (type.Length > 0 && type[0] == '{') {
       return new(type[1..^1], true, isNullable, []);
     }
     var collection = _collections.FirstOrDefault(c => type.StartsWith(c + "<", System.StringComparison.Ordinal));

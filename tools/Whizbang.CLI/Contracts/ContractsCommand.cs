@@ -1,6 +1,7 @@
 // Copyright (c) whizbang-lib contributors.
 // SPDX-License-Identifier: MIT
 
+using System.Globalization;
 using System.Text.RegularExpressions;
 using Whizbang.Generators.Contracts;
 
@@ -62,6 +63,9 @@ internal static partial class ContractsCommand {
     if (options.Command == "remove") {
       return await _removeAsync(Path.GetFullPath(project, environment.Folder), options, output, error);
     }
+    if (options.Command == "restore") {
+      return await _restoreAsync(Path.GetFullPath(project, environment.Folder), options, output, error);
+    }
     if (options.Command == "verify") {
       return await _verifyAsync(project, options, output, error, environment, cancellationToken);
     }
@@ -106,6 +110,37 @@ internal static partial class ContractsCommand {
     await File.WriteAllTextAsync(message.RemovalFile, new MessageContractRemoval(latest.Message, latest.Version, options.Reason!).ToJson(), CancellationToken.None);
     await _lineAsync(output, $"{latest.Message} v{latest.Version} is recorded as removed. Delete its class ({latest.Type}) and commit {Path.GetRelativePath(message.ProjectFolder, message.RemovalFile).Replace('\\', '/')} with it.");
     await _lineAsync(output, "Its locks stay: they describe the events that are still stored.");
+    return EXIT_DONE;
+  }
+
+  /// <summary>
+  /// Writes one version's class from its lock, as a new file. The latest one is the event itself again, so the record that it
+  /// was removed goes. An earlier one stands beside it, for an upcaster that reads old events.
+  /// </summary>
+  private static async Task<int> _restoreAsync(string project, Options options, TextWriter output, TextWriter error) {
+    var message = LockedMessages.Find(project, options.Message!, out var problem);
+    var wanted = message is null ? null : message.Versions.FirstOrDefault(l => l.Version == (options.Version ?? message.Latest.Version));
+    if (message is not null && wanted is null) {
+      problem = $"version {options.Version} of {message.Latest.Message} was never locked. These were: {string.Join(", ", message.Versions.Select(static l => l.Version))}.";
+    }
+    if (message is null || wanted is null) {
+      await _lineAsync(error, $"whizbang contracts: {problem}");
+      return EXIT_REFUSED;
+    }
+    var isLatest = wanted == message.Latest;
+    var file = Path.GetFullPath(options.Output ?? $"{MessageContractSource.NameOf(wanted, isLatest)}.cs", message.ProjectFolder);
+    var name = Path.GetRelativePath(message.ProjectFolder, file).Replace('\\', '/');
+    if (File.Exists(file)) {
+      await _lineAsync(error, $"whizbang contracts: {name} is there already, and is left as it is. Name another file with --output.");
+      return EXIT_REFUSED;
+    }
+    Directory.CreateDirectory(Path.GetDirectoryName(file)!);
+    await File.WriteAllTextAsync(file, MessageContractSource.Write(wanted, isLatest), CancellationToken.None);
+    if (isLatest && message.Removal is not null) {
+      File.Delete(message.RemovalFile);
+    }
+    await _lineAsync(output, $"{wanted.Message} v{wanted.Version} is back in {name}.");
+    await _lineAsync(output, "A lock holds what its JSON depends on, so methods, comments and the types it used for its lists and ids are not as they were.");
     return EXIT_DONE;
   }
 
@@ -200,7 +235,7 @@ internal static partial class ContractsCommand {
 
   private static Task _lineAsync(TextWriter to, string line) => to.WriteLineAsync(line.AsMemory(), CancellationToken.None);
 
-  private sealed record Options(string Command, string? Project, string? Mode, string? SharedBranch, string? Since, bool NoBuild, bool Help, string? Message = null, string? Reason = null);
+  private sealed record Options(string Command, string? Project, string? Mode, string? SharedBranch, string? Since, bool NoBuild, bool Help, string? Message = null, string? Reason = null, int? Version = null, string? Output = null);
 
   private static Options? _parse(string[] args, out string? usageError) {
     usageError = null;
@@ -208,8 +243,8 @@ internal static partial class ContractsCommand {
     if (options.Help) {
       return options;
     }
-    if (options.Command is not ("lock" or "status" or "verify" or "remove")) {
-      usageError = options.Command.Length == 0 ? "say what to do: lock, status, verify or remove." : $"'{options.Command}' is not a command. Use lock, status, verify or remove.";
+    if (options.Command is not ("lock" or "status" or "verify" or "remove" or "restore")) {
+      usageError = options.Command.Length == 0 ? "say what to do: lock, status, verify, remove or restore." : $"'{options.Command}' is not a command. Use lock, status, verify, remove or restore.";
       return null;
     }
     var remaining = new Queue<string>(args.Skip(1));
@@ -218,6 +253,9 @@ internal static partial class ContractsCommand {
     }
     if (usageError is null && options.Command == "remove" && (options.Message is null || string.IsNullOrWhiteSpace(options.Reason))) {
       usageError = "say which event, and why: whizbang contracts remove <event> --reason \"...\"";
+    }
+    if (usageError is null && options is { Command: "restore", Message: null }) {
+      usageError = "say which event: whizbang contracts restore <event>";
     }
     return usageError is null ? options : null;
   }
@@ -232,11 +270,12 @@ internal static partial class ContractsCommand {
     if (options.Command == "verify" && arg == "--no-build") {
       return options with { NoBuild = true };
     }
-    if (options.Command == "remove" && options.Message is null && !arg.StartsWith('-')) {
+    if (options.Command is "remove" or "restore" && options.Message is null && !arg.StartsWith('-')) {
       return options with { Message = arg };
     }
     var isKnown = arg is "--project" or "-p"
       || (arg == "--reason" && options.Command == "remove")
+      || (arg is "--version" or "--output" && options.Command == "restore")
       || (arg == "--shared-branch" && options.Command is "lock" or "verify")
       || (arg == "--since" && options.Command == "verify");
     if (!isKnown) {
@@ -247,10 +286,16 @@ internal static partial class ContractsCommand {
       usageError = $"{arg} needs a value.";
       return options;
     }
+    if (arg == "--version") {
+      var isNumber = int.TryParse(value, NumberStyles.None, CultureInfo.InvariantCulture, out var version);
+      usageError = isNumber ? null : $"'{value}' is not a version.";
+      return options with { Version = version };
+    }
     return arg switch {
       "--shared-branch" => options with { SharedBranch = value },
       "--since" => options with { Since = value },
       "--reason" => options with { Reason = value },
+      "--output" => options with { Output = value },
       _ => options with { Project = value },
     };
   }
@@ -262,6 +307,7 @@ internal static partial class ContractsCommand {
            whizbang contracts status [options]
            whizbang contracts verify [options]
            whizbang contracts remove <event> --reason "..." [options]
+           whizbang contracts restore <event> [--version <n>] [options]
 
     lock builds the project and records its messages in .whizbang/contracts, one committed file for each version of each
     message. It writes the same files as dotnet build -p:WhizbangLockContracts=new|update. Nothing is written when the
@@ -277,6 +323,9 @@ internal static partial class ContractsCommand {
     for the class back, because its stored events can't be read without one. The locks stay. Name the event by its key, its
     type, or the last part of either.
 
+    restore writes an event's class back from its lock, in a new file, and takes the record of its removal away. With
+    --version it writes an earlier version instead, under a name of its own, for an upcaster that reads old events.
+
     Options:
       --new                    Lock each new or changed message as a new version
       --update                 Rewrite the locks of changed messages whose versions were never released
@@ -288,6 +337,8 @@ internal static partial class ContractsCommand {
       --no-build               verify only: compare with the shared branch and nothing else, after a build that has
                                already checked the messages
       --reason <text>          remove only: why the event is gone
+      --version <n>            restore only: the version to write (default: the latest)
+      --output <file>          restore only: where to write it, from the project's folder (default: the class's name)
       --help, -h               Show this help
 
     Exit codes:
@@ -301,6 +352,7 @@ internal static partial class ContractsCommand {
       whizbang contracts status
       whizbang contracts verify --shared-branch develop
       whizbang contracts remove CartAbandoned --reason "Carts no longer expire"
+      whizbang contracts restore CartAbandoned
 
     """;
 }
