@@ -119,7 +119,8 @@ public sealed record IntegrityCheckpointWindow {
   /// <summary>Inclusive watermark.</summary>
   public required long ToCommitSequence { get; init; }
 
-  /// <summary>Per-(tenant, type) counts. Empty for a quiet or baseline window.</summary>
+  /// <summary>Per-(tenant, type) counts of the events this service wrote (#3497). Empty for a quiet or baseline window, and for
+  /// one that moved only over what this service received.</summary>
   public IReadOnlyList<CheckpointBucket> Buckets { get; init; } = [];
 }
 
@@ -378,12 +379,14 @@ public sealed class StreamIntegrityOptions {
   /// <summary>Publish periodic continuity checkpoints (default true).</summary>
   public bool CheckpointsEnabled { get; set; } = true;
 
-  /// <summary>Checkpoint cadence in seconds (default 60).</summary>
+  /// <summary>Checkpoint cadence in seconds (default 60). Also how long a pending gap waits before the consumer looks at it
+  /// again when its origin sent no further checkpoint (<see cref="IIntegrityGapRecheck"/>, #3497).</summary>
   public int CheckpointIntervalSeconds { get; set; } = 60;
 
   /// <summary>
   /// The longest an origin goes without sending a checkpoint, in minutes (default 15, #2348). A checkpoint goes out on the
-  /// first cycle after the origin's settled position moved; while it does not move, only this heartbeat goes out, so a
+  /// first cycle after the origin wrote an event a checkpoint counts; while it writes none, only this heartbeat goes out
+  /// (what it receives, other services' checkpoints among it, is not its news, #3497), so a
   /// consumer can still tell an idle origin from a lost one. A consumer calls an origin stale once this heartbeat plus two
   /// checkpoint intervals have passed without one. 0 or less sends every cycle, as before.
   /// </summary>
@@ -400,7 +403,8 @@ public sealed class StreamIntegrityOptions {
   /// consumer can trust out of the box; repair re-delivery has looped under a misconfigured consumer.</summary>
   public IntegrityRepairMode RepairMode { get; set; } = IntegrityRepairMode.ReportOnly;
 
-  /// <summary>Storm cap: at most this many auto-repair requests per received checkpoint (default 10).</summary>
+  /// <summary>Storm cap: at most this many auto-repair requests per received checkpoint (default 10). A recheck of pending
+  /// gaps (<see cref="IIntegrityGapRecheck"/>, #3497) spends from the same budget.</summary>
   public int MaxAutoRepairRequestsPerCheckpoint { get; set; } = 10;
 
   /// <summary>Wire topic repair requests publish to AND bundles return on. Null (default) = this service's own command

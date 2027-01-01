@@ -381,10 +381,11 @@ public class IntegrityCheckpointWorkerTests {
   }
 
   /// <summary>
-  /// #2348: a checkpoint goes out when the origin's settled position moved since the last one sent. A window that did not
-  /// move (from equals to) is not published until <see cref="StreamIntegrityOptions.CheckpointHeartbeatMinutes"/> has
+  /// #2348: a checkpoint goes out when this service wrote an event a checkpoint counts since the last window. A window that
+  /// holds none is not published until <see cref="StreamIntegrityOptions.CheckpointHeartbeatMinutes"/> has
   /// passed since the last one sent, so an idle origin sends a heartbeat every 15 minutes instead of a checkpoint every
   /// minute, and a consumer can still tell silence from loss. A moved window goes out on the next cycle, heartbeat or not.
+  /// #3497 covers the window whose watermark rose over nothing this service wrote.
   /// </summary>
   /// <docs>resilience/stream-integrity#checkpoints-go-out-on-change</docs>
   [Test]
@@ -409,14 +410,53 @@ public class IntegrityCheckpointWorkerTests {
     await worker.RunCheckpointOnceAsync(CancellationToken.None);   // 15 minutes since the last one sent
     var afterHeartbeat = dispatcher.Published.Count;
     clock.Advance(TimeSpan.FromMinutes(1));
-    coordinator.Window = new IntegrityCheckpointWindow { FromCommitSequence = 9, ToCommitSequence = 12 };
-    await worker.RunCheckpointOnceAsync(CancellationToken.None);   // the position moved
+    coordinator.Window = new IntegrityCheckpointWindow {
+      FromCommitSequence = 9,
+      ToCommitSequence = 12,
+      Buckets = [new CheckpointBucket { EventType = "Contracts.ThingCreated", Count = 1 }],
+    };
+    await worker.RunCheckpointOnceAsync(CancellationToken.None);   // an event this service wrote is in the window
 
     await Assert.That(afterFirst).IsEqualTo(1);
     await Assert.That(beforeHeartbeat).IsEqualTo(1).Because("an unmoved window is not sent before the heartbeat is due");
     await Assert.That(afterHeartbeat).IsEqualTo(2).Because("the heartbeat goes once 15 minutes passed since the last one sent");
     await Assert.That(dispatcher.Published.Count).IsEqualTo(3).Because("a moved window goes at once");
     await Assert.That(coordinator.AdvanceCalls).IsEqualTo(17).Because("every cycle still advances the watermark");
+  }
+
+  /// <summary>
+  /// #3497: the watermark also rises over what this service received (a checkpoint from another service among it). A window
+  /// that counts nothing this service wrote is not news: it waits for the heartbeat, and the watermark still advances.
+  /// </summary>
+  /// <docs>resilience/stream-integrity#checkpoints-go-out-on-change</docs>
+  [Test]
+  public async Task RunCheckpointOnce_AWatermarkThatRoseOverNothingCounted_WaitsForTheHeartbeatAsync() {
+    var clock = new FakeTimeProvider(new DateTimeOffset(2026, 11, 16, 12, 0, 0, TimeSpan.Zero));
+    var coordinator = new CheckpointCoordinator {
+      Window = new IntegrityCheckpointWindow { FromCommitSequence = 9, ToCommitSequence = 9 }
+    };
+    var dispatcher = new CaptureDispatcher();
+    var worker = _buildWorker(coordinator, dispatcher, serviceName: "origin-svc",
+      integrityOptions: new StreamIntegrityOptions { CheckpointIntervalSeconds = 60, CheckpointHeartbeatMinutes = 15 },
+      clock: clock);
+    await worker.RunCheckpointOnceAsync(CancellationToken.None);   // the first after a start always goes
+
+    for (var minute = 1; minute < 15; minute++) {
+      clock.Advance(TimeSpan.FromMinutes(1));
+      coordinator.Window = new IntegrityCheckpointWindow { FromCommitSequence = 8 + minute, ToCommitSequence = 9 + minute };
+      await worker.RunCheckpointOnceAsync(CancellationToken.None);
+    }
+    var beforeHeartbeat = dispatcher.Published.Count;
+    clock.Advance(TimeSpan.FromMinutes(1));
+    coordinator.Window = new IntegrityCheckpointWindow { FromCommitSequence = 23, ToCommitSequence = 24 };
+    await worker.RunCheckpointOnceAsync(CancellationToken.None);
+
+    await Assert.That(beforeHeartbeat).IsEqualTo(1)
+      .Because("a received checkpoint raises the watermark; answering it with one of our own keeps two idle services sending forever");
+    await Assert.That(dispatcher.Published.Count).IsEqualTo(2).Because("the heartbeat still goes once it is due");
+    await Assert.That(((IntegrityCheckpoint)dispatcher.Published[1]).ToCommitSequence).IsEqualTo(24L)
+      .Because("the heartbeat announces the watermark as it stands, over the windows that were not sent");
+    await Assert.That(coordinator.AdvanceCalls).IsEqualTo(16).Because("every cycle still advances the watermark");
   }
 
   /// <summary>

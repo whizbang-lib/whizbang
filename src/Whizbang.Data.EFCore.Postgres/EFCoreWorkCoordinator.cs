@@ -7087,44 +7087,54 @@ public class EFCoreWorkCoordinator<TDbContext>(
       }
     }
 
-    var buckets = new List<CheckpointBucket>();
-    if (current > prior.Value) {
-      // At-most-once events (EventFlags.AtMostOnce) are excluded (non-delivery is their declared
-      // behavior, not a gap); checkpoints never count themselves; audit records are left out as every
-      // digest leaves them out (#1554), since the origin need not store what a subscriber does. Ephemeral events stay INCLUDED,
-      // reaped or not: the consumer received them live and counts them too.
-      await using var count = conn.CreateCoordinatorCommand();
-      count.CommandText = $"""
-        SELECT COALESCE(es.scope->>'t', '') AS tenant, es.event_type, COUNT(*)::int
-        FROM {schema}.wh_event_store es
-        WHERE es.commit_sequence > @p_from AND es.commit_sequence <= @p_to
-          AND es.insert_order > @p_floor
-          AND {DigestRuleSql.CountedEs}
-          AND es.event_type <> @p_checkpoint_type
-        GROUP BY 1, 2
-        ORDER BY 1, 2
-        """;
-      count.Parameters.Add(new Npgsql.NpgsqlParameter(P_FROM, prior.Value));
-      count.Parameters.Add(new Npgsql.NpgsqlParameter(P_TO, current));
-      count.Parameters.Add(new Npgsql.NpgsqlParameter(P_FLOOR, floor.Value));
-      count.Parameters.Add(new Npgsql.NpgsqlParameter("p_checkpoint_type",
-        TypeNameFormatter.Format(typeof(IntegrityCheckpoint))));
-      await using var reader = await count.ExecuteReaderAsync(cancellationToken);
-      while (await reader.ReadAsync(cancellationToken)) {
-        var tenant = reader.GetString(0);
-        buckets.Add(new CheckpointBucket {
-          TenantScope = tenant.Length == 0 ? null : tenant,
-          EventType = reader.GetString(1),
-          Count = reader.GetInt32(2)
-        });
-      }
-    }
-
     return new IntegrityCheckpointWindow {
       FromCommitSequence = prior.Value,
       ToCommitSequence = current,
-      Buckets = buckets
+      Buckets = current > prior.Value
+        ? await _countWrittenHereAsync(conn, schema, prior.Value, current, floor.Value, cancellationToken)
+        : []
     };
+  }
+
+  /// <summary>
+  /// What a checkpoint window counts, per (tenant, type): the events this service wrote in (from, to] after the history
+  /// floor. #3497: a received event carries its origin, and a control-plane message, published straight to the transport
+  /// and so stored with none, is told apart by its type; neither is this service's emission, though both move the watermark.
+  /// At-most-once events (EventFlags.AtMostOnce) are excluded (non-delivery is their declared behavior, not a gap); audit
+  /// records are left out as every digest leaves them out (#1554), since the origin need not store what a subscriber does.
+  /// Ephemeral events stay INCLUDED, reaped or not: the consumer received them live and counts them too.
+  /// </summary>
+  private static async Task<List<CheckpointBucket>> _countWrittenHereAsync(
+      Npgsql.NpgsqlConnection conn, string schema, long from, long to, long floor, CancellationToken cancellationToken) {
+    await using var count = conn.CreateCoordinatorCommand();
+    count.CommandText = $"""
+      SELECT COALESCE(es.scope->>'t', '') AS tenant, es.event_type, COUNT(*)::int
+      FROM {schema}.wh_event_store es
+      WHERE es.commit_sequence > @p_from AND es.commit_sequence <= @p_to
+        AND es.insert_order > @p_floor
+        AND es.origin_service_id IS NULL
+        AND {DigestRuleSql.CountedEs}
+      GROUP BY 1, 2
+      ORDER BY 1, 2
+      """;
+    count.Parameters.Add(new Npgsql.NpgsqlParameter(P_FROM, from));
+    count.Parameters.Add(new Npgsql.NpgsqlParameter(P_TO, to));
+    count.Parameters.Add(new Npgsql.NpgsqlParameter(P_FLOOR, floor));
+    var buckets = new List<CheckpointBucket>();
+    await using var reader = await count.ExecuteReaderAsync(cancellationToken);
+    while (await reader.ReadAsync(cancellationToken)) {
+      var eventType = reader.GetString(1);
+      if (ControlPlaneTypeRegistry.IsControlPlane(eventType)) {
+        continue;
+      }
+      var tenant = reader.GetString(0);
+      buckets.Add(new CheckpointBucket {
+        TenantScope = tenant.Length == 0 ? null : tenant,
+        EventType = eventType,
+        Count = reader.GetInt32(2)
+      });
+    }
+    return buckets;
   }
 
   /// <summary>Reads a <c>wh_settings</c> value holding an integer, or null when the setting is absent.</summary>

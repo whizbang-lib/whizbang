@@ -1437,8 +1437,10 @@ public interface IWorkCoordinator {
   /// takes a history floor: events written before it that the stamper sequences only afterwards
   /// (history left unstamped by an upgrade) land above the baseline but are left out of every
   /// window, since they were delivered under no sequence; the digests verify them instead. At-most-once
-  /// schedule occurrences, checkpoints themselves and the <see cref="Whizbang.Core.SystemEvents.DigestExemptTypes"/>
-  /// audit records are excluded from the counts. Default: null
+  /// schedule occurrences and the <see cref="Whizbang.Core.SystemEvents.DigestExemptTypes"/> audit records are excluded from
+  /// the counts, and so is everything this service did not write (#3497): events received from another service, and
+  /// control-plane messages (<see cref="ControlPlaneTypeRegistry"/>), checkpoints among them. The watermark still moves over
+  /// all of them, so a window can move and count nothing. Default: null
   /// (engines without commit-sequence stamping cannot checkpoint).
   /// </summary>
   /// <param name="cancellationToken">Cancellation token.</param>

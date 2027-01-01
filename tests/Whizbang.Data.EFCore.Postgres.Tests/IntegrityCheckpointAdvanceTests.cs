@@ -3,6 +3,10 @@
 
 using System.Data;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging.Abstractions;
+using Microsoft.Extensions.Options;
+using Microsoft.Extensions.Time.Testing;
 using Npgsql;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
@@ -120,6 +124,97 @@ public class IntegrityCheckpointAdvanceTests : EFCoreTestBase {
     await Assert.That(window!.Buckets.Select(b => b.EventType).ToList())
       .IsEquivalentTo(["Contracts.TypeX"])
       .Because("checkpoints never count themselves — only the domain event may bucket.");
+  }
+
+  /// <summary>
+  /// #3497: what this service received, and integrity's own traffic, move the watermark and are counted by no bucket, so the
+  /// publisher sees nothing of its own in the window. Integrity traffic is stored with no origin, as it is published
+  /// straight to the transport; a received event carries its origin.
+  /// </summary>
+  /// <docs>resilience/stream-integrity#checkpoints-go-out-on-change</docs>
+  [Test]
+  public async Task Advance_ReceivedEventsAndIntegrityTraffic_MoveTheWatermark_AndAreCountedByNoBucketAsync() {
+    await using var ctx = CreateDbContext();
+    var conn = await _openAsync(ctx);
+    await _resetWatermarkAsync(conn);
+    var coordinator = _coordinator(ctx);
+    await coordinator.AdvanceIntegrityCheckpointAsync();   // baseline
+
+    var stream = TrackedGuid.New().Value;
+    await _seedAsync(conn, stream, 1, tenant: null, Whizbang.Core.TypeNameFormatter.Format(typeof(IntegrityCheckpoint)));
+    await _seedAsync(conn, stream, 2, tenant: null, Whizbang.Core.TypeNameFormatter.Format(typeof(IntegrityManifest)));
+    await _seedAsync(conn, stream, 3, tenant: null, Whizbang.Core.TypeNameFormatter.Format(typeof(IntegrityGapDetected)));
+    await _seedReceivedAsync(conn, stream, 4, TENANT_A, "Contracts.TypeX", TrackedGuid.New().Value, originSeq: 40);
+
+    var window = await coordinator.AdvanceIntegrityCheckpointAsync();
+
+    await Assert.That(window!.ToCommitSequence - window.FromCommitSequence).IsEqualTo(4L)
+      .Because("the watermark advances over every stamped row, so none is read twice");
+    await Assert.That(window.Buckets.Select(b => b.EventType)).IsEmpty()
+      .Because("this service wrote none of them, whether or not it registered the domains it owns");
+  }
+
+  /// <summary>#3497: one event this service wrote among received ones is counted alone, in the window that holds it.</summary>
+  /// <docs>resilience/stream-integrity#checkpoints-go-out-on-change</docs>
+  [Test]
+  public async Task Advance_OneAuthoredEventAmongReceivedOnes_IsCountedAloneInItsWindowAsync() {
+    await using var ctx = CreateDbContext();
+    var conn = await _openAsync(ctx);
+    await _resetWatermarkAsync(conn);
+    var coordinator = _coordinator(ctx);
+    var baseline = await coordinator.AdvanceIntegrityCheckpointAsync();
+
+    var stream = TrackedGuid.New().Value;
+    var origin = TrackedGuid.New().Value;
+    await _seedReceivedAsync(conn, stream, 1, TENANT_A, "Contracts.TypeX", origin, originSeq: 40);
+    await _seedAsync(conn, stream, 2, TENANT_A, "Contracts.TypeX");
+    await _seedReceivedAsync(conn, stream, 3, TENANT_A, "Contracts.TypeX", origin, originSeq: 41);
+
+    var window = await coordinator.AdvanceIntegrityCheckpointAsync();
+
+    await Assert.That(window!.FromCommitSequence).IsEqualTo(baseline!.ToCommitSequence);
+    await Assert.That(window.ToCommitSequence).IsEqualTo(baseline.ToCommitSequence + 3);
+    await Assert.That(window.Buckets.Select(b => $"{b.TenantScope}|{b.EventType}={b.Count}")).IsEquivalentTo([$"{TENANT_A}|Contracts.TypeX=1"])
+      .Because("a consumer counts only what it holds under this service's id; a received copy counted here is a gap it can never fill");
+  }
+
+  /// <summary>
+  /// #3497: two services that write nothing and receive each other's checkpoints go quiet. Each received checkpoint is stored
+  /// and stamped with no origin, as the inbox stores it, and half an hour carries the heartbeats alone.
+  /// </summary>
+  /// <docs>resilience/stream-integrity#checkpoints-go-out-on-change</docs>
+  [Test]
+  public async Task TwoServicesWithNoEventsOfTheirOwn_ExchangingCheckpoints_SendOnlyHeartbeatsAsync() {
+    var json = Whizbang.Core.Serialization.JsonContextRegistry.CreateCombinedOptions();
+    var options = new IntegrityNodeOptions(new StreamIntegrityOptions(), json);
+    await using var a = await IntegrityServiceNode.CreateOwnedAsync("quiet-a", options);
+    await using var b = await IntegrityServiceNode.CreateOwnedAsync("quiet-b", options);
+    var clock = new FakeTimeProvider(new DateTimeOffset(2026, 11, 16, 12, 0, 0, TimeSpan.Zero));
+    var services = new[] { (Node: a, Peer: b), (Node: b, Peer: a) };
+    var workers = services.Select(s => new Whizbang.Core.Workers.IntegrityCheckpointWorker(
+      s.Node.Provider.GetRequiredService<IServiceScopeFactory>(), Options.Create(options.Integrity),
+      NullLogger<Whizbang.Core.Workers.IntegrityCheckpointWorker>.Instance, clock)).ToList();
+    var received = 0;
+
+    for (var minute = 0; minute <= 30; minute++) {
+      for (var i = 0; i < services.Length; i++) {
+        var (node, peer) = services[i];
+        var before = node.Dispatcher.Published.Count;
+        await workers[i].RunCheckpointOnceAsync(CancellationToken.None);
+        foreach (var sent in node.Dispatcher.Published.Skip(before).OfType<IntegrityCheckpoint>().ToList()) {
+          await using var conn = new NpgsqlConnection(peer.Store.ConnectionString);
+          await conn.OpenAsync();
+          await _seedAsync(conn, sent.CheckpointStreamId, ++received, tenant: null,
+            Whizbang.Core.TypeNameFormatter.Format(typeof(IntegrityCheckpoint)));
+        }
+      }
+      clock.Advance(TimeSpan.FromMinutes(1));
+    }
+
+    foreach (var (node, _) in services) {
+      await Assert.That(node.Dispatcher.Published.OfType<IntegrityCheckpoint>().Count()).IsEqualTo(3)
+        .Because($"{node.Name} sends at its start and at each 15 minute heartbeat; a received checkpoint is not its news");
+    }
   }
 
   [Test]

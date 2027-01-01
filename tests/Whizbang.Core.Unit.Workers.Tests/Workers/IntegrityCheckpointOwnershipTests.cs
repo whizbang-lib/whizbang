@@ -4,6 +4,7 @@
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
+using Microsoft.Extensions.Time.Testing;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
 using TUnit.Core;
@@ -91,6 +92,37 @@ public class IntegrityCheckpointOwnershipTests {
     await Assert.That(checkpoint.Buckets.Select(b => b.EventType)).IsEquivalentTo([TypeNameFormatter.Format(_ordersType)])
       .Because("events of a type this service does not own were authored elsewhere; counting them invites consumers "
              + "to ask this service for history it never wrote");
+  }
+
+  /// <summary>
+  /// #3497: with owned domains registered, a window that counts only types this service does not own is not its news: it
+  /// waits for the heartbeat. One owned event among them goes at once, with its own count alone.
+  /// </summary>
+  /// <docs>resilience/stream-integrity#checkpoints-go-out-on-change</docs>
+  [Test]
+  public async Task RunCheckpointOnce_OwnedDomainsRegistered_AWindowOfOthersTypes_WaitsForTheHeartbeatAsync() {
+    var others = new CheckpointBucket { EventType = TypeNameFormatter.Format(_usersType), Count = 5 };
+    var own = new CheckpointBucket { EventType = TypeNameFormatter.Format(_ordersType), Count = 2 };
+    var coordinator = new CheckpointCoordinator {
+      Window = new IntegrityCheckpointWindow { FromCommitSequence = 1, ToCommitSequence = 1 },
+    };
+    var dispatcher = new CaptureDispatcher();
+    var worker = _buildWorker(coordinator, dispatcher, s =>
+      s.AddSingleton<IOptions<RoutingOptions>>(Options.Create(new RoutingOptions().OwnDomains(ORDERS_NAMESPACE))),
+      clock: new FakeTimeProvider(new DateTimeOffset(2026, 11, 16, 12, 0, 0, TimeSpan.Zero)));
+    await worker.RunCheckpointOnceAsync(CancellationToken.None);   // the first after a start always goes
+
+    coordinator.Window = new IntegrityCheckpointWindow { FromCommitSequence = 1, ToCommitSequence = 6, Buckets = [others] };
+    await worker.RunCheckpointOnceAsync(CancellationToken.None);
+    var afterOthers = dispatcher.Published.Count;
+    coordinator.Window = new IntegrityCheckpointWindow { FromCommitSequence = 6, ToCommitSequence = 13, Buckets = [others, own] };
+    await worker.RunCheckpointOnceAsync(CancellationToken.None);
+
+    await Assert.That(afterOthers).IsEqualTo(1).Because("this service wrote nothing in the window");
+    await Assert.That(dispatcher.Published.Count).IsEqualTo(2).Because("one event of its own goes out at once");
+    var sent = (IntegrityCheckpoint)dispatcher.Published[1];
+    await Assert.That((sent.FromCommitSequence, sent.ToCommitSequence)).IsEqualTo((6L, 13L));
+    await Assert.That(sent.Buckets).IsEquivalentTo([own]);
   }
 
   [Test]
@@ -188,7 +220,8 @@ public class IntegrityCheckpointOwnershipTests {
   }
 
   private static IntegrityCheckpointWorker _buildWorker(
-      CheckpointCoordinator coordinator, CaptureDispatcher dispatcher, Action<IServiceCollection> configure) {
+      CheckpointCoordinator coordinator, CaptureDispatcher dispatcher, Action<IServiceCollection> configure,
+      TimeProvider? clock = null) {
     var services = new ServiceCollection();
     services.AddSingleton<ICheckpointMint>(new CheckpointMint(Options.Create(new ControlClassOptions())));
     services.AddScoped<IWorkCoordinator>(_ => coordinator);
@@ -198,7 +231,7 @@ public class IntegrityCheckpointOwnershipTests {
     return new IntegrityCheckpointWorker(
       sp.GetRequiredService<IServiceScopeFactory>(),
       Options.Create(new StreamIntegrityOptions()),
-      NullLogger<IntegrityCheckpointWorker>.Instance);
+      NullLogger<IntegrityCheckpointWorker>.Instance, clock);
   }
 
   private static void _addTransportInfrastructure(IServiceCollection services, CaptureTransport transport, IMessageTypeCatalog catalog) {
@@ -209,7 +242,7 @@ public class IntegrityCheckpointOwnershipTests {
   }
 
   private sealed class CheckpointCoordinator : NoOpWorkCoordinator, IWorkCoordinator {
-    public IntegrityCheckpointWindow? Window { get; init; }
+    public IntegrityCheckpointWindow? Window { get; set; }
     public Guid LocalServiceId { get; } = TrackedGuid.New().Value;
     public List<string> OwnAuditedEventTypes { get; init; } = [];
 
