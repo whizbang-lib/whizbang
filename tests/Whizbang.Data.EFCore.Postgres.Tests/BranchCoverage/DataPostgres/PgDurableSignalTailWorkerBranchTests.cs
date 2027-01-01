@@ -56,6 +56,56 @@ public class PgDurableSignalTailWorkerBranchTests : EFCoreTestBase {
   }
 
   /// <summary>
+  /// #3445: an open that ends canceled while nobody is stopping the worker costs the cursor's initialization, or one tick,
+  /// not the tail: durable signals would otherwise go undelivered until a restart. The stop's own cancellation ends it.
+  /// </summary>
+  [Test]
+  [Timeout(60000)]
+  [Arguments(1, false)]
+  [Arguments(2, false)]
+  [Arguments(1, true)]
+  [Arguments(2, true)]
+  public async Task AnOpenCanceled_EndsTheTailOnlyWhenItIsTheStopsAsync(int canceledOpen, bool isTheStop, CancellationToken cancellationToken) {
+    using var stopping = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+    var opens = 0;
+    var openedAgain = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+    var time = new Microsoft.Extensions.Time.Testing.FakeTimeProvider();
+    using var worker = new PgDurableSignalTailWorker(
+      Options.Create(new WhizbangNotificationOptions { DirectConnectionString = ConnectionString }),
+      new ConfigurationBuilder().AddInMemoryCollection([]).Build(),
+      new ServiceInstanceProvider(Guid.NewGuid(), "tail-svc", "tail-host", processId: 1),
+      new NoopSink(),
+      NullLogger<PgDurableSignalTailWorker>.Instance,
+      timeProvider: time) {
+      Opener = (plan, ct) => {
+        var open = Interlocked.Increment(ref opens);
+        if (open == canceledOpen) {
+          if (isTheStop) {
+            stopping.Cancel();
+          }
+          throw new OperationCanceledException("the open was given up on");
+        }
+        if (open > canceledOpen) {
+          openedAgain.TrySetResult();
+        }
+        return plan.OpenAsync(ct);
+      },
+    };
+
+    await worker.StartAsync(stopping.Token);
+    while (!openedAgain.Task.IsCompleted && !worker.ExecuteTask!.IsCompleted) {
+      time.Advance(TimeSpan.FromSeconds(1));
+      await Task.Yield();
+    }
+    var ended = worker.ExecuteTask!.IsCompleted;
+    await worker.StopAsync(CancellationToken.None);
+
+    await Assert.That(ended).IsEqualTo(isTheStop);
+    await Assert.That(openedAgain.Task.IsCompleted).IsEqualTo(!isTheStop);
+    await Assert.That(worker.ExecuteTask.IsFaulted).IsFalse();
+  }
+
+  /// <summary>
   /// A dispatch still in flight when it returns is awaited before the tick moves on, so the cursor never
   /// advances past a signal whose delivery has not finished. The sink hands back a delivery the test
   /// controls and reports the moment the tick awaits it; the delivery is finished only after that, so the

@@ -381,7 +381,7 @@ public sealed partial class InboxDispatchWorker : BackgroundService {
       var coordinator = scope.ServiceProvider.GetRequiredService<IWorkCoordinator>();
       notHeld = await coordinator.RenewHeldLeasesAsync(WorkCategory.Inbox, _instanceProvider.InstanceId, ids, leaseSeconds, ct)
         .ConfigureAwait(false);
-    } catch (Exception ex) when (ex is not OperationCanceledException) {
+    } catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested) {
       LogHeldRenewalFailed(_logger, ids.Count, ex);
       return;
     }
@@ -430,7 +430,7 @@ public sealed partial class InboxDispatchWorker : BackgroundService {
       await using var scope = _scopeFactory.CreateAsyncScope();
       var coordinator = scope.ServiceProvider.GetRequiredService<IWorkCoordinator>();
       await coordinator.ReleaseUnprocessedInboxAsync(_instanceProvider.InstanceId, neverDispatched, ct).ConfigureAwait(false);
-    } catch (Exception ex) when (ex is not OperationCanceledException) {
+    } catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested) {
       LogLapsedReleaseFailed(_logger, neverDispatched.Count, ex);
     }
   }

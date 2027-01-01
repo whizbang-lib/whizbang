@@ -42,12 +42,16 @@ public class HeartbeatWorkerCoverageTests {
     public int Calls => Volatile.Read(ref _calls);
     public int ThrowOnCallsUpTo { get; init; }
     public Exception? ThrowWith { get; init; }
+
+    /// <summary>Called before each throw: lets a test stop the host during the beat.</summary>
+    public Action? BeforeThrowing { get; init; }
     public TaskCompletionSource<int> FirstAcceptedCall { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
     public TaskCompletionSource<int> SecondAcceptedCall { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
     public Task<bool> RecordHeartbeatAsync(HeartbeatRequest request, CancellationToken cancellationToken = default) {
       var n = Interlocked.Increment(ref _calls);
       if (ThrowWith is not null && n <= ThrowOnCallsUpTo) {
+        BeforeThrowing?.Invoke();
         throw ThrowWith;
       }
       if (n == 1) { FirstAcceptedCall.TrySetResult(n); } else if (n == 2) { SecondAcceptedCall.TrySetResult(n); }
@@ -118,20 +122,22 @@ public class HeartbeatWorkerCoverageTests {
   // this, a pod stopped while still waiting for the schema would fault its BackgroundService
   // instead of exiting quietly, turning a routine fast restart into a logged crash.
   // Target: line 87 — the break in the the OperationCanceledException handler around
-  // `_heartbeatOnceAsync` inside the main loop. A cancellation surfacing from the tick itself
-  // (not necessarily stoppingToken) must end the loop immediately rather than being retried —
-  // retrying a call whose own cancellation already fired can never succeed.
+  // `_heartbeatOnceAsync` inside the main loop. A beat the worker's stop canceled must end the loop immediately rather
+  // than being retried. One that ends canceled with no stop is a failed beat, retried like any other (#3445,
+  // HeartbeatWorkerStartupBeatTests).
   [Test]
   [Timeout(30000)]
-  public async Task ExecuteAsync_TickThrowsOperationCanceled_BreaksTheLoopWithoutRetryingAsync(
+  public async Task ExecuteAsync_TheStopCancelsATick_BreaksTheLoopWithoutRetryingAsync(
       CancellationToken testToken) {
+    using var hostStop = CancellationTokenSource.CreateLinkedTokenSource(testToken);
     var coordinator = new ThrowingCoordinator {
+      BeforeThrowing = hostStop.Cancel,
       ThrowOnCallsUpTo = int.MaxValue,
       ThrowWith = new OperationCanceledException("simulated tick-level cancellation"),
     };
     var worker = _buildWorker(coordinator, new HeartbeatWorkerOptions { IntervalSeconds = 1 });
 
-    await worker.StartAsync(testToken);
+    await worker.StartAsync(hostStop.Token);
     var executeTask = worker.ExecuteTask;
     await executeTask!.WaitAsync(TimeSpan.FromSeconds(20), testToken)
       .ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
@@ -140,8 +146,8 @@ public class HeartbeatWorkerCoverageTests {
     await Assert.That(executeTask.IsCompleted).IsTrue();
     await Assert.That(executeTask.IsFaulted).IsFalse();
     await Assert.That(coordinator.Calls).IsEqualTo(1)
-      .Because("an OperationCanceledException from the tick must stop the loop on the spot — "
-             + "looping again would just retry a call that is guaranteed to be canceled again");
+      .Because("a stop that cancels the tick must end the loop on the spot: looping again would only retry a call "
+             + "that is canceled again");
   }
 
   // Target: lines 88, 91, 92 (the generic-Exception arm logging and continuing) and line 111

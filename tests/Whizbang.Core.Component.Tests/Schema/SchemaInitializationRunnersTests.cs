@@ -81,6 +81,33 @@ public class SchemaInitializationRunnersTests {
     await Assert.That(gate.IsReady).IsTrue();
   }
 
+  /// <summary>
+  /// #3445: an observer whose own wait is given up on, or that fails, costs its report and nothing else. It ended the retry
+  /// loop before, and the schema was then never initialized until a restart.
+  /// </summary>
+  [Test]
+  [Arguments(true)]
+  [Arguments(false)]
+  public async Task Background_AnObserverThatFails_DoesNotEndTheRetriesAsync(bool canceled) {
+    var gate = new SchemaReadyGate();
+    var attempts = 0;
+    using var service = new WhizbangDatabaseInitializerService(
+      new ServiceCollection().BuildServiceProvider(),
+      [new FlakyRunner(() => ++attempts == 1)],
+      gate,
+      Options.Create(new ClaimWorkerOptions()),
+      Options.Create(new SchemaInitializationOptions { NonBlockingSchemaInit = true, InitRetryDelay = TimeSpan.Zero }),
+      TimeProvider.System,
+      NullLogger<WhizbangDatabaseInitializerService>.Instance,
+      [new FailingObserver(canceled ? new OperationCanceledException("given up on") : new InvalidOperationException("no store"))]);
+
+    await service.StartAsync(CancellationToken.None);
+    await service.BackgroundInitTask!.ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
+
+    await Assert.That(gate.IsReady).IsTrue();
+    await Assert.That(attempts).IsEqualTo(2);
+  }
+
   [Test]
   public async Task Registration_OpensTheRegisteredGate_WhenNoDriverRegisteredAnythingAsync() {
     var services = new ServiceCollection();
@@ -442,6 +469,11 @@ public class SchemaInitializationRunnersTests {
 
   /// <summary>Watches nothing; every notification takes its default.</summary>
   private sealed class SilentObserver : ISchemaInitializationObserver;
+
+  private sealed class FailingObserver(Exception failure) : ISchemaInitializationObserver {
+    public ValueTask OnAttemptFailedAsync(int attempt, Exception exception, CancellationToken cancellationToken) =>
+      ValueTask.FromException(failure);
+  }
 
   private sealed class FailureRecorder : ISchemaInitializationObserver {
     public List<int> Attempts { get; } = [];

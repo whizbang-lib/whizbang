@@ -251,6 +251,24 @@ internal sealed class DedicatedPostgresServer : IAsyncDisposable {
   /// <returns>A task that completes when the server is back.</returns>
   public async Task RestartAsync(CancellationToken ct) {
     _ = await _outputOfAsync(_docker, ["restart", "--time", "5", _name], progress: null, ct);
+    await _waitUntilStartedAsync(ct);
+  }
+
+  /// <summary>Stops the server and leaves it stopped: nothing listens on its address when this returns.</summary>
+  /// <param name="ct">Cancellation token.</param>
+  /// <returns>A task that completes when the server is down.</returns>
+  public Task StopAsync(CancellationToken ct) =>
+    _outputOfAsync(_docker, ["stop", "--time", "5", _name], progress: null, ct);
+
+  /// <summary>Starts a stopped server and returns once it accepts connections again, on the same address, with its data.</summary>
+  /// <param name="ct">Cancellation token.</param>
+  /// <returns>A task that completes when the server is back.</returns>
+  public async Task StartAgainAsync(CancellationToken ct) {
+    _ = await _outputOfAsync(_docker, ["start", _name], progress: null, ct);
+    await _waitUntilStartedAsync(ct);
+  }
+
+  private async Task _waitUntilStartedAsync(CancellationToken ct) {
     var started = (await _outputOfAsync(_docker, ["inspect", "--format", "{{.State.StartedAt}}", _name], progress: null, ct)).Trim();
     await _waitForLogAsync(started, progress: null, ct);
   }

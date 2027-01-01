@@ -132,7 +132,7 @@ public sealed partial class BacklogAgeWorker : BackgroundService {
         await Task.Delay(NextInterval, _time, stoppingToken).ConfigureAwait(false);
         await PeekOnceAsync(stoppingToken).ConfigureAwait(false);
       } catch (OperationCanceledException) {
-        return;  // graceful shutdown
+        return;  // graceful shutdown: a peek lets a cancellation through only when its token was canceled
       }
     }
   }
@@ -152,7 +152,7 @@ public sealed partial class BacklogAgeWorker : BackgroundService {
       IReadOnlyList<BacklogSample> samples;
       try {
         samples = await peek.PeekAsync(cancellationToken).ConfigureAwait(false);
-      } catch (Exception ex) when (ex is not OperationCanceledException) {
+      } catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested) {
         // A management-plane hiccup must never take down the observer; next tick retries.
         LogPeekFailed(_logger, peek.TransportName, ex);
         continue;

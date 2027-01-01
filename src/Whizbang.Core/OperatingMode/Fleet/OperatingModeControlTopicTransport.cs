@@ -150,7 +150,7 @@ public sealed partial class OperatingModeControlTopicWorker : BackgroundService,
   private readonly ILogger _logger;
   private readonly SemaphoreSlim _gate = new(1, 1);
   private readonly IDisposable _obedience;
-  private ISubscription? _subscription;
+  private volatile ISubscription? _subscription;
 
   /// <summary>Creates the worker.</summary>
   /// <param name="transport">The guarded transport.</param>
@@ -193,15 +193,12 @@ public sealed partial class OperatingModeControlTopicWorker : BackgroundService,
   protected override async Task ExecuteAsync(CancellationToken stoppingToken) {
     var service = _identity().Service;
     await _whenAllowedAsync(service, stoppingToken).ConfigureAwait(false);
-    await _gate.WaitAsync(stoppingToken).ConfigureAwait(false);
-    try {
-      _subscription = await _transport.SubscribeBatchAsync(
-        HandleAsync, OperatingModeControlTopic.SubscribeDestination(service),
-        new TransportBatchOptions { BatchSize = 10, SlideMs = 20, MaxWaitMs = 200 }, stoppingToken).ConfigureAwait(false);
-    } finally {
-      _gate.Release();
-    }
-    // The permit may have closed while it waited: the subscription receives only while it is open.
+    // Not under the gate (#2988): a subscribe waits while the datastore is unreachable, and a transition of the operating
+    // state waits for the gate, the transition that ends that wait included.
+    _subscription = await _transport.SubscribeBatchAsync(
+      HandleAsync, OperatingModeControlTopic.SubscribeDestination(service),
+      new TransportBatchOptions { BatchSize = 10, SlideMs = 20, MaxWaitMs = 200 }, stoppingToken).ConfigureAwait(false);
+    // The permit may have closed while it subscribed: the subscription receives only while it is open.
     await ApplyAsync(_state.Current, stoppingToken).ConfigureAwait(false);
     LogSubscribed(_logger, service);
     Subscribed();

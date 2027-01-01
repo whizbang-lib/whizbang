@@ -77,7 +77,7 @@ public sealed partial class IntegrityLedgerRecheckWorker(
       }
       try {
         await RecheckTickAsync(_time.GetUtcNow(), stoppingToken).ConfigureAwait(false);
-      } catch (OperationCanceledException) {
+      } catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested) {
         break;
       } catch (Exception ex) {
         LogTickFailed(_logger, ex);

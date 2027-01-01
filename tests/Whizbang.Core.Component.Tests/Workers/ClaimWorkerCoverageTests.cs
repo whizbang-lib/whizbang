@@ -76,6 +76,9 @@ public class ClaimWorkerCoverageTests {
     /// <summary>When set, RecordHeartbeatAsync throws this instead of succeeding.</summary>
     public Exception? HeartbeatException { get; set; }
 
+    /// <summary>Called inside each RecordHeartbeatAsync, before it ends: lets a test stop the host during the call.</summary>
+    public Action? OnHeartbeat { get; set; }
+
     /// <summary>Thrown by the next claim only, then cleared: one failed tick, then normal service.</summary>
     public Exception? NextClaimException { get; set; }
 
@@ -108,6 +111,7 @@ public class ClaimWorkerCoverageTests {
 
     public Task<bool> RecordHeartbeatAsync(HeartbeatRequest request, CancellationToken cancellationToken = default) {
       lock (_lock) { HeartbeatCallCount++; }
+      OnHeartbeat?.Invoke();
       HeartbeatAttempted.TrySetResult();
       return HeartbeatException is not null
         ? Task.FromException<bool>(HeartbeatException)
@@ -297,14 +301,14 @@ public class ClaimWorkerCoverageTests {
       PollingMaxIntervalMilliseconds = 60,
     });
 
-    // Note: the worker's own lifetime token is never canceled here. That isolates the catch itself —
-    // if the early return were missing, nothing else would stop the loop from claiming.
+    // The stop lands during the registration, which then ends canceled. A cancellation without a stop is a failed
+    // registration instead (#3445, ClaimWorkerRegistrationTests).
     using var cts = CancellationTokenSource.CreateLinkedTokenSource(testToken);
+    coord.OnHeartbeat = cts.Cancel;
     await worker.StartAsync(cts.Token);
     await coord.HeartbeatAttempted.Task.WaitAsync(TimeSpan.FromSeconds(10), testToken);
 
-    // ExecuteTask completing on its own, with the lifetime token still live, is the signal: the
-    // early return fired rather than the loop carrying on to claim work.
+    // ExecuteTask completing is the signal: the early return fired rather than the loop carrying on to claim work.
     await worker.ExecuteTask!.WaitAsync(TimeSpan.FromSeconds(10), testToken);
 
     await Assert.That(worker.ExecuteTask.IsFaulted).IsFalse()
@@ -313,7 +317,6 @@ public class ClaimWorkerCoverageTests {
       .Because("the early return must happen before the claim loop is ever entered — falling "
              + "through would let a claim slip in during teardown");
 
-    await cts.CancelAsync();
     await worker.StopAsync(CancellationToken.None);
     worker.Dispose();
   }

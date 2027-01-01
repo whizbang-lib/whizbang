@@ -239,6 +239,12 @@ internal sealed partial class WhizbangDatabaseInitializerService(
           foreach (var observer in _observers) {
             await observer.OnAttemptFailedAsync(attempt, ex, _stop.Token).ConfigureAwait(false);
           }
+        } catch (Exception failure) {
+          // An observer that fails, or whose own wait is given up on, must not end the loop: nothing else initializes the
+          // schema. A stopping host ends it at the delay below.
+          LogObserverFailed(_logger, failure, attempt);
+        }
+        try {
           await _delayAsync(delay, _stop.Token).ConfigureAwait(false);
         } catch (OperationCanceledException) {
           return;   // host shutdown ends the loop; the gate stays closed.
@@ -359,6 +365,10 @@ internal sealed partial class WhizbangDatabaseInitializerService(
   [LoggerMessage(EventId = 3, Level = LogLevel.Error,
     Message = "Background schema initialization attempt {Attempt} failed; the schema-ready gate stays closed and the next attempt runs in {DelaySeconds}s")]
   static partial void LogBackgroundInitializationRetrying(ILogger logger, Exception ex, int attempt, double delaySeconds);
+
+  [LoggerMessage(EventId = 7, Level = LogLevel.Warning,
+    Message = "An observer of schema initialization failed after attempt {Attempt}; the next attempt follows as scheduled")]
+  static partial void LogObserverFailed(ILogger logger, Exception exception, int attempt);
 
   [LoggerMessage(EventId = 6, Level = LogLevel.Warning,
     Message = "Schema initialization attempt {Attempt} found the database unavailable; with NonBlockingSchemaInit = false the host holds its start and tries again in {DelaySeconds}s")]

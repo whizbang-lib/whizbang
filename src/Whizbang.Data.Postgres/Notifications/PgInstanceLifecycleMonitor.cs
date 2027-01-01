@@ -116,7 +116,7 @@ public sealed partial class PgInstanceLifecycleMonitor(
       var next = ComputeTickInterval(null, StaleThreshold);
       try {
         next = await _tickOnceAsync(stoppingToken);
-      } catch (OperationCanceledException) {
+      } catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested) {
         break;
       } catch (Exception ex) {
         LogTickFailed(_logger, ex);
@@ -192,7 +192,7 @@ public sealed partial class PgInstanceLifecycleMonitor(
         await _signalBus.PublishAsync(new InstanceDiedSignal(), SignalTarget.Broadcast, ct);
         _metrics?.DeathsAnnounced.Add(1);
         LogInstanceDied(_logger, deadId, (int)threshold.TotalSeconds);
-      } catch (OperationCanceledException) {
+      } catch (OperationCanceledException) when (ct.IsCancellationRequested) {
         throw;
       } catch (Exception ex) {
         _announcedDeaths.Remove(deadId);   // retry on next tick
@@ -214,7 +214,7 @@ public sealed partial class PgInstanceLifecycleMonitor(
         await _signalBus.PublishAsync(new InstanceJoinedSignal(), SignalTarget.Broadcast, ct);
         _metrics?.DeathsRetracted.Add(1);
         LogInstanceRevived(_logger, aliveId);
-      } catch (OperationCanceledException) {
+      } catch (OperationCanceledException) when (ct.IsCancellationRequested) {
         throw;
       } catch (Exception ex) {
         _announcedDeaths.Add(aliveId);   // retract on next tick

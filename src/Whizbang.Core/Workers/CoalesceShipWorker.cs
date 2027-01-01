@@ -93,7 +93,7 @@ public sealed partial class CoalesceShipWorker(
     // shipping NOW rather than waiting out a tick.
     try {
       await RunStartupRecoveryAsync(stoppingToken).ConfigureAwait(false);
-    } catch (OperationCanceledException) {
+    } catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested) {
       return;
     } catch (Exception ex) {
       WorkerLoopRecovery.Report(
@@ -108,7 +108,7 @@ public sealed partial class CoalesceShipWorker(
     while (!stoppingToken.IsCancellationRequested) {
       try {
         await RunOnceAsync(stoppingToken).ConfigureAwait(false);
-      } catch (OperationCanceledException) {
+      } catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested || RunPermit.State == Whizbang.Core.RunControl.RunState.Stopped) {
         break;
       } catch (Exception ex) {
         WorkerLoopRecovery.Report(

@@ -144,7 +144,7 @@ public static partial class SubscriptionRetryHelper {
         watch.Arm();
 
         return; // Success!
-      } catch (OperationCanceledException) {
+      } catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) {
         throw; // Don't retry on cancellation
       } catch (Exception ex) {
         _handleSubscriptionFailure(state, ex, timeProvider);

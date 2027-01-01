@@ -94,24 +94,77 @@ public class ClaimWorkerRegistrationTests {
   }
 
   [Test]
-  public async Task ARegistrationCanceledMidCall_EndsTheLoopAsACanceledClaimWouldAsync() {
+  public async Task ARegistrationCanceledByTheStop_EndsTheLoop_AndIsNotReportedAsync() {
+    using var stopping = new CancellationTokenSource();
     var coord = new SequencedCoordinator {
       RegistrationStaleOnClaim = _ => true,
-      HeartbeatFailure = n => n == 2 ? new OperationCanceledException() : null
+      HeartbeatFailure = n => {
+        if (n != 2) {
+          return null;
+        }
+        stopping.Cancel();
+        return new OperationCanceledException();
+      }
+    };
+    var logger = new FakeLogger<ClaimWorker>();
+    var (worker, _, _) = _start(coord, NoOpPinnedConnectionPool.Instance, new StubInstanceProvider(), logger, stopping);
+
+    await worker.ExecuteTask!.WaitAsync(_wait).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
+
+    await Assert.That(worker.ExecuteTask.IsCompleted).IsTrue()
+      .Because("a registration the stop canceled is not a failure to report and claim past");
+    await Assert.That(coord.ClaimOrders).Count().IsEqualTo(1);
+    await Assert.That(logger.Collector.GetSnapshot().Any(e => e.Id.Id == 20)).IsFalse();
+  }
+
+  /// <summary>
+  /// #3445: a cancellation the worker's stop did not cause (a wait inside the call that was given up on) is a failure of
+  /// that call. Taken for a stop it ended claiming for the life of the process.
+  /// </summary>
+  [Test]
+  public async Task ARegistrationCanceledWithoutAStop_IsReported_AndTheLoopClaimsOnAsync() {
+    var coord = new SequencedCoordinator {
+      RegistrationStaleOnClaim = n => n == 1,
+      HeartbeatFailure = n => n == 2 ? new OperationCanceledException("a wait inside the call was given up on") : null
     };
     var logger = new FakeLogger<ClaimWorker>();
     var (worker, cts, _) = _start(coord, NoOpPinnedConnectionPool.Instance, new StubInstanceProvider(), logger);
 
-    await coord.WaitForHeartbeatsAsync(2, _wait);
-    await worker.ExecuteTask!.WaitAsync(_wait).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
+    await coord.WaitForClaimsAsync(2, _wait);
 
-    await Assert.That(worker.ExecuteTask.IsCompleted).IsTrue()
-      .Because("a cancellation is not a registration failure to report and claim past; the claim loop treats it the "
-        + "way it treats a canceled claim");
-    await Assert.That(coord.ClaimOrders).Count().IsEqualTo(1);
-    await Assert.That(logger.Collector.GetSnapshot().Any(e => e.Id.Id == 20)).IsFalse();
+    await Assert.That(logger.Collector.GetSnapshot().Count(e => e.Id.Id == 20)).IsEqualTo(1);
+    await _stopAsync(worker, cts);
+  }
 
-    await cts.CancelAsync();
+  /// <summary>
+  /// #3445: the startup registration and the claim itself each survive a borrow that ends canceled without a stop: the
+  /// loop backs off and claims again.
+  /// </summary>
+  [Test]
+  public async Task ABorrowCanceledWithoutAStop_NeitherSkipsClaimingNorEndsTheLoopAsync() {
+    var coord = new SequencedCoordinator();
+    // The first borrow is the startup registration's, the second the first claim's.
+    var pool = new FailingPool(failures: 2, new OperationCanceledException("the borrow was given up on"));
+    var (worker, cts, _) = _start(coord, pool, new StubInstanceProvider());
+
+    await coord.WaitForClaimsAsync(1, _wait);
+
+    await Assert.That(pool.Borrows).IsGreaterThanOrEqualTo(3);
+    await _stopAsync(worker, cts);
+  }
+
+  /// <summary>The run permit's own stop still ends the loop, although the host's stopping token is not canceled (#2045).</summary>
+  [Test]
+  public async Task AStoppedRunPermit_EndsTheLoopAsync() {
+    var coord = new SequencedCoordinator();
+    var permit = new Whizbang.Core.RunControl.WhizbangRunPermit();
+    var (worker, cts, _) = _start(coord, NoOpPinnedConnectionPool.Instance, new StubInstanceProvider(), runPermit: permit);
+    await coord.WaitForClaimsAsync(1, _wait);
+
+    await permit.ChangeAsync(Whizbang.Core.RunControl.RunState.Stopped, CancellationToken.None);
+    await worker.ExecuteTask!.WaitAsync(_wait);
+
+    await Assert.That(worker.ExecuteTask.IsCompletedSuccessfully).IsTrue();
     cts.Dispose();
   }
 
@@ -119,7 +172,8 @@ public class ClaimWorkerRegistrationTests {
 
   private static (ClaimWorker Worker, CancellationTokenSource Cts, IServiceProvider Services) _start(
       SequencedCoordinator coord, IPinnedConnectionPool pool, IServiceInstanceProvider instance,
-      ILogger<ClaimWorker>? logger = null) {
+      ILogger<ClaimWorker>? logger = null, CancellationTokenSource? stopping = null,
+      Whizbang.Core.RunControl.WhizbangRunPermit? runPermit = null) {
     var services = new ServiceCollection();
     services.TryAddWhizbangDefaults();
     services.AddSingleton<IWorkCoordinator>(coord);
@@ -138,8 +192,9 @@ public class ClaimWorkerRegistrationTests {
       inboxDrainChannel: new InboxDrainChannel(),
       signalingGate: NullNotifySignalingGate.Instance,
       pinnedPool: pool,
-      signalBus: NullSignalBus.Instance);
-    var cts = new CancellationTokenSource();
+      signalBus: NullSignalBus.Instance,
+      runPermit: runPermit);
+    var cts = stopping ?? new CancellationTokenSource();
     worker.StartAsync(cts.Token).GetAwaiter().GetResult();
     return (worker, cts, sp);
   }
@@ -233,6 +288,16 @@ public class ClaimWorkerRegistrationTests {
       public DbConnection? Connection => connection;
       public ValueTask DisposeAsync() => ValueTask.CompletedTask;
     }
+  }
+
+  /// <summary>A pool whose first borrows fail, and which then answers as a pool that is turned off.</summary>
+  private sealed class FailingPool(int failures, Exception failure) : IPinnedConnectionPool {
+    private int _borrows;
+    public int Borrows => Volatile.Read(ref _borrows);
+    public ValueTask<IBorrowedConnection> TryPinForAsync(Type workerType, CancellationToken cancellationToken) =>
+      Interlocked.Increment(ref _borrows) <= failures
+        ? ValueTask.FromException<IBorrowedConnection>(failure)
+        : NoOpPinnedConnectionPool.Instance.TryPinForAsync(workerType, cancellationToken);
   }
 
   private sealed class StubInstanceProvider : IServiceInstanceProvider {

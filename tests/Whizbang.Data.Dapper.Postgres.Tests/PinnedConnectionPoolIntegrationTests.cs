@@ -191,9 +191,11 @@ public class PinnedConnectionPoolIntegrationTests : PostgresTestBase {
   /// deadline passes when the test says, however slow the server is: the borrow is still
   /// waiting one millisecond short of the deadline, and ends at it. The deadline is an hour, so a borrow that ran on
   /// the real clock would hang here rather than pass.
+  /// #3445: it ends in a <see cref="TimeoutException"/>, never a cancellation: nobody canceled it, and a worker that takes
+  /// it for its own stop ends for the life of the process.
   /// </summary>
   [Test]
-  public async Task RealPool_Size1_BorrowTimeout_ThrowsOperationCanceledAsync(CancellationToken ct) {
+  public async Task RealPool_Size1_BorrowTimeout_ThrowsTimeoutAsync(CancellationToken ct) {
     var opts = _options(size: 1);
     var clock = new FakeTimeProvider();
     await using var pool = new PinnedConnectionPool(opts, _registry(typeof(PinnedWorker))) { Clock = clock };
@@ -206,7 +208,7 @@ public class PinnedConnectionPoolIntegrationTests : PostgresTestBase {
     var endedBeforeTheDeadline = second.IsCompleted;
     clock.Advance(TimeSpan.FromMilliseconds(1));
 
-    var timeout = await Assert.That(async () => await second).Throws<OperationCanceledException>()
+    var timeout = await Assert.That(async () => await second).Throws<TimeoutException>()
       .Because("With Size=1 already held and a borrow deadline set, the second borrow MUST time out, confirming the timeout knob is wired.");
     await Assert.That(timeout!.Message).Contains("3600000 ms", StringComparison.Ordinal);
     await Assert.That(endedBeforeTheDeadline).IsFalse();

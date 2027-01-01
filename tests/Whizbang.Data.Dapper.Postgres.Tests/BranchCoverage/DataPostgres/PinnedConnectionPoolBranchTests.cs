@@ -92,7 +92,7 @@ public class PinnedConnectionPoolBranchTests : PostgresTestBase {
       options.BorrowTimeoutMilliseconds = 3_600_000;
       var starved = pool.TryPinForAsync(typeof(PinnedWorker), cancellationToken).AsTask();
       clock.Advance(TimeSpan.FromHours(1));
-      await Assert.That(async () => await starved).Throws<OperationCanceledException>();
+      await Assert.That(async () => await starved).Throws<TimeoutException>();
     } finally {
       await held.DisposeAsync();
     }

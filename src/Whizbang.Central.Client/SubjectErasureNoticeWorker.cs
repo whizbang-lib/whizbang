@@ -37,7 +37,7 @@ internal sealed partial class SubjectErasureNoticeWorker : BackgroundService {
   private readonly ILogger _logger;
   private readonly SemaphoreSlim _gate = new(1, 1);
   private readonly IDisposable _obedience;
-  private ISubscription? _subscription;
+  private volatile ISubscription? _subscription;
 
   internal SubjectErasureNoticeWorker(Func<ITransport?> transport, SubjectErasureFollower follower, string service,
       SubjectDataProtectionMetrics metrics, Core.RunControl.WhizbangRunPermit runPermit, ILogger<SubjectErasureNoticeWorker> logger) {
@@ -71,15 +71,14 @@ internal sealed partial class SubjectErasureNoticeWorker : BackgroundService {
       LogNoTransport(_logger, _service);
       return;
     }
-    await _gate.WaitAsync(stoppingToken).ConfigureAwait(false);
     try {
+      // Not under the gate (#2988): a subscribe waits while the datastore is unreachable, and a change of the run permit
+      // (a stop included) waits for the gate.
       _subscription = await transport.SubscribeBatchAsync(
         HandleAsync, SubjectErasureTopic.SubscribeDestination(_service), _batch, stoppingToken).ConfigureAwait(false);
     } catch (Exception ex) when (ex is not OperationCanceledException) {
       LogNotSubscribed(_logger, ex, _service);
       return;
-    } finally {
-      _gate.Release();
     }
     // The permit may have closed while it subscribed: the subscription receives only while it is open.
     await ApplyAsync(stoppingToken).ConfigureAwait(false);

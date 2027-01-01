@@ -383,6 +383,34 @@ public sealed partial class OperatingStateEngine : IOperatingState, IOperatingMo
     return Current;
   }
 
+  /// <summary>The actor of the restriction a lost datastore imposes.</summary>
+  private const string DATASTORE_MONITOR = "datastore-monitor";
+
+  /// <summary>
+  /// Applies what this instance found out about its datastore (#2988): consuming is held while it is unreachable, and
+  /// Disconnected is imposed once it has been for the whole fault window. Nothing is persisted: the restriction is this
+  /// instance's own. Once the datastore answers, the persisted runtime state is read again before the restriction is
+  /// lifted, so a mode an operator requested meanwhile holds from the first moment; a failure to read it throws, and the
+  /// restriction stays until the next attempt.
+  /// </summary>
+  /// <remarks>A participant is told of the recovery and cannot veto it: nothing else would ever lift the restriction.</remarks>
+  /// <param name="condition">What was found.</param>
+  /// <param name="cancellationToken">Cancellation token.</param>
+  /// <returns>The effective state afterward.</returns>
+  /// <tests>tests/Whizbang.Core.Tests/OperatingMode/OperatingStateDatastoreTests.cs</tests>
+  internal async Task<OperatingStateSnapshot> ApplyDatastoreAsync(DatastoreCondition condition, CancellationToken cancellationToken) {
+    if (condition.Reachable) {
+      _ = await RefreshAsync(cancellationToken).ConfigureAwait(false);
+    }
+    _ = await _transitionAsync(inputs => inputs with { Datastore = condition }, OperatingStateSource.Datastore, null, cancellationToken,
+      cause: new Cause(condition.Reachable ? "the datastore answers again" : _unreachable(condition), DATASTORE_MONITOR, null, Report: false))
+      .ConfigureAwait(false);
+    return Current;
+  }
+
+  private static string _unreachable(DatastoreCondition condition) =>
+    OperatingModeDiagnostics.DatastoreDisconnected + " (" + condition.Reason + ")";
+
   /// <inheritdoc />
   public Task<OperatingModeFleetRequestResult> RequestFleetAsync(
       string mode, OperatingModeScope scope, string reason, string actor, CancellationToken cancellationToken = default) =>
@@ -800,7 +828,7 @@ public sealed partial class OperatingStateEngine : IOperatingState, IOperatingMo
       if (differs && transition.IsLoosening) {
         foreach (var participant in _participants) {
           var vote = await _voteAsync(participant, transition, cancellationToken).ConfigureAwait(false);
-          if (!vote.Proceed) {
+          if (!vote.Proceed && source != OperatingStateSource.Datastore) {
             LogVetoed(_logger, source, after.Mode, vote.Reason ?? "no reason given");
             return (false, vote.Reason ?? "a participant vetoed the loosening");
           }
@@ -821,11 +849,16 @@ public sealed partial class OperatingStateEngine : IOperatingState, IOperatingMo
         }
         return (false, null);
       }
-      LogTransitioned(_logger, before.Mode, after.Mode, source, after.Reason);
-      _transitions?.Add(1,
-        new KeyValuePair<string, object?>("from", before.Mode),
-        new KeyValuePair<string, object?>("to", after.Mode),
-        new KeyValuePair<string, object?>("source", source.ToString()));
+      // A datastore lost for less than the fault window holds consuming and changes no mode: the monitor reports it, and
+      // here it is no transition between modes.
+      var reports = source != OperatingStateSource.Datastore || !string.Equals(before.Mode, after.Mode, StringComparison.Ordinal);
+      if (reports) {
+        LogTransitioned(_logger, before.Mode, after.Mode, source, after.Reason);
+        _transitions?.Add(1,
+          new KeyValuePair<string, object?>("from", before.Mode),
+          new KeyValuePair<string, object?>("to", after.Mode),
+          new KeyValuePair<string, object?>("source", source.ToString()));
+      }
       foreach (var gate in _gates()) {
         await _bestEffortAsync(ct => gate.ApplyAsync(after, ct), cancellationToken).ConfigureAwait(false);
       }
@@ -837,9 +870,14 @@ public sealed partial class OperatingStateEngine : IOperatingState, IOperatingMo
       foreach (var participant in _participants) {
         await _bestEffortAsync(ct => participant.OnTransitionedAsync(transition, ct).AsTask(), cancellationToken).ConfigureAwait(false);
       }
-      if (before.IsResolved) {
+      if (before.IsResolved && reports) {
         // The resolution at start is reported once, by AnnounceAsync, rather than as a transition from an unresolved state.
-        await _emitChangedAsync(before, after, source, cause, cancellationToken).ConfigureAwait(false);
+        var emitted = _emitChangedAsync(before, after, source, cause, cancellationToken);
+        if (after.DatastoreReachable) {
+          await emitted.ConfigureAwait(false);
+        }
+        // Otherwise not waited for: a sink that records it in the lost datastore would hold the next transition, the
+        // recovery included, until it gives up. Each sink's failure is logged on its own.
       }
       _raiseChanged(after);
       _raiseTransitioned(transition);
@@ -934,13 +972,24 @@ public sealed partial class OperatingStateEngine : IOperatingState, IOperatingMo
       impositions.Add(new OperatingStateImposition(
         runtime.Source, runtime.Mode, runtime.Reason, runtime.Actor, runtime.ChangedAt));
     }
+    var datastore = inputs.Datastore;
+    if (datastore.Disconnected) {
+      impositions.Add(new OperatingStateImposition(
+        OperatingStateSource.Datastore, OperatingModes.DISCONNECTED, _unreachable(datastore), DATASTORE_MONITOR,
+        // Always set while it is unreachable.
+        datastore.Since.GetValueOrDefault()));
+    }
     var draft = new OperatingStateSnapshot(
       inputs.Matrix, impositions, inputs.Resolved, NeedsResolution, fence, _isProtected(inputs),
-      inputs.Runtime?.Sequence ?? 0, now);
+      inputs.Runtime?.Sequence ?? 0, now) {
+      DatastoreReachable = datastore.Reachable,
+    };
     if (before is not null && string.Equals(before.Mode, draft.Mode, StringComparison.Ordinal)) {
       return new OperatingStateSnapshot(
         inputs.Matrix, impositions, inputs.Resolved, NeedsResolution, fence, _isProtected(inputs),
-        inputs.Runtime?.Sequence ?? 0, before.Since);
+        inputs.Runtime?.Sequence ?? 0, before.Since) {
+        DatastoreReachable = datastore.Reachable,
+      };
     }
     return draft;
   }
@@ -988,7 +1037,10 @@ public sealed partial class OperatingStateEngine : IOperatingState, IOperatingMo
       EnvironmentFenceResult? Fence,
       bool Resolved,
       OperatingModeMatrix Matrix,
-      OperatingModeOptions Options);
+      OperatingModeOptions Options) {
+    /// <summary>What this instance last found out about its datastore (#2988); never persisted.</summary>
+    public DatastoreCondition Datastore { get; init; } = DatastoreCondition.Connected;
+  }
 
   [LoggerMessage(EventId = 1, Level = LogLevel.Information,
     Message = "Operating state: {From} -> {To} (source {Source}): {Reason}")]

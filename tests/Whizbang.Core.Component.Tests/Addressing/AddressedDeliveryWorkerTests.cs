@@ -284,6 +284,21 @@ public class AddressedDeliveryWorkerTests {
     await Assert.That(orders.Worker.RunPermit).IsSameReferenceAs(permit);
   }
 
+  /// <summary>#2988: a subscribe waits while the datastore is unreachable, and a stop of the run permit does not wait for it.</summary>
+  [Test]
+  public async Task HostedLoop_ASubscribeThatIsWaiting_DoesNotHoldUpAStopOfTheRunPermitAsync(CancellationToken cancellationToken) {
+    var permit = new Whizbang.Core.RunControl.WhizbangRunPermit();
+    var bus = new Whizbang.Core.Tests.OperatingMode.PendingSubscribeTransport();
+    using var orders = _build(bus, "orders", () => KeepSet.Empty, permit: permit);
+    await orders.Worker.StartAsync(cancellationToken);
+    await bus.Attempted.WaitAsync(cancellationToken);
+
+    await permit.ChangeAsync(Whizbang.Core.RunControl.RunState.Stopped, cancellationToken);
+    await orders.Worker.StopAsync(cancellationToken);
+
+    await Assert.That(orders.Worker.IsReceiving).IsFalse();
+  }
+
   [Test]
   public async Task HostedLoop_AStopDuringAPass_EndsTheLoopAsync(CancellationToken cancellationToken) {
     var time = new FakeTimeProvider(new DateTimeOffset(2026, 12, 6, 12, 0, 0, TimeSpan.Zero));

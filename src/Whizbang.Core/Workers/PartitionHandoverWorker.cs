@@ -285,7 +285,7 @@ public sealed partial class PartitionHandoverWorker(
     try {
       var (handingOver, flipped) = await _handOverAsync(stoppingToken).ConfigureAwait(false);
       return new PartitionHandoverPass(trigger, handingOver, flipped, Failure: null);
-    } catch (Exception ex) when (ex is not OperationCanceledException) {
+    } catch (Exception ex) when (ex is not OperationCanceledException || !stoppingToken.IsCancellationRequested) {
       LogPassFailed(_logger, ex);
       return new PartitionHandoverPass(trigger, HandingOver: 0, Flipped: [], ex);
     }

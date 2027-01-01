@@ -386,22 +386,6 @@ public class LedgerRecheckWorkerTests {
   }
 
   [Test]
-  public async Task ExecuteAsync_ACancellationInsideATick_EndsTheLoopAsync() {
-    var origin = TrackedGuid.New().Value;
-    var (worker, coordinator, _, _) = _build(new StreamIntegrityOptions { LedgerRecheckIntervalSeconds = 1 }, origin,
-      clock: new FakeTimeProvider(_fixedNow));
-    coordinator.ThrowOnClaim.Enqueue(new OperationCanceledException("shutting down"));
-    worker.DelayAsync = static (_, token) => token.IsCancellationRequested ? Task.FromCanceled(token) : Task.CompletedTask;
-
-    await worker.StartAsync(CancellationToken.None);
-
-    await Assert.That(async () => await worker.ExecuteTask!.WaitAsync(TimeSpan.FromSeconds(30))).ThrowsNothing()
-      .Because("a cancellation is how the host stops the worker, so it ends the loop rather than counting as a failure");
-    await Assert.That(coordinator.Claims.Count).IsEqualTo(1);
-    await worker.StopAsync(CancellationToken.None);
-  }
-
-  [Test]
   public async Task ExecuteAsync_StoppingWhileWaiting_EndsTheLoopAsync() {
     var origin = TrackedGuid.New().Value;
     var (worker, coordinator, _, _) = _build(new StreamIntegrityOptions(), origin, clock: new FakeTimeProvider(_fixedNow));

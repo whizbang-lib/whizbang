@@ -295,8 +295,8 @@ public partial class HeartbeatWorker(
   /// <summary>
   /// One beat under a plan: records the attempt, beats, and on acceptance records the beat's
   /// duration and reason (watchdog beats and slow beats are counted and logged). A failed beat is
-  /// logged and reported as accepted so the loop keeps trying on the retry spacing; cancellation
-  /// propagates. Returns false only when the registry evicted this instance.
+  /// logged and reported as accepted so the loop keeps trying on the retry spacing, and so is one that ends canceled
+  /// while nothing stopped the worker (#3445); the stop's own cancellation propagates. Returns false only when the registry evicted this instance.
   /// </summary>
   private async Task<bool> _beatAsync(HeartbeatTickPlan plan, TimeSpan lead, CancellationToken ct) {
     _lastAttemptAt = _time.GetUtcNow();
@@ -317,7 +317,7 @@ public partial class HeartbeatWorker(
         }
       }
       return accepted;
-    } catch (OperationCanceledException) {
+    } catch (OperationCanceledException) when (ct.IsCancellationRequested) {
       throw;
     } catch (Exception ex) {
       // Heartbeat failures are non-fatal: peers may flag this instance stale,
@@ -386,7 +386,7 @@ public partial class HeartbeatWorker(
     if (_signalBus.IsConfigured && Interlocked.CompareExchange(ref _joinedAnnounced, 1, 0) == 0) {
       try {
         await _signalBus.PublishAsync(new InstanceJoinedSignal(), SignalTarget.Broadcast, ct);
-      } catch (OperationCanceledException) { throw; } catch (Exception ex) {
+      } catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; } catch (Exception ex) {
         // Failure to announce is non-fatal: reconciling consumers will pick it up via the
         // heartbeat scan. Reset the flag so a later tick retries.
         Interlocked.Exchange(ref _joinedAnnounced, 0);

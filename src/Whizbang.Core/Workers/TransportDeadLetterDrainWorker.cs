@@ -83,7 +83,7 @@ public partial class TransportDeadLetterDrainWorker(
     while (!stoppingToken.IsCancellationRequested) {
       try {
         await DrainOnceAsync(stoppingToken).ConfigureAwait(false);
-      } catch (OperationCanceledException) {
+      } catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested) {
         break;
       } catch (Exception ex) {
         // Individual drainer failures already get logged inside DrainOnceAsync; this

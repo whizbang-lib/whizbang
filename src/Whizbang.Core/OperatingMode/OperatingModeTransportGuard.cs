@@ -106,6 +106,17 @@ public sealed class OperatingModeTransportGuard : ITransport, ITransportWithReco
     _state = state;
   }
 
+  /// <summary>
+  /// This instance's datastore connection (#2988): a subscribe waits until it is reachable, every subscription receives
+  /// only while it is, and a handler that meets a database failure asks for an early probe. The registration sets it; a
+  /// guard built without one watches nothing.
+  /// </summary>
+  /// <tests>tests/Whizbang.Core.Component.Tests/OperatingMode/DatastoreGatedSubscriptionTests.cs</tests>
+  internal DatastoreConnection? Datastore { get; init; }
+
+  /// <summary>Where a subscription that could not follow the datastore's connection is logged.</summary>
+  internal Microsoft.Extensions.Logging.ILogger Logger { get; init; } = Microsoft.Extensions.Logging.Abstractions.NullLogger.Instance;
+
   /// <inheritdoc />
   public ITransport Inner { get; }
 
@@ -160,20 +171,52 @@ public sealed class OperatingModeTransportGuard : ITransport, ITransportWithReco
       Func<IReadOnlyList<TransportMessage>, CancellationToken, Task> batchHandler, TransportDestination destination,
       TransportBatchOptions batchOptions, CancellationToken cancellationToken = default) {
     // #2713: the control topic is consumed while messaging is held, unless the broker belongs to another environment.
-    if (_isControlTopic(destination)) {
-      await _requireControlPlaneAsync(cancellationToken).ConfigureAwait(false);
-    } else {
-      await _requireAsync(OperatingCapabilities.MESSAGING_CONSUME, cancellationToken).ConfigureAwait(false);
-    }
-    return await Inner.SubscribeBatchAsync(batchHandler, destination, batchOptions, cancellationToken).ConfigureAwait(false);
+    var isControlTopic = _isControlTopic(destination);
+    return await _subscribeAsync(
+      () => isControlTopic ? _requireControlPlaneAsync(cancellationToken) : _requireAsync(OperatingCapabilities.MESSAGING_CONSUME, cancellationToken),
+      () => Inner.SubscribeBatchAsync(_suspecting(batchHandler), destination, batchOptions, cancellationToken),
+      destination, cancellationToken).ConfigureAwait(false);
   }
 
   /// <inheritdoc />
   public async Task<ISubscription> SubscribeToDeadLetterAsync(
-      Func<TransportMessage, CancellationToken, Task> handler, TransportDestination destination, CancellationToken cancellationToken = default) {
-    await _requireAsync(OperatingCapabilities.MESSAGING_CONSUME, cancellationToken).ConfigureAwait(false);
-    return await Inner.SubscribeToDeadLetterAsync(handler, destination, cancellationToken).ConfigureAwait(false);
+      Func<TransportMessage, CancellationToken, Task> handler, TransportDestination destination, CancellationToken cancellationToken = default) =>
+    await _subscribeAsync(
+      () => _requireAsync(OperatingCapabilities.MESSAGING_CONSUME, cancellationToken),
+      () => Inner.SubscribeToDeadLetterAsync(_suspecting(handler), destination, cancellationToken),
+      destination, cancellationToken).ConfigureAwait(false);
+
+  /// <summary>
+  /// Subscribes once the capability allows it and the instance reaches its datastore (#2988). A lost datastore is waited
+  /// for rather than refused: it comes back by itself, and a worker that subscribes at startup would otherwise fail.
+  /// </summary>
+  private async Task<ISubscription> _subscribeAsync(
+      Func<Task> require, Func<Task<ISubscription>> subscribe, TransportDestination destination, CancellationToken cancellationToken) {
+    if (Datastore is not { } datastore) {
+      await require().ConfigureAwait(false);
+      return await subscribe().ConfigureAwait(false);
+    }
+    while (true) {
+      await datastore.WhenReachableAsync(cancellationToken).ConfigureAwait(false);
+      try {
+        await require().ConfigureAwait(false);
+        break;
+      } catch (CapabilityHeldException) when (!datastore.IsReachable) {
+        // Lost again since the wait above ended; the hold is the lost datastore's.
+      }
+    }
+    return new DatastoreGatedSubscription(await subscribe().ConfigureAwait(false), datastore, destination.Address, Logger);
   }
+
+  private Func<TMessage, CancellationToken, Task> _suspecting<TMessage>(Func<TMessage, CancellationToken, Task> handler) =>
+    Datastore is not { } datastore ? handler : async (message, cancellationToken) => {
+      try {
+        await handler(message, cancellationToken).ConfigureAwait(false);
+      } catch (Exception ex) {
+        datastore.Suspect(ex);
+        throw;
+      }
+    };
 
   /// <inheritdoc />
   public void SetRecoveryHandler(Func<CancellationToken, Task>? onRecovered) {
@@ -281,7 +324,10 @@ public static class TransportRegistration {
     Addressing.AddressedDeliveryServiceCollectionExtensions.AddWhizbangAddressedDelivery(services);
     services.AddSingleton<ITransport>(sp => new OperatingModeTransportGuard(
       new Addressing.AddressedStampingTransport(factory(sp), sp.GetRequiredService<Addressing.ConsumerDirectory>()),
-      sp.GetRequiredService<IOperatingState>()));
+      sp.GetRequiredService<IOperatingState>()) {
+      Datastore = sp.GetRequiredService<DatastoreConnection>(),
+      Logger = sp.GetLoggerOrNullLogger<OperatingModeTransportGuard>(),
+    });
     // #2713: every service with a transport is on the operating-mode control topic, with no application wiring: fleet
     // requests go out on it, this instance's events are published on it, and the service subscribes to it.
     services.TryAddSingleton(static sp => new Fleet.OperatingModeControlTopicChannel(

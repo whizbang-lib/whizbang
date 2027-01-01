@@ -503,7 +503,7 @@ public sealed partial class ClaimWorker : BackgroundService, Whizbang.Core.RunCo
     // back after the first claim. Failures are non-fatal.
     try {
       await _initialHeartbeatAsync(stoppingToken);
-    } catch (OperationCanceledException) {
+    } catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested) {
       return;
     } catch (Exception ex) {
       LogInitialHeartbeatFailed(_logger, ex);
@@ -662,7 +662,9 @@ public sealed partial class ClaimWorker : BackgroundService, Whizbang.Core.RunCo
         } else {
           Interlocked.Increment(ref _consecutiveEmptyPolls);
         }
-      } catch (OperationCanceledException) {
+      } catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested || RunPermit.State == RunControl.RunState.Stopped) {
+        // The host's stop, or the run permit's (#2045), which cancels the wait for a hold. Any other cancellation is a wait
+        // inside the claim that was given up on (#3445): a failure of this claim, reported and backed off from below.
         break;
       } catch (Exception ex) {
         // A deadlock, a canceled statement or a dropped connection inside one claim says something
@@ -1461,7 +1463,7 @@ public sealed partial class ClaimWorker : BackgroundService, Whizbang.Core.RunCo
   private async Task _refreshRegistrationAsync(IWorkCoordinator coordinator, IServiceProvider services, CancellationToken ct) {
     try {
       await _registerAsync(coordinator, services, ct);
-    } catch (Exception ex) when (ex is not OperationCanceledException) {
+    } catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested) {
       LogRegistrationRefreshFailed(_logger, ex);
     }
   }

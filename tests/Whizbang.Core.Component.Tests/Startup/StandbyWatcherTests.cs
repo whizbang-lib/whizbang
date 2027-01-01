@@ -133,6 +133,9 @@ public class StandbyWatcherTests {
     /// <summary>Set to make the next standby read throw, as a transient database error would.</summary>
     public bool FailNextRead { get; set; }
 
+    /// <summary>What a failing read throws.</summary>
+    public Exception FailWith { get; init; } = new InvalidOperationException("transient standby-ledger read failure");
+
     /// <summary>Completes once the watcher has read the ledger a second time.</summary>
     public Task SecondRead => _secondRead.Task;
 
@@ -151,7 +154,7 @@ public class StandbyWatcherTests {
       }
       if (FailNextRead) {
         FailNextRead = false;
-        throw new InvalidOperationException("transient standby-ledger read failure");
+        throw FailWith;
       }
       if (BlockNextRead) {
         _readEntered.TrySetResult();
@@ -627,6 +630,38 @@ public class StandbyWatcherTests {
     await Assert.That(lifecycle.Advanced).IsEmpty()
       .Because("standing down here would take a healthy instance out of rotation on a request "
              + "that was never addressed to it");
+  }
+
+  /// <summary>
+  /// #3445: a ledger read that ends canceled with nobody stopping the watcher (a command that timed out) costs one tick.
+  /// Taken for the stop, it ended the only thing that answers a standby request.
+  /// </summary>
+  [Test]
+  [Timeout(30000)]
+  public async Task ExecuteAsync_ATickCanceledWithoutAStop_KeepsWatchingAsync(CancellationToken testToken) {
+    var coordinator = new StandbyCoordinator(null) { FailNextRead = true, FailWith = new OperationCanceledException("the read was given up on") };
+    var services = new ServiceCollection();
+    services.AddScoped<IWorkCoordinator>(_ => coordinator);
+    await using var sp = services.BuildServiceProvider();
+    var clock = new FakeTimeProvider(_now);
+    using var watcher = new StandbyWatcher(
+      scopeFactory: sp.GetRequiredService<IServiceScopeFactory>(),
+      runControl: _path(new RecordingLifecycle()),
+      instanceExit: new Whizbang.Testing.Lifecycle.RecordingInstanceExit(),
+      instanceProvider: new StubInstanceProvider(),
+      versionProvider: new StubVersionProvider("1.0.0"),
+      assessor: NullStartupAssessor.Instance,
+      logger: NullLogger<StandbyWatcher>.Instance,
+      timeProvider: clock);
+
+    await watcher.StartAsync(testToken);
+    await Whizbang.Core.Tests.Workers.FakeClockPump.StepUntilAsync(
+      clock, Task.WhenAny(coordinator.SecondRead, watcher.ExecuteTask!), TimeSpan.FromSeconds(1));
+    var ended = watcher.ExecuteTask!.IsCompleted;
+    await watcher.StopAsync(CancellationToken.None);
+
+    await Assert.That(ended).IsFalse();
+    await Assert.That(coordinator.SecondRead.IsCompleted).IsTrue();
   }
 
   [Test]

@@ -173,15 +173,19 @@ public partial class OutboxDrainWorkerCoverageTests {
 
   /// <summary>Simulates the local-service-identity lookup itself observing a stopping-token
   /// driven cancellation before the worker ever reaches its main drain loop.</summary>
-  private sealed class CoordinatorCancelsIdentityLookup : CoordinatorBase {
+  private sealed class CoordinatorCancelsIdentityLookup(Action? onLookup = null) : CoordinatorBase {
     public int FetchCalls;
+    public TaskCompletionSource Fetched { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
     public override Task<IReadOnlyList<OutboxBatchRow>> FetchOutboxBatchAsync(
         IReadOnlyList<Guid> streamIds, Guid instanceId, int maxPerStream, long? maxBytes, CancellationToken cancellationToken = default) {
       Interlocked.Increment(ref FetchCalls);
+      Fetched.TrySetResult();
       return Task.FromResult<IReadOnlyList<OutboxBatchRow>>([]);
     }
-    public override Task<Guid> GetLocalServiceIdAsync(CancellationToken cancellationToken = default) =>
-      Task.FromException<Guid>(new OperationCanceledException("simulated stoppingToken-driven cancellation during identity lookup"));
+    public override Task<Guid> GetLocalServiceIdAsync(CancellationToken cancellationToken = default) {
+      onLookup?.Invoke();
+      return Task.FromException<Guid>(new OperationCanceledException("canceled during the identity lookup"));
+    }
   }
 
   // --- fakes: publish strategies ---
@@ -413,16 +417,57 @@ public partial class OutboxDrainWorkerCoverageTests {
   /// </summary>
   [Test]
   public async Task ExecuteAsync_LocalServiceIdLookupObservesCancellation_ReturnsBeforeDrainingAsync() {
-    var coord = new CoordinatorCancelsIdentityLookup();
+    using var cts = new CancellationTokenSource();
+    var coord = new CoordinatorCancelsIdentityLookup(cts.Cancel);
     var services = new ServiceCollection();
     services.TryAddWhizbangDefaults();
     services.AddSingleton<IWorkCoordinator>(coord);
     var sp = services.BuildServiceProvider();
 
-    var worker = new OutboxDrainWorker(
+    var worker = _identityLookupWorker(sp, new DrainChannel());
+    await worker.StartAsync(cts.Token);
+
+    await worker.ExecuteTask!.WaitAsync(TimeSpan.FromSeconds(5)).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
+    await Assert.That(worker.ExecuteTask.IsCompleted).IsTrue()
+      .Because("an OperationCanceledException from the identity lookup must end the worker, not hang");
+    await Assert.That(worker.ExecuteTask.IsFaulted).IsFalse()
+      .Because("the cancellation is caught and returned from cleanly, never surfaced as a fault");
+    await Assert.That(coord.FetchCalls).IsEqualTo(0)
+      .Because("returning before the main loop means FetchOutboxBatchAsync must never be reached");
+
+    try { await worker.StopAsync(CancellationToken.None); } catch (OperationCanceledException) { /* stopping is teardown; its outcome is not what this test asserts */ }
+  }
+
+  /// <summary>
+  /// #3445: a lookup that ends canceled with no stop (a command that timed out) is a failed lookup, which the worker
+  /// already survives by publishing with an empty source id and asking again. Taken for the stop, it ended the worker
+  /// before it drained anything, and nothing was published until a restart.
+  /// </summary>
+  [Test]
+  public async Task ExecuteAsync_LocalServiceIdLookupCanceledWithoutAStop_StillDrainsAsync() {
+    var coord = new CoordinatorCancelsIdentityLookup();
+    var services = new ServiceCollection();
+    services.TryAddWhizbangDefaults();
+    services.AddSingleton<IWorkCoordinator>(coord);
+    await using var sp = services.BuildServiceProvider();
+    var drain = new DrainChannel();
+    using var worker = _identityLookupWorker(sp, drain);
+
+    await worker.StartAsync(CancellationToken.None);
+    await drain.WriteAsync((Guid)TrackedGuid.New());
+    await Task.WhenAny(coord.Fetched.Task, worker.ExecuteTask!);
+    var ended = worker.ExecuteTask!.IsCompleted;
+    await worker.StopAsync(CancellationToken.None);
+
+    await Assert.That(ended).IsFalse();
+    await Assert.That(coord.Fetched.Task.IsCompleted).IsTrue();
+  }
+
+  private static OutboxDrainWorker _identityLookupWorker(IServiceProvider sp, DrainChannel drain) =>
+    new(
       scopeFactory: sp.GetRequiredService<IServiceScopeFactory>(),
       instanceProvider: new ServiceInstanceProvider(),
-      drainChannel: new DrainChannel(),
+      drainChannel: drain,
       completionChannel: new CompletionChannel(),
       failureChannel: new FailureChannel(),
       options: Options.Create(new OutboxDrainWorkerOptions { Enabled = true }),
@@ -436,20 +481,6 @@ public partial class OutboxDrainWorkerCoverageTests {
       generationProvider: new DefaultGenerationProvider(),
       governor: OutboxDrainWorker.CreateDefaultGovernor((Options.Create(new OutboxDrainWorkerOptions { Enabled = true })).Value),
       leaseRenewalOptions: Options.Create(new LeaseRenewalWorkerOptions()));
-
-    using var cts = new CancellationTokenSource();
-    await worker.StartAsync(cts.Token);
-
-    await worker.ExecuteTask!.WaitAsync(TimeSpan.FromSeconds(5)).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
-    await Assert.That(worker.ExecuteTask.IsCompleted).IsTrue()
-      .Because("an OperationCanceledException from the identity lookup must end the worker, not hang");
-    await Assert.That(worker.ExecuteTask.IsFaulted).IsFalse()
-      .Because("the cancellation is caught and returned from cleanly, never surfaced as a fault");
-    await Assert.That(coord.FetchCalls).IsEqualTo(0)
-      .Because("returning before the main loop means FetchOutboxBatchAsync must never be reached");
-
-    try { await worker.StopAsync(CancellationToken.None); } catch (OperationCanceledException) { /* stopping is teardown; its outcome is not what this test asserts */ }
-  }
 
   /// <summary>
   /// If this early exit regressed, a stream whose backlog is an exact multiple of MaxPerStream

@@ -53,6 +53,7 @@ namespace Whizbang.Data.Postgres;
 /// <docs>fundamentals/workers/pinned-connection-pool</docs>
 /// <tests>tests/Whizbang.Data.Dapper.Postgres.Tests/PinnedConnectionPoolIntegrationTests.cs:RealPool_BorrowAndDispose_RoundTripsConnectionAsync</tests>
 /// <tests>tests/Whizbang.Data.Dapper.Postgres.Tests/PinnedConnectionPoolIntegrationTests.cs:RealPool_Size1_SecondBorrowBlocksUntilFirstDisposesAsync</tests>
+/// <tests>tests/Whizbang.Data.Dapper.Postgres.Tests/PinnedConnectionPoolIntegrationTests.cs:RealPool_Size1_BorrowTimeout_ThrowsTimeoutAsync</tests>
 /// <tests>tests/Whizbang.Data.Dapper.Postgres.Tests/PinnedConnectionPoolIntegrationTests.cs:RealPool_NoBorrowTimeout_ExhaustedPool_WaitsOutsideTheConnectTimeoutUntilCanceledAsync</tests>
 /// <tests>tests/Whizbang.Data.Dapper.Postgres.Tests/PinnedConnectionPoolCoverageTests.cs:Borrow_ServerRefusesTheConnection_FailsEveryTimeInsteadOfWaitingAsync</tests>
 /// <tests>tests/Whizbang.Data.Dapper.Postgres.Tests/PinnedConnectionPoolCoverageTests.cs:Borrow_ServerGoesQuietDuringLogin_StillEndsAtTheDeadlineAndOnCancelAsync</tests>
@@ -145,15 +146,14 @@ public sealed class PinnedConnectionPool : IPinnedConnectionPool, IAsyncDisposab
       if (ex is not OperationCanceledException || cancellationToken.IsCancellationRequested) {
         throw;
       }
-      // Caller's CT didn't fire — the borrow timeout deadline did. Record timeout and
-      // surface as OCE rooted at the original CT so callers don't confuse a pool-starvation
-      // timeout with their own cancellation.
+      // The caller's token did not fire, the borrow's deadline did: a timeout, and never a cancellation (#3445), which a
+      // worker takes for its own stop.
       _metrics?.BorrowTimeouts.Add(1, new KeyValuePair<string, object?>("worker", TypeNameFormatter.ForLog(workerType)));
-      throw new OperationCanceledException(
+      throw new TimeoutException(
         $"Pinned pool borrow timed out after {_options.BorrowTimeoutMilliseconds} ms (worker={TypeNameFormatter.ForLog(workerType)}). " +
         (opening is not null
           ? "The pool had room, but the server did not open a connection in that time; check that it can be reached."
-          : "Raise WhizbangPinnedPoolOptions.Size or investigate worker that's holding too long."));
+          : "Raise WhizbangPinnedPoolOptions.Size or investigate worker that's holding too long."), ex);
     }
     sw.Stop();
     _metrics?.BorrowDuration.Record(sw.Elapsed.TotalMilliseconds, new KeyValuePair<string, object?>("worker", TypeNameFormatter.ForLog(workerType)));

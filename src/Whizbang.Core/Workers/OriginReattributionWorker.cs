@@ -60,7 +60,7 @@ public sealed partial class OriginReattributionWorker(
     while (!stoppingToken.IsCancellationRequested) {
       try {
         await RunPassAsync(stoppingToken);
-      } catch (OperationCanceledException) {
+      } catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested) {
         break;
       } catch (Exception ex) {
         LogPassFailed(_logger, ex);

@@ -275,6 +275,25 @@ public class OperatingModeControlTopicWorkerTests {
     await Assert.That(billing.Worker.IsReceiving).IsTrue();
   }
 
+  /// <summary>
+  /// #2988: a subscribe waits while the datastore is unreachable, and the transition that ends that wait goes through this
+  /// worker's gate: neither it nor a stop of the run permit may wait for the subscribe.
+  /// </summary>
+  [Test]
+  public async Task ASubscribeThatIsWaiting_HoldsUpNeitherATransitionNorAStopAsync() {
+    var permit = new WhizbangRunPermit();
+    var bus = new PendingSubscribeTransport();
+    await using var billing = _build(bus, "billing", permit: permit);
+    await billing.Worker.StartAsync(CancellationToken.None);
+    await bus.Attempted;
+
+    await billing.Worker.ApplyAsync(billing.Engine.Current, CancellationToken.None);
+    await permit.ChangeAsync(RunState.Stopped, CancellationToken.None);
+    await billing.Worker.StopAsync(CancellationToken.None);
+
+    await Assert.That(billing.Worker.IsReceiving).IsFalse();
+  }
+
   [Test]
   public async Task APermitClosedBeforeTheSubscriptionOpens_KeepsItPausedAsync() {
     var permit = new WhizbangRunPermit();

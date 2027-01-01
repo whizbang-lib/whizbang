@@ -111,7 +111,33 @@ internal static class PostgresCoordinationRegistration {
   internal static IServiceCollection AddWhizbangPostgresCoordination(this IServiceCollection services, string connectionString) {
     ArgumentException.ThrowIfNullOrWhiteSpace(connectionString);
     services.TryAddSingleton<INotificationConnectionStringFallback>(new DriverConnectionStringFallback(connectionString));
+    // #2988: what the instance probes to know whether it reaches its datastore.
+    services.AddWhizbangDatastoreProbe(_ => () => new Npgsql.NpgsqlConnection(connectionString));
     return services.AddWhizbangPostgresCoordination();
+  }
+
+  /// <summary>
+  /// Registers what the instance asks to know whether it reaches its datastore (#2988): a session of its own, opened as
+  /// the service's work opens one and outside its pool.
+  /// </summary>
+  /// <param name="services">The service collection.</param>
+  /// <param name="template">
+  /// Gives the connection whose settings and credentials the session takes, or null when the host has none to give; then
+  /// nothing is watched.
+  /// </param>
+  /// <returns>The same collection.</returns>
+  internal static IServiceCollection AddWhizbangDatastoreProbe(
+      this IServiceCollection services, Func<IServiceProvider, Func<Npgsql.NpgsqlConnection>?> template) {
+    services.TryAddSingleton<Whizbang.Core.OperatingMode.IDatastoreProbe>(sp => template(sp) is { } connection ? _probe(sp, connection) : null!);
+    return services;
+  }
+
+  private static Whizbang.Data.Postgres.OperatingMode.PostgresDatastoreProbe _probe(IServiceProvider sp, Func<Npgsql.NpgsqlConnection> connection) {
+    var instance = sp.GetService<Whizbang.Core.Observability.IServiceInstanceProvider>();
+    return new(connection,
+      instance is null ? null : ConnectionLaneNames.Datastore(instance.InstanceId),
+      sp.GetService<Microsoft.Extensions.Logging.ILogger<Whizbang.Data.Postgres.OperatingMode.PostgresDatastoreProbe>>()
+        ?? Microsoft.Extensions.Logging.Abstractions.NullLogger<Whizbang.Data.Postgres.OperatingMode.PostgresDatastoreProbe>.Instance);
   }
 }
 

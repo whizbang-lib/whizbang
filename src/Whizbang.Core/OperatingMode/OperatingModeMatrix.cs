@@ -70,7 +70,8 @@ public sealed class UndeclaredCapabilityException : InvalidOperationException {
 /// <para>Code defaults: Normal allows everything. Isolated allows relay, consume and provisioning (the broker rule then
 /// holds them on any broker the fence has not bound to this copy), denies recreate, holds schedules, allows commands
 /// and suppresses external effects. ReadOnly holds relay and schedules, denies provisioning and commands, allows
-/// consume. Standby is reserved and refused.</para>
+/// consume. Disconnected holds messaging, provisioning and schedules and denies commands; only the instance itself enters
+/// it. Standby is reserved and refused.</para>
 /// <para>A custom mode starts from its <c>BasedOn</c> built-in mode (Isolated when it names none) and overrides cells.</para>
 /// <para>Checking a capability that is neither built in nor declared throws <see cref="UndeclaredCapabilityException"/>:
 /// a typo would otherwise be a capability nobody governs.</para>
@@ -88,6 +89,16 @@ public sealed class OperatingModeMatrix {
       [OperatingModes.READ_ONLY] = new(StringComparer.OrdinalIgnoreCase) {
         [OperatingCapabilities.MESSAGING_RELAY] = CapabilityOutcome.Hold,
         [OperatingCapabilities.PROVISIONING] = CapabilityOutcome.Deny,
+        [OperatingCapabilities.PROVISIONING_RECREATE] = CapabilityOutcome.Deny,
+        [OperatingCapabilities.SCHEDULES] = CapabilityOutcome.Hold,
+        [OperatingCapabilities.COMMANDS_ACCEPT] = CapabilityOutcome.Deny,
+      },
+      // External effects stay allowed: what runs is work already taken, and a Hold or a Suppress would have to be recorded
+      // in the datastore that cannot be reached.
+      [OperatingModes.DISCONNECTED] = new(StringComparer.OrdinalIgnoreCase) {
+        [OperatingCapabilities.MESSAGING_RELAY] = CapabilityOutcome.Hold,
+        [OperatingCapabilities.MESSAGING_CONSUME] = CapabilityOutcome.Hold,
+        [OperatingCapabilities.PROVISIONING] = CapabilityOutcome.Hold,
         [OperatingCapabilities.PROVISIONING_RECREATE] = CapabilityOutcome.Deny,
         [OperatingCapabilities.SCHEDULES] = CapabilityOutcome.Hold,
         [OperatingCapabilities.COMMANDS_ACCEPT] = CapabilityOutcome.Deny,
@@ -134,8 +145,8 @@ public sealed class OperatingModeMatrix {
       .. _modes.Keys.Where(m => !OperatingModes.BuiltIn.Contains(m, StringComparer.OrdinalIgnoreCase)).Order(StringComparer.Ordinal)];
 
   /// <summary>
-  /// Why <paramref name="mode"/> cannot be selected, or null when it can: an unknown name, the reserved Standby, a
-  /// custom mode based on neither, or a mode whose relay outcome would drop outbox rows (Suppress or Deny).
+  /// Why <paramref name="mode"/> cannot be selected, or null when it can: an unknown name, the reserved Standby, the
+  /// instance's own Disconnected, a custom mode based on neither, or a mode whose relay outcome would drop outbox rows (Suppress or Deny).
   /// </summary>
   /// <param name="mode">A mode name.</param>
   /// <returns>The refusal, or null.</returns>
@@ -144,12 +155,15 @@ public sealed class OperatingModeMatrix {
     if (string.Equals(canonical, OperatingModes.STANDBY, StringComparison.Ordinal)) {
       return _unknown(canonical, "is reserved for a warm-standby region and cannot be selected yet");
     }
+    if (string.Equals(canonical, OperatingModes.DISCONNECTED, StringComparison.Ordinal)) {
+      return _unknown(canonical, "is entered by an instance that cannot reach its datastore and cannot be selected");
+    }
     var builtIn = OperatingModes.BuiltIn.Contains(canonical, StringComparer.Ordinal);
     if (!builtIn && !_modes.ContainsKey(canonical)) {
       return _unknown(canonical, "names no mode");
     }
     if (!builtIn && _declaredBaseOf(canonical) is var basedOn
-        && (string.Equals(basedOn, OperatingModes.STANDBY, StringComparison.Ordinal) || !OperatingModes.BuiltIn.Contains(basedOn, StringComparer.Ordinal))) {
+        && (basedOn is OperatingModes.STANDBY or OperatingModes.DISCONNECTED || !OperatingModes.BuiltIn.Contains(basedOn, StringComparer.Ordinal))) {
       return _unknown(canonical, "is based on '" + basedOn + "', which is not a mode it can start from");
     }
     var relay = Outcome(canonical, OperatingCapabilities.MESSAGING_RELAY);

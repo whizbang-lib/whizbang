@@ -94,7 +94,7 @@ public sealed partial class MaintenanceWorker(
     while (!stoppingToken.IsCancellationRequested) {
       try {
         await RunMaintenanceOnceAsync(stoppingToken);
-      } catch (OperationCanceledException) {
+      } catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested) {
         break;
       } catch (Exception ex) {
         LogError(_logger, ex);

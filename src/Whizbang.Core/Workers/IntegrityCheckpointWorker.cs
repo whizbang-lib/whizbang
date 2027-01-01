@@ -59,7 +59,7 @@ public sealed partial class IntegrityCheckpointWorker(
     while (!stoppingToken.IsCancellationRequested) {
       try {
         await RunCheckpointOnceAsync(stoppingToken);
-      } catch (OperationCanceledException) {
+      } catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested) {
         break;
       } catch (Exception ex) {
         LogError(_logger, ex);
