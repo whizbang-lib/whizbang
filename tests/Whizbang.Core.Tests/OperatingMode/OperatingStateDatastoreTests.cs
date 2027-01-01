@@ -140,20 +140,6 @@ public class OperatingStateDatastoreTests {
     await Assert.That(changes[1].Reason).IsEqualTo("the datastore answers again");
   }
 
-  /// <summary>A sink that records the event in the lost datastore takes its whole timeout to fail; the recovery does not wait for it.</summary>
-  [Test]
-  public async Task ASinkStuckOnTheLostDatastore_DoesNotHoldTheRecoveryAsync() {
-    var sink = new StuckSink();
-    using var engine = Engines.Build(sink: sink);
-
-    _ = await engine.ApplyDatastoreAsync(_disconnected, CancellationToken.None);
-    sink.Stuck = false;
-    var back = await engine.ApplyDatastoreAsync(DatastoreCondition.Connected, CancellationToken.None);
-
-    await Assert.That(back.Mode).IsEqualTo(OperatingModes.NORMAL);
-    sink.Release.SetResult();
-  }
-
   [Test]
   public async Task Health_IsDegradedWhileLost_AndOutOfTrafficButAliveWhileDisconnectedAsync() {
     using var engine = Engines.Build();
@@ -174,12 +160,5 @@ public class OperatingStateDatastoreTests {
     await Assert.That(HealthPolicy.Lenient.Map(disconnected.State, HealthProbe.Liveness)).IsEqualTo(HealthStatus.Healthy)
       .Because("the host must not be restarted over a datastore it cannot reach");
     await Assert.That(back.State).IsEqualTo(ComponentState.Operational);
-  }
-
-  private sealed class StuckSink : IOperatingModeEventSink {
-    public bool Stuck { get; set; } = true;
-    public TaskCompletionSource Release { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
-    public ValueTask OnEventAsync(IOperatingModeEvent operatingModeEvent, CancellationToken cancellationToken) =>
-      Stuck ? new ValueTask(Release.Task) : ValueTask.CompletedTask;
   }
 }

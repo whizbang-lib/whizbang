@@ -398,6 +398,7 @@ public sealed partial class OperatingStateEngine : IOperatingState, IOperatingMo
   /// <param name="cancellationToken">Cancellation token.</param>
   /// <returns>The effective state afterward.</returns>
   /// <tests>tests/Whizbang.Core.Tests/OperatingMode/OperatingStateDatastoreTests.cs</tests>
+  /// <tests>tests/Whizbang.Core.Component.Tests/OperatingMode/OperatingStateStuckSinkTests.cs</tests>
   internal async Task<OperatingStateSnapshot> ApplyDatastoreAsync(DatastoreCondition condition, CancellationToken cancellationToken) {
     if (condition.Reachable) {
       _ = await RefreshAsync(cancellationToken).ConfigureAwait(false);

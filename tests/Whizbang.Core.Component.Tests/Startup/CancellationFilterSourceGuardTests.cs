@@ -5,6 +5,7 @@ using System.Text.RegularExpressions;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
 using TUnit.Core;
+using Whizbang.Core.Tests.SourceGuards;
 
 namespace Whizbang.Core.Tests.Startup;
 
@@ -104,15 +105,8 @@ public partial class CancellationFilterSourceGuardTests {
   [GeneratedRegex("//[^\n]*")]
   private static partial Regex _comment();
 
-  private static List<(string Path, string Code)> _hostedServices() {
-    var root = new DirectoryInfo(AppContext.BaseDirectory);
-    while (root is not null && !File.Exists(Path.Combine(root.FullName, "Whizbang.slnx"))) {
-      root = root.Parent;
-    }
-    var source = Path.Combine(root!.FullName, "src");
-    return [.. Directory.EnumerateFiles(source, "*.cs", SearchOption.AllDirectories)
-      .Where(path => !path.Split(Path.DirectorySeparatorChar).Any(part => part is "obj" or "bin"))
-      .Select(path => (Path.GetRelativePath(root.FullName, path).Replace('\\', '/'), _comment().Replace(File.ReadAllText(path), "")))
-      .Where(file => _hostedServiceDeclaration().IsMatch(file.Item2))];
-  }
+  private static List<(string Path, string Code)> _hostedServices() =>
+    [.. SourceTree.Repository.Read("src", "*.cs")
+      .Select(file => (file.Path, Code: _comment().Replace(file.Text, "")))
+      .Where(file => _hostedServiceDeclaration().IsMatch(file.Code))];
 }
