@@ -141,10 +141,10 @@ public sealed class SqliteStoreSqlSchemaTests : IAsyncDisposable {
 
     private readonly List<string> _ran = [];
 
-    // The polymorphic read of an empty stream runs one statement, the whole-stream read, and returns nothing.
+    // The read of an empty stream by event id runs one statement, the whole-stream read, and returns nothing.
     public async Task<string> CaptureReadStreamAsync() {
       var read = 0;
-      await foreach (var _ in ReadPolymorphicAsync(Guid.CreateVersion7(), null, [])) {
+      await foreach (var _ in ReadAsync<TestEvent>(Guid.CreateVersion7(), fromEventId: null)) {
         read++;
       }
       return read == 0 && _ran.Count == 1 ? _ran[0] : throw new InvalidOperationException($"Expected one statement and no rows; ran {_ran.Count}, read {read}.");
