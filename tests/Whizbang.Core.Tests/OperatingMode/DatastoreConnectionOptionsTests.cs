@@ -37,6 +37,7 @@ public class DatastoreConnectionOptionsTests {
     await Assert.That(options.RetryInterval).IsEqualTo(TimeSpan.FromSeconds(5));
     await Assert.That(options.ProbeTimeout).IsEqualTo(TimeSpan.FromSeconds(5));
     await Assert.That(options.MinProbeSpacing).IsEqualTo(TimeSpan.FromSeconds(1));
+    await Assert.That(options.UnansweredProbes).IsEqualTo(3);
     await Assert.That(options.FaultWindow).IsNull();
     await Assert.That(new DatastoreConnectionOptionsValidator().Validate(null, options).Succeeded).IsTrue();
   }
@@ -49,6 +50,7 @@ public class DatastoreConnectionOptionsTests {
       ["Whizbang:DatastoreConnection:RetryInterval"] = "00:00:03",
       ["Whizbang:DatastoreConnection:ProbeTimeout"] = "00:00:04",
       ["Whizbang:DatastoreConnection:MinProbeSpacing"] = "00:00:00",
+      ["Whizbang:DatastoreConnection:UnansweredProbes"] = "7",
       ["Whizbang:DatastoreConnection:FaultWindow"] = "00:01:00",
     });
 
@@ -59,6 +61,7 @@ public class DatastoreConnectionOptionsTests {
     await Assert.That(options.RetryInterval).IsEqualTo(TimeSpan.FromSeconds(3));
     await Assert.That(options.ProbeTimeout).IsEqualTo(TimeSpan.FromSeconds(4));
     await Assert.That(options.MinProbeSpacing).IsEqualTo(TimeSpan.Zero);
+    await Assert.That(options.UnansweredProbes).IsEqualTo(7);
     await Assert.That(host.GetRequiredService<DatastoreConnectionMonitor>().FaultWindow).IsEqualTo(TimeSpan.FromMinutes(1));
   }
 
@@ -78,12 +81,13 @@ public class DatastoreConnectionOptionsTests {
       RetryInterval = TimeSpan.Zero,
       ProbeTimeout = TimeSpan.FromSeconds(-1),
       MinProbeSpacing = TimeSpan.FromSeconds(-1),
+      UnansweredProbes = 0,
       FaultWindow = TimeSpan.FromSeconds(-1),
     });
 
     List<string> failures = [.. result.Failures ?? []];
-    await Assert.That(failures).Count().IsEqualTo(5);
-    foreach (var key in new[] { "ProbeInterval", "RetryInterval", "ProbeTimeout", "MinProbeSpacing", "FaultWindow" }) {
+    await Assert.That(failures).Count().IsEqualTo(6);
+    foreach (var key in new[] { "ProbeInterval", "RetryInterval", "ProbeTimeout", "MinProbeSpacing", "UnansweredProbes", "FaultWindow" }) {
       await Assert.That(failures.Any(f => f.StartsWith("Whizbang:DatastoreConnection:" + key + " must", StringComparison.Ordinal))).IsTrue();
     }
     await Assert.That(() => new DatastoreConnectionOptionsValidator().Validate(null, null!)).Throws<ArgumentNullException>();

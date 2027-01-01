@@ -63,6 +63,9 @@ public class CanceledTickTests {
     private int _before = before;
     private int _calls;
 
+    /// <summary>What the tick under test throws: a cancellation, unless the test compares it with any other failure.</summary>
+    public Exception FailWith { get; init; } = new OperationCanceledException("a wait inside the tick was given up on");
+
     /// <summary>Completes when the tick was canceled.</summary>
     public Task Canceled => _canceled.Task;
 
@@ -78,7 +81,7 @@ public class CanceledTickTests {
       if (call == 1) {
         onCanceled();
         _canceled.TrySetResult();
-        throw new OperationCanceledException("a wait inside the tick was given up on");
+        throw FailWith;
       }
       if (call > 1) {
         _again.TrySetResult();
@@ -166,9 +169,19 @@ public class CanceledTickTests {
   [Test]
   [Timeout(60_000)]
   [MethodDataSource(nameof(Loops))]
-  public async Task ACancellationThatIsNotTheStop_CostsOneTick_NotTheLoopAsync(WorkerLoop loop, CancellationToken cancellationToken) {
+  public async Task ACancellationThatIsNotTheStop_CostsOneTick_NotTheLoopAsync(WorkerLoop loop, CancellationToken cancellationToken) =>
+    await _costsOneTickAsync(loop, new OperationCanceledException("a wait inside the tick was given up on"), cancellationToken);
+
+  /// <summary>The same as any other failure, which is what such a cancellation is.</summary>
+  [Test]
+  [Timeout(60_000)]
+  [MethodDataSource(nameof(Loops))]
+  public async Task AnyOtherFailure_CostsOneTickTooAsync(WorkerLoop loop, CancellationToken cancellationToken) =>
+    await _costsOneTickAsync(loop, new InvalidOperationException("the store refused"), cancellationToken);
+
+  private static async Task _costsOneTickAsync(WorkerLoop loop, Exception failure, CancellationToken cancellationToken) {
     var clock = new FakeTimeProvider(new DateTimeOffset(2026, 1, 1, 0, 0, 0, TimeSpan.Zero));
-    using var tick = new Tick(loop.Before, static () => { });
+    using var tick = new Tick(loop.Before, static () => { }) { FailWith = failure };
     using var worker = loop.Build(tick, clock);
 
     await worker.StartAsync(CancellationToken.None);
@@ -204,8 +217,12 @@ public class CanceledTickTests {
   /// </summary>
   [Test]
   [Timeout(60_000)]
-  public async Task ARequestedMaintenanceTickCanceled_IsAFailedTick_AndTheNextRequestStillRunsAsync(CancellationToken cancellationToken) {
-    using var tick = new Tick(int.MaxValue, static () => { });
+  [Arguments(true)]
+  [Arguments(false)]
+  public async Task ARequestedMaintenanceTickCanceled_IsAFailedTick_AndTheNextRequestStillRunsAsync(bool canceled, CancellationToken cancellationToken) {
+    using var tick = new Tick(int.MaxValue, static () => { }) {
+      FailWith = canceled ? new OperationCanceledException("given up on") : new InvalidOperationException("the store refused"),
+    };
     var waiting = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
     using var worker = new MaintenanceWorker(tick,
       Options.Create(new MaintenanceWorkerOptions { Enabled = true, FirstPassJitter = 0 }), NullLogger<MaintenanceWorker>.Instance) {

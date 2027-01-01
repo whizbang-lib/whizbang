@@ -464,7 +464,7 @@ public partial class OutboxDrainWorkerCoverageTests {
   }
 
   private static OutboxDrainWorker _identityLookupWorker(IServiceProvider sp, DrainChannel drain) =>
-    new OutboxDrainWorker(
+    new(
       scopeFactory: sp.GetRequiredService<IServiceScopeFactory>(),
       instanceProvider: new ServiceInstanceProvider(),
       drainChannel: drain,

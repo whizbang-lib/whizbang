@@ -20,7 +20,7 @@ using Whizbang.Core.Workers;
 namespace Whizbang.Core.Tests.OperatingMode;
 
 /// <summary>
-/// #2988: the instance watches its own datastore. The first failed probe stops it pulling messages, a whole fault window
+/// #2988: the instance watches its own datastore. The first probe that proves it gone stops it pulling messages, a whole fault window
 /// of failed probes disconnects it, and the first answered one returns it by itself. Everything runs on a clock the test
 /// moves, and each step waits for the probe it asserts: the next wait is armed before <c>Probed</c> is raised, so an
 /// advance after it always reaches the next probe.
@@ -31,6 +31,7 @@ namespace Whizbang.Core.Tests.OperatingMode;
 [NotInParallel(nameof(DatastoreConnectionMonitorTests))]
 public class DatastoreConnectionMonitorTests {
   private static readonly TimeSpan _interval = TimeSpan.FromSeconds(5);
+  private static readonly TimeSpan _spacing = TimeSpan.FromSeconds(1);
   private static readonly TimeSpan _window = TimeSpan.FromSeconds(30);
 
   private static FakeDbException _refused(string message = "connect to db.example failed") =>
@@ -198,7 +199,7 @@ public class DatastoreConnectionMonitorTests {
   public async Task AProbeThatDoesNotEnd_FailsAtItsTimeout_AndNoSecondOneIsStartedBesideItAsync(CancellationToken ct) {
     var timeout = TimeSpan.FromSeconds(4);
     var clock = new ArmingClock();
-    await using var host = new Host(new DatastoreConnectionOptions { ProbeTimeout = timeout }, clock: clock);
+    await using var host = new Host(new DatastoreConnectionOptions { ProbeTimeout = timeout, UnansweredProbes = 1 }, clock: clock);
     await host.StartAsync(ct);
     _ = clock.DrainArmed();
     var quiet = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -223,7 +224,7 @@ public class DatastoreConnectionMonitorTests {
 
   [Test]
   public async Task AProbeThatObservesItsToken_IsCanceledAtItsTimeoutAsync(CancellationToken ct) {
-    await using var host = new Host();
+    await using var host = new Host(new DatastoreConnectionOptions { UnansweredProbes = 1 });
     await host.StartAsync(ct);
     var canceled = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
     host.Probe.Script(async token => {
@@ -237,6 +238,113 @@ public class DatastoreConnectionMonitorTests {
     await canceled.Task.WaitAsync(ct);
 
     await Assert.That(found.Reason).IsEqualTo(DatastoreFailureReasons.CONNECT_TIMEOUT);
+  }
+
+  [Test]
+  public async Task AProbeThatProvesNothing_IsAskedAgain_AndOnlyARunOfThemStopsPullingAsync(CancellationToken ct) {
+    await using var host = new Host(new DatastoreConnectionOptions { FaultWindow = TimeSpan.FromSeconds(2) });
+    await host.StartAsync(ct);
+    host.Probe.Fail(new TimeoutException("no answer in time"));
+
+    var first = await host.AdvanceToNextProbeAsync(_interval, ct);
+    var second = await host.AdvanceToNextProbeAsync(_spacing, ct);
+    await Assert.That(host.Connection.IsReachable).IsTrue();
+    var third = await host.AdvanceToNextProbeAsync(_spacing, ct);
+
+    await Assert.That(first).IsEqualTo(DatastoreCondition.Connected);
+    await Assert.That(second).IsEqualTo(DatastoreCondition.Connected);
+    await Assert.That(third.Reachable).IsFalse();
+    await Assert.That(third.Reason).IsEqualTo(DatastoreFailureReasons.CONNECT_TIMEOUT);
+    await Assert.That(third.Disconnected).IsTrue().Because("the window is measured from the first probe of the run");
+    await Assert.That(host.Logger.Collector.GetSnapshot().Count(l => l.Id.Id == 7)).IsEqualTo(2);
+  }
+
+  [Test]
+  public async Task AnAnsweredProbe_StartsTheRunAgainAsync(CancellationToken ct) {
+    await using var host = new Host();
+    await host.StartAsync(ct);
+    for (var i = 0; i < 4; i++) {
+      host.Probe.Fail(new TimeoutException());
+      await host.AdvanceToNextProbeAsync(_interval, ct);
+      await host.AdvanceToNextProbeAsync(_spacing, ct);
+      host.Probe.Answer();
+      await host.AdvanceToNextProbeAsync(_spacing, ct);
+    }
+
+    await Assert.That(host.Connection.IsReachable).IsTrue();
+    await Assert.That(host.Logger.Collector.GetSnapshot().Count(l => l.Id.Id == 2)).IsEqualTo(0);
+  }
+
+  [Test]
+  public async Task AProbeThatGoesUnanswered_WhileOtherWorkIsAnswered_CountsForNothing_HoweverLongAsync(CancellationToken ct) {
+    await using var host = new Host(new DatastoreConnectionOptions { UnansweredProbes = 1, FaultWindow = TimeSpan.Zero });
+    await host.StartAsync(ct);
+    host.Probe.Script(_ => {
+      host.Probe.AnswerOtherWork();
+      return Task.FromException(new TimeoutException());
+    });
+
+    for (var i = 0; i < 20; i++) {
+      await Assert.That(await host.AdvanceToNextProbeAsync(_interval, ct)).IsEqualTo(DatastoreCondition.Connected);
+    }
+
+    await Assert.That(host.Engine.Mode).IsEqualTo(OperatingModes.NORMAL);
+    await Assert.That(host.Logger.Collector.GetSnapshot().Count(l => l.Id.Id == 6)).IsEqualTo(20);
+  }
+
+  [Test]
+  public async Task WorkAnsweredBetweenTwoQuickFailures_EndsTheRun_ButWorkAnsweredBeforeTheFirstDoesNotAsync(CancellationToken ct) {
+    await using var host = new Host(new DatastoreConnectionOptions { UnansweredProbes = 2 });
+    await host.StartAsync(ct);
+    host.Probe.Fail(FakeDbException.WithSqlState("08006"));
+    await host.AdvanceToNextProbeAsync(_interval, ct);
+    host.Probe.AnswerOtherWork();
+    await Assert.That((await host.AdvanceToNextProbeAsync(_spacing, ct)).Reachable).IsTrue();
+
+    host.Probe.AnswerOtherWork();
+    await host.AdvanceToNextProbeAsync(_interval, ct);
+    var second = await host.AdvanceToNextProbeAsync(_spacing, ct);
+
+    await Assert.That(second.Reachable).IsFalse().Because("what was answered before the run began says nothing about it");
+  }
+
+  [Test]
+  public async Task ARefusedConnection_IsActedOnAtOnce_WhateverElseWasAnsweredAsync(CancellationToken ct) {
+    await using var host = new Host();
+    await host.StartAsync(ct);
+    host.Probe.Script(_ => {
+      host.Probe.AnswerOtherWork();
+      return Task.FromException(_refused());
+    });
+
+    await Assert.That((await host.AdvanceToNextProbeAsync(_interval, ct)).Reachable).IsFalse();
+  }
+
+  [Test]
+  public async Task OnceUnreachable_ATimeoutChangesNothing_AndOtherWorkAnsweredBringsItBackAsync(CancellationToken ct) {
+    await using var host = new Host();
+    await host.StartAsync(ct);
+    host.Probe.Fail(_refused());
+    await host.AdvanceToNextProbeAsync(_interval, ct);
+    host.Probe.Fail(new TimeoutException());
+    await Assert.That((await host.AdvanceToNextProbeAsync(_interval, ct)).Reason).IsEqualTo(DatastoreFailureReasons.CONNECT_TIMEOUT);
+
+    host.Probe.AnswerOtherWork();
+    var found = await host.AdvanceToNextProbeAsync(_interval, ct);
+    await host.AppliedAsync(found, ct);
+
+    await Assert.That(found).IsEqualTo(DatastoreCondition.Connected);
+    await Assert.That(host.Connection.IsReachable).IsTrue();
+  }
+
+  [Test]
+  public async Task IsWatching_IsTrueFromTheFirstProbeToTheStopAsync(CancellationToken ct) {
+    await using var host = new Host();
+    await Assert.That(host.Monitor.IsWatching).IsFalse();
+    await host.StartAsync(ct);
+    await Assert.That(host.Monitor.IsWatching).IsTrue();
+    await host.Monitor.StopAsync(ct);
+    await Assert.That(host.Monitor.IsWatching).IsFalse();
   }
 
   [Test]
@@ -435,8 +543,13 @@ public class DatastoreConnectionMonitorTests {
     private readonly List<(int Count, TaskCompletionSource Signal)> _waits = [];
     private volatile Func<CancellationToken, Task> _script = static _ => Task.CompletedTask;
     private int _started;
+    private long _answers;
 
     public int Started => Volatile.Read(ref _started);
+    public long AnswersSeen => Volatile.Read(ref _answers);
+
+    /// <summary>A statement of the instance's own work is answered.</summary>
+    public void AnswerOtherWork() => Interlocked.Increment(ref _answers);
     public void Answer() => _script = static _ => Task.CompletedTask;
     public void Fail(Exception failure) => _script = _ => Task.FromException(failure);
     public void Script(Func<CancellationToken, Task> script) => _script = script;

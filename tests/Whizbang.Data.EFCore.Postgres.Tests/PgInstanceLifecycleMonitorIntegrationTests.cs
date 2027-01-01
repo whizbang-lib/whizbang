@@ -38,10 +38,12 @@ public class PgInstanceLifecycleMonitorIntegrationTests : EFCoreTestBase {
 
   /// <summary>Publishes by throwing — the announce path's failure and shutdown arms.</summary>
   private sealed class ThrowingBus(Exception toThrow) : ISignalBus {
+    public Action OnPublish { get; init; } = static () => { };
     public int Attempts { get; private set; }
     public ValueTask PublishAsync<TSignal>(TSignal signal, SignalTarget target = default, CancellationToken cancellationToken = default)
       where TSignal : ISignal {
       Attempts++;
+      OnPublish();
       return ValueTask.FromException(toThrow);
     }
     public ISignalSubscription Subscribe<TSignal>(Func<TSignal, ValueTask> handler) where TSignal : ISignal
@@ -54,12 +56,14 @@ public class PgInstanceLifecycleMonitorIntegrationTests : EFCoreTestBase {
   /// exception, then succeeds: the retract path's failure and shutdown arms.
   /// </summary>
   private sealed class RetractFailingOnceBus(Exception toThrow) : ISignalBus {
+    public Action OnFailure { get; init; } = static () => { };
     private bool _failed;
     public List<Type> Published { get; } = [];
     public ValueTask PublishAsync<TSignal>(TSignal signal, SignalTarget target = default, CancellationToken cancellationToken = default)
       where TSignal : ISignal {
       if (typeof(TSignal) == typeof(InstanceJoinedSignal) && !_failed) {
         _failed = true;
+        OnFailure();
         return ValueTask.FromException(toThrow);
       }
       Published.Add(typeof(TSignal));
@@ -172,11 +176,12 @@ public class PgInstanceLifecycleMonitorIntegrationTests : EFCoreTestBase {
     // object — the next process starts with an empty set and re-detects the same stale row.
     // What must not happen is the shutdown being absorbed as a publish failure, which would keep
     // the tick loop running against a bus that is going away.
-    var bus = new ThrowingBus(new OperationCanceledException());
+    using var stopping = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+    var bus = new ThrowingBus(new OperationCanceledException()) { OnPublish = stopping.Cancel };
     await _insertHeartbeatAsync(Guid.CreateVersion7(), TimeSpan.FromMinutes(30));
-    var monitor = _createMonitor(bus);
+    using var monitor = _createMonitor(bus);
 
-    await Assert.That(async () => await monitor.TickForTestsAsync(cancellationToken))
+    await Assert.That(async () => await monitor.TickForTestsAsync(stopping.Token))
       .Throws<OperationCanceledException>()
       .Because("the announcement is not retryable work when the host is on its way down");
     await Assert.That(bus.Attempts).IsEqualTo(1)
@@ -184,42 +189,41 @@ public class PgInstanceLifecycleMonitorIntegrationTests : EFCoreTestBase {
              + "the dead list on a stopping host");
   }
 
+  /// <summary>
+  /// #3445: a publish that ends canceled while nobody is stopping the monitor is a failed publish. Taken for the stop it
+  /// ended the monitor; and the death, already marked as announced, would never have been announced again.
+  /// </summary>
+  [Test]
+  [Timeout(60000)]
+  public async Task Tick_PublishCanceledWithoutAStop_AnnouncesTheDeathAgainAtTheNextTickAsync(CancellationToken cancellationToken) {
+    var bus = new ThrowingBus(new OperationCanceledException("the publish was given up on"));
+    await _insertHeartbeatAsync(Guid.CreateVersion7(), TimeSpan.FromMinutes(30));
+    using var monitor = _createMonitor(bus);
+
+    await monitor.TickForTestsAsync(cancellationToken);
+    await monitor.TickForTestsAsync(cancellationToken);
+
+    await Assert.That(bus.Attempts).IsGreaterThanOrEqualTo(2);
+    await Assert.That(monitor.AnnouncedDeaths).IsEmpty();
+  }
+
+  /// <summary>The stop's own cancellation inside a publish ends the hosted loop, quietly and at once.</summary>
   [Test]
   [Timeout(60000)]
   public async Task ExecuteAsync_PublishCanceledByShutdown_EndsTheTickLoopAsync(
       CancellationToken cancellationToken) {
-    // Same cancellation as the tick-level test above, but observed through the hosted loop, which
-    // is where it decides the monitor's fate. Note what is NOT done here: the monitor's own
-    // stopping token is never cancelled. The loop condition therefore stays true forever, and the
-    // five-second inter-tick delay never faults — so the ONLY way this loop can end is the tick's
-    // cancellation being read as "the host is stopping" rather than as "this tick failed, try
-    // again". Absorb it as a tick failure and the monitor scans on a dying bus indefinitely; the
-    // task below would simply never complete.
-    var bus = new ThrowingBus(new OperationCanceledException());
+    using var stopping = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+    var bus = new ThrowingBus(new OperationCanceledException()) { OnPublish = stopping.Cancel };
     await _insertHeartbeatAsync(Guid.CreateVersion7(), TimeSpan.FromMinutes(30));
-    var monitor = _createMonitor(bus);
+    using var monitor = _createMonitor(bus);
 
-    await monitor.StartAsync(cancellationToken);
-    try {
-      var loop = monitor.ExecuteTask;
-      await Assert.That(loop is null).IsFalse()
-        .Because("BackgroundService publishes its loop task from StartAsync — without it there is nothing to observe");
+    await monitor.StartAsync(stopping.Token);
+    await monitor.ExecuteTask!.WaitAsync(cancellationToken).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
 
-      await loop!.WaitAsync(TimeSpan.FromSeconds(30), cancellationToken)
-        .ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
-
-      await Assert.That(loop.IsCompleted).IsTrue()
-        .Because("a canceled publish must end the monitor loop; with the stopping token still uncanceled, nothing else could have ended it");
-      await Assert.That(loop.IsFaulted).IsFalse()
-        .Because("shutdown is an orderly exit, not a crash — the cancellation must not escape the loop as a fault the host reports");
-      await Assert.That(bus.Attempts).IsEqualTo(1)
-        .Because("the loop stops at the first canceled publish instead of coming back around for another scan");
-    } finally {
-      // Bounded so a regression that leaves the loop running fails on the assertions above
-      // rather than hanging the suite in StopAsync's wait on the loop task.
-      using var stopCts = new CancellationTokenSource(TimeSpan.FromSeconds(30));
-      await monitor.StopAsync(stopCts.Token);
-    }
+    await Assert.That(monitor.ExecuteTask.IsFaulted).IsFalse()
+      .Because("shutdown is an orderly exit, not a crash — the cancellation must not escape the loop as a fault the host reports");
+    await Assert.That(bus.Attempts).IsEqualTo(1)
+      .Because("the loop stops at the first canceled publish instead of coming back around for another scan");
   }
 
   // ============================================================
@@ -356,14 +360,33 @@ public class PgInstanceLifecycleMonitorIntegrationTests : EFCoreTestBase {
   public async Task Tick_RetractionCanceledByShutdown_SurfacesRatherThanRetryingAsync(CancellationToken cancellationToken) {
     var id = Guid.CreateVersion7();
     await _insertHeartbeatAsync(id, TimeSpan.FromMinutes(10));
-    var bus = new RetractFailingOnceBus(new OperationCanceledException("shutting down"));
+    using var stopping = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+    var bus = new RetractFailingOnceBus(new OperationCanceledException("shutting down")) { OnFailure = stopping.Cancel };
     var monitor = _createMonitor(bus);
     await monitor.TickForTestsAsync(cancellationToken);
     await _insertHeartbeatAsync(id, TimeSpan.Zero);
 
-    await Assert.That(async () => await monitor.TickForTestsAsync(cancellationToken))
+    await Assert.That(async () => await monitor.TickForTestsAsync(stopping.Token))
       .Throws<OperationCanceledException>()
       .Because("shutdown is not a transport failure to retry; it ends the tick loop");
+  }
+
+  /// <summary>#3445: a retraction canceled without a stop is retried, as one that failed is.</summary>
+  [Test]
+  [Timeout(60000)]
+  public async Task Tick_RetractionCanceledWithoutAStop_IsRetriedAtTheNextTickAsync(CancellationToken cancellationToken) {
+    var id = Guid.CreateVersion7();
+    await _insertHeartbeatAsync(id, TimeSpan.FromMinutes(10));
+    var bus = new RetractFailingOnceBus(new OperationCanceledException("the publish was given up on"));
+    using var monitor = _createMonitor(bus);
+    await monitor.TickForTestsAsync(cancellationToken);
+    await _insertHeartbeatAsync(id, TimeSpan.Zero);
+
+    await monitor.TickForTestsAsync(cancellationToken);
+    await monitor.TickForTestsAsync(cancellationToken);
+
+    await Assert.That(bus.Published).Contains(typeof(InstanceJoinedSignal));
+    await Assert.That(monitor.AnnouncedDeaths.Contains(id)).IsFalse();
   }
 
   [Test]

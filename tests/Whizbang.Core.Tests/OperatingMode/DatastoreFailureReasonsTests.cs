@@ -39,6 +39,12 @@ public class DatastoreFailureReasonsTests {
   [Arguments(SocketError.HostUnreachable, DatastoreFailureReasons.HOST_UNREACHABLE)]
   [Arguments(SocketError.NetworkUnreachable, DatastoreFailureReasons.HOST_UNREACHABLE)]
   [Arguments(SocketError.ConnectionReset, DatastoreFailureReasons.CONNECTION_LOST)]
+  [Arguments(SocketError.SocketError, DatastoreFailureReasons.CONNECTION_LOST)]
+  [Arguments(SocketError.HostDown, DatastoreFailureReasons.CONNECTION_LOST)]
+  [Arguments(SocketError.TooManyOpenSockets, DatastoreFailureReasons.CONNECTION_LOST)]
+  [Arguments(SocketError.TypeNotFound, DatastoreFailureReasons.CONNECTION_LOST)]
+  [Arguments(SocketError.NoRecovery, DatastoreFailureReasons.CONNECTION_LOST)]
+  [Arguments(SocketError.OperationAborted, DatastoreFailureReasons.CONNECTION_LOST)]
   public async Task ASocketErrorUnderTheDriversException_NamesItsReasonAsync(SocketError error, string reason) {
     var failure = FakeDbException.WithSqlState(null, message: "failed to connect", inner: new SocketException((int)error));
 
@@ -70,5 +76,13 @@ public class DatastoreFailureReasonsTests {
     await Assert.That(DatastoreFailureReasons.All).Count().IsEqualTo(9);
     await Assert.That(DatastoreFailureReasons.All).DoesNotContain(DatastoreFailureReasons.NONE);
     await Assert.That(() => DatastoreFailureReasons.Of(null!)).Throws<ArgumentNullException>();
+  }
+
+  /// <summary>Only what a busy datastore never looks like is acted on at once.</summary>
+  [Test]
+  public async Task OnlyProofThatNothingCanBeReached_IsConclusiveAsync() {
+    await Assert.That(DatastoreFailureReasons.All.Where(DatastoreFailureReasons.IsConclusive)).IsEquivalentTo([
+      DatastoreFailureReasons.CONNECTION_REFUSED, DatastoreFailureReasons.HOST_UNREACHABLE, DatastoreFailureReasons.SERVER_SHUTTING_DOWN,
+    ]);
   }
 }
