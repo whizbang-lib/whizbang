@@ -56,6 +56,11 @@ public sealed partial class PgDurableSignalTailWorker(
   private readonly ICoordinationDataSource? _notificationDataSource = notificationDataSource;
   private readonly ProbeCadenceMetrics? _probeMetrics = probeMetrics;
   private readonly TimeProvider _time = timeProvider ?? TimeProvider.System;
+
+  /// <summary>Opens the worker's connections; a test replaces it to decide how an open ends.</summary>
+  internal Func<NotificationConnectionPlan, CancellationToken, ValueTask<Npgsql.NpgsqlConnection>> Opener { get; init; } =
+    static (plan, cancellationToken) => plan.OpenAsync(cancellationToken);
+
   // Initializers run in declaration order, so the _options initializer above has already refused a null.
   private readonly Whizbang.Core.Workers.AdaptiveIdleBackoff _cadence = CreateBackoff(options.Value);
 
@@ -107,7 +112,7 @@ public sealed partial class PgDurableSignalTailWorker(
     // history. If a cursor row already exists (this pod's second boot), leave it alone.
     try {
       await _initializeCursorAsync(plan, stoppingToken);
-    } catch (OperationCanceledException) {
+    } catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested) {
       return;
     } catch (Exception ex) {
       LogInitializeCursorFailed(_logger, ex);
@@ -117,7 +122,7 @@ public sealed partial class PgDurableSignalTailWorker(
       var delivered = 0;
       try {
         delivered = await TickOnceAsync(plan, stoppingToken);
-      } catch (OperationCanceledException) {
+      } catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested) {
         break;
       } catch (Exception ex) {
         LogTickFailed(_logger, ex);
@@ -136,7 +141,7 @@ public sealed partial class PgDurableSignalTailWorker(
   }
 
   private async Task _initializeCursorAsync(NotificationConnectionPlan plan, CancellationToken ct) {
-    await using var conn = await plan.OpenAsync(ct);
+    await using var conn = await Opener(plan, ct);
     await using var cmd = new WhizbangNpgsqlCommand(@"
       INSERT INTO wh_signal_cursors (instance_id, last_delivered_signal_id, updated_at)
       VALUES (@instance_id, COALESCE((SELECT MAX(id) FROM wh_signals), 0), NOW())
@@ -156,7 +161,7 @@ public sealed partial class PgDurableSignalTailWorker(
       return 0;   // no signal types discovered, nothing to dispatch
     }
 
-    await using var conn = await plan.OpenAsync(ct);
+    await using var conn = await Opener(plan, ct);
 
     // Fetch rows > cursor scoped to this instance (broadcast OR my instance-target).
     // ORDER BY id caps memory and preserves emission order; batch size prevents runaway

@@ -5518,7 +5518,12 @@ public partial class PerspectiveWorker(
     try {
       while (!ct.IsCancellationRequested) {
         await Task.Delay(_streamLockOptions.KeepAliveInterval, _timeProvider, ct);
-        await _streamLocker.RenewLockAsync(streamId, perspectiveName, _instanceProvider.InstanceId, ct);
+        try {
+          await _streamLocker.RenewLockAsync(streamId, perspectiveName, _instanceProvider.InstanceId, ct);
+        } catch (OperationCanceledException ex) when (!ct.IsCancellationRequested) {
+          // The renewal's own wait was given up on (#3445). Ending here would let the lock lapse under a rewind that goes on.
+          LogLockRenewalCanceled(_logger, ex, perspectiveName, streamId);
+        }
       }
     } catch (OperationCanceledException) {
       // Expected when the operation completes and keepalive is stopped
@@ -6327,6 +6332,10 @@ public partial class PerspectiveWorker(
     Message = "Rewind of {PerspectiveName} on stream {StreamId} (trigger {TriggerEventId}) found no event to apply here, but the store "
             + "holds a newer rewind or an event the perspective reads: its queued rows are left for the next lease (#3464)")]
   private static partial void LogEmptyRewindNotSettled(ILogger logger, string perspectiveName, Guid streamId, Guid triggerEventId);
+
+  [LoggerMessage(EventId = 106, Level = LogLevel.Warning,
+    Message = "Renewing the lock of {PerspectiveName} on stream {StreamId} was canceled with nobody stopping it; the next interval renews it again")]
+  private static partial void LogLockRenewalCanceled(ILogger logger, Exception exception, string perspectiveName, Guid streamId);
 
   // Called from PerspectiveWorker.LeasedWithoutFailure.cs; declared here for the same reason (#2484).
   [LoggerMessage(EventId = 94, Level = LogLevel.Warning,

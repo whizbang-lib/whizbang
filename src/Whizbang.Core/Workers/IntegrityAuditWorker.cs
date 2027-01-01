@@ -76,7 +76,7 @@ public sealed partial class IntegrityAuditWorker(
       }
       try {
         askedNobody = await _runAuditCoreAsync(forceFullCompare: false, forceRecheck: false, stoppingToken);
-      } catch (OperationCanceledException) {
+      } catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested) {
         break;
       } catch (Exception ex) {
         LogError(_logger, ex);

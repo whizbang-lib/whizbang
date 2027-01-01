@@ -95,7 +95,7 @@ public sealed partial class MaintenanceWorker {
       }
       try {
         await RunRequestedTickAsync(ct).ConfigureAwait(false);
-      } catch (Exception ex) when (ex is not OperationCanceledException) {
+      } catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested) {
         LogRunRequestTickFailed(_logger, ex);
       }
     }

@@ -156,7 +156,7 @@ public sealed partial class TableStatisticsCollector(
         CycleCompleted?.Invoke();
       } catch (ObjectDisposedException) {
         break;  // Host is shutting down — exit the collection loop
-      } catch (Exception ex) when (ex is not OperationCanceledException) {
+      } catch (Exception ex) when (ex is not OperationCanceledException || !stoppingToken.IsCancellationRequested) {
         LogCollectionError(_logger, ex);
       }
 

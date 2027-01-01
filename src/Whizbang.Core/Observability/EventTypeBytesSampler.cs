@@ -92,7 +92,7 @@ public sealed partial class EventTypeBytesSampler(
         SampleCompleted?.Invoke(sample is not null);
       } catch (ObjectDisposedException) {
         return;  // the host is shutting down
-      } catch (Exception ex) when (ex is not OperationCanceledException) {
+      } catch (Exception ex) when (ex is not OperationCanceledException || !stoppingToken.IsCancellationRequested) {
         LogSampleFailed(_logger, ex);
       }
 
@@ -117,7 +117,7 @@ public sealed partial class EventTypeBytesSampler(
       database = await provider.GetDatabaseNameAsync(stoppingToken).ConfigureAwait(false);
     } catch (ObjectDisposedException) {
       return null;  // the host is shutting down
-    } catch (Exception ex) when (ex is not OperationCanceledException) {
+    } catch (Exception ex) when (ex is not OperationCanceledException || !stoppingToken.IsCancellationRequested) {
       LogDatabaseNotNamed(_logger, ex);
       database = null;
     }

@@ -282,7 +282,7 @@ public sealed partial class OutboxDrainWorker : BackgroundService {
       await using var initScope = _scopeFactory.CreateAsyncScope();
       var initCoordinator = initScope.ServiceProvider.GetRequiredService<IWorkCoordinator>();
       _localServiceId = await initCoordinator.GetLocalServiceIdAsync(stoppingToken);
-    } catch (OperationCanceledException) {
+    } catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested) {
       return;
     } catch (Exception ex) {
       // Best-effort: leave _localServiceId at Guid.Empty if the lookup fails. Downstream

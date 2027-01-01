@@ -334,7 +334,7 @@ public sealed partial class PgCommitOrderStamperWorker(
           await _leadAsRoleHolderAsync(grant, resolution, stoppingToken);
         }
         _ = await _vacancy.WaitAsync(_stamperOptions.LeaderElectionRetry, stoppingToken);
-      } catch (OperationCanceledException) {
+      } catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested) {
         break;
       } catch (Exception ex) {
         LogIterationError(_logger, ex.Message, resolution.Source, _notificationOptions.ConnectionStringKey ?? "(unset)");

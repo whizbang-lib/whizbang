@@ -107,7 +107,7 @@ public sealed partial class ScheduleWorker : BackgroundService, Whizbang.Core.Ru
         await ArmTimerOnceAsync(stoppingToken);
         // #2575: a schedule no instance fires is reported, not left silent.
         _ = await CheckOverdueOnceAsync(stoppingToken);
-      } catch (OperationCanceledException) {
+      } catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested || RunPermit.State == Whizbang.Core.RunControl.RunState.Stopped) {
         break;
       } catch (Exception ex) {
         LogTickFailed(_logger, ex);

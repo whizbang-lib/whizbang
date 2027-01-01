@@ -226,7 +226,7 @@ public partial class DeadLetterRecoveryWorker(
     if (campaignMode != RetryHeldOnStartupMode.Off) {
       try {
         await _startHeldCampaignAsync(campaignMode, stoppingToken).ConfigureAwait(false);
-      } catch (OperationCanceledException) {
+      } catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested) {
         return;
       } catch (Exception ex) {
         LogError(_logger, ex);
@@ -244,7 +244,7 @@ public partial class DeadLetterRecoveryWorker(
       try {
         await _scanOnceAsync(stoppingToken);
         Interlocked.Increment(ref _totalScans);
-      } catch (OperationCanceledException) {
+      } catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested) {
         break;
       } catch (Exception ex) {
         LogError(_logger, ex);

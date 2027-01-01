@@ -36,7 +36,7 @@ public sealed partial class SubscriptionExpansionWorker(
   protected override async Task ExecuteAsync(CancellationToken stoppingToken) {
     try {
       await RunOnceAsync(stoppingToken);
-    } catch (OperationCanceledException) {
+    } catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested) {
       // shutdown during startup — nothing to do
     } catch (Exception ex) {
       // Non-fatal: the expansion stays recorded (or re-detects next boot); the audit phases
