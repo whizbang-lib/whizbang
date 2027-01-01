@@ -86,6 +86,50 @@ public partial class PerspectiveWorkerDeepPathDrainTests {
     await Assert.That(harness.FailureCapture.Items).IsEmpty();
   }
 
+  /// <summary>
+  /// #2837: an event is queued for every perspective that applies something its converter can make. This build knows what it
+  /// became, so a row whose perspective doesn't apply that is done; no newer instance reads it any other way.
+  /// </summary>
+  [Test]
+  [Timeout(30000)]
+  public async Task DrainMode_ARowWhoseEventWasConvertedToATypeItsPerspectiveDoesNotRead_IsCompletedAsync(CancellationToken cancellationToken) {
+    var (streamId, eventId, work) = (Guid.CreateVersion7(), Guid.CreateVersion7(), Guid.CreateVersion7());
+    var coordinator = new DrainWorkCoordinator();
+    coordinator.EnqueueStreamEvents([_raw(streamId, eventId, work) with { EventType = TypeNameFormatter.Format(typeof(ReplacedByDeepEvent)) }]);
+    var eventStore = new DrainEventStore();
+    eventStore.EnqueueDeserialized([_envelope(eventId, new UnreadDeepEvent("what it became"))]);
+    var runner = new DrainRunner();
+    var registry = new MultiRunnerRegistry([typeof(DrainDeepEvent), typeof(UnreadDeepEvent)], [typeof(DrainDeepEvent)]);
+    registry.Add(PERSPECTIVE, runner);
+    var (worker, harness, _) = _createWorker(coordinator, eventStore, registry, registryFactory: _ => registry, upcasters: new EventUpcasterPipeline([new DecliningConverter()]));
+
+    await _drainOnceAsync(worker, harness, streamId, harness.CompletionCapture.WaitForEventWorkIdsAsync(_signalWait, work), cancellationToken);
+
+    await Assert.That(runner.RewindCalls).IsEmpty();
+    await Assert.That(runner.RunWithEventsCallCount).IsEqualTo(0);
+    await Assert.That(harness.FailureCapture.Items).IsEmpty();
+  }
+
+  /// <summary>The rewind a flagged cursor asks for is found by its queued row, so that row is the rewind's to complete.</summary>
+  [Test]
+  [Timeout(30000)]
+  public async Task DrainMode_ARowAConverterDeclined_IsLeftToTheRewindItsCursorAsksForAsync(CancellationToken cancellationToken) {
+    var (streamId, trigger, work) = (Guid.CreateVersion7(), Guid.CreateVersion7(), Guid.CreateVersion7());
+    var coordinator = _flaggedAt(streamId, trigger);
+    coordinator.EnqueueStreamEvents([_raw(streamId, trigger, work) with { EventType = TypeNameFormatter.Format(typeof(ReplacedByDeepEvent)) }]);
+    var eventStore = new DrainEventStore();
+    eventStore.EnqueueDeserialized([]);
+    eventStore.EnqueueDeserialized([_envelope(trigger, new ReplacedByDeepEvent())]);
+    var runner = new DrainRunner { RewindCompletionStatus = PerspectiveProcessingStatus.None };
+    var (worker, harness, _) = _createWorker(coordinator, eventStore, _registry(runner), upcasters: new EventUpcasterPipeline([new DecliningConverter()]));
+
+    await _drainOnceAsync(worker, harness, streamId, coordinator.FirstCompletion, cancellationToken);
+
+    await Assert.That(runner.RewindCalls.Count).IsEqualTo(1);
+    await Assert.That(harness.CompletionCapture.EventWorkIds).IsEmpty().Because("completed, nothing would bring the worker back to a rewind that did not finish");
+    await Assert.That(harness.FailureCapture.Items).IsEmpty();
+  }
+
   [Test]
   [Timeout(30000)]
   public async Task DrainMode_AFlaggedCursorWhoseRewindThrows_FailsItsRowsForTheBoundedRetryAsync(CancellationToken cancellationToken) {
