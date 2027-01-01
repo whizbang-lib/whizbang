@@ -1,0 +1,87 @@
+// Copyright (c) whizbang-lib contributors.
+// SPDX-License-Identifier: MIT
+
+using System.Collections.Concurrent;
+using System.Diagnostics.CodeAnalysis;
+using Whizbang.Core.Observability;
+using Whizbang.Core.Serialization;
+
+namespace Whizbang.Core.Messaging;
+
+/// <summary>
+/// The names other services use for messages this one has under an earlier name (#3375): a message renamed by a service that was
+/// deployed first arrives under a name nothing here was built with, and says which message it is by its key. Once learned, the
+/// name is one more former name of the type: what reads, queues, subscribes to or rebuilds the message finds it.
+/// </summary>
+/// <remarks>
+/// Only a name nothing here knows is learned, and only for a key that is a message's here, so what a sender says can't change
+/// what a name already means. The names come from outside, so there is a limit to them. They are never put in the generated
+/// tables, which other code takes as the build's own.
+/// </remarks>
+/// <docs>fundamentals/events/message-contract-versions</docs>
+/// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/LearnedMessageNamesTests.cs</tests>
+[TypeNameAuthority]
+internal sealed class LearnedMessageNames {
+  /// <summary>More names than any one service's messages are renamed to.</summary>
+  public const int LIMIT = 1_000;
+
+  /// <summary>What this process has learned.</summary>
+  public static LearnedMessageNames Registered { get; } = new();
+
+  private readonly Lock _gate = new();
+  private readonly ConcurrentDictionary<string, Type> _types = new(StringComparer.Ordinal);
+
+  /// <summary>Whether none was learned, as in a process whose senders renamed nothing.</summary>
+  public bool IsEmpty => _types.IsEmpty;
+
+  /// <summary>Each learned name, with the type it is read as.</summary>
+  public IReadOnlyCollection<KeyValuePair<string, Type>> All => [.. _types];
+
+  /// <summary>Learns <paramref name="storedName"/>, when <paramref name="contract"/> says it is a message this service has.</summary>
+  /// <param name="storedName">The name as stored or sent.</param>
+  /// <param name="contract">What the sender said of the message, or null when it said nothing.</param>
+  /// <returns>True when the name was learned now.</returns>
+  public bool Learn(string storedName, MessageContractStamp? contract) {
+    ArgumentNullException.ThrowIfNull(storedName);
+    if (contract?.Key is not { Length: > 0 } key || storedName.Length == 0 || JsonContextRegistry.TryGetTypeByName(storedName, out _)) {
+      return false;
+    }
+    var types = _typesOf(key);
+    if (types.Count == 0) {
+      return false;
+    }
+    var type = types.FirstOrDefault(type => _versionOf(type) == contract.Version) ?? types[0];
+    lock (_gate) {
+      return _types.Count <= LIMIT && _types.TryAdd(EventTypeMatchingHelper.NormalizeTypeName(storedName), type);
+    }
+  }
+
+  /// <summary>The type a learned name is read as.</summary>
+  /// <param name="storedName">The name as stored or sent.</param>
+  /// <param name="type">The type, when this returns true.</param>
+  public bool TryGet(string storedName, [NotNullWhen(true)] out Type? type) {
+    type = null;
+    return !_types.IsEmpty && storedName.Length > 0 && _types.TryGetValue(EventTypeMatchingHelper.NormalizeTypeName(storedName), out type);
+  }
+
+  /// <summary>
+  /// Whether a message says it is another message here than the one of its name. Two messages of this service swapped names in
+  /// the sender's build: read by its name it would be the wrong one.
+  /// </summary>
+  /// <param name="storedName">The name as stored or sent.</param>
+  /// <param name="contract">What the sender said of the message, or null when it said nothing.</param>
+  public static bool IsAnothersName(string storedName, MessageContractStamp? contract) =>
+    contract?.Key is { Length: > 0 } key
+    && JsonContextRegistry.TryGetTypeByName(storedName, out var named)
+    && _typesOf(key).Contains(named);
+
+  // The newest version first. A message nothing was declared for is version 1 of one named after its type.
+  private static IReadOnlyList<Type> _typesOf(string key) {
+    if (MessageContracts.Registered.TypesOf(key) is { Count: > 0 } declared) {
+      return declared;
+    }
+    return StoredTypeResolver.TryResolveInAnyAssembly(key, out var type) && (MessageContracts.Registered.Of(type)?.Key ?? key) == key ? [type] : [];
+  }
+
+  private static int _versionOf(Type type) => MessageContracts.Registered.Of(type)?.Version ?? 1;
+}
