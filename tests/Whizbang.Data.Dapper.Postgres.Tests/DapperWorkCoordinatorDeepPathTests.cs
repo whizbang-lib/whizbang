@@ -3,6 +3,7 @@
 
 using System.Text.Json;
 using Dapper;
+using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using Npgsql;
 using TUnit.Assertions;
@@ -477,10 +478,12 @@ public class DapperWorkCoordinatorDeepPathTests : PostgresTestBase {
   /// report; this one wrote it, which took Completed and the rewind flag off the cursor.
   /// </summary>
   [Test]
-  [Arguments(false)]
-  [Arguments(true)]
-  public async Task AReportThatNamesNoEvent_LeavesTheCursorAsItIsAsync(bool failed) {
-    var c = _build();
+  [Arguments(false, true)]
+  [Arguments(true, true)]
+  [Arguments(true, false)]
+  public async Task AReportThatNamesNoEvent_LeavesTheCursorAsItIsAsync(bool failed, bool logged) {
+    var logger = new NoEventReportLogger();
+    var c = new DapperWorkCoordinator(ConnectionString, _jsonOptions, logged ? logger : null);
     const string perspective = "NoEventReportedPerspective";
     var streamId = (Guid)TrackedGuid.New();
     var late = (Guid)TrackedGuid.New();
@@ -515,5 +518,16 @@ public class DapperWorkCoordinatorDeepPathTests : PostgresTestBase {
 
     await Assert.That(await conn.ExecuteScalarAsync<string>(cursor, new { s = streamId, p = perspective })).IsEqualTo(before)
       .Because("nothing was applied, so there is no position to record, and the rewind is still asked for");
+    await Assert.That(logger.Messages.Count(m => m.Contains(perspective, StringComparison.Ordinal)
+        && m.Contains("names no event", StringComparison.Ordinal))).IsEqualTo(logged ? 1 : 0)
+      .Because("what is skipped is said, when there is a logger to say it to");
+  }
+
+  private sealed class NoEventReportLogger : ILogger<DapperWorkCoordinator> {
+    public List<string> Messages { get; } = [];
+    public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
+    public bool IsEnabled(LogLevel logLevel) => true;
+    public void Log<TState>(LogLevel logLevel, Microsoft.Extensions.Logging.EventId eventId, TState state, Exception? exception, Func<TState, Exception?, string> formatter) =>
+      Messages.Add(formatter(state, exception));
   }
 }
