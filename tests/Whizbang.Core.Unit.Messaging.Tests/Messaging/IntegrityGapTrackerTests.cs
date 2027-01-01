@@ -128,4 +128,101 @@ public class IntegrityGapTrackerTests {
       .Because("the same type in a different window is its own condition");
   }
 
+  // ── #3497: pending gaps rechecked without their origin's next checkpoint ──
+
+  private static readonly DateTimeOffset _t0 = new(2026, 11, 16, 12, 0, 0, TimeSpan.Zero);
+  private static readonly TimeSpan _interval = TimeSpan.FromSeconds(60);
+
+  [Test]
+  public async Task DuePending_IsAGapTimedAnIntervalAgo_AndNeverOneNotTimedAsync() {
+    var tracker = new IntegrityGapTracker();
+    var origin = TrackedGuid.New().Value;
+    tracker.AddPending(_gap(origin, "Contracts.TypeX"));
+    tracker.AddPending(_gap(origin, "Contracts.TypeY"));
+
+    await Assert.That(tracker.GetOriginsWithDuePending(_t0.AddYears(1), _interval)).IsEmpty()
+      .Because("a gap nobody timed has no first sight to measure an interval from");
+
+    tracker.StampPending(_t0);
+    await Assert.That(tracker.GetOriginsWithDuePending(_t0.AddSeconds(59), _interval)).IsEmpty();
+    await Assert.That(tracker.GetOriginsWithDuePending(_t0.AddSeconds(60), _interval)).IsEquivalentTo([(origin, "origin-svc")])
+      .Because("two due gaps of one origin are one origin to recheck");
+  }
+
+  [Test]
+  public async Task TakeDuePending_TakesOnlyTheOriginsDueGapsAsync() {
+    var tracker = new IntegrityGapTracker();
+    var origin = TrackedGuid.New().Value;
+    var other = TrackedGuid.New().Value;
+    tracker.AddPending(_gap(origin, "Contracts.Early"));
+    tracker.AddPending(_gap(other, "Contracts.Early"));
+    tracker.StampPending(_t0);
+    tracker.AddPending(_gap(origin, "Contracts.Late"));
+    tracker.StampPending(_t0.AddSeconds(30));
+    tracker.AddPending(_gap(origin, "Contracts.NotTimed"));
+
+    var taken = tracker.TakeDuePending(origin, _t0.AddSeconds(60), _interval);
+
+    await Assert.That(taken.Select(g => g.EventType)).IsEquivalentTo(["Contracts.Early"]);
+    await Assert.That(tracker.PeekPending(origin).Select(g => g.EventType)).IsEquivalentTo(["Contracts.Late", "Contracts.NotTimed"])
+      .Because("a gap first seen later waits for its own interval");
+    await Assert.That(tracker.PeekPending(other).Count).IsEqualTo(1);
+  }
+
+  [Test]
+  public async Task StampPending_KeepsTheTimeOfAGapAlreadyTimedAsync() {
+    var tracker = new IntegrityGapTracker();
+    var origin = TrackedGuid.New().Value;
+    tracker.AddPending(_gap(origin, "Contracts.TypeX"));
+    tracker.StampPending(_t0);
+
+    tracker.StampPending(_t0.AddSeconds(45));   // the drain passes every 15 seconds and times what is new
+
+    await Assert.That(tracker.TakeDuePending(origin, _t0.AddSeconds(60), _interval).Count).IsEqualTo(1)
+      .Because("a later pass must not start the wait over, or the gap is never due");
+  }
+
+  [Test]
+  public async Task BeginConfirmation_ASecondCaller_WaitsForTheFirstToEndAsync() {
+    var tracker = new IntegrityGapTracker();
+    var first = await tracker.BeginConfirmationAsync();
+
+    var second = tracker.BeginConfirmationAsync();
+    await Assert.That(second.IsCompleted).IsFalse().Because("a checkpoint and the recheck never work on the pending gaps together");
+
+    first.Dispose();
+    (await second).Dispose();
+    using var canceled = new CancellationTokenSource();
+    using var held = await tracker.BeginConfirmationAsync();
+    var waiting = tracker.BeginConfirmationAsync(canceled.Token);
+    await canceled.CancelAsync();
+    await Assert.That(async () => await waiting).Throws<OperationCanceledException>().Because("a stopping host does not wait for its turn");
+  }
+
+  [Test]
+  public async Task ConfirmationBudget_ARecheckAddsNoSecondBudgetToAnIntervalAsync() {
+    var tracker = new IntegrityGapTracker();
+    var origin = TrackedGuid.New().Value;
+
+    var checkpoint = tracker.GetConfirmationBudget(origin, _t0, _interval, fromCheckpoint: true);
+    checkpoint.RepairsRequested = 3;
+    await Assert.That(tracker.GetConfirmationBudget(origin, _t0.AddSeconds(59), _interval, fromCheckpoint: false).RepairsRequested).IsEqualTo(3)
+      .Because("a recheck inside the interval spends what the checkpoint left");
+
+    var recheck = tracker.GetConfirmationBudget(origin, _t0.AddSeconds(60), _interval, fromCheckpoint: false);
+    await Assert.That(recheck.RepairsRequested).IsEqualTo(0).Because("an interval later the origin has a budget again");
+    recheck.RepairsRequested = 2;
+    recheck.ReportsPublished = 4;
+    var following = tracker.GetConfirmationBudget(origin, _t0.AddSeconds(90), _interval, fromCheckpoint: true);
+    await Assert.That((following.RepairsRequested, following.ReportsPublished)).IsEqualTo((2, 4))
+      .Because("a checkpoint right after a recheck does not double the interval's repairs");
+
+    var next = tracker.GetConfirmationBudget(origin, _t0.AddSeconds(120), _interval, fromCheckpoint: true);
+    await Assert.That(next.RepairsRequested).IsEqualTo(0);
+    next.RepairsRequested = 1;
+    await Assert.That(tracker.GetConfirmationBudget(origin, _t0.AddSeconds(121), _interval, fromCheckpoint: true).RepairsRequested).IsEqualTo(0)
+      .Because("each received checkpoint has its own budget, as before");
+    await Assert.That(tracker.GetConfirmationBudget(TrackedGuid.New().Value, _t0.AddSeconds(121), _interval, fromCheckpoint: false).StartedByCheckpoint)
+      .IsFalse().Because("another origin's budget is its own");
+  }
 }

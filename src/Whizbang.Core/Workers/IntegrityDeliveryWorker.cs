@@ -33,6 +33,10 @@ namespace Whizbang.Core.Workers;
 /// delivery recorded by another version), is dropped with a warning naming its type: integrity traffic is control-plane
 /// and is dropped at its bound rather than dead-lettered, because the next checkpoint, audit or repair cycle asks again.
 /// </para>
+/// <para>
+/// #3497: an admitted pass ends by rechecking the pending gaps (<see cref="IIntegrityGapRecheck"/>) whose origin sent no
+/// further checkpoint for a checkpoint interval.
+/// </para>
 /// </remarks>
 /// <docs>resilience/stream-integrity#integrity-work-runs-on-the-maintainer</docs>
 /// <tests>tests/Whizbang.Core.Unit.Workers.Tests/Workers/IntegrityDeliveryWorkerTests.cs</tests>
@@ -162,7 +166,29 @@ public sealed partial class IntegrityDeliveryWorker(
         break;   // a short lease: nothing more is due
       }
     }
+    await _recheckPendingGapsAsync(scope, cancellationToken).ConfigureAwait(false);
     return new Pass(PassOutcome.Drained, processed, failed, dropped);
+  }
+
+  /// <summary>
+  /// #3497: after the deliveries, confirms the pending gaps whose origin sent no checkpoint for an interval. Here because the
+  /// drain is where a received checkpoint confirms them: on the maintainer, admitted by the idle gate, one thing at a time.
+  /// A failure is logged and the pass stands; the gaps are kept and the next interval looks again.
+  /// </summary>
+  private async Task _recheckPendingGapsAsync(MaintenanceLaneScope pass, CancellationToken cancellationToken) {
+    try {
+      await using var recheckScope = pass.CreateChild(_scopeFactory);
+      if (recheckScope.ServiceProvider.GetService<IIntegrityGapRecheck>() is not { } recheck) {
+        return;
+      }
+      using (IntegrityDrainContext.Enter()) {
+        await recheck.RecheckPendingGapsAsync(recheckScope.ServiceProvider, _time.GetUtcNow(), cancellationToken).ConfigureAwait(false);
+      }
+    } catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) {
+      throw;
+    } catch (Exception ex) {
+      LogRecheckFailed(_logger, ex);
+    }
   }
 
   /// <summary>
@@ -270,6 +296,11 @@ public sealed partial class IntegrityDeliveryWorker(
   [LoggerMessage(Level = LogLevel.Warning,
     Message = "Integrity delivery drain pass failed; the deliveries stay queued and the next pass retries")]
   private static partial void LogPassFailed(ILogger logger, Exception exception);
+
+  [LoggerMessage(Level = LogLevel.Warning,
+    Message = "The recheck of pending integrity gaps failed; the pending gaps are kept and looked at again one checkpoint "
+            + "interval from now")]
+  private static partial void LogRecheckFailed(ILogger logger, Exception exception);
 
   [LoggerMessage(Level = LogLevel.Warning,
     Message = "Integrity delivery batch of {Count} {DeliveryType} deliveries failed; handling each on its own")]

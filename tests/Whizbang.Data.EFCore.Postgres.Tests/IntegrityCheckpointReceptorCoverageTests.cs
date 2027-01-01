@@ -193,7 +193,18 @@ public class IntegrityCheckpointReceptorCoverageTests {
     var services = new ServiceCollection();
     services.AddSingleton<IWorkCoordinator>(coordinator);
     services.AddSingleton<IDispatcher>(new FakeDispatcher());
-    services.AddSingleton(new IntegrityGapTracker());
+    // #3497: the backlog is read only when a pending gap is to be confirmed, so the origin has one.
+    var origin = Guid.NewGuid();
+    var tracker = new IntegrityGapTracker();
+    tracker.AddPending(new IntegrityGapTracker.PendingGap {
+      OriginServiceId = origin,
+      OriginServiceName = "origin-svc",
+      EventType = UNCONSUMED_TYPE,
+      FromCommitSequence = 0,
+      ToCommitSequence = 5,
+      ExpectedCount = 3,
+    });
+    services.AddSingleton(tracker);
     services.AddSingleton(new IntegrityRepairPolicy(new IntegrityRepairPolicy.Settings()));
     services.AddSingleton<IntegrityRepairLedger>();
     services.AddSingleton(housekeeping);
@@ -202,7 +213,7 @@ public class IntegrityCheckpointReceptorCoverageTests {
     var receptor = new IntegrityCheckpointReceptor(
       sp.GetRequiredService<IServiceScopeFactory>(), NullLogger<IntegrityCheckpointReceptor>.Instance);
 
-    await receptor.HandleAsync(_checkpoint(Guid.NewGuid(), "origin-svc", from: 0, to: 5, count: 0, emptyBuckets: true));
+    await receptor.HandleAsync(_checkpoint(origin, "origin-svc", from: 5, to: 5, count: 0, emptyBuckets: true));
 
     await Assert.That(cleanupDuringCheckpoint.HasValue).IsTrue()
       .Because("the handler must have reached the backlog count, where the probe runs");

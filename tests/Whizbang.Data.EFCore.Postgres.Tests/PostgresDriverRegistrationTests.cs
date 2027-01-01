@@ -57,6 +57,24 @@ public class PostgresDriverRegistrationTests {
   }
 
   [Test]
+  public async Task Postgres_RegistersTheRecheckOfPendingGaps_TheIntegrityDrainRunsAsync() {
+    // #3497: the drain worker resolves it optionally, so a driver that stopped registering it would leave the gaps of an
+    // origin gone quiet to its next heartbeat, and nothing would say so.
+    var services = new ServiceCollection();
+    services.AddLogging();
+    await using var dataSource = new NpgsqlDataSourceBuilder(OFFLINE_CONNECTION_STRING).Build();
+    services.AddDbContext<DriverSelectorTestDbContext>(o => o.UseNpgsql(dataSource).ConfigureWarnings(w => w.Ignore(CoreEventId.ManyServiceProvidersCreatedWarning)));
+    _ = new WhizbangPerspectiveBuilder(services)
+      .WithEFCore<DriverSelectorTestDbContext>()
+      .WithDriver.Postgres;
+
+    await using var provider = services.BuildServiceProvider();
+
+    await Assert.That(provider.GetService<IIntegrityGapRecheck>()).IsTypeOf<IntegrityCheckpointReceptor>()
+      .Because("the recheck and the received checkpoint confirm a gap by the same code");
+  }
+
+  [Test]
   public async Task Postgres_ScopesTheContextsSchemaRequirementsToItsDatabaseAsync() {
     // A context's schema requires its extensions on the database it uses: the scope its capabilities are probed
     // under, the connection string name.

@@ -51,7 +51,8 @@ public class IntegrityDeliveryWorkerTests {
 
   private static async Task<Fixture> _buildAsync(
       bool? maintainer = true, bool withCoordinator = true, bool withHousekeeping = true,
-      Action<StreamIntegrityOptions>? configure = null, Whizbang.Core.Observability.StreamIntegrityMetrics? metrics = null) {
+      Action<StreamIntegrityOptions>? configure = null, Whizbang.Core.Observability.StreamIntegrityMetrics? metrics = null,
+      RecordingRecheck? recheck = null) {
     var clock = new FakeTimeProvider(_origin);
     var coordinator = new InMemoryIntegrityDeliveryCoordinator();
     var deliveries = new IntegrityDeliveryRegistry();
@@ -67,6 +68,9 @@ public class IntegrityDeliveryWorkerTests {
     }
     if (metrics is not null) {
       services.AddSingleton(metrics);
+    }
+    if (recheck is not null) {
+      services.AddSingleton<IIntegrityGapRecheck>(recheck);
     }
     if (maintainer is { } holds) {
       services.AddSingleton(await MaintainerDutyHolders.ElectedAsync(grants: holds));
@@ -166,6 +170,73 @@ public class IntegrityDeliveryWorkerTests {
     await Assert.That(fx.Worker.DeferredSince).IsEqualTo(_origin);
     var sweep = fx.Housekeeping!.TryBegin(HousekeepingCoordinator.Activity.Maintenance, new ServiceBacklog());
     await Assert.That(sweep.Granted).IsTrue().Because("a refused pass holds nothing");
+  }
+
+  /// <summary>#3497: records each recheck the drain runs; <see cref="Fail"/> makes the next ones throw.</summary>
+  private sealed class RecordingRecheck : IIntegrityGapRecheck {
+    public List<(DateTimeOffset Now, bool InsideTheDrain, int DeliveriesLeased)> Runs { get; } = [];
+    public Exception? Fail { get; set; }
+    public Action? OnRun { get; set; }
+
+    public Task RecheckPendingGapsAsync(IServiceProvider services, DateTimeOffset now, CancellationToken cancellationToken = default) {
+      var coordinator = (InMemoryIntegrityDeliveryCoordinator)services.GetRequiredService<IWorkCoordinator>();
+      Runs.Add((now, IntegrityDrainContext.IsActive, coordinator.LeaseSizes.Count));
+      OnRun?.Invoke();
+      return Fail is { } failure ? Task.FromException(failure) : Task.CompletedTask;
+    }
+  }
+
+  [Test]
+  public async Task AnAdmittedPass_RechecksPendingGapsAfterTheDrain_InsideTheDrain_OnTheWorkersClockAsync() {
+    // #3497: the drain runs the receptor that finds a gap, on the maintainer and under the idle gate; the recheck of what it
+    // left pending runs at the end of the same pass, so the two never run at once.
+    var recheck = new RecordingRecheck();
+    await using var fx = await _buildAsync(recheck: recheck);
+    fx.Coordinator.Seed(_id(1), TYPE, "1");
+
+    var pass = await fx.Worker.RunPassAsync(CancellationToken.None);
+
+    await Assert.That(pass.Processed).IsEqualTo(1).Because("the recheck is no delivery and is not counted as one");
+    await Assert.That(recheck.Runs).IsEquivalentTo([(_origin, true, 1)]);
+  }
+
+  [Test]
+  public async Task APassThatIsNotAdmitted_RechecksNothingAsync() {
+    var recheck = new RecordingRecheck();
+    await using var busy = await _buildAsync(recheck: recheck);
+    busy.Coordinator.Backlog = new ServiceBacklog { UnprocessedInboxRows = 500, ActiveLeasedRows = 3 };
+    await using var elsewhere = await _buildAsync(maintainer: false, recheck: recheck);
+
+    _ = await busy.Worker.RunPassAsync(CancellationToken.None);
+    _ = await elsewhere.Worker.RunPassAsync(CancellationToken.None);
+
+    await Assert.That(recheck.Runs).IsEmpty()
+      .Because("the recheck is integrity work: the maintainer's alone, and deferred while the service is busy");
+  }
+
+  [Test]
+  public async Task ARecheckThatFails_IsLogged_AndThePassStandsAsync() {
+    var recheck = new RecordingRecheck { Fail = new InvalidOperationException("recount failed") };
+    await using var fx = await _buildAsync(recheck: recheck);
+    fx.Coordinator.Seed(_id(1), TYPE, "1");
+
+    var pass = await fx.Worker.RunPassAsync(CancellationToken.None);
+
+    await Assert.That(pass.Processed).IsEqualTo(1).Because("the deliveries the pass handled are handled");
+    var line = fx.Logger.Entries.Single(e => e.Level == LogLevel.Warning);
+    await Assert.That(line.Exception).IsSameReferenceAs(recheck.Fail);
+    await Assert.That(line.Message).Contains("pending gaps are kept");
+  }
+
+  [Test]
+  public async Task ARecheckStoppedWithTheHost_EndsThePassAsCanceledAsync() {
+    using var stopping = new CancellationTokenSource();
+    var recheck = new RecordingRecheck { Fail = new OperationCanceledException(stopping.Token), OnRun = stopping.Cancel };
+    await using var fx = await _buildAsync(recheck: recheck);
+
+    await Assert.That(async () => await fx.Worker.RunPassAsync(stopping.Token)).Throws<OperationCanceledException>()
+      .Because("a stopping host is not a failed recheck");
+    await Assert.That(fx.Logger.Entries).IsEmpty();
   }
 
   [Test]

@@ -55,6 +55,12 @@ remaining blocker, so the next layer is found without a deploy.
   hops are dropped); metadata distillation runs so restoration can read routes; the consumer keeps one
   `IntegrityAuditWorker` across cycles so `FullSweepEveryNthAudit` counts. Bypassing any of these produced verdicts a
   deployed pair never reaches.
+- **A quiet origin sends nothing** (#3497). An origin's checkpoint worker publishes only when its window counts an event the
+  origin wrote, or at the heartbeat, so a scenario must not expect a checkpoint to arrive just because a cycle ran. The
+  consumer's delivery drain rechecks its own pending gaps one checkpoint interval after it first saw them
+  (`RunDeliveryDrainsAsync` runs the drains with nothing new on the wire), and what the recheck asks for leaves through the
+  same wire. `RestartConsumerAsync(forgetGaps: true)` restarts the consumer with the gap tracker a new process has: empty,
+  loaded from the store.
 - **An empty bundle is still reconciled** (#3052). The inbox worker commits a redelivery bundle that carries no event and
   reconciles it; answers that name what they cannot bring (#2703's types not served, #3052's purged streams) arrive that
   way. The harness's consumer store returned before the reconcile when a bundle had no rows, so such answers never

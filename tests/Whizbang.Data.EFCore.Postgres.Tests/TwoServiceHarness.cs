@@ -124,6 +124,7 @@ internal sealed partial class TwoServiceHarness : IAsyncDisposable {
   // checks come due on every Nth of them. A restart starts a new one.
   private (StreamIntegrityOptions Options, IntegrityAuditWorker Worker)? _consumerAuditWorker;
   private IntegrityCheckpointWorker? _originCheckpointWorker;
+  private IntegrityGapTracker _consumerTracker = new();
   private readonly List<Guid> _restored = [];
   private readonly List<Guid> _redelivered = [];
   private readonly Dictionary<Guid, (TwoServiceEmit Emit, long Seq, long Version)> _emitted = [];
@@ -227,9 +228,8 @@ internal sealed partial class TwoServiceHarness : IAsyncDisposable {
       pump: originMaxEventsPerRequest is int cap ? new RedeliveryPumpOptions { MaxEventsPerRequest = cap } : null,
       ownedDomains: h._engine.OriginOwnedDomains);
     h._originProvider = h._buildOrigin();
-    var tracker = new IntegrityGapTracker();
-    tracker.RecordCheckpoint(h.OriginId, ORIGIN_NAME, DateTimeOffset.UnixEpoch, ORIGIN_REQUEST_TOPIC);
-    h._buildConsumer = () => h._buildProvider(h.Consumer, h._consumerTransport, h._consumerDispatcher, CONSUMER_NAME, both, tracker,
+    h._consumerTracker.RecordCheckpoint(h.OriginId, ORIGIN_NAME, DateTimeOffset.UnixEpoch, ORIGIN_REQUEST_TOPIC);
+    h._buildConsumer = () => h._buildProvider(h.Consumer, h._consumerTransport, h._consumerDispatcher, CONSUMER_NAME, both, h._consumerTracker,
       consumedEventTypes, consumerClock, consumerRules, consumerMetrics);
     h._consumerProvider = h._buildConsumer();
     h._makeOriginReceptors();
@@ -243,8 +243,14 @@ internal sealed partial class TwoServiceHarness : IAsyncDisposable {
   /// worker and the delivery registry are new too, as a new process has them; deliveries the old process recorded and did
   /// not handle are handled by the new one.
   /// </summary>
-  public async Task RestartConsumerAsync() {
+  /// <param name="forgetGaps">#3497: the new process starts with an empty gap tracker, as a deployed one does, and knows its
+  /// origins and pending gaps only from what the store kept; otherwise the harness keeps the tracker, which knows the origin
+  /// before any checkpoint arrived.</param>
+  public async Task RestartConsumerAsync(bool forgetGaps = false) {
     await _consumerProvider!.DisposeAsync();
+    if (forgetGaps) {
+      _consumerTracker = new IntegrityGapTracker();
+    }
     _consumerProvider = _buildConsumer!();
     _consumerAuditWorker = null;
     _makeConsumerReceptors();
@@ -1047,6 +1053,9 @@ internal sealed partial class TwoServiceHarness : IAsyncDisposable {
         progressed |= await _drainDeliveriesAsync(_originProvider!) > 0;
         progressed |= await _drainDeliveriesAsync(_consumerProvider!) > 0;
       }
+      // #3497: a drain pass also rechecks the consumer's pending gaps, and a repair that asks for leaves through the wire.
+      progressed |= _processedOriginEvents < _originDispatcher.Published.Count || _processedOrigin < _originTransport.Published.Count
+        || _processedConsumer < _consumerTransport.Published.Count;
       if (!progressed) {
         return;
       }
@@ -1287,6 +1296,7 @@ internal sealed partial class TwoServiceHarness : IAsyncDisposable {
       ArchiveObjects = _engine.ObjectArchives ? _objectStoreOf(serviceName, clock) : null,
       OwnedDomains = ownedDomains,
       Catalog = _engine.Catalog,
+      Loggers = _loggers,
     });
 
   /// <summary>
@@ -1313,6 +1323,19 @@ internal sealed partial class TwoServiceHarness : IAsyncDisposable {
     await _originCheckpointWorker.RunCheckpointOnceAsync(CancellationToken.None);
     await _pumpUntilQuietAsync();
   }
+
+  /// <summary>
+  /// #3497: the checkpoints the origin has sent, over either route its worker takes (its event topics, or its dispatcher when
+  /// no topic carries one).
+  /// </summary>
+  public int CheckpointsSent() => _originDispatcher.Published.OfType<IntegrityCheckpoint>().Count()
+    + _originTransport.Published.Count(p => p.EnvelopeType?.Contains(nameof(IntegrityCheckpoint), StringComparison.Ordinal) == true);
+
+  /// <summary>
+  /// #3497: both sides' delivery drains run with nothing new on the wire, as the maintainer's drain passes every few seconds
+  /// do on an idle service, until the wire is quiet.
+  /// </summary>
+  public Task RunDeliveryDrainsAsync() => _pumpUntilQuietAsync();
 
   /// <summary>
   /// #3010: one maintenance step of one side, through its own entry point (<see cref="IMaintenanceStep.RunAsync"/>), with
