@@ -84,7 +84,7 @@ public sealed partial class LifecycleCoordinator : ILifecycleCoordinator {
     return _tracked.GetOrAdd(new TrackingKey(path, eventId),
       key => {
         _metrics?.ActiveTrackedEvents.Add(1);
-        return new LifecycleTrackingState(key.EventId, envelope, entryStage, source, streamId, perspectiveType, _logger) { Clock = _timeProvider };
+        return new LifecycleTrackingState(key.EventId, envelope, entryStage, source, streamId, perspectiveType, _logger) { Clock = _timeProvider, Metrics = _metrics };
       });
   }
 

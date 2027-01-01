@@ -36,6 +36,7 @@ internal sealed partial class LifecycleTrackingState(
   Guid? streamId,
   Type? perspectiveType,
   ILogger logger) : ILifecycleTracking {
+  private const string STAGE_TAG = "stage";
   private readonly IMessageEnvelope _envelope = envelope;
   private readonly MessageSource _source = source;
   private readonly Guid? _streamId = streamId;
@@ -50,6 +51,14 @@ internal sealed partial class LifecycleTrackingState(
   private bool _isComplete;
   private readonly TimeProvider _clock = TimeProvider.System;
   private DateTimeOffset _lastActivityUtc = TimeProvider.System.GetUtcNow();
+
+  /// <summary>
+  /// The coordinator's metrics, or null when the host registered none: each stage this entry enters is counted on
+  /// <see cref="LifecycleCoordinatorMetrics.StageTransitions"/>, tagged by stage (#3500).
+  /// </summary>
+  /// <docs>fundamentals/lifecycle/lifecycle-coordinator#observability</docs>
+  /// <tests>tests/Whizbang.Core.Tests/Observability/LifecycleCoordinatorMetricsTests.cs:AdvancingATrackedEvent_CountsEachStageItEnters_OnceAsync</tests>
+  internal LifecycleCoordinatorMetrics? Metrics { get; init; }
 
   /// <summary>
   /// The clock activity is stamped on; the coordinator passes its own, so its inactivity sweep and these stamps
@@ -159,6 +168,7 @@ internal sealed partial class LifecycleTrackingState(
       _currentStage = stage;
       _lastActivityUtc = Clock.GetUtcNow();
     }
+    Metrics?.StageTransitions.Add(1, new KeyValuePair<string, object?>(STAGE_TAG, stage.ToString()));
 
     // Resolve scoped invoker
     var invoker = scopedProvider.GetService<IReceptorInvoker>();
