@@ -318,3 +318,24 @@ public sealed record CartForShipping : IEvent {
 | Removed or renamed a field | Still gets the old field until no running service needs it |
 | Sent a new class | Reads it as the newest version it has, if compatible |
 | Sent something it can't read | Holds the message and raises an alert. Never dropped |
+
+## Delete an event, and bring it back
+
+Events stay stored after their class is gone, so the build asks for the class back unless you record why it went.
+
+```shell
+whizbang contracts remove CartAbandoned --reason "Carts no longer expire"
+```
+
+Delete the class and commit `removed.json` with it. The locks stay. To undo it, or to read an old version in an upcaster:
+
+```shell
+whizbang contracts restore CartAbandoned
+whizbang contracts restore CartCreated --version 1
+```
+
+The first writes the class from its lock and takes the record away. The second writes `CartCreatedV1` beside the current one. Neither writes over a file. The JSON is exactly as it was locked. Methods and comments are not in a lock, and lists and ids come back as plain types.
+
+## Locks that come with a library
+
+Nothing to do: a library's package carries its locks, and a project reference leads to them. A type of yours that stands for one of its messages (`[RepresentsMessage]`) is checked against them in your build. They are never taken for your own.
