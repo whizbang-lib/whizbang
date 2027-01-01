@@ -30,6 +30,7 @@ public partial class ReceivedStreamResequenceSqlTests {
     await _cursorAsync(conn, stream, P1, c);
     await _snapshotAsync(conn, stream, P1, a, 1);
     await _snapshotAsync(conn, stream, P1, b, 2);
+    await _readsAsync(conn, P2, SEEDED_TYPE);
     await _snapshotAsync(conn, stream, P2, d, 3);
     await _executeAsync(conn,
       "INSERT INTO wh_perspective_snapshots (stream_id, perspective_name, snapshot_event_id, snapshot_data, sequence_number) "

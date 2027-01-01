@@ -41,6 +41,7 @@ public class RabbitMQOptionsConfigurationTests {
   public async Task AddRabbitMQTransport_BindsEveryKnobFromItsSectionAsync() {
     await using var provider = _provider(_config(
       ("Whizbang:Transports:RabbitMQ:MaxChannels", "4"),
+      ("Whizbang:Transports:RabbitMQ:PublishConfirmTimeout", "00:00:12"),
       ("Whizbang:Transports:RabbitMQ:MaxDeliveryAttempts", "3"),
       ("Whizbang:Transports:RabbitMQ:DefaultQueueName", "orders-queue"),
       ("Whizbang:Transports:RabbitMQ:PrefetchCount", "50"),
@@ -55,6 +56,7 @@ public class RabbitMQOptionsConfigurationTests {
     var options = provider.GetRequiredService<RabbitMQOptions>();
 
     await Assert.That(options.MaxChannels).IsEqualTo(4);
+    await Assert.That(options.PublishConfirmTimeout).IsEqualTo(TimeSpan.FromSeconds(12));
     await Assert.That(options.MaxDeliveryAttempts).IsEqualTo(3);
     await Assert.That(options.DefaultQueueName).IsEqualTo("orders-queue");
     await Assert.That(options.PrefetchCount).IsEqualTo((ushort)50);

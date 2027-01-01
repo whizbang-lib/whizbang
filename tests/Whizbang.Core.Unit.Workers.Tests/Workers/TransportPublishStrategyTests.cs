@@ -79,7 +79,8 @@ public class TransportPublishStrategyTests {
     private bool _isInitialized;
 
     public bool IsInitialized => _isInitialized;
-    public TransportCapabilities Capabilities => TransportCapabilities.PublishSubscribe | TransportCapabilities.Reliable | TransportCapabilities.BulkPublish;
+    public TransportCapabilities Capabilities { get; init; } =
+      TransportCapabilities.PublishSubscribe | TransportCapabilities.Reliable | TransportCapabilities.BulkPublish;
 
     public Task InitializeAsync(CancellationToken cancellationToken = default) {
       _isInitialized = true;
@@ -1256,6 +1257,63 @@ public class TransportPublishStrategyTests {
     // Assert — 2 batch calls (one per stream)
     await Assert.That(transport.PublishBatchCalls).Count().IsEqualTo(2)
       .Because("Messages with different StreamIds should be in separate batch calls for FIFO correctness");
+  }
+
+  /// <summary>
+  /// #3369: a RabbitMQ publish ends with the broker's confirm, so one call per stream made the outbox wait for a round trip
+  /// per stream. A transport that keeps the given order takes every stream of an address in one call; another address is
+  /// still a call of its own.
+  /// </summary>
+  [Test]
+  public async Task PublishBatchAsync_TransportTakesSeveralStreams_SendsThemInOneBatchInOrderAsync() {
+    var transport = new BulkPublishCapableTestTransport {
+      Capabilities = TransportCapabilities.BulkPublish | TransportCapabilities.MultiStreamBatch,
+    };
+    var strategy = new TransportPublishStrategy(transport: transport, readinessCheck: new DefaultTransportReadinessCheck(), loggerFactory: NullLoggerFactory.Instance);
+    const string TYPE = "MyApp.Orders.Events.OrderCreatedEvent, MyApp";
+    var streamA = Guid.CreateVersion7();
+    var streamB = Guid.CreateVersion7();
+    OutboxWork[] works = [
+      _createEventOutboxWork("myapp.orders.events", TYPE, streamA),
+      _createEventOutboxWork("myapp.orders.events", TYPE, streamB),
+      _createEventOutboxWork("myapp.billing.events", TYPE, streamA),
+      _createEventOutboxWork("myapp.orders.events", TYPE, streamA),
+    ];
+
+    var results = await strategy.PublishBatchAsync(works, CancellationToken.None);
+
+    await Assert.That(transport.PublishBatchCalls.Select(call => call.Destination.Address).SequenceEqual(["myapp.orders.events", "myapp.billing.events"])).IsTrue();
+    await Assert.That(transport.PublishBatchCalls[0].Items.Select(item => item.MessageId)
+      .SequenceEqual([works[0].MessageId, works[1].MessageId, works[3].MessageId])).IsTrue();
+    await Assert.That(transport.PublishBatchCalls[0].Items[1].StreamId).IsEqualTo(streamB);
+    await Assert.That(results.Count(r => r.Success)).IsEqualTo(4);
+  }
+
+  /// <summary>One group now holds several streams, so each item must get its own outcome, not its group's (#3369).</summary>
+  [Test]
+  public async Task PublishBatchAsync_SeveralStreamsInOneBatch_EachItemGetsItsOwnOutcomeAsync() {
+    var refused = Guid.Empty;
+    var transport = new BulkPublishCapableTestTransport {
+      Capabilities = TransportCapabilities.BulkPublish | TransportCapabilities.MultiStreamBatch,
+      PublishBatchHandler = (items, _) => Task.FromResult<IReadOnlyList<BulkPublishItemResult>>([.. items.Reverse().Select(i =>
+        new BulkPublishItemResult {
+          MessageId = i.MessageId,
+          Success = i.MessageId != refused,
+          Error = i.MessageId != refused ? null : "refused",
+          Reason = i.MessageId != refused ? null : MessageFailureReason.TransportException,
+        })]),
+    };
+    var strategy = new TransportPublishStrategy(transport: transport, readinessCheck: new DefaultTransportReadinessCheck(), loggerFactory: NullLoggerFactory.Instance);
+    OutboxWork[] works = [.. Enumerable.Range(0, 4).Select(_ => _createEventOutboxWork("myapp.orders.events", "MyApp.Orders.Events.OrderCreatedEvent, MyApp"))];
+    refused = works[1].MessageId;
+
+    var results = (await strategy.PublishBatchAsync(works, CancellationToken.None)).ToDictionary(r => r.MessageId);
+
+    await Assert.That(results).Count().IsEqualTo(4);
+    await Assert.That(results.Values.Count(r => r.Success && r.CompletedStatus == MessageProcessingStatus.Published)).IsEqualTo(3);
+    await Assert.That(results[refused].Success).IsFalse();
+    await Assert.That(results[refused].CompletedStatus).IsEqualTo(works[1].Status);
+    await Assert.That(results[refused].Reason).IsEqualTo(MessageFailureReason.TransportException);
   }
 
   [Test]

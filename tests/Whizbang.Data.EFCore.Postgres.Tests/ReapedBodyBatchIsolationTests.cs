@@ -267,7 +267,7 @@ public partial class ReapedBodyBatchIsolationTests : EFCoreTestBase {
 
   // ===== Pipeline =====
 
-  private Pipeline _composePipeline(int maxFailures, RewindStartupMode startupMode) {
+  private Pipeline _composePipeline(int maxFailures, RewindStartupMode startupMode, Action<IServiceCollection>? configure = null) {
     var jsonOptions = JsonContextRegistry.CreateCombinedOptions();
 
     var services = new ServiceCollection();
@@ -285,6 +285,7 @@ public partial class ReapedBodyBatchIsolationTests : EFCoreTestBase {
       services, typeof(WorkCoordinationDbContext), typeof(Order), "wh_per_order",
       new PostgresUpsertStrategy());
     services.AddMetrics();
+    configure?.Invoke(services);
     var provider = services.BuildServiceProvider();
     var scopeFactory = provider.GetRequiredService<IServiceScopeFactory>();
 

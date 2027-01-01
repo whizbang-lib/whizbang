@@ -755,24 +755,21 @@ public class EFCoreServiceRegistrationGenerator : IIncrementalGenerator {
   /// <see cref="System.Guid"/> (#2302) or a <c>[WhizbangId]</c> (#3107), or the nullable of either; null otherwise.
   /// </summary>
   /// <remarks>
-  /// Looks at the model's own members only, as the perspective runner does when it seeds a new model with
-  /// its stream id. A strongly-typed id is compared with the row's id through its Guid at run time (#3097), and is
+  /// The property is the one the perspective runner seeds a new model with (<see cref="ModelStreamId"/>), which a base
+  /// class may declare (#2746). A strongly-typed id is compared with the row's id through its Guid at run time (#3097), and is
   /// recognized as the runtime recognizes one, by its <c>[WhizbangId]</c>: a type shaped like an id without it registers
   /// no stored form there. A string key is left out: the row's id is a <see cref="System.Guid"/>, and there is no
   /// comparison between the two the database could serve with its primary key.
   /// </remarks>
   /// <param name="modelType">The perspective's model type.</param>
   private static string? _primaryKeyStreamIdProperty(ITypeSymbol modelType) {
-    foreach (var property in modelType.GetMembers().OfType<IPropertySymbol>()) {
-      if (property.GetAttributes().Any(a => TypeNameUtilities.IsNamed(a.AttributeClass, "Whizbang.Core.StreamIdAttribute"))) {
-        var type = property.Type is INamedTypeSymbol { OriginalDefinition.SpecialType: SpecialType.System_Nullable_T } nullable
-          ? nullable.TypeArguments[0]
-          : property.Type;
-        return TypeNameUtilities.IsNamed(type, "System.Guid") || _isWhizbangId(type) ? property.Name : null;
-      }
+    if (ModelStreamId.Find(modelType) is not { } property) {
+      return null;
     }
-
-    return null;
+    var type = property.Type is INamedTypeSymbol { OriginalDefinition.SpecialType: SpecialType.System_Nullable_T } nullable
+      ? nullable.TypeArguments[0]
+      : property.Type;
+    return TypeNameUtilities.IsNamed(type, "System.Guid") || _isWhizbangId(type) ? property.Name : null;
   }
 
   /// <summary>Whether the type is a <c>[WhizbangId]</c>, whose stored form the runtime registers.</summary>
@@ -1888,6 +1885,8 @@ public class EFCoreServiceRegistrationGenerator : IIncrementalGenerator {
       sb.AppendLine("    // convention plugin, and the rows it reads were written as numbers. After the extension, so");
       sb.AppendLine("    // the walk sees what the consumer configured too.");
       sb.AppendLine("    global::Whizbang.Data.EFCore.Postgres.Perspectives.CanonicalTemporalConvention.Apply(modelBuilder);");
+      sb.AppendLine("    // A JsonElement member of a document is stored and read as the JSON value it holds (#3210).");
+      sb.AppendLine("    global::Whizbang.Data.EFCore.Postgres.Perspectives.JsonElementMemberConvention.Apply(modelBuilder);");
       sb.AppendLine("    // A strongly-typed id is a uuid scalar, stored in a document as the UUID string the atomic upsert");
       sb.AppendLine("    // writes, whether or not this context carries the options extension whose type mapping makes it one");
       sb.AppendLine("    // (#2518).");

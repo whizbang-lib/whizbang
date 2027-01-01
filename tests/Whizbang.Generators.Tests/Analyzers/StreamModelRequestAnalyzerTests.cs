@@ -85,6 +85,24 @@ public class Reader(IStreamModel<RowsModel> rows) {
     await Assert.That(messages).IsEmpty();
   }
 
+  /// <summary>A model that gets its [StreamId] from a base class has a runner (#2746), so its stream model resolves.</summary>
+  [Test]
+  [RequiresAssemblyFiles]
+  public async Task Analyzer_AModelWithAnInheritedStreamId_ReportsNothingAsync() {
+    var messages = await _messagesAsync("""
+public record RowBase { [StreamId] public Guid ListId { get; init; } }
+public record DerivedModel : RowBase;
+public class DerivedPerspective : IPerspectiveFor<DerivedModel, RowAdded> {
+  public DerivedModel Apply(DerivedModel currentData, RowAdded @event) => currentData;
+}
+public class Reader(IStreamModel<DerivedModel> rows) {
+  public IStreamModel<DerivedModel> Rows { get; } = rows;
+}
+""");
+
+    await Assert.That(messages).IsEmpty();
+  }
+
   [Test]
   [RequiresAssemblyFiles]
   public async Task Analyzer_AGlobalPerspectivesModel_ReportsWHIZ901NamingThePerspectiveAsync() {
