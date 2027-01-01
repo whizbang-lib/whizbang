@@ -8,6 +8,8 @@ using Dapper;
 using Npgsql;
 using TUnit.Assertions.Extensions;
 using TUnit.Core;
+using Whizbang.Core.Perspectives;
+using Whizbang.Core.ValueObjects;
 using Whizbang.Data.Dapper.Postgres;
 
 namespace Whizbang.Data.Dapper.Postgres.Tests;
@@ -360,7 +362,111 @@ public class MessageAssociationRegistryTests : PostgresTestBase {
     await Assert.That(count).IsEqualTo(2);
   }
 
+  /// <summary>
+  /// #3478: an event type a perspective no longer reads takes its queued rows with it. Every row the store queues has
+  /// status 1 (Stored), and the cleanup looked for status 0, so those rows stayed queued and were leased without end.
+  /// </summary>
+  [Test]
+  [Arguments(1)]
+  [Arguments(1 | 32768)]
+  public async Task RegisterMessageAssociations_ATypeAPerspectiveNoLongerReads_TakesItsQueuedRowsWithItAsync(int status) {
+    await using var conn = new NpgsqlConnection(ConnectionString);
+    await conn.OpenAsync();
+    await _cleanupAssociationsAsync(conn);
+    await _registerAsync(conn, "svc-a", ("Test.Kept, Test", "Orders"), ("Test.Removed, Test", "Orders"), ("Test.Removed, Test", "Invoices"),
+      ("Test.Removed, Test", CollectiveRouting.SINK_PERSPECTIVE_NAME));
+    var stream = (Guid)TrackedGuid.New();
+    var removed = await _storedEventAsync(conn, stream, 1, "Test.Removed, Test");
+    var kept = await _storedEventAsync(conn, stream, 2, "Test.Kept, Test");
+    var finished = await _storedEventAsync(conn, stream, 3, "Test.Removed, Test");
+    _ = await _queuedRowAsync(conn, stream, removed, "Orders", status, processed: false);
+    var keptRow = await _queuedRowAsync(conn, stream, kept, "Orders", status, processed: false);
+    var finishedRow = await _queuedRowAsync(conn, stream, finished, "Orders", status, processed: true);
+    var otherRow = await _queuedRowAsync(conn, stream, removed, "Invoices", status, processed: false);
+    var sinkRow = await _queuedRowAsync(conn, stream, removed, CollectiveRouting.SINK_PERSPECTIVE_NAME, status, processed: false);
+
+    await _registerAsync(conn, "svc-a", ("Test.Kept, Test", "Orders"), ("Test.Removed, Test", "Invoices"));
+
+    await Assert.That(await _rowIdsAsync(conn, stream)).IsEquivalentTo([keptRow, finishedRow, otherRow, sinkRow])
+      .Because("only the pending rows of the removed type go: a row still read, a retained finished one, another perspective's and the collective sink's stay");
+  }
+
+  /// <summary>
+  /// #3478: two services that share a schema can each name the same perspective and type. The rows are still read while
+  /// one association is left, and go with the last one.
+  /// </summary>
+  [Test]
+  public async Task RegisterMessageAssociations_ATypeAnotherServiceStillNamesForThePerspective_KeepsItsQueuedRowsAsync() {
+    await using var conn = new NpgsqlConnection(ConnectionString);
+    await conn.OpenAsync();
+    await _cleanupAssociationsAsync(conn);
+    await _registerAsync(conn, "svc-a", ("Test.Shared, Test", "Orders"));
+    await _registerAsync(conn, "svc-b", ("Test.Shared, Test", "Orders"));
+    var stream = (Guid)TrackedGuid.New();
+    var row = await _queuedRowAsync(conn, stream, await _storedEventAsync(conn, stream, 1, "Test.Shared, Test"), "Orders", status: 1, processed: false);
+
+    await _registerAsync(conn, "svc-a");
+    await Assert.That(await _rowIdsAsync(conn, stream)).IsEquivalentTo([row]).Because("the other service's association still names the pair");
+
+    await _registerAsync(conn, "svc-b");
+    await Assert.That(await _rowIdsAsync(conn, stream)).IsEmpty().Because("nothing names the pair any more");
+  }
+
   // Helper methods
+
+  private static async Task _registerAsync(NpgsqlConnection conn, string service, params (string Type, string Perspective)[] associations) {
+    var json = JsonSerializer.Serialize(associations.Select(a => new {
+      MessageType = a.Type,
+      AssociationType = "perspective",
+      TargetName = a.Perspective,
+      ServiceName = service
+    }));
+    await using var cmd = new NpgsqlCommand("SELECT * FROM register_message_associations(@associations, @service)", conn);
+    cmd.Parameters.AddWithValue(nameof(associations), NpgsqlTypes.NpgsqlDbType.Jsonb, json);
+    cmd.Parameters.AddWithValue(nameof(service), service);
+    await cmd.ExecuteNonQueryAsync();
+  }
+
+  private static async Task<Guid> _storedEventAsync(NpgsqlConnection conn, Guid stream, int version, string type) {
+    var id = (Guid)TrackedGuid.New();
+    await using var cmd = new NpgsqlCommand("""
+      INSERT INTO wh_event_store (event_id, stream_id, aggregate_id, aggregate_type, version, event_type, created_at)
+      VALUES ($1, $2, $2, 'Order', $3, $4, NOW())
+      """, conn);
+    cmd.Parameters.AddWithValue(id);
+    cmd.Parameters.AddWithValue(stream);
+    cmd.Parameters.AddWithValue(version);
+    cmd.Parameters.AddWithValue(type);
+    await cmd.ExecuteNonQueryAsync();
+    return id;
+  }
+
+  private static async Task<Guid> _queuedRowAsync(NpgsqlConnection conn, Guid stream, Guid eventId, string perspective, int status, bool processed) {
+    var id = (Guid)TrackedGuid.New();
+    await using var cmd = new NpgsqlCommand("""
+      INSERT INTO wh_perspective_events (event_work_id, stream_id, perspective_name, event_id, partition_number, status, attempts, created_at, processed_at)
+      VALUES ($1, $2, $3, $4, 0, $5, 0, NOW(), CASE WHEN $6 THEN NOW() END)
+      """, conn);
+    cmd.Parameters.AddWithValue(id);
+    cmd.Parameters.AddWithValue(stream);
+    cmd.Parameters.AddWithValue(perspective);
+    cmd.Parameters.AddWithValue(eventId);
+    cmd.Parameters.AddWithValue(status);
+    cmd.Parameters.AddWithValue(processed);
+    await cmd.ExecuteNonQueryAsync();
+    return id;
+  }
+
+  private static async Task<List<Guid>> _rowIdsAsync(NpgsqlConnection conn, Guid stream) {
+    await using var cmd = new NpgsqlCommand("SELECT event_work_id FROM wh_perspective_events WHERE stream_id = $1", conn);
+    cmd.Parameters.AddWithValue(stream);
+    var ids = new List<Guid>();
+    await using var reader = await cmd.ExecuteReaderAsync();
+    while (await reader.ReadAsync()) {
+      ids.Add(reader.GetGuid(0));
+    }
+    return ids;
+  }
 
   private static async Task _cleanupAssociationsAsync(NpgsqlConnection conn) {
     await using var cmd = new NpgsqlCommand("DELETE FROM wh_message_associations", conn);

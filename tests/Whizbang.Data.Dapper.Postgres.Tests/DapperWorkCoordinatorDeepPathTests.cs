@@ -469,4 +469,51 @@ public class DapperWorkCoordinatorDeepPathTests : PostgresTestBase {
     await Assert.That(Status & 32).IsEqualTo(0)
       .Because("with nothing left pending the rewind flag clears");
   }
+
+  // ----- A report that names no event (#3478) -----
+
+  /// <summary>
+  /// A run that applied nothing (a refused rewind, an empty batch) reports no position. The EF Core store skips such a
+  /// report; this one wrote it, which took Completed and the rewind flag off the cursor.
+  /// </summary>
+  [Test]
+  [Arguments(false)]
+  [Arguments(true)]
+  public async Task AReportThatNamesNoEvent_LeavesTheCursorAsItIsAsync(bool failed) {
+    var c = _build();
+    const string perspective = "NoEventReportedPerspective";
+    var streamId = (Guid)TrackedGuid.New();
+    var late = (Guid)TrackedGuid.New();
+    var frontier = (Guid)TrackedGuid.New();
+    await using var conn = new NpgsqlConnection(ConnectionString);
+    await conn.OpenAsync();
+    await _seedEventStoreRowAsync(conn, late, streamId, version: 1, commitSequence: 72L);
+    await _seedEventStoreRowAsync(conn, frontier, streamId, version: 2, commitSequence: 100L);
+    await conn.ExecuteAsync(@"
+      INSERT INTO wh_perspective_cursors
+        (stream_id, perspective_name, last_event_id, status, rewind_trigger_event_id, rewind_flagged_at, rewind_first_flagged_at)
+      VALUES (@s, @p, @f, 34, @e, NOW(), NOW())",
+      new { s = streamId, p = perspective, f = frontier, e = late });
+    const string cursor = "SELECT to_jsonb(c)::text FROM wh_perspective_cursors c WHERE stream_id = @s AND perspective_name = @p";
+    var before = await conn.ExecuteScalarAsync<string>(cursor, new { s = streamId, p = perspective });
+
+    await (failed
+      ? c.ReportPerspectiveFailureAsync(new PerspectiveCursorFailure {
+        StreamId = streamId,
+        PerspectiveName = perspective,
+        LastEventId = Guid.Empty,
+        Status = PerspectiveProcessingStatus.Failed,
+        Error = "nothing was read"
+      })
+      : c.ReportPerspectiveCompletionAsync(new PerspectiveCursorCompletion {
+        StreamId = streamId,
+        PerspectiveName = perspective,
+        LastEventId = Guid.Empty,
+        Status = PerspectiveProcessingStatus.None,
+        DroppedStragglers = [late]
+      }));
+
+    await Assert.That(await conn.ExecuteScalarAsync<string>(cursor, new { s = streamId, p = perspective })).IsEqualTo(before)
+      .Because("nothing was applied, so there is no position to record, and the rewind is still asked for");
+  }
 }
