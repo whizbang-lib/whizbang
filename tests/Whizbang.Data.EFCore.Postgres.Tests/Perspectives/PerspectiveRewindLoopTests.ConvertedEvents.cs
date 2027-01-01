@@ -45,10 +45,10 @@ public partial class PerspectiveRewindLoopTests {
 
   private const string TRAIL = "SELECT COALESCE((SELECT data->>'Trail' FROM wh_per_item_trail__store WHERE id = @id), '(no row)')";
 
-  /// <remarks>
+  /// <summary>
   /// The same history already in its new types is the control: whatever the converted one does that this doesn't is the
   /// conversion's.
-  /// </remarks>
+  /// </summary>
   [Test]
   [Arguments(false)]
   [Arguments(true)]
