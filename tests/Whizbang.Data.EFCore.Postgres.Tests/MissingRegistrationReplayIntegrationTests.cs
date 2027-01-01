@@ -117,13 +117,69 @@ public class MissingRegistrationReplayIntegrationTests : EFCoreTestBase {
     }
   }
 
+  /// <summary>A message as the first build has it, and as the build that is deployed last does.</summary>
+  public record LaterProbeEvent([property: StreamId] Guid Id, int Total) : IEvent;
+
+  /// <summary>Its later version: what was a number is an amount.</summary>
+  public record LaterProbeEventNow([property: StreamId] Guid Id, LaterProbeAmount Total) : IEvent;
+
+  /// <summary>An amount.</summary>
+  public record LaterProbeAmount(int Units, string Currency);
+
+  /// <summary>The later version's consumer.</summary>
+  [FireAt(LifecycleStage.PreInboxInline)]
+  public sealed class LaterProbeReceptor : IReceptor<LaterProbeEventNow> {
+    public static ConcurrentDictionary<Guid, LaterProbeAmount> Handled { get; } = new();
+    public ValueTask HandleAsync(LaterProbeEventNow message, CancellationToken cancellationToken = default) {
+      Handled[message.Id] = message.Total;
+      return ValueTask.CompletedTask;
+    }
+  }
+
+  /// <summary>
+  /// #3375: a service that falls a version behind catches up by itself. The sender was deployed first, and its message waits
+  /// through a deploy that does not bring the version, which a replay given once to the next build would have spent.
+  /// </summary>
+  [Test]
+  public async Task AMessageOfALaterVersion_IsHandledByTheFirstBuildThatHasIt_WithNoOperatorActionAsync() {
+    var (first, next, upgraded) = ($"later-1/{(Guid)TrackedGuid.New():N}", $"later-2/{(Guid)TrackedGuid.New():N}", $"later-3/{(Guid)TrackedGuid.New():N}");
+    var key = $"Shop.LaterProbe{(Guid)TrackedGuid.New():N}";
+    var name = $"{key}, Shop.Contracts";
+    var sent = new LaterProbeEventNow((Guid)TrackedGuid.New(), new LaterProbeAmount(5, "USD"));
+
+    var (provider, jsonOptions) = await _createServicesAsync();
+    await using (provider) {
+      JsonContextRegistry.RegisterTypeName(name, typeof(LaterProbeEvent), jsonOptions.TypeInfoResolver!);
+      var work = await _receiveAsync(JsonSerializer.SerializeToElement(sent, jsonOptions), name, sent.Id, jsonOptions, new MessageContractStamp { Version = 2 });
+      await _dispatchUntilDeadLetteredAsync(provider, first, work);
+      await Assert.That((await _deadLetterOfAsync(sent.Id)).Reason).IsEqualTo((int)MessageFailureReason.WrittenByALaterVersion);
+      await Assert.That((await _startRecoveryAndScanOnceAsync(provider, first)).TotalRecovered).IsEqualTo(0L);
+
+      // A deploy without the version: the message is there after it as before.
+      var between = await _startRecoveryAndScanOnceAsync(provider, next);
+      await Assert.That((between.TotalGenerationReplays, between.TotalRecovered)).IsEqualTo((0L, 0L));
+      await Assert.That((await _deadLetterOfAsync(sent.Id)).Status).IsEqualTo((int)DeadLetterRecoveryStatus.HoldForReview);
+
+      // The deploy that brings it. Nobody touches the row.
+      JsonContextRegistry.RegisterTypeName(name, typeof(LaterProbeEventNow), jsonOptions.TypeInfoResolver!);
+      MessageContracts.Registered.Register(typeof(LaterProbeEventNow), 2, key);
+      await Assert.That((await _startRecoveryAndScanOnceAsync(provider, upgraded)).TotalRecovered).IsEqualTo(1L);
+      var released = await _readInboxRowAsync(sent.Id, jsonOptions);
+      await Assert.That(released.Envelope.Contract).IsEqualTo(new MessageContractStamp { Version = 2 }).Because("it still says what it was written as");
+      _ = await _dispatchUntilCommittedAsync(provider, upgraded, released);
+      await Assert.That(LaterProbeReceptor.Handled.GetValueOrDefault(sent.Id)).IsEqualTo(sent.Total);
+    }
+  }
+
   // ===== Helpers =====
 
   /// <summary>Stores a delivery in the inbox, as a transport does, and returns the work the inbox drain would hand dispatch.</summary>
-  private async Task<InboxWork> _receiveAsync(JsonElement payload, string messageType, Guid id, JsonSerializerOptions jsonOptions) {
+  private async Task<InboxWork> _receiveAsync(JsonElement payload, string messageType, Guid id, JsonSerializerOptions jsonOptions,
+      MessageContractStamp? contract = null) {
     var envelope = new MessageEnvelope<JsonElement> {
       MessageId = MessageId.From(id),
       Payload = payload,
+      Contract = contract,
       Hops = [new MessageHop {
         Type = HopType.Current,
         Timestamp = new DateTimeOffset(2026, 1, 1, 0, 0, 0, TimeSpan.Zero),
