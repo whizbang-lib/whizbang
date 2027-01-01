@@ -226,7 +226,7 @@ internal static class CoordinatorCatalogSql {
   }
 
   /// <summary>
-  /// Finishes a flagged rewind whose replay found nothing to apply (<c>wh_settle_empty_rewind</c>, migration 1881, #3464):
+  /// Finishes a flagged rewind whose replay found nothing to apply (<c>wh_settle_empty_rewind</c>, migrations 1881 and 2003, #3464):
   /// its flag cleared and its rows completed together. False when the store holds something for the perspective after all,
   /// or a newer flag, and then nothing is written.
   /// </summary>
@@ -235,12 +235,14 @@ internal static class CoordinatorCatalogSql {
   /// <tests>tests/Whizbang.Data.Dapper.Postgres.Tests/DapperLifecycleAndCatalogTests.cs:AnEmptyRewind_IsSettledWithItsRow_AndNotTwiceUnderAnOldGenerationAsync</tests>
   internal static async Task<bool> SettleEmptyRewindAsync(
       DbCommand cmd, string prefix, EmptyRewind rewind, CancellationToken cancellationToken) {
-    cmd.CommandText = $"SELECT {prefix}wh_settle_empty_rewind(@stream_id, @perspective_name, @trigger_event_id, @event_work_ids, @generation)";
+    cmd.CommandText = $"SELECT {prefix}wh_settle_empty_rewind(@stream_id, @perspective_name, @trigger_event_id, @event_work_ids, @generation, @read_as_another, @read_through)";
     cmd.Parameters.Add(new NpgsqlParameter("stream_id", NpgsqlDbType.Uuid) { Value = rewind.StreamId });
     cmd.Parameters.Add(new NpgsqlParameter("perspective_name", NpgsqlDbType.Text) { Value = rewind.PerspectiveName });
     cmd.Parameters.Add(new NpgsqlParameter("trigger_event_id", NpgsqlDbType.Uuid) { Value = rewind.TriggerEventId });
     cmd.Parameters.Add(new NpgsqlParameter("event_work_ids", NpgsqlDbType.Array | NpgsqlDbType.Uuid) { Value = rewind.EventWorkIds.ToArray() });
     cmd.Parameters.Add(new NpgsqlParameter("generation", NpgsqlDbType.Bigint) { Value = (object?)rewind.Generation ?? DBNull.Value });
+    cmd.Parameters.Add(new NpgsqlParameter("read_as_another", NpgsqlDbType.Array | NpgsqlDbType.Text) { Value = rewind.ReadAsAnother.ToArray() });
+    cmd.Parameters.Add(new NpgsqlParameter("read_through", NpgsqlDbType.Bigint) { Value = (object?)rewind.ReadThroughVersion ?? DBNull.Value });
     // The function returns exactly one boolean.
     return (bool)(await cmd.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false))!;
   }
