@@ -65,7 +65,10 @@ public interface IMessagePublishStrategy {
   /// <tests>tests/Whizbang.Core.Unit.Workers.Tests/Workers/TransportPublishStrategyTests.cs:PublishBatchAsync_AllEventStoreOnly_NoTransportCallsAsync</tests>
   /// <param name="workItems">The batch of outbox work items to publish</param>
   /// <param name="cancellationToken">Cancellation token</param>
-  /// <returns>Per-message results indicating success or failure</returns>
+  /// <returns>
+  /// Per-message results indicating success or failure. A message with no result was not attempted: it waits behind a
+  /// failed message of its stream, and goes out after that one's retry.
+  /// </returns>
   Task<IReadOnlyList<MessagePublishResult>> PublishBatchAsync(
     IReadOnlyList<OutboxWork> workItems,
     CancellationToken cancellationToken
