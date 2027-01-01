@@ -138,6 +138,57 @@ public class HeartbeatWorkerStartupBeatTests {
       .Because("a host with no schema to wait for passes an open gate and is ready from the start");
   }
 
+  /// <summary>
+  /// #3445: a beat whose borrow ends canceled, with no stop, is a failed beat: it is tried again on the retry spacing.
+  /// Taken for a stop it ended the heartbeat for the life of the process, and peers then evicted a live instance.
+  /// </summary>
+  [Test]
+  [Timeout(60000)]
+  public async Task ABeatCanceledWithoutAStop_IsTriedAgainAsync(CancellationToken cancellationToken) {
+    var pool = new CancelingOncePool();
+    var fixture = new Fixture(SchemaReadyGate.AlreadyReady(), pool: pool);
+
+    await fixture.Worker.TickForTestsAsync(cancellationToken);
+    fixture.Time.Advance(TimeSpan.FromSeconds(30));
+    await fixture.Worker.TickForTestsAsync(cancellationToken);
+
+    await Assert.That(pool.Borrows).IsEqualTo(2);
+    await Assert.That(fixture.Coordinator.FullBeats).IsEqualTo(1);
+  }
+
+  [Test]
+  public async Task ABeatTheStopCanceled_IsNotRecordedAsAFailureAsync() {
+    var fixture = new Fixture(SchemaReadyGate.AlreadyReady(), pool: new CancelingOncePool());
+    using var stopping = new CancellationTokenSource();
+    await stopping.CancelAsync();
+
+    await Assert.That(async () => await fixture.Worker.TickForTestsAsync(stopping.Token)).Throws<OperationCanceledException>();
+  }
+
+  /// <summary>#3445: an announcement that ends canceled with no stop is a failed announcement; the next beat announces.</summary>
+  [Test]
+  public async Task AJoinAnnouncementCanceledWithoutAStop_IsAnnouncedByTheNextBeatAsync() {
+    var fixture = new Fixture(SchemaReadyGate.AlreadyReady());
+    fixture.Bus.FailNext = new OperationCanceledException("the publish was given up on");
+
+    await fixture.Worker.TickForTestsAsync(CancellationToken.None);
+    var accepted = fixture.Worker.LastAcceptedAt;
+    fixture.Time.Advance(TimeSpan.FromSeconds(30));
+    await fixture.Worker.TickForTestsAsync(CancellationToken.None);
+
+    await Assert.That(accepted).IsEqualTo(Fixture.Start).Because("the beat itself was accepted");
+    await Assert.That(fixture.Bus.Published).IsEquivalentTo([typeof(InstanceJoinedSignal)]);
+  }
+
+  /// <summary>A pool whose first borrow ends canceled, and which then answers as a pool that is turned off.</summary>
+  private sealed class CancelingOncePool : IPinnedConnectionPool {
+    public int Borrows { get; private set; }
+    public ValueTask<IBorrowedConnection> TryPinForAsync(Type workerType, CancellationToken cancellationToken) =>
+      ++Borrows == 1
+        ? ValueTask.FromException<IBorrowedConnection>(new OperationCanceledException("the borrow was given up on"))
+        : NoOpPinnedConnectionPool.Instance.TryPinForAsync(workerType, cancellationToken);
+  }
+
   [Test]
   public async Task WithNoSchemaReadyGate_TheWorkerIsNotConstructedAsync() {
     await Assert.That(() => new Fixture(gate: null!)).Throws<ArgumentNullException>()
@@ -277,7 +328,7 @@ public class HeartbeatWorkerStartupBeatTests {
     public static readonly DateTimeOffset Start = new(2026, 1, 1, 0, 0, 0, TimeSpan.Zero);
 
     public Fixture(ISchemaReadyGate gate, bool startupAccepted = true, bool fullAccepted = true, bool withExit = true,
-        CountingTimeProvider? counting = null) {
+        CountingTimeProvider? counting = null, IPinnedConnectionPool? pool = null) {
       Time = counting?.Inner as FakeTimeProvider ?? new FakeTimeProvider(Start);
       Coordinator = new BeatCoordinator(startupAccepted, fullAccepted);
       var services = new ServiceCollection();
@@ -294,7 +345,7 @@ public class HeartbeatWorkerStartupBeatTests {
         lifecycleState: HeartbeatTestDependencies.LifecycleState,
         libraryVersion: HeartbeatTestDependencies.Version,
         applicationVersion: HeartbeatTestDependencies.ApplicationVersion,
-        pinnedPool: NoOpPinnedConnectionPool.Instance,
+        pinnedPool: pool ?? NoOpPinnedConnectionPool.Instance,
         aliveLockSource: NullInstanceAliveLockSource.Instance,
         signalBus: Bus,
         schemaReady: gate,
@@ -319,8 +370,13 @@ public class HeartbeatWorkerStartupBeatTests {
   private sealed class CapturingBus : ISignalBus {
     public List<Type> Published { get; } = [];
     public bool IsConfigured => true;
+    public Exception? FailNext { get; set; }
     public ValueTask PublishAsync<TSignal>(TSignal signal, SignalTarget target = default, CancellationToken cancellationToken = default)
       where TSignal : ISignal {
+      if (FailNext is { } failure) {
+        FailNext = null;
+        return ValueTask.FromException(failure);
+      }
       lock (Published) {
         Published.Add(typeof(TSignal));
       }
