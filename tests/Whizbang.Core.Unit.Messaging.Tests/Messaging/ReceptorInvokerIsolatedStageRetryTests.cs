@@ -89,6 +89,32 @@ public class ReceptorInvokerIsolatedStageRetryTests {
   }
 
   [Test]
+  public async Task AnIsolatedStageOfOnePerspective_WithAReportedFailure_GivesBackThatPerspectivesClaimAsync() {
+    // A perspective-scoped stage is claimed per perspective, so the claim given back has to be that perspective's.
+    var ran = new List<string>();
+    var failFirst = true;
+    var registry = new ListRegistry(_receptor("fails-once", ran, () => {
+      if (failFirst) {
+        failFirst = false;
+        throw new InvalidOperationException("the first attempt fails");
+      }
+    }));
+    await using var provider = _providerWithTracker();
+    var sink = new RecordingSink();
+    var messageId = MessageId.New();
+    var context = new LifecycleExecutionContext { CurrentStage = STAGE, PerspectiveType = typeof(Distributed) };
+
+    await new ReceptorInvoker(registry, provider).InvokeEveryReceptorAsync(_envelope(messageId), STAGE, context, sink);
+    await new ReceptorInvoker(registry, provider).InvokeEveryReceptorAsync(_envelope(messageId), STAGE, context, sink);
+    await new ReceptorInvoker(registry, provider).InvokeEveryReceptorAsync(_envelope(messageId), STAGE, context, sink);
+
+    await Assert.That(sink.Failed).IsEquivalentTo(["fails-once"]);
+    await Assert.That(string.Join(",", ran)).IsEqualTo("fails-once,fails-once")
+      .Because("the failed stage's claim for this perspective was given back, so the second invocation runs it;"
+        + " the third finds a stage that has fired");
+  }
+
+  [Test]
   public async Task WithNoStageTracker_AnIsolatedStageWithAReportedFailure_RunsAgainAsync() {
     var ran = new List<string>();
     var registry = new ListRegistry(_receptor("fails", ran, () => throw new InvalidOperationException("fails")));
