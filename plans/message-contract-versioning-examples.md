@@ -96,7 +96,7 @@ Versions 1 to 3 read and write `CustomerName`. Version 4 onwards uses `BuyerName
 
 ## 5. Change a field's type
 
-**Designed**, using the upcaster that exists **today**. Don't change the type in place. Retire one field and add another:
+**Designed**, using an upcaster. Don't change the type in place. Retire one field and add another:
 
 ```csharp
 [InVersions(Through = 4, Reason = "Carts can hold more than one currency")]
@@ -164,7 +164,7 @@ public sealed class SendWelcome : IReceptor<CartCreated> { /* CartCreated only *
 public sealed class NotifyBuyers : IReceptor<CartCreatedV7> { /* CartCreatedV7 only */ }
 ```
 
-An upcaster changes that by turning old events into new ones. `SourceTypes` and `TargetTypes` exist **today**:
+An upcaster changes that by turning old events into new ones:
 
 ```csharp
 public sealed class CartCreatedToV7 : IEventUpcaster {
@@ -178,15 +178,16 @@ public sealed class CartCreatedToV7 : IEventUpcaster {
     return new CartCreatedV7 { CartId = cart.CartId, Buyers = [new Buyer(cart.BuyerName)] };
   }
 
-  // Proposed name and shape: does this handler still get the original?
-  // Without it, handlers of the original don't run.
+  // Does this handler still get the original? Without this, no handler of the original runs.
   public bool AlsoDeliverOriginalTo(Type handler) => handler == typeof(SendWelcome);
 }
 ```
 
-- **Today** upcasters run only when events are read from the event store. Running them on received messages is **designed**.
-- **Perspectives** only ever see the final event, so nothing is counted twice. After adding this upcaster a perspective must apply `CartCreatedV7`. One that applies only `CartCreated` is an error, because it would receive nothing.
-- **Commands** have no upcasters **today**. Converting them is **designed**, and the interface is not decided.
+- **Received messages** go through upcasters before any handler runs, and stored events before a perspective applies them. The database queues an old event for every perspective that applies what it becomes, so a live read model and a rebuilt one are the same. A message sent in memory is never converted.
+- **Declare the types.** `SourceTypes` and `TargetTypes` are what the service subscribes to and reads, so a type left out never arrives. Steps add up: with v1 to v2 and v2 to v3 registered, a perspective of v3 gets v1 events too.
+- **The version is there to ask for.** When one class holds several versions, override `CanUpcast(IEvent storedEvent, MessageContractStamp? contract)`. Null means the version isn't known. It never means version 1.
+- **Perspectives** only ever see the final event, so nothing is counted twice. After adding this upcaster a perspective must apply `CartCreatedV7`. One that applies only `CartCreated` stops the service at startup, because it would receive nothing. It may apply both: an event the upcaster declines stays what it was.
+- **Commands** have `ICommandUpcaster`, with the same members, registered with `services.AddCommandUpcaster<T>()`. The service also listens on the inbox of the old command's namespace.
 
 ## 8. Same shape, new meaning
 
