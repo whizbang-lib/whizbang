@@ -56,6 +56,14 @@ public interface IEventUpcaster {
   bool CanUpcast(IEvent storedEvent, Whizbang.Core.Observability.MessageContractStamp? contract) => CanUpcast(storedEvent);
 
   /// <summary>
+  /// Whether a handler of the type this upcaster replaces still runs for an event it converted, given the event as it was
+  /// (#2837). Without an override none does: only what the upcaster made is handled. A perspective never sees both.
+  /// </summary>
+  /// <param name="receptorType">The handler's class.</param>
+  /// <returns><see langword="true"/> to run it, beside the handlers of the new type.</returns>
+  bool KeepsHandler(Type receptorType) => false;
+
+  /// <summary>
   /// The stored event types this upcaster consumes as <b>input</b> that are NOT otherwise part of a
   /// rebuilt perspective's own subscription — i.e. the source types of a <i>type-change</i> upcast
   /// (<c>LegacyA</c> → <c>GenericB</c>, where the perspective subscribes to <c>GenericB</c>, not <c>LegacyA</c>).

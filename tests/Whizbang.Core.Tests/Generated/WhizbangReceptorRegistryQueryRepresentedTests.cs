@@ -107,6 +107,22 @@ public class WhizbangReceptorRegistryQueryRepresentedTests {
     }
   }
 
+  /// <summary>A stage is skipped when this answers no, so it has to count the handlers of what the message becomes.</summary>
+  [Test]
+  public async Task AMessageAConverterReads_HasTheHandlersOfWhatItMakesAsync() {
+    var (replaced, other) = (TypeNameFormatter.Format(typeof(Replaced)), TypeNameFormatter.Format(typeof(ReplacedByNothingConsumed)));
+    var sut = new WhizbangReceptorRegistryQueryAdapter(NullReceptorRegistry.Instance, upcasters: new EventUpcasterPipeline([
+      new Converter(typeof(Replaced), typeof(Consumed)), new Converter(typeof(ReplacedByNothingConsumed), typeof(Unconsumed))]));
+
+    using (Assert.Multiple()) {
+      await Assert.That(sut.HasReceptors(STAGE, replaced)).IsTrue();
+      await Assert.That(sut.HasReceptors(LifecycleStage.PostInboxInline, replaced)).IsFalse();
+      await Assert.That(sut.HasInboxHandler(replaced)).IsTrue();
+      await Assert.That(sut.HasReceptors(STAGE, other)).IsFalse();
+      await Assert.That(sut.HasInboxHandler(other)).IsFalse();
+    }
+  }
+
   [Test]
   [Arguments(UNCONSUMED)]
   [Arguments(UNREPRESENTED)]

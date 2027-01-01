@@ -1,0 +1,127 @@
+// Copyright (c) whizbang-lib contributors.
+// SPDX-License-Identifier: MIT
+
+using System.Text.Json;
+using Microsoft.Extensions.DependencyInjection;
+using TUnit.Assertions;
+using TUnit.Assertions.Extensions;
+using TUnit.Core;
+using Whizbang.Core;
+using Whizbang.Core.Dispatch;
+using Whizbang.Core.Messaging;
+using Whizbang.Core.Observability;
+using Whizbang.Core.Serialization;
+using Whizbang.Core.ValueObjects;
+
+namespace Whizbang.Core.Tests.Messaging;
+
+/// <summary>A payment as it used to be: one amount in cents.</summary>
+public sealed record PaymentTaken : IEvent {
+  /// <summary>The payment.</summary>
+  [StreamId] public Guid PaymentId { get; init; }
+  /// <summary>In cents.</summary>
+  public int Cents { get; init; }
+}
+
+/// <summary>A payment as it is now.</summary>
+public sealed record PaymentReceived : IEvent {
+  /// <summary>The payment.</summary>
+  [StreamId] public Guid PaymentId { get; init; }
+  /// <summary>In whole units.</summary>
+  public decimal Amount { get; init; }
+}
+
+/// <summary>
+/// #2837: a received message is converted before its handlers run, as a stored one is before a perspective applies it. Each
+/// handler gets its exact type, and the converter decides which of the original's still run.
+/// </summary>
+/// <code-under-test>src/Whizbang.Core/Messaging/JsonLifecycleMessageDeserializer.cs</code-under-test>
+/// <code-under-test>src/Whizbang.Core/Messaging/ReceptorInvoker.cs</code-under-test>
+public class ConvertedMessageHandlingTests {
+  private const LifecycleStage STAGE = LifecycleStage.PostInboxInline;
+
+  private sealed class OldBooks;
+  private sealed class OldMail;
+  private sealed class NewBooks;
+  private sealed class TakesBoth;
+
+  private sealed class PaymentUpcaster(params Type[] kept) : IEventUpcaster {
+    public IReadOnlyList<Type> SourceTypes => [typeof(PaymentTaken)];
+    public IReadOnlyList<Type> TargetTypes => [typeof(PaymentReceived)];
+    public bool CanUpcast(IEvent storedEvent) => storedEvent is PaymentTaken { Cents: > 0 };
+    public IEvent Upcast(IEvent storedEvent) =>
+      new PaymentReceived { PaymentId = ((PaymentTaken)storedEvent).PaymentId, Amount = ((PaymentTaken)storedEvent).Cents / 100m };
+    public bool KeepsHandler(Type receptorType) => kept.Contains(receptorType);
+  }
+
+  private static async Task<List<string>> _handledAsync(int cents, LifecycleStage stage, params IEventUpcaster[] upcasters) {
+    var services = new ServiceCollection();
+    services.AddSingleton(new EventUpcasterPipeline(upcasters));
+    services.AddSingleton<IReceptorDedupStore, EnvelopeReceptorDedupStore>();
+    services.TryAddWhizbangDefaults();
+    await using var provider = services.BuildServiceProvider();
+    var sent = new PaymentTaken { PaymentId = Guid.CreateVersion7(), Cents = cents };
+    var stored = new MessageEnvelope<JsonElement> {
+      MessageId = MessageId.New(),
+      Payload = JsonSerializer.SerializeToElement(sent, JsonContextRegistry.CreateCombinedOptions().GetTypeInfo(typeof(PaymentTaken))),
+      Hops = [],
+      DispatchContext = new MessageDispatchContext { Mode = DispatchModes.Outbox, Source = MessageSource.Inbox },
+    };
+    var message = provider.GetRequiredService<ILifecycleMessageDeserializer>().DeserializePayload(stored, TypeNameFormatter.Format(typeof(PaymentTaken)));
+
+    var handlers = new Handlers();
+    await new ReceptorInvoker(handlers, provider).InvokeAsync(stored.ReconstructWithPayload(message), stage);
+    return handlers.Ran;
+  }
+
+  [Test]
+  public async Task AReceivedMessage_IsHandledAsWhatItBecameAsync() {
+    await Assert.That(await _handledAsync(500, STAGE, new PaymentUpcaster())).IsEquivalentTo(["NewBooks 5", "TakesBoth 5"]);
+  }
+
+  [Test]
+  public async Task AMessageTheConverterDeclines_IsHandledAsItselfAsync() {
+    await Assert.That(await _handledAsync(0, STAGE, new PaymentUpcaster(typeof(OldBooks)))).IsEquivalentTo(["OldBooks 0c", "OldMail 0c", "TakesBoth 0c"]);
+  }
+
+  [Test]
+  public async Task TheOriginalsHandlersTheConverterKeeps_RunOnceEach_WithTheOriginalAsync() {
+    await Assert.That(await _handledAsync(500, STAGE, new PaymentUpcaster(typeof(OldBooks)))).IsEquivalentTo(["NewBooks 5", "TakesBoth 5", "OldBooks 500c"]);
+  }
+
+  /// <summary>A handler of both types runs once for each it was kept for: two runs of one class are not a double fire here.</summary>
+  [Test]
+  public async Task AHandlerOfBothTypes_RunsOnceForEachAsync() {
+    await Assert.That(await _handledAsync(500, STAGE, new PaymentUpcaster(typeof(TakesBoth)))).IsEquivalentTo(["NewBooks 5", "TakesBoth 5", "TakesBoth 500c"]);
+  }
+
+  [Test]
+  public async Task AStageOnlyTheOriginalHasAHandlerFor_StillRunsItAsync() {
+    await Assert.That(await _handledAsync(500, LifecycleStage.PreInboxInline, new PaymentUpcaster(typeof(OldMail)))).IsEquivalentTo(["OldMail 500c"]);
+    await Assert.That(await _handledAsync(500, LifecycleStage.PreInboxInline, new PaymentUpcaster())).IsEmpty();
+  }
+
+  private sealed class Handlers : IReceptorRegistry {
+    public List<string> Ran { get; } = [];
+
+    public IReadOnlyList<ReceptorInfo> GetReceptorsFor(Type messageType, LifecycleStage stage) => (messageType, stage) switch {
+      _ when messageType == typeof(PaymentTaken) && stage == STAGE => [_receptor(messageType, typeof(OldBooks)), _receptor(messageType, typeof(OldMail)), _receptor(messageType, typeof(TakesBoth))],
+      _ when messageType == typeof(PaymentTaken) && stage == LifecycleStage.PreInboxInline => [_receptor(messageType, typeof(OldMail))],
+      _ when messageType == typeof(PaymentReceived) && stage == STAGE => [_receptor(messageType, typeof(NewBooks)), _receptor(messageType, typeof(TakesBoth))],
+      _ => [],
+    };
+
+    private ReceptorInfo _receptor(Type messageType, Type receptor) => new(messageType, receptor.Name, (_, message, envelope, _, _) => {
+      if (!ReferenceEquals(message, envelope.Payload)) {
+        throw new InvalidOperationException("A handler's envelope holds the message it is given.");
+      }
+      Ran.Add(message is PaymentTaken old ? $"{receptor.Name} {old.Cents}c" : $"{receptor.Name} {(int)((PaymentReceived)message).Amount}");
+      return ValueTask.FromResult<object?>(null);
+    }, ReceptorType: receptor);
+
+    public void Register<TMessage>(IReceptor<TMessage> receptor, LifecycleStage stage) where TMessage : IMessage => throw new NotSupportedException();
+    public void Register<TMessage, TResponse>(IReceptor<TMessage, TResponse> receptor, LifecycleStage stage) where TMessage : IMessage => throw new NotSupportedException();
+    public bool Unregister<TMessage>(IReceptor<TMessage> receptor, LifecycleStage stage) where TMessage : IMessage => throw new NotSupportedException();
+    public bool Unregister<TMessage, TResponse>(IReceptor<TMessage, TResponse> receptor, LifecycleStage stage) where TMessage : IMessage => throw new NotSupportedException();
+  }
+}
