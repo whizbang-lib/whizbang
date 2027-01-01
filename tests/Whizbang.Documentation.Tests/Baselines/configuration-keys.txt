@@ -241,6 +241,7 @@ Whizbang:DeadLetterRecovery:ScanIntervalMinutes
 Whizbang:DeadLetterRecovery:StackBackfillBatchSize
 Whizbang:DeadLetterRecovery:StackHistoryRetentionDays
 Whizbang:DeadLetterRecovery:WaitForIdle
+Whizbang:DeadLetterRecovery:WaitingForAVersionWarningMinutes
 Whizbang:DebuggerAwareClock:FrozenThreshold
 Whizbang:DebuggerAwareClock:Mode
 Whizbang:DebuggerAwareClock:SamplingInterval

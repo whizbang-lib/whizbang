@@ -148,6 +148,7 @@ Whizbang:DeadLetterRecovery:ScanIntervalMinutes=10
 Whizbang:DeadLetterRecovery:StackBackfillBatchSize=500
 Whizbang:DeadLetterRecovery:StackHistoryRetentionDays=90
 Whizbang:DeadLetterRecovery:WaitForIdle=true
+Whizbang:DeadLetterRecovery:WaitingForAVersionWarningMinutes=1440
 Whizbang:DebuggerAwareClock:FrozenThreshold=10
 Whizbang:DebuggerAwareClock:Mode=Auto
 Whizbang:DebuggerAwareClock:SamplingInterval=00:00:00.1000000
