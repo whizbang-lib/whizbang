@@ -435,7 +435,7 @@ public sealed class ProtectedPayloadLease : IAsyncDisposable, IDisposable {
   /// service may still read them, as <see cref="ProtectedPayloadLeases.EnterForWrite"/> does.
   /// </summary>
   /// <returns>The scope; dispose it right after the serializer call, with no await in between.</returns>
-  /// <tests>tests/Whizbang.Core.Unit.Dispatcher.Tests/Dispatcher/DispatcherCascadeFlushTests.cs:ACascadedEvent_IsWrittenUnderEveryNameItsMembersHadAsync</tests>
+  /// <tests>tests/Whizbang.Core.Unit.Dispatcher.Tests/Dispatcher/DispatcherCoverageSweepOutboxTests.cs:PublishToOutboxDynamic_ARenamedMember_IsWrittenUnderItsOldNameTooAsync</tests>
   public IDisposable EnterForWrite() => Serialization.FormerNameWriting.WithPayload(Enter());
 
   /// <inheritdoc />

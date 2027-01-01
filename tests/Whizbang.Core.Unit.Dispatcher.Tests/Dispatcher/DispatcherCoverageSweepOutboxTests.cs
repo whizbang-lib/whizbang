@@ -1175,6 +1175,23 @@ public class DispatcherCoverageSweepOutboxTests {
     await Assert.That(strategy.Queued[0].StreamId).IsEqualTo(sourceStreamId);
   }
 
+  /// <summary>
+  /// #3375: an event a handler returns as an interface, or one from a bundle, is written by its run-time type. A service that is a
+  /// version behind reads it under the old name too, as one returned as its own type (DispatcherCascadeFlushTests).
+  /// </summary>
+  [Test]
+  public async Task PublishToOutboxDynamic_ARenamedMember_IsWrittenUnderItsOldNameTooAsync() {
+    using var needed = Whizbang.Core.Serialization.FormerNameWriting.DecideForTesting(isNeeded: true);
+    var strategy = new SweepWorkStrategy();
+    var renamed = new DispatcherCascadeFlushTests.CascadeRenamedEvent(Guid.CreateVersion7()) { BuyerName = "Ada" };
+
+    await new SweepOutboxDispatcher(_buildProvider(strategy: strategy)).CallPublishToOutboxDynamicAsync(renamed, renamed.GetType(), MessageId.New());
+
+    var payload = strategy.Queued.Single().Envelope.Payload;
+    await Assert.That(payload.GetProperty("BuyerName").GetString()).IsEqualTo("Ada");
+    await Assert.That(payload.GetProperty("CustomerName").GetString()).IsEqualTo("Ada");
+  }
+
   [Test]
   public async Task PublishToOutboxDynamic_EventAlreadyHasStreamId_SkipsPropagationAsync() {
     // Arrange - event already carries a stream id → early-return branch, no SetStreamId
