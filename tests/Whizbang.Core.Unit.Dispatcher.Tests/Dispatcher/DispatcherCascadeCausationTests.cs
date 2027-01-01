@@ -493,6 +493,56 @@ public class DispatcherCascadeCausationTests {
   }
 
   /// <summary>
+  /// A cascade with no source envelope inside a flow (an ambient handled message): the cascaded message
+  /// and what its local receptor returns stay in the flow, and each names its direct parent.
+  /// </summary>
+  [Test]
+  [Arguments(false)]
+  [Arguments(true)]
+  public async Task Cascade_WithNoSourceInsideAFlow_LocalChainKeepsTheFlowAndNamesEachParentAsync(bool withEnvelopeRegistry) {
+    var (provider, dispatcher, serializer, _) = _build(withEnvelopeRegistry: withEnvelopeRegistry);
+    await using var __ = provider;
+    var flow = new MessageContext { MessageId = MessageId.New(), CorrelationId = CorrelationId.New(), CausationId = MessageId.New() };
+    var previous = ScopeContextAccessor.CurrentInitiatingContext;
+    ScopeContextAccessor.CurrentInitiatingContext = flow;
+    try {
+      await dispatcher.CascadeMessageAsync(new CausationChainFirstEvent(Guid.CreateVersion7()), sourceEnvelope: null, DispatchModes.Both);
+    } finally {
+      ScopeContextAccessor.CurrentInitiatingContext = previous;
+    }
+
+    var first = serializer.Copies.Single(c => c.PayloadType == typeof(CausationChainFirstEvent));
+    var second = serializer.Copies.Single(c => c.PayloadType == typeof(CausationChainSecondEvent));
+    await Assert.That(first.CorrelationId).IsEqualTo(flow.CorrelationId);
+    await Assert.That(first.CausationId).IsEqualTo(flow.MessageId);
+    await Assert.That(second.CorrelationId).IsEqualTo(flow.CorrelationId);
+    await Assert.That(second.CausationId).IsEqualTo(first.MessageId);
+  }
+
+  /// <summary>
+  /// A source envelope that carries no correlation id names no flow: what the local receptor returns
+  /// starts a root, as the cascaded message itself does.
+  /// </summary>
+  [Test]
+  public async Task Cascade_FromASourceWithNoCorrelation_ReturnedEventStartsARootAsync() {
+    var (provider, dispatcher, serializer, _) = _build();
+    await using var __ = provider;
+    var source = new MessageEnvelope<object> {
+      MessageId = MessageId.From(Guid.CreateVersion7()),
+      Payload = new CausationInboundEvent(Guid.CreateVersion7()),
+      Hops = [],
+      DispatchContext = new MessageDispatchContext { Mode = DispatchModes.Local, Source = MessageSource.Inbox, HandlerName = "InboundHandler" },
+    };
+
+    await dispatcher.CascadeMessageAsync(new CausationChainFirstEvent(Guid.CreateVersion7()), source, DispatchModes.Both);
+
+    var first = serializer.Copies.Single(c => c.PayloadType == typeof(CausationChainFirstEvent));
+    var second = serializer.Copies.Single(c => c.PayloadType == typeof(CausationChainSecondEvent));
+    await Assert.That(first.CorrelationId.HasValue).IsTrue();
+    await Assert.That(second.CorrelationId.HasValue).IsTrue();
+  }
+
+  /// <summary>
   /// An event published inside a flow and handled by a local receptor: what that receptor returns is
   /// caused by the published event, under the id its copy is stored under, and stays in the flow.
   /// </summary>

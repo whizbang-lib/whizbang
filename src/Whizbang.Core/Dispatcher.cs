@@ -863,16 +863,14 @@ public abstract partial class Dispatcher(
   private readonly AsyncLocal<LocalRunLineage?> _localRun = new();
 
   /// <summary>
-  /// The lineage of a local run: the correlation id of the envelope the run registered, or of the envelope that
-  /// caused it when there is no registry, and the id the handled message is known by. Null when neither envelope
-  /// carries a correlation id: a run with no cause, which starts a root as before.
+  /// The lineage of a local run: the correlation id of <paramref name="flow"/> (the envelope that caused the run,
+  /// or the one the run registered when it has no cause) and the id the handled message is known by. Null when
+  /// there is no such envelope or it carries no correlation id: a run with no flow, which starts a root as before.
   /// </summary>
   /// <docs>fundamentals/messages/cascade-context#returned-message-lineage</docs>
   /// <tests>tests/Whizbang.Core.Unit.Dispatcher.Tests/Dispatcher/DispatcherCascadeCausationTests.cs:LocalChain_ThreeLevels_CorrelationIsTheRoots_AndEachCausationIsTheDirectParentAsync</tests>
-  private static LocalRunLineage? _localRunOf(MessageEnvelope<object>? registered, IMessageEnvelope? sourceEnvelope, MessageId? copyId) =>
-    ((IMessageEnvelope?)registered ?? sourceEnvelope)?.GetCorrelationId() is { } correlation
-      ? new LocalRunLineage(correlation, registered?.MessageId ?? copyId)
-      : null;
+  private static LocalRunLineage? _localRunOf(IMessageEnvelope? flow, MessageId? handledAs) =>
+    flow?.GetCorrelationId() is { } correlation ? new LocalRunLineage(correlation, handledAs) : null;
 
   /// <summary>
   /// The source envelope for what a local run's receptor returned when the run was handed none. It continues the
@@ -1230,7 +1228,7 @@ public abstract partial class Dispatcher(
     // Registered with the lineage the copy was stamped with, so what a local receptor returns stays in the
     // flow the published event belongs to (#3501)
     var registered = _registerLocalRunEnvelope(message, establishingEnvelope, stampMessage: copyId is null, copyId);
-    _localRun.Value = _localRunOf(registered, establishingEnvelope, copyId);
+    _localRun.Value = _localRunOf(establishingEnvelope ?? registered, registered?.MessageId ?? copyId);
     try {
       await _expandIfOwnedCompositeAsync(message, eventType, copyId).ConfigureAwait(false);
       await publisher(eventData);
@@ -4035,10 +4033,11 @@ public abstract partial class Dispatcher(
     var registered = _registerLocalRunEnvelope(message, sourceEnvelope, stampMessage: copyId is null, copyId);
     // What this message's receptors return is caused by this message, under the id it is known by, and stays
     // in its flow (#3501): the wrapper they are handed says so, and so does the run for those handed none
-    var run = _localRunOf(registered, sourceEnvelope, copyId);
-    _localRun.Value = run;
+    // The flow is the cause's: the source envelope, else the ambient one the wrapper carries, else the registered one
+    var handledAs = registered?.MessageId ?? copyId;
+    _localRun.Value = _localRunOf(sourceEnvelope ?? localEnvelope ?? registered, handledAs);
     if (localEnvelope is CascadeEnvelopeWrapper cascaded) {
-      cascaded.CascadedMessageId = run?.HandledAs;
+      cascaded.CascadedMessageId = handledAs;
     }
     try {
       await _expandIfOwnedCompositeAsync(message, messageType, copyId).ConfigureAwait(false);
