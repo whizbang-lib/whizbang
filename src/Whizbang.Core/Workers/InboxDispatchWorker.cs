@@ -945,14 +945,14 @@ public sealed partial class InboxDispatchWorker : BackgroundService {
   private async Task _deadLetterUndeserializableAsync(InboxWork work, Exception refusal, CancellationToken ct) {
     // #3220: the build's gap (an unregistered type) is replayed by a later build; a malformed payload is held for review.
     var isLater = MessageContracts.Registered.IsLaterThanThisBuilds(work.MessageType, work.Envelope.Contract);
-    var reason = isLater ? MessageFailureReason.SerializerRegistrationMissing : ClassifyPayloadRefusal(refusal);
+    var reason = isLater ? MessageFailureReason.WrittenByALaterVersion : ClassifyPayloadRefusal(refusal);
     var cause = refusal.GetBaseException();
     var outlook = reason == MessageFailureReason.SerializerRegistrationMissing
       ? "this build has no serializer registration for its type, so it is held until a build that registers it replays it"
       : "which a retry will not change";
     if (isLater) {
       // #3375: nothing is wrong with it. It waits for the build that knows its version.
-      outlook = $"it was sent as version {work.Envelope.Contract!.Version}, a later version than this build has, so it is held until a later build replays it";
+      outlook = $"it was sent as version {work.Envelope.Contract!.Version}, a later version than this build has, so it is held until a build that has it starts";
     }
     var detail = $"The payload of inbox message {work.MessageId} ({work.MessageType}) could not be deserialized, "
       + $"{outlook}: {TypeNameFormatter.ForLog(cause.GetType())}: {cause.Message}";

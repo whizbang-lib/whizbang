@@ -202,6 +202,9 @@ public partial class DeadLetterRecoveryWorker(
             scheduled += await svc.ReplayHeldForGenerationAsync(
               current, _replayedAfterDeploy, _options.GenerationReplayStaggerMinutes, stoppingToken).ConfigureAwait(false);
           }
+          // #3375: and what waited for a version this build has, whichever build it was that couldn't read it.
+          scheduled += await svc.ReleaseReadableAsync(
+            current, MessageContracts.Registered.LatestPastTheFirst, _options.GenerationReplayStaggerMinutes, stoppingToken).ConfigureAwait(false);
           if (scheduled > 0) {
             Interlocked.Add(ref _totalGenerationReplays, scheduled);
             LogGenerationReplay(_logger, scheduled, current);
@@ -765,15 +768,15 @@ public partial class DeadLetterRecoveryWorker(
   private static readonly IReadOnlyList<MessageFailureReason> _replayedAfterDeploy = [MessageFailureReason.SerializerRegistrationMissing];
 
   /// <summary>
-  /// Whether the entry is a row the replay after a deploy gives one attempt (#3220): one of its reasons, dead-lettered by
-  /// an earlier build. Its own build's rows are held by their rule, as a retry there fails the same way.
+  /// Whether the entry is a row a later build's start gives one attempt: one of the replay's reasons (#3220), or one that
+  /// waited for a version (#3375), dead-lettered by an earlier build. Its own build's rows are held by their rule, as a retry there fails the same way.
   /// </summary>
   /// <tests>tests/Whizbang.Core.Component.Tests/Workers/MissingRegistrationReplayWorkerTests.cs:AReplayedRowOfAnEarlierBuild_IsGivenItsOneAttempt_ThoughItsRuleAllowsNoneAsync</tests>
   /// <tests>tests/Whizbang.Core.Component.Tests/Workers/MissingRegistrationReplayWorkerTests.cs:ARowOfThisBuild_IsHeld_NotRetriedAsync</tests>
   /// <tests>tests/Whizbang.Core.Component.Tests/Workers/MissingRegistrationReplayWorkerTests.cs:WithTheSwitchOff_NothingIsReplayed_AndAnEarlierBuildsRowIsHeldAsync</tests>
   private bool _isReplayedAfterDeploy(DeadLetterEntry entry) =>
-    _options.ReplayMissingRegistrationsAfterDeploy
-    && _replayedAfterDeploy.Contains(entry.FailureReason)
+    (entry.FailureReason == MessageFailureReason.WrittenByALaterVersion
+      || (_options.ReplayMissingRegistrationsAfterDeploy && _replayedAfterDeploy.Contains(entry.FailureReason)))
     && !string.Equals(entry.Generation, _generationProvider.GetGeneration(), StringComparison.Ordinal);
 
   /// <summary>Whether the entry is an inbox or broker dead letter, which re-enters through the inbox's arrival path.</summary>

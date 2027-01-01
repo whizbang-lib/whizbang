@@ -2231,32 +2231,43 @@ public partial class PerspectiveWorker(
   /// that says why, when this worker has no dead-letter store or the move fails: the caller then fails the row for retry.
   /// </summary>
   private async Task<bool> _tryDeadLetterReapedRowAsync(StreamEventData row, string error, CancellationToken cancellationToken) {
-    Exception? failure = null;
-    if (_deadLetterStore.IsConfigured) {
-      try {
-        await _deadLetterStore.MoveAsync(
-          deadLetterId: (Guid)Whizbang.Core.ValueObjects.TrackedGuid.New(),
-          sourceTable: DeadLetterSourceTable.PERSPECTIVE_EVENTS,
-          sourceId: row.EventWorkId,
-          failureReason: MessageFailureReason.EventBodyMissing,
-          errorText: error,
-          instanceId: _instanceProvider.InstanceId,
-          generation: _generationProvider.GetGeneration(),
-          ct: cancellationToken).ConfigureAwait(false);
-        _deadLetterMetrics?.Added.Add(1,
-          new KeyValuePair<string, object?>("source_table", DeadLetterSourceTable.PERSPECTIVE_EVENTS),
-          new KeyValuePair<string, object?>(METRIC_TAG_REASON, nameof(MessageFailureReason.EventBodyMissing)));
-        DeadLetterLog.MessageDeadLettered(_logger, _deadLetterLevel, exception: null, row.EventWorkId, row.EventType,
-          nameof(MessageFailureReason.EventBodyMissing), error);
-        LogReapedRowDeadLettered(_logger, row.PerspectiveName, row.StreamId, row.EventId, row.Version, row.EventType);
-        return true;
-      } catch (Exception ex) {
-        // Not swallowed: logged below with the exception, and the row is failed for retry by the caller.
-        failure = ex;
-      }
+    var (isHeld, failure) = await _tryDeadLetterRowAsync(row, MessageFailureReason.EventBodyMissing, error, cancellationToken).ConfigureAwait(false);
+    if (isHeld) {
+      LogReapedRowDeadLettered(_logger, row.PerspectiveName, row.StreamId, row.EventId, row.Version, row.EventType);
+    } else {
+      LogReapedRowNotDeadLettered(_logger, failure, row.PerspectiveName, row.StreamId, row.EventId, row.Version, row.EventType);
     }
-    LogReapedRowNotDeadLettered(_logger, failure, row.PerspectiveName, row.StreamId, row.EventId, row.Version, row.EventType);
-    return false;
+    return isHeld;
+  }
+
+  /// <summary>
+  /// Dead-letters one leased row under <paramref name="reason"/>, with its one record and count. False when this worker has
+  /// no dead-letter store, or when the move failed, with what failed it: the caller logs that and fails the row for retry.
+  /// </summary>
+  private async Task<(bool IsHeld, Exception? Failure)> _tryDeadLetterRowAsync(
+      StreamEventData row, MessageFailureReason reason, string error, CancellationToken cancellationToken) {
+    if (!_deadLetterStore.IsConfigured) {
+      return (false, null);
+    }
+    try {
+      await _deadLetterStore.MoveAsync(
+        deadLetterId: (Guid)Whizbang.Core.ValueObjects.TrackedGuid.New(),
+        sourceTable: DeadLetterSourceTable.PERSPECTIVE_EVENTS,
+        sourceId: row.EventWorkId,
+        failureReason: reason,
+        errorText: error,
+        instanceId: _instanceProvider.InstanceId,
+        generation: _generationProvider.GetGeneration(),
+        ct: cancellationToken).ConfigureAwait(false);
+    } catch (Exception ex) {
+      // Not swallowed: the caller logs it, and fails the row for retry.
+      return (false, ex);
+    }
+    _deadLetterMetrics?.Added.Add(1,
+      new KeyValuePair<string, object?>("source_table", DeadLetterSourceTable.PERSPECTIVE_EVENTS),
+      new KeyValuePair<string, object?>(METRIC_TAG_REASON, reason.ToString()));
+    DeadLetterLog.MessageDeadLettered(_logger, _deadLetterLevel, exception: null, row.EventWorkId, row.EventType, reason.ToString(), error);
+    return (true, null);
   }
 
   [System.Diagnostics.CodeAnalysis.SuppressMessage("Major Code Smell", "S107:Methods should not have too many parameters",
@@ -2371,7 +2382,7 @@ public partial class PerspectiveWorker(
           break;
         case UnreadRowFate.Failed:
           failed.Add(row);
-          await _parkUnreadableRowAsync(row, typeMap, rowErrors.GetValueOrDefault(row.EventId), ct).ConfigureAwait(false);
+          await _failUnreadableRowAsync(row, typeMap, rowErrors.GetValueOrDefault(row.EventId), ct).ConfigureAwait(false);
           break;
         default:
           break;   // LeftAlone: an instance that knows the type picks it up
@@ -2453,19 +2464,39 @@ public partial class PerspectiveWorker(
     return RepresentedMessageReader.IsRepresentedAmong(typeMap, row.EventType) ? UnreadRowFate.ReadAsAnother : UnreadRowFate.LeftAlone;
   }
 
-  private Task _parkUnreadableRowAsync(StreamEventData row, Dictionary<string, Type> typeMap, Exception? error, CancellationToken ct) {
-    // #3375: an event of a later version waits for the build that knows it, as one no stand-in here can hold does.
-    var waits = error is MessageRepresentationRefusedException
-      || (EventTypeMatchingHelper.TryResolveType(typeMap, row.EventType, out var type)
-        && MessageContracts.Registered.IsLaterThanThisBuilds(type, MessageContractStamp.InText(row.Metadata)));
-    return _parkLeasedRowsAsync(
-      [row.EventWorkId],
-      error is null
-        ? $"Stored event {row.EventId} of type {row.EventType} could not be read; the event store skipped it"
-        : $"Stored event {row.EventId} of type {row.EventType} could not be read: {error.Message}",
-      waits ? MessageFailureReason.SerializerRegistrationMissing : MessageFailureReason.SerializationError,
-      ct);
+  // A row that waits for a later build is held at its first failure: no retry of this one reads it, and its attempts would run
+  // out under a reason no build's start releases. The events after it go on, and it is applied in its place when it is.
+  private async Task _failUnreadableRowAsync(StreamEventData row, Dictionary<string, Type> typeMap, Exception? error, CancellationToken ct) {
+    var detail = error is null
+      ? $"Stored event {row.EventId} of type {row.EventType} could not be read; the event store skipped it"
+      : $"Stored event {row.EventId} of type {row.EventType} could not be read: {error.Message}";
+    var reason = _reasonOf(row, typeMap, error);
+    if (reason != MessageFailureReason.SerializationError) {
+      var (isHeld, failure) = await _tryDeadLetterRowAsync(row, reason, detail, ct).ConfigureAwait(false);
+      if (isHeld) {
+        return;
+      }
+      LogWaitingRowNotHeld(_logger, failure, row.PerspectiveName, row.StreamId, row.EventId, row.EventType, reason);
+    }
+    await _parkLeasedRowsAsync([row.EventWorkId], detail, reason, ct).ConfigureAwait(false);
   }
+
+  private static MessageFailureReason _reasonOf(StreamEventData row, Dictionary<string, Type> typeMap, Exception? error) {
+    if (error is MessageRepresentationRefusedException) {
+      return MessageFailureReason.SerializerRegistrationMissing;   // no type here that stands for it can hold it
+    }
+    return EventTypeMatchingHelper.TryResolveType(typeMap, row.EventType, out var type)
+        && MessageContracts.Registered.IsLaterThanThisBuilds(type, MessageContractStamp.InText(row.Metadata))
+      ? MessageFailureReason.WrittenByALaterVersion
+      : MessageFailureReason.SerializationError;
+  }
+
+  [LoggerMessage(EventId = 106, Level = LogLevel.Warning,
+    Message = "Perspective {PerspectiveName} cannot read event {EventId} (type {EventType}) of stream {StreamId} until a later build "
+            + "starts ({Reason}), but the row could not be held for it (no dead-letter store is registered, or the move failed). "
+            + "It is failed for the bounded retry instead")]
+  static partial void LogWaitingRowNotHeld(ILogger logger, Exception? exception, string? perspectiveName, Guid streamId, Guid eventId,
+    string eventType, MessageFailureReason reason);
 
   /// <summary>
   /// Whether a handler on this service applies the collective event type of a sink row the drain could not read: the

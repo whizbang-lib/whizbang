@@ -109,6 +109,10 @@ public sealed class MessageContracts {
   internal IEnumerable<KeyValuePair<Type, MessageContract>> PastTheFirst =>
     (Volatile.Read(ref _tables) ?? _freeze()).ByType.Where(static c => c.Value.Version > 1);
 
+  /// <summary>Each message past its first version here, with the latest version this build has of it.</summary>
+  internal IReadOnlyCollection<MessageContract> LatestPastTheFirst =>
+    [.. PastTheFirst.GroupBy(static c => c.Value.Key, StringComparer.Ordinal).Select(static m => new MessageContract(m.Key, m.Max(static c => c.Value.Version)))];
+
   // Two generators know one half each, the key or the version, and no order is promised between them.
   private void _declare(Type type, Func<(string? Key, int Version), (string? Key, int Version)> with) {
     lock (_gate) {

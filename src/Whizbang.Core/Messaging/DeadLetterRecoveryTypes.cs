@@ -415,6 +415,9 @@ public sealed class DeadLetterRecoveryOptions {
     // held there; the first start of a later build replays it once (ReplayMissingRegistrationsAfterDeploy), and the worker
     // gives that replay its one attempt.
     [MessageFailureReason.SerializerRegistrationMissing] = new("HoldUntilDeploy", 0, TimeSpan.Zero, HoldForReviewAfterExhaustion: true),
+    // #3375: no retry of this build reads a version it doesn't have. The first start of a build that has it releases it, and
+    // the worker gives that its one attempt.
+    [MessageFailureReason.WrittenByALaterVersion] = new("HoldUntilRead", 0, TimeSpan.Zero, HoldForReviewAfterExhaustion: true),
   };
 }
 
