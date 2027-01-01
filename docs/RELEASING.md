@@ -112,7 +112,8 @@ sharded or reused without a ruleset change.
 
 **What the gate proves.** `Gate · CI result` passes only when every suite ran green in this run, or
 was skipped on a path that proves the same tree was tested green elsewhere. Any failed or canceled
-job fails it on every path. The rules are `.github/scripts/Test-CiResult.ps1`, tested by
+job fails it on every path; in the merge queue a small gate whose runner never reached GitHub is checked
+again on a second runner, and the verdict that run reaches counts (#3487). The rules are `.github/scripts/Test-CiResult.ps1`, tested by
 `Test · Pipeline scripts`:
 
 | Path | When | Evidence the gate requires |

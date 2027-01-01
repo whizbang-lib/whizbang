@@ -758,6 +758,8 @@ jobs:
     if: github.event_name == 'merge_group' && vars.QUEUE_RUN_FULL_MATRIX != 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 5
+    # Its answer only saves work: a runner that cannot reach GitHub answers nothing, and the full matrix runs (#3487).
+    continue-on-error: true
     permissions:
       contents: read
       actions: read
@@ -765,6 +767,9 @@ jobs:
       skip: ${{ steps.check.outputs.skip }}
     steps:
       - name: Checkout the queue commit with its parents
+        id: checkout
+        continue-on-error: true
+        timeout-minutes: 3
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           # depth 2 brings the merge commit plus both parents (and their trees), which is
@@ -773,6 +778,7 @@ jobs:
 
       - name: Was this exact tree already validated by the PR run?
         id: check
+        if: steps.checkout.outcome == 'success'
         env:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
@@ -867,6 +873,46 @@ jobs:
   queue-prs:
     name: Plan · Pull requests in this queue group
     if: github.event_name == 'merge_group'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    # A runner that cannot reach GitHub names no pull request, and queue-prs-second lists them on another one (#3487).
+    continue-on-error: true
+    permissions:
+      contents: read
+      pull-requests: read   # each pull request's head branch
+    outputs:
+      numbers: ${{ steps.group.outputs.numbers }}
+      matrix: ${{ steps.group.outputs.matrix }}
+      first: ${{ steps.group.outputs.first }}
+      first-head: ${{ steps.group.outputs.first-head }}
+    steps:
+      - name: Checkout the pipeline scripts
+        id: checkout
+        continue-on-error: true
+        timeout-minutes: 3
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          sparse-checkout: .github
+          persist-credentials: false
+      - name: List the group's pull requests
+        id: group
+        if: steps.checkout.outcome == 'success'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          QUEUE_REF: ${{ github.event.merge_group.head_ref }}
+          HEAD_SHA: ${{ github.event.merge_group.head_sha }}
+          BASE_SHA: ${{ github.event.merge_group.base_sha }}
+        run: >-
+          pwsh -NoProfile -File .github/scripts/Get-QueueGroupPullRequest.ps1 -Repository "$REPO"
+          -HeadRef "$QUEUE_REF" -HeadSha "$HEAD_SHA" -BaseSha "$BASE_SHA" -GitHubOutput
+
+  queue-prs-second:
+    name: Plan · Pull requests in this queue group (second runner)
+    # Lists the group again when the first runner named no pull request (#3487). Everything that reads the group takes
+    # whichever of the two listed it; when neither did, this job fails and the run with it.
+    needs: [queue-prs]
+    if: ${{ !cancelled() && github.event_name == 'merge_group' && needs.queue-prs.outputs.numbers == '' }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
@@ -1591,7 +1637,7 @@ jobs:
     # run the second half needs no build at all (the coverage merge reads reports and the checkout), and the
     # analyzers are enforced by Build · Analyzers. Same conditions as the second half otherwise; see the
     # notes there.
-    needs: [changes, queue-validated, ff-validated, release-pr, queue-prs, pick-runner]
+    needs: [changes, queue-validated, ff-validated, release-pr, queue-prs, queue-prs-second, pick-runner]
     if: >-
       !failure() && !cancelled() &&
       (github.event_name == 'pull_request' || github.event_name == 'merge_group' ||
@@ -1608,8 +1654,8 @@ jobs:
       runs-on: ${{ needs.pick-runner.outputs.analyze }}
       runner-plan-attempt: ${{ needs.pick-runner.outputs.attempt }}
       # Empty on main: the main-line analysis. The merge queue runs only for develop (its ruleset).
-      pull-request: ${{ github.event.pull_request.number || needs.queue-prs.outputs.first }}
-      pull-request-head: ${{ github.head_ref || needs.queue-prs.outputs.first-head }}
+      pull-request: ${{ github.event.pull_request.number || needs.queue-prs.outputs.first || needs.queue-prs-second.outputs.first }}
+      pull-request-head: ${{ github.head_ref || needs.queue-prs.outputs.first-head || needs.queue-prs-second.outputs.first-head }}
       pull-request-base: ${{ github.base_ref || (github.event_name == 'merge_group' && 'develop' || '') }}
     secrets:
       SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
@@ -1689,15 +1735,15 @@ jobs:
   # require-pr-gate and ff-validated read, keeps its exact name.
   queue-quality:
     name: Analyze · Quality (queue)
-    needs: [changes, queue-validated, ff-validated, release-pr, queue-prs, pick-runner, quality-build, reupload-reports, build, unit-tests, component-tests, postgres-integration, inmemory-integration, rabbitmq-integration, servicebus-integration, azureblob-integration, general-integration]
+    needs: [changes, queue-validated, ff-validated, release-pr, queue-prs, queue-prs-second, pick-runner, quality-build, reupload-reports, build, unit-tests, component-tests, postgres-integration, inmemory-integration, rabbitmq-integration, servicebus-integration, azureblob-integration, general-integration]
     if: >-
       !failure() && !cancelled() && github.event_name == 'merge_group' &&
-      needs.ff-validated.outputs.skip != 'true' && needs.queue-prs.outputs.matrix != ''
+      needs.ff-validated.outputs.skip != 'true' && (needs.queue-prs.outputs.matrix || needs.queue-prs-second.outputs.matrix) != ''
     strategy:
       # Each pull request gets its own verdict and comment, whatever another one's leg found.
       fail-fast: false
       matrix:
-        include: ${{ fromJSON(needs.queue-prs.outputs.matrix) }}
+        include: ${{ fromJSON(needs.queue-prs.outputs.matrix || needs.queue-prs-second.outputs.matrix) }}
     permissions:
       contents: read
       actions: read
@@ -1714,7 +1760,7 @@ jobs:
       checked-sha: ${{ github.event.merge_group.head_sha }}
       diff-base: ${{ github.event.merge_group.base_sha }}
       # The coverage is the group's, the same for every leg: one upload is enough.
-      upload-coverage: ${{ format('{0}', matrix.pr) == needs.queue-prs.outputs.first }}
+      upload-coverage: ${{ format('{0}', matrix.pr) == (needs.queue-prs.outputs.first || needs.queue-prs-second.outputs.first) }}
     secrets:
       SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
       CODECOV_TOKEN: ${{ secrets.CODECOV_TOKEN }}
@@ -1919,27 +1965,36 @@ jobs:
     # not the event, so adding the keyword and re-running this job is enough. It runs again in the merge
     # queue, for every pull request in the group (queue-prs), so the link cannot be removed after the pull
     # request run passed. In ci-result's needs.
-    needs: [queue-prs]
+    needs: [queue-prs, queue-prs-second]
     if: ${{ !failure() && !cancelled() && (github.event_name == 'pull_request' || github.event_name == 'merge_group') }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
+    # In the merge queue a job that reached no verdict, such as one whose runner has no route to GitHub, is checked
+    # again on another runner (queue-gates-second, #3487); Test-CiResult.ps1 reads the verdict, not this job's result.
+    # The checkout's own limit leaves room for one failed connection, which takes more than two minutes, and a retry.
+    continue-on-error: ${{ github.event_name == 'merge_group' }}
+    outputs:
+      verdict: ${{ steps.check.outcome }}
     permissions:
       contents: read
       pull-requests: read   # the pull request and the issues it closes
       issues: read
     steps:
       - name: Checkout the pipeline scripts
+        timeout-minutes: 3
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           sparse-checkout: .github
       - name: The pull request closes an issue opened before it
+        id: check
         env:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
           # Every pull request in a queue group, not only the one its ref names (queue-prs, #2070).
-          PRS: ${{ needs.queue-prs.outputs.numbers || github.event.pull_request.number }}
+          PRS: ${{ needs.queue-prs.outputs.numbers || needs.queue-prs-second.outputs.numbers || github.event.pull_request.number }}
           QUEUE_REF: ${{ github.event.merge_group.head_ref || '' }}
         run: |
+          if [ -z "$PRS" ]; then echo "::error::No pull request to check: the queue group was not listed."; exit 1; fi
           RC=0
           for PR in $PRS; do
             pwsh -NoProfile -File .github/scripts/Test-LinkedIssue.ps1 -Repository "$REPO" -PullRequest "$PR" -HeadRef "$QUEUE_REF" || RC=1
@@ -1956,10 +2011,15 @@ jobs:
     # the rules live in .github/scripts/Test-PipelineOwner.ps1, tested by script-tests. It runs again in the
     # merge queue, for every pull request in the group (queue-prs), so an approval dismissed after the pull
     # request run passed is caught. In ci-result's needs.
-    needs: [queue-prs]
+    needs: [queue-prs, queue-prs-second]
     if: ${{ !failure() && !cancelled() && (github.event_name == 'pull_request' || github.event_name == 'merge_group') }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
+    # In the merge queue a job that reached no verdict, such as one whose runner has no route to GitHub, is checked
+    # again on another runner (queue-gates-second, #3487); Test-CiResult.ps1 reads the verdict, not this job's result.
+    continue-on-error: ${{ github.event_name == 'merge_group' }}
+    outputs:
+      verdict: ${{ steps.check.outcome }}
     permissions:
       contents: read
       pull-requests: read   # the changed files and the reviews
@@ -1967,6 +2027,7 @@ jobs:
       # The base branch's script and CODEOWNERS, not the pull request's, so a pull request cannot change
       # the rule that judges it.
       - name: Checkout the base branch's pipeline scripts
+        timeout-minutes: 3
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}
@@ -1975,18 +2036,21 @@ jobs:
       # A base branch from before this gate existed has no script to run; the pull request's is used there.
       - name: Checkout the pull request's pipeline scripts (base branch predates the gate)
         if: hashFiles('.github/scripts/Test-PipelineOwner.ps1') == ''
+        timeout-minutes: 3
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           sparse-checkout: .github
           persist-credentials: false
       - name: A change to a build admin's files has a build admin's approval
+        id: check
         env:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
           # Every pull request in a queue group, not only the one its ref names (queue-prs, #2070).
-          PRS: ${{ needs.queue-prs.outputs.numbers || github.event.pull_request.number }}
+          PRS: ${{ needs.queue-prs.outputs.numbers || needs.queue-prs-second.outputs.numbers || github.event.pull_request.number }}
           QUEUE_REF: ${{ github.event.merge_group.head_ref || '' }}
         run: |
+          if [ -z "$PRS" ]; then echo "::error::No pull request to check: the queue group was not listed."; exit 1; fi
           RC=0
           for PR in $PRS; do
             pwsh -NoProfile -File .github/scripts/Test-PipelineOwner.ps1 -Repository "$REPO" -PullRequest "$PR" -HeadRef "$QUEUE_REF" || RC=1
@@ -2001,26 +2065,34 @@ jobs:
     # the release pull request into main are exempt; the rules live in .github/scripts/Test-PullRequestType.ps1,
     # tested by script-tests. Read from the API, so retitling and re-running this job is enough; it runs
     # again in the merge queue, for every pull request in the group (queue-prs). In ci-result's needs.
-    needs: [queue-prs]
+    needs: [queue-prs, queue-prs-second]
     if: ${{ !failure() && !cancelled() && (github.event_name == 'pull_request' || github.event_name == 'merge_group') }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
+    # In the merge queue a job that reached no verdict, such as one whose runner has no route to GitHub, is checked
+    # again on another runner (queue-gates-second, #3487); Test-CiResult.ps1 reads the verdict, not this job's result.
+    continue-on-error: ${{ github.event_name == 'merge_group' }}
+    outputs:
+      verdict: ${{ steps.check.outcome }}
     permissions:
       contents: read
       pull-requests: read   # the title and the changed files
     steps:
       - name: Checkout the pipeline scripts
+        timeout-minutes: 3
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           sparse-checkout: .github
       - name: The title is a Conventional Commit, and a breaking change has an upgrade note
+        id: check
         env:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
           # Every pull request in a queue group, not only the one its ref names (queue-prs, #2070).
-          PRS: ${{ needs.queue-prs.outputs.numbers || github.event.pull_request.number }}
+          PRS: ${{ needs.queue-prs.outputs.numbers || needs.queue-prs-second.outputs.numbers || github.event.pull_request.number }}
           QUEUE_REF: ${{ github.event.merge_group.head_ref || '' }}
         run: |
+          if [ -z "$PRS" ]; then echo "::error::No pull request to check: the queue group was not listed."; exit 1; fi
           RC=0
           for PR in $PRS; do
             pwsh -NoProfile -File .github/scripts/Test-PullRequestType.ps1 -Repository "$REPO" -PullRequest "$PR" -HeadRef "$QUEUE_REF" || RC=1
@@ -2059,17 +2131,24 @@ jobs:
     # this gate failed every run for a while when Docker Hub refused anonymous pulls from some runners.
     runs-on: ubuntu-latest
     timeout-minutes: 5
+    # In the merge queue a job that reached no verdict, such as one whose runner has no route to GitHub, is checked
+    # again on another runner (queue-gates-second, #3487); Test-CiResult.ps1 reads the verdict, not this job's result.
+    continue-on-error: ${{ github.event_name == 'merge_group' }}
+    outputs:
+      verdict: ${{ steps.check.outcome }}
     permissions:
       contents: read
       packages: read   # read the CI image mirror on GHCR
     steps:
       - name: Checkout
+        timeout-minutes: 3
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - name: Use the CI image mirror
         uses: ./.github/actions/use-ci-image-mirror
       - name: Check every file's copyright and license (reuse lint)
+        id: check
         # Pulled by digest (from the mirror when it holds it) and tagged locally, so the run names the image
         # literally (Test-PipelineToolLicenses.ps1 reads it from this line) and never pulls on its own.
         run: |
@@ -2078,6 +2157,106 @@ jobs:
           docker pull "$ref"
           docker tag "$ref" fsfe/reuse:6.2.0
           docker run --rm --pull never -v "$PWD":/data:ro fsfe/reuse:6.2.0 lint
+
+  queue-gates-second:
+    name: Gate · Queue gates (second runner)
+    # A queue run is never re-run, and a retry on a runner that has no route to GitHub does not help, so one such
+    # runner used to cost the pull request a whole queue cycle (#3487). This checks again, on another runner, each
+    # small gate that reached no verdict on its first one. A gate that failed is never checked again: the required
+    # gate (Test-CiResult.ps1) fails on a failure from either runner and passes only on a success from one.
+    # Rules: QueueSecondRunner.Tests.ps1 (script-tests), which also holds each check the same as the first runner's.
+    needs: [queue-prs, queue-prs-second, linked-issue, pipeline-owner, pr-type, license-headers]
+    if: >-
+      ${{ !cancelled() && github.event_name == 'merge_group' &&
+      (!contains(fromJSON('["success", "failure"]'), needs.linked-issue.outputs.verdict) ||
+       !contains(fromJSON('["success", "failure"]'), needs.pipeline-owner.outputs.verdict) ||
+       !contains(fromJSON('["success", "failure"]'), needs.pr-type.outputs.verdict) ||
+       !contains(fromJSON('["success", "failure"]'), needs.license-headers.outputs.verdict)) }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      pull-requests: read   # the pull requests, their changed files and reviews
+      issues: read          # the issues they close
+      packages: read        # the CI image mirror on GHCR
+    outputs:
+      linked-issue: ${{ steps.linked-issue.outcome }}
+      pipeline-owner: ${{ steps.pipeline-owner.outcome }}
+      pr-type: ${{ steps.pr-type.outcome }}
+      license-headers: ${{ steps.license-headers.outcome }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # Before the base branch's scripts are beside the tree it checks.
+      - name: Use the CI image mirror
+        uses: ./.github/actions/use-ci-image-mirror
+      - name: Check every file's copyright and license (reuse lint)
+        id: license-headers
+        if: ${{ !cancelled() && !contains(fromJSON('["success", "failure"]'), needs.license-headers.outputs.verdict) }}
+        # Pulled by digest (from the mirror when it holds it) and tagged locally, so the run names the image
+        # literally (Test-PipelineToolLicenses.ps1 reads it from this line) and never pulls on its own.
+        run: |
+          ref="fsfe/reuse:6.2.0@sha256:85462a75c0f8efda09ddd190b92816b70e7662577c8427429e11e1b9f25a992e"
+          if [ -n "${TESTCONTAINERS_HUB_IMAGE_NAME_PREFIX:-}" ]; then ref="${TESTCONTAINERS_HUB_IMAGE_NAME_PREFIX%/}/$ref"; fi
+          docker pull "$ref"
+          docker tag "$ref" fsfe/reuse:6.2.0
+          docker run --rm --pull never -v "$PWD":/data:ro fsfe/reuse:6.2.0 lint
+      # The base branch's script and CODEOWNERS judge a pipeline change, as on the first runner.
+      - name: Checkout the base branch's pipeline scripts
+        if: ${{ !cancelled() }}
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.merge_group.base_sha }}
+          path: base-branch
+          sparse-checkout: .github
+          persist-credentials: false
+      - name: A change to a build admin's files has a build admin's approval
+        id: pipeline-owner
+        if: ${{ !cancelled() && !contains(fromJSON('["success", "failure"]'), needs.pipeline-owner.outputs.verdict) }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          PRS: ${{ needs.queue-prs.outputs.numbers || needs.queue-prs-second.outputs.numbers }}
+          QUEUE_REF: ${{ github.event.merge_group.head_ref }}
+        run: |
+          if [ -z "$PRS" ]; then echo "::error::No pull request to check: the queue group was not listed."; exit 1; fi
+          RC=0
+          for PR in $PRS; do
+            pwsh -NoProfile -File base-branch/.github/scripts/Test-PipelineOwner.ps1 -Repository "$REPO" -PullRequest "$PR" -HeadRef "$QUEUE_REF" || RC=1
+          done
+          exit $RC
+      - name: The pull request closes an issue opened before it
+        id: linked-issue
+        if: ${{ !cancelled() && !contains(fromJSON('["success", "failure"]'), needs.linked-issue.outputs.verdict) }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          PRS: ${{ needs.queue-prs.outputs.numbers || needs.queue-prs-second.outputs.numbers }}
+          QUEUE_REF: ${{ github.event.merge_group.head_ref }}
+        run: |
+          if [ -z "$PRS" ]; then echo "::error::No pull request to check: the queue group was not listed."; exit 1; fi
+          RC=0
+          for PR in $PRS; do
+            pwsh -NoProfile -File .github/scripts/Test-LinkedIssue.ps1 -Repository "$REPO" -PullRequest "$PR" -HeadRef "$QUEUE_REF" || RC=1
+          done
+          exit $RC
+      - name: The title is a Conventional Commit, and a breaking change has an upgrade note
+        id: pr-type
+        if: ${{ !cancelled() && !contains(fromJSON('["success", "failure"]'), needs.pr-type.outputs.verdict) }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          PRS: ${{ needs.queue-prs.outputs.numbers || needs.queue-prs-second.outputs.numbers }}
+          QUEUE_REF: ${{ github.event.merge_group.head_ref }}
+        run: |
+          if [ -z "$PRS" ]; then echo "::error::No pull request to check: the queue group was not listed."; exit 1; fi
+          RC=0
+          for PR in $PRS; do
+            pwsh -NoProfile -File .github/scripts/Test-PullRequestType.ps1 -Repository "$REPO" -PullRequest "$PR" -HeadRef "$QUEUE_REF" || RC=1
+          done
+          exit $RC
 
   review-checks:
     name: Gate · Review checks
@@ -2164,7 +2343,7 @@ jobs:
     # Requiring only this check also means suites can be renamed or sharded without a ruleset change.
     # noop-rebuild is in the needs so its failure fails the gate (#3302); skipped on a pull request into develop, it
     # runs in the merge queue.
-    needs: [changes, queue-prs, version, pr-version, format, build, compile-net10, native-aot, native-aot-graphql, analyzers, unit-tests, component-tests, postgres-integration, inmemory-integration, rabbitmq-integration, servicebus-integration, azureblob-integration, general-integration, quality-build, quality, queue-quality, pack, queue-validated, verify-rebuild, reupload-reports, ff-validated, release-pr, alpha-floor, script-tests, dco, linked-issue, pipeline-owner, pr-type, dependency-review, license-headers, review-checks, noop-rebuild]
+    needs: [changes, queue-prs, queue-prs-second, version, pr-version, format, build, compile-net10, native-aot, native-aot-graphql, analyzers, unit-tests, component-tests, postgres-integration, inmemory-integration, rabbitmq-integration, servicebus-integration, azureblob-integration, general-integration, quality-build, quality, queue-quality, pack, queue-validated, verify-rebuild, reupload-reports, ff-validated, release-pr, alpha-floor, script-tests, dco, linked-issue, pipeline-owner, pr-type, dependency-review, license-headers, queue-gates-second, review-checks, noop-rebuild]
     if: always()
     runs-on: ubuntu-latest
     # Covers the wait for a yielded-to run's gate (90 minutes at most, usually minutes: Quality has

@@ -194,6 +194,16 @@ out on a pool machine is treated as lost and re-run on `ubuntu-latest` once. **T
 covered:** the queue removes the pull request when its run fails or is canceled, and a re-run of that run
 cannot put it back, so the pull request must be queued again.
 
+**A queue gate gets a second runner (#3487).** A runner can lose its route to GitHub, and no retry on that
+runner helps. In the merge queue each small gate (`linked-issue`, `pipeline-owner`, `pr-type`,
+`license-headers`) therefore reports the verdict its check reached, and `Gate · Queue gates (second runner)`
+checks again, on another runner, each one that reached none; `queue-prs-second` does the same for the list
+of the group's pull requests, and `ff-validated` answers nothing, so the full matrix runs. A gate that failed
+is never checked again: `Gate · CI result` needs a success from one of the two runners and a failure from
+neither. A check that started and could not read the GitHub API has failed, and is not checked again either.
+The rest of a queue run has no second runner: `Plan · Detect changes`, `Gate · CI result` itself, and the
+build, test and analysis jobs. Rules: `QueueSecondRunner.Tests.ps1` and `Test-CiResult.ps1`.
+
 **Re-runs re-plan (#1880).** The picker's `attempt` output says which attempt its plan is for, and every
 routed job (and every reusable workflow, through its `runner-plan-attempt` input) takes the plan only in
 that attempt. "Re-run failed jobs" does not re-run the picker, so the jobs it re-runs go to
