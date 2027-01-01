@@ -10,7 +10,7 @@
 > pattern every customer inherits — so the bar is *correctness of the seam*, not
 > speed of the first implementation.
 >
-> **Shipped:** `IEventUpcaster` + `EventUpcasterPipeline` (ordered, AOT-safe) +
+> **Shipped:** `IEventUpcaster` + `MessageUpcasterPipeline` (ordered, AOT-safe) +
 > `AddEventUpcaster<T>()` registration + `UpcastingEventStoreDecorator` wired innermost
 > in the `IEventStore` stack, applying the pipeline on all three polymorphic read paths
 > (`ReadPolymorphicAsync`, `DeserializeStreamEvents`, `GetEventsBetweenPolymorphicAsync`)

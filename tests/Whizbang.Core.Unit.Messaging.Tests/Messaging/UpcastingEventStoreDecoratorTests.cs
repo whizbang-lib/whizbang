@@ -66,7 +66,7 @@ public class UpcastingEventStoreDecoratorTests {
   public async Task ReadPolymorphicManyAsync_WhenATypeChangeWidensTheRead_LeavesEachPairToItsOwnReadAsync() {
     // The widened read and its filter back are the per-stream read's: the batch is told to read per pair, and the inner
     // store is not read at all; an inner store that does not read in batches says so too.
-    var widening = new UpcastingEventStoreDecorator(new StubStore(), new EventUpcasterPipeline([new ForeignToNewUpcaster()]));
+    var widening = new UpcastingEventStoreDecorator(new StubStore(), new MessageUpcasterPipeline([new ForeignToNewUpcaster()]));
     var unbatched = new UpcastingEventStoreDecorator(new RecordingStore(yield: new OldEvent()), _makePipeline());
 
     await Assert.That(await widening.ReadPolymorphicManyAsync([(Guid.NewGuid(), null)], [typeof(NewEvent)])).IsNull();
@@ -75,7 +75,7 @@ public class UpcastingEventStoreDecoratorTests {
 
   [Test]
   public async Task PolymorphicReads_WithNoUpcasters_LeavePayloadUntouchedAsync() {
-    var sut = new UpcastingEventStoreDecorator(new StubStore(), new EventUpcasterPipeline([]));
+    var sut = new UpcastingEventStoreDecorator(new StubStore(), new MessageUpcasterPipeline([]));
 
     var events = sut.DeserializeStreamEvents([], [typeof(OldEvent)]);
 
@@ -87,7 +87,7 @@ public class UpcastingEventStoreDecoratorTests {
     // A declaring upcaster (Foreign → New) whose target is requested: the decorator must widen the
     // inner read with the Foreign source type, then yield the upcast New event.
     var recording = new RecordingStore(yield: new ForeignEvent());
-    var sut = new UpcastingEventStoreDecorator(recording, new EventUpcasterPipeline([new ForeignToNewUpcaster()]));
+    var sut = new UpcastingEventStoreDecorator(recording, new MessageUpcasterPipeline([new ForeignToNewUpcaster()]));
 
     var results = new List<IEvent>();
     await foreach (var env in sut.ReadPolymorphicAsync(Guid.NewGuid(), null, [typeof(NewEvent)])) {
@@ -105,7 +105,7 @@ public class UpcastingEventStoreDecoratorTests {
   [Test]
   public async Task TheDrainsRead_AndTheOneBetweenCheckpoints_WidenLikeAReplayAsync() {
     var foreign = new RecordingStore(yield: new ForeignEvent());
-    var sut = new UpcastingEventStoreDecorator(foreign, new EventUpcasterPipeline([new ForeignToNewUpcaster()]));
+    var sut = new UpcastingEventStoreDecorator(foreign, new MessageUpcasterPipeline([new ForeignToNewUpcaster()]));
 
     await Assert.That(sut.DeserializeStreamEvents([], [typeof(NewEvent)]).Single().Payload).IsTypeOf<NewEvent>();
     await Assert.That(foreign.LastEventTypes).IsEquivalentTo([typeof(NewEvent), typeof(ForeignEvent)]);
@@ -113,7 +113,7 @@ public class UpcastingEventStoreDecoratorTests {
     await Assert.That(foreign.LastEventTypes).IsEquivalentTo([typeof(NewEvent), typeof(ForeignEvent)]);
 
     // The converter declines this one, so it stays a type nobody asked for.
-    var declined = new UpcastingEventStoreDecorator(new RecordingStore(yield: new OtherForeignEvent()), new EventUpcasterPipeline([new ForeignToNewUpcaster()]));
+    var declined = new UpcastingEventStoreDecorator(new RecordingStore(yield: new OtherForeignEvent()), new MessageUpcasterPipeline([new ForeignToNewUpcaster()]));
     await Assert.That(declined.DeserializeStreamEvents([], [typeof(NewEvent)])).IsEmpty();
     await Assert.That(await declined.GetEventsBetweenPolymorphicAsync(Guid.NewGuid(), null, Guid.NewGuid(), [typeof(NewEvent)])).IsEmpty();
   }
@@ -122,7 +122,7 @@ public class UpcastingEventStoreDecoratorTests {
   [Test]
   public async Task EveryRead_TellsTheUpcasterTheStoredVersionAsync() {
     var asked = new List<MessageContractStamp?>();
-    var sut = new UpcastingEventStoreDecorator(new RecordingStore(yield: new OldEvent(), contract: _third), new EventUpcasterPipeline([new AskingUpcaster(asked)]));
+    var sut = new UpcastingEventStoreDecorator(new RecordingStore(yield: new OldEvent(), contract: _third), new MessageUpcasterPipeline([new AskingUpcaster(asked)]));
 
     await foreach (var _ in sut.ReadPolymorphicAsync(Guid.NewGuid(), null, [typeof(OldEvent)])) {
       // Only what the upcaster is told matters here.
@@ -160,7 +160,7 @@ public class UpcastingEventStoreDecoratorTests {
   [Test]
   public async Task ReadPolymorphicThroughArchive_UpcastsLikeTheOrdinaryReadAsync() {
     var recording = new RecordingStore(yield: new ForeignEvent());
-    var sut = new UpcastingEventStoreDecorator(recording, new EventUpcasterPipeline([new ForeignToNewUpcaster()]));
+    var sut = new UpcastingEventStoreDecorator(recording, new MessageUpcasterPipeline([new ForeignToNewUpcaster()]));
     var plain = new UpcastingEventStoreDecorator(new StubStore(), _makePipeline());
 
     var widened = new List<IEvent>();
@@ -183,7 +183,7 @@ public class UpcastingEventStoreDecoratorTests {
     // but the source actually present (OtherForeignEvent) upcasts to OldEvent — which the caller
     // did NOT request — so the decorator must drop it (no cross-projection contamination).
     var recording = new RecordingStore(yield: new OtherForeignEvent());
-    var sut = new UpcastingEventStoreDecorator(recording, new EventUpcasterPipeline([new TwoTargetUpcaster()]));
+    var sut = new UpcastingEventStoreDecorator(recording, new MessageUpcasterPipeline([new TwoTargetUpcaster()]));
 
     var results = new List<IEvent>();
     await foreach (var env in sut.ReadPolymorphicAsync(Guid.NewGuid(), null, [typeof(NewEvent)])) {
@@ -204,7 +204,7 @@ public class UpcastingEventStoreDecoratorTests {
     var to = Guid.NewGuid();
     var sut = new UpcastingEventStoreDecorator(
       new RecordingStore(yield: new RekeyableEvent { StreamId = from, MoveTo = to }),
-      new EventUpcasterPipeline([new InPlaceRekeyUpcaster()]),
+      new MessageUpcasterPipeline([new InPlaceRekeyUpcaster()]),
       new RekeyableEventExtractor());
 
     var payloads = new List<IEvent>();
@@ -224,7 +224,7 @@ public class UpcastingEventStoreDecoratorTests {
   public async Task ReadPolymorphicAsync_PayloadNamesAnotherStreamButNoUpcasterMovedIt_RecordsNoRekeyAsync() {
     var sut = new UpcastingEventStoreDecorator(
       new RecordingStore(yield: new RekeyableEvent { StreamId = Guid.NewGuid() }),
-      new EventUpcasterPipeline([new InPlaceRekeyUpcaster()]),
+      new MessageUpcasterPipeline([new InPlaceRekeyUpcaster()]),
       new RekeyableEventExtractor());
 
     var events = await sut.GetEventsBetweenPolymorphicAsync(Guid.NewGuid(), null, Guid.NewGuid(), [typeof(RekeyableEvent)]);
@@ -248,7 +248,7 @@ public class UpcastingEventStoreDecoratorTests {
   public async Task ReadPolymorphicAsync_UpcastLeavesNoStream_RecordsNoRekeyAsync() {
     var sut = new UpcastingEventStoreDecorator(
       new RecordingStore(yield: new RekeyableEvent { StreamId = Guid.NewGuid(), MoveTo = Guid.Empty, ClearStream = true }),
-      new EventUpcasterPipeline([new InPlaceRekeyUpcaster()]),
+      new MessageUpcasterPipeline([new InPlaceRekeyUpcaster()]),
       new RekeyableEventExtractor());
 
     var payloads = new List<IEvent>();
@@ -268,7 +268,7 @@ public class UpcastingEventStoreDecoratorTests {
   public async Task ReadPolymorphicAsync_UpcastLeavesAnEmptyStreamId_RecordsNoRekeyAsync() {
     var sut = new UpcastingEventStoreDecorator(
       new RecordingStore(yield: new RekeyableEvent { StreamId = Guid.NewGuid(), MoveTo = Guid.Empty, ClearStream = true }),
-      new EventUpcasterPipeline([new InPlaceRekeyUpcaster()]),
+      new MessageUpcasterPipeline([new InPlaceRekeyUpcaster()]),
       new EmptyReadingExtractor());
 
     var payloads = new List<IEvent>();
@@ -291,7 +291,7 @@ public class UpcastingEventStoreDecoratorTests {
     var to = Guid.NewGuid();
     var sut = new UpcastingEventStoreDecorator(
       new RecordingStore(yield: new RekeyableEvent { StreamId = Guid.Empty, MoveTo = to }),
-      new EventUpcasterPipeline([new InPlaceRekeyUpcaster()]),
+      new MessageUpcasterPipeline([new InPlaceRekeyUpcaster()]),
       new RekeyableEventExtractor());
 
     var payloads = new List<IEvent>();
@@ -308,7 +308,7 @@ public class UpcastingEventStoreDecoratorTests {
   public async Task ReadPolymorphicAsync_WithoutAnExtractor_StillAppliesTheUpcasterAsync() {
     var sut = new UpcastingEventStoreDecorator(
       new RecordingStore(yield: new RekeyableEvent { StreamId = Guid.NewGuid(), MoveTo = Guid.NewGuid() }),
-      new EventUpcasterPipeline([new InPlaceRekeyUpcaster()]),
+      new MessageUpcasterPipeline([new InPlaceRekeyUpcaster()]),
       streamIds: null);
 
     var payloads = new List<IEvent>();
@@ -325,7 +325,7 @@ public class UpcastingEventStoreDecoratorTests {
     await Assert.That(EventRekeys.RekeyedTo(new NewEvent())).IsNull();
   }
 
-  private static EventUpcasterPipeline _makePipeline() => new([new OldToNewUpcaster()]);
+  private static MessageUpcasterPipeline _makePipeline() => new([new OldToNewUpcaster()]);
 
   /// <summary>An event a re-key upcaster can move: <see cref="MoveTo"/> is where it goes.</summary>
 #pragma warning disable WHIZ009

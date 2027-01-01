@@ -12,7 +12,7 @@ namespace Whizbang.Core.Tests.Messaging;
 /// <summary>
 /// Tests for the AOT-safe upcaster registration API (explicit, no assembly scanning):
 /// <c>AddEventUpcaster&lt;T&gt;()</c> registers an <see cref="IEventUpcaster"/> and makes the
-/// <see cref="EventUpcasterPipeline"/> resolvable with the upcasters in registration order.
+/// <see cref="MessageUpcasterPipeline"/> resolvable with the upcasters in registration order.
 /// </summary>
 public class EventUpcasterRegistrationTests {
   [Test]
@@ -32,7 +32,7 @@ public class EventUpcasterRegistrationTests {
     await Assert.That(upcasters[0]).IsTypeOf<FirstUpcaster>();
     await Assert.That(upcasters[1]).IsTypeOf<SecondUpcaster>();
 
-    var pipeline = sp.GetRequiredService<EventUpcasterPipeline>();
+    var pipeline = sp.GetRequiredService<MessageUpcasterPipeline>();
     await Assert.That(pipeline.HasAny).IsTrue();
 
     // Registration order composes V1 -> V2 -> V3.

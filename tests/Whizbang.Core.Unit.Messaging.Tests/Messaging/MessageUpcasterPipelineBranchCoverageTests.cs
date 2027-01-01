@@ -9,12 +9,12 @@ using Whizbang.Core.Messaging;
 namespace Whizbang.Core.Tests.Messaging;
 
 /// <summary>
-/// Branch coverage for <see cref="EventUpcasterPipeline.ExtraInputTypeNamesFor"/> when no registered
+/// Branch coverage for <see cref="MessageUpcasterPipeline.ExtraInputTypeNamesFor"/> when no registered
 /// upcaster changes a type (a re-key upcaster keeps the type it reads): there are no foreign inputs
 /// to widen a rebuild's stream scan with, so the answer is empty whatever is requested.
 /// </summary>
-/// <code-under-test>src/Whizbang.Core/Messaging/EventUpcasterPipeline.cs</code-under-test>
-public class EventUpcasterPipelineBranchCoverageTests {
+/// <code-under-test>src/Whizbang.Core/Messaging/MessageUpcasterPipeline.cs</code-under-test>
+public class MessageUpcasterPipelineBranchCoverageTests {
 #pragma warning disable WHIZ009
   public record RekeyedEvent : IEvent {
     [StreamId] public Guid StreamId { get; set; }
@@ -29,7 +29,7 @@ public class EventUpcasterPipelineBranchCoverageTests {
 
   [Test]
   public async Task ExtraInputTypeNamesFor_NoTypeChangingUpcaster_ReturnsEmptyAsync() {
-    var pipeline = new EventUpcasterPipeline([new RekeyUpcaster()]);
+    var pipeline = new MessageUpcasterPipeline([new RekeyUpcaster()]);
 
     var names = pipeline.ExtraInputTypeNamesFor([TypeNameFormatter.Format(typeof(RekeyedEvent))]);
 

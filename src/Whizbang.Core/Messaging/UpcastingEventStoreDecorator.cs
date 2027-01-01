@@ -7,7 +7,7 @@ using Whizbang.Core.Observability;
 namespace Whizbang.Core.Messaging;
 
 /// <summary>
-/// Decorator for <see cref="IEventStore"/> that applies the <see cref="EventUpcasterPipeline"/>
+/// Decorator for <see cref="IEventStore"/> that applies the <see cref="MessageUpcasterPipeline"/>
 /// to every event materialized through a <b>polymorphic</b> read path — immediately after
 /// deserialization, before routing / perspective <c>Apply</c>. This is the single unified
 /// materialization seam: the drain path (<see cref="DeserializeStreamEvents"/>), the
@@ -35,7 +35,7 @@ namespace Whizbang.Core.Messaging;
 /// and re-key upcasts apply on the polymorphic paths, which are exactly the rebuild paths.
 /// </para>
 /// <para>
-/// Registered only when at least one upcaster exists (<see cref="EventUpcasterPipeline.HasAny"/>),
+/// Registered only when at least one upcaster exists (<see cref="MessageUpcasterPipeline.HasAny"/>),
 /// so non-upcasting consumers pay nothing. <see cref="MessageEnvelope{TMessage}.Payload"/> is
 /// settable, so a changed payload is written back in place — no envelope re-allocation.
 /// </para>
@@ -46,17 +46,17 @@ namespace Whizbang.Core.Messaging;
 /// <param name="inner">The underlying event store.</param>
 /// <param name="pipeline">The upcaster pipeline applied to polymorphic reads.</param>
 /// <param name="streamIds">Reads an event's <c>[StreamId]</c> before and after the pipeline; the generated registry's when null.</param>
-public sealed class UpcastingEventStoreDecorator(IEventStore inner, EventUpcasterPipeline pipeline, IStreamIdExtractor? streamIds) : ForwardingEventStoreDecorator(inner) {
+public sealed class UpcastingEventStoreDecorator(IEventStore inner, MessageUpcasterPipeline pipeline, IStreamIdExtractor? streamIds) : ForwardingEventStoreDecorator(inner) {
   /// <summary>Initializes the decorator with the generated stream-id registry.</summary>
   /// <param name="inner">The underlying event store.</param>
   /// <param name="pipeline">The upcaster pipeline applied to polymorphic reads.</param>
-  public UpcastingEventStoreDecorator(IEventStore inner, EventUpcasterPipeline pipeline)
+  public UpcastingEventStoreDecorator(IEventStore inner, MessageUpcasterPipeline pipeline)
     : this(inner, pipeline, streamIds: null) {
   }
 
   // Reads an event's [StreamId] before and after the pipeline, to tell a re-key from an event that names another stream (#1798).
   private readonly IStreamIdExtractor _streamIds = streamIds ?? Registry.StreamIdExtractorRegistry.GetComposite();
-  private readonly EventUpcasterPipeline _pipeline = ArgumentGuard.NotNull(pipeline);
+  private readonly MessageUpcasterPipeline _pipeline = ArgumentGuard.NotNull(pipeline);
 
   private MessageEnvelope<IEvent> _upcast(MessageEnvelope<IEvent> envelope) {
     var stored = envelope.Payload;

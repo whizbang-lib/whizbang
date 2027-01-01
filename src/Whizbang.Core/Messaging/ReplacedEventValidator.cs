@@ -32,11 +32,11 @@ public sealed class ReplacedEventValidator(IServiceProvider services) : IHostedS
   private List<string> _misses() {
     using var scope = _services.CreateScope();
     var perspectives = scope.ServiceProvider.GetService<IPerspectiveRunnerRegistry>()?.GetRegisteredPerspectives() ?? [];
-    var upcasters = scope.ServiceProvider.GetRequiredService<EventUpcasterPipeline>();
+    var upcasters = scope.ServiceProvider.GetRequiredService<MessageUpcasterPipeline>();
     return [.. perspectives.SelectMany(perspective => _missedBy(perspective, upcasters))];
   }
 
-  private static IEnumerable<string> _missedBy(PerspectiveRegistrationInfo perspective, EventUpcasterPipeline upcasters) =>
+  private static IEnumerable<string> _missedBy(PerspectiveRegistrationInfo perspective, MessageUpcasterPipeline upcasters) =>
     perspective.EventTypes
       .Select(applied => (Applied: applied, Becomes: upcasters.TypeNamesMadeFrom(applied)))
       .Where(e => e.Becomes.Count > 0 && !e.Becomes.Intersect(perspective.EventTypes, StringComparer.Ordinal).Any())

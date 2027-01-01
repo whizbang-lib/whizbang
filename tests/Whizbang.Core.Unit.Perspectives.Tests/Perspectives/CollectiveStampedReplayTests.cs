@@ -234,7 +234,7 @@ public class CollectiveStampedReplayTests {
     var c = setup.Collective(0x15, 15);
     setup.StampedApply(c, Setup.FIRST);
     setup.StampedApply(c, Setup.SECOND);
-    var applier = setup.Applier(configure: s => s.AddSingleton(new EventUpcasterPipeline([new ToBonus(changesType)])));
+    var applier = setup.Applier(configure: s => s.AddSingleton(new MessageUpcasterPipeline([new ToBonus(changesType)])));
 
     var merged = await applier.InterleaveAfterAsync(typeof(Model), [_event(0x10, 10)], _fromStart(), CancellationToken.None);
 

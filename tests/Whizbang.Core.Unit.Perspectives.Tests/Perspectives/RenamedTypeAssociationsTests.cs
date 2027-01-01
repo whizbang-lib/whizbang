@@ -92,7 +92,7 @@ public class RenamedTypeAssociationsTests {
     var catalog = new Catalog(_entry(typeof(First), "event", "Old.A"), _entry(typeof(Second), "event", "Old.Second"));
     var formerSecond = TypeNameFormatter.FormatFormerName(typeof(Second), "Old.Second");
     var represented = _represented(("Sales.Order, Sales", typeof(Second)));
-    var upcasters = new EventUpcasterPipeline([new Converter([typeof(Second)], typeof(First), typeof(string))]);
+    var upcasters = new MessageUpcasterPipeline([new Converter([typeof(Second)], typeof(First), typeof(string))]);
 
     var others = RenamedTypeAssociations.From(catalog, represented, upcasters);
 

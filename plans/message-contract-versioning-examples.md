@@ -94,6 +94,22 @@ public required string BuyerName { get; init; }
 
 Versions 1 to 3 read and write `CustomerName`. Version 4 onwards uses `BuyerName`. Repeat the attribute if it is renamed again.
 
+### Inside a type several messages carry
+
+A type like `Address` has no versions of its own. Mark the member with the name it had, and give every message that carries the type a new version. The build lists them.
+
+```csharp
+public sealed record Address {
+  [FormerName("Street")]
+  public required string FirstLine { get; init; }
+}
+
+[SchemaVersion(2, Reason = "Addresses can have several lines")]
+public sealed record CustomerMoved([property: StreamId] Guid CustomerId, Address To) : IEvent;
+```
+
+Older messages still hold `Street`, and it is read into `FirstLine`. Keep the mark for as long as such messages exist: taking it off is a change too, and the build says so.
+
 ## 5. Change a field's type
 
 **Designed**, using an upcaster. Don't change the type in place. Retire one field and add another:

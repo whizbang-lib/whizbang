@@ -101,7 +101,7 @@ public partial class PerspectiveWorkerDeepPathDrainTests {
     var runner = new DrainRunner();
     var registry = new MultiRunnerRegistry([typeof(DrainDeepEvent), typeof(UnreadDeepEvent)], [typeof(DrainDeepEvent)]);
     registry.Add(PERSPECTIVE, runner);
-    var (worker, harness, _) = _createWorker(coordinator, eventStore, registry, registryFactory: _ => registry, upcasters: new EventUpcasterPipeline([new DecliningConverter()]));
+    var (worker, harness, _) = _createWorker(coordinator, eventStore, registry, registryFactory: _ => registry, upcasters: new MessageUpcasterPipeline([new DecliningConverter()]));
 
     await _drainOnceAsync(worker, harness, streamId, harness.CompletionCapture.WaitForEventWorkIdsAsync(_signalWait, work), cancellationToken);
 
@@ -121,7 +121,7 @@ public partial class PerspectiveWorkerDeepPathDrainTests {
     eventStore.EnqueueDeserialized([]);
     eventStore.EnqueueDeserialized([_envelope(trigger, new ReplacedByDeepEvent())]);
     var runner = new DrainRunner { RewindCompletionStatus = PerspectiveProcessingStatus.None };
-    var (worker, harness, _) = _createWorker(coordinator, eventStore, _registry(runner), upcasters: new EventUpcasterPipeline([new DecliningConverter()]));
+    var (worker, harness, _) = _createWorker(coordinator, eventStore, _registry(runner), upcasters: new MessageUpcasterPipeline([new DecliningConverter()]));
 
     await _drainOnceAsync(worker, harness, streamId, coordinator.FirstCompletion, cancellationToken);
 

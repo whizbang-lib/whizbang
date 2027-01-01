@@ -9,7 +9,7 @@ using Whizbang.Core;
 namespace Whizbang.Core.Messaging;
 
 /// <summary>
-/// Applies the registered <see cref="IEventUpcaster"/>s to a deserialized event in a single
+/// Applies the registered <see cref="IEventUpcaster"/>s to an event, and <see cref="ICommandUpcaster"/>s to a command, in a single
 /// forward pass, in registration order. The output of each matching upcaster feeds the next
 /// upcaster's <see cref="IEventUpcaster.CanUpcast"/>, so chained version bumps (V1→V2→V3)
 /// compose when registered oldest-shape-first.
@@ -27,8 +27,8 @@ namespace Whizbang.Core.Messaging;
 /// </para>
 /// </remarks>
 /// <docs>fundamentals/events/event-upcasting</docs>
-/// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/EventUpcasterPipelineTests.cs</tests>
-public sealed class EventUpcasterPipeline {
+/// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/MessageUpcasterPipelineTests.cs</tests>
+public sealed class MessageUpcasterPipeline {
   private readonly Step<IEvent>[] _events;
   private readonly Step<ICommand>[] _commands;
 
@@ -44,13 +44,13 @@ public sealed class EventUpcasterPipeline {
   /// Creates a pipeline from the registered upcasters, preserving their order.
   /// </summary>
   /// <param name="upcasters">The upcasters in registration order (oldest-shape first).</param>
-  public EventUpcasterPipeline(IEnumerable<IEventUpcaster> upcasters) : this(upcasters, []) {
+  public MessageUpcasterPipeline(IEnumerable<IEventUpcaster> upcasters) : this(upcasters, []) {
   }
 
   /// <summary>Builds the pipeline of events and of commands, each in registration order.</summary>
   /// <param name="upcasters">The event upcasters.</param>
   /// <param name="commandUpcasters">The command upcasters.</param>
-  public EventUpcasterPipeline(IEnumerable<IEventUpcaster> upcasters, IEnumerable<ICommandUpcaster> commandUpcasters) {
+  public MessageUpcasterPipeline(IEnumerable<IEventUpcaster> upcasters, IEnumerable<ICommandUpcaster> commandUpcasters) {
     ArgumentNullException.ThrowIfNull(commandUpcasters);
     ArgumentNullException.ThrowIfNull(upcasters);
     _events = [.. upcasters.Select(static u => new Step<IEvent>(u.CanUpcast, u.Upcast, u.AlsoDeliverOriginalTo, u.SourceTypes, u.TargetTypes))];

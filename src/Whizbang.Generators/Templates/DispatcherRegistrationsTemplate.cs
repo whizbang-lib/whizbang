@@ -151,7 +151,7 @@ namespace Whizbang.Core.Generated {
       services.AddSingleton<ILifecycleMessageDeserializer>(sp => {
         var jsonOptions = sp.GetService<JsonSerializerOptions>();
         return new JsonLifecycleMessageDeserializer(jsonOptions, sp.GetService<global::Whizbang.Core.DataProtection.ProtectedPayloadLeases>(),
-          sp.GetService<global::Whizbang.Core.Messaging.EventUpcasterPipeline>());
+          sp.GetService<global::Whizbang.Core.Messaging.MessageUpcasterPipeline>());
       });
       return services;
     }

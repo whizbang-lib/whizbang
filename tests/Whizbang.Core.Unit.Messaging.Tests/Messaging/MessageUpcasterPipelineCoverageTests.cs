@@ -9,13 +9,13 @@ using Whizbang.Core.Messaging;
 namespace Whizbang.Core.Tests.Messaging;
 
 /// <summary>
-/// Covers <see cref="EventUpcasterPipeline.ExtraInputTypeNamesFor"/>'s "target not requested" skip —
-/// the sibling <c>EventUpcasterPipelineTests</c> only exercises the matching (overlap) case for this
+/// Covers <see cref="MessageUpcasterPipeline.ExtraInputTypeNamesFor"/>'s "target not requested" skip —
+/// the sibling <c>MessageUpcasterPipelineTests</c> only exercises the matching (overlap) case for this
 /// name-based overload; the equivalent non-match case is covered only for its
-/// <see cref="EventUpcasterPipeline.ExtraInputTypesFor"/> <see cref="Type"/>-based twin.
+/// <see cref="MessageUpcasterPipeline.ExtraInputTypesFor"/> <see cref="Type"/>-based twin.
 /// </summary>
-/// <code-under-test>src/Whizbang.Core/Messaging/EventUpcasterPipeline.cs</code-under-test>
-public class EventUpcasterPipelineCoverageTests {
+/// <code-under-test>src/Whizbang.Core/Messaging/MessageUpcasterPipeline.cs</code-under-test>
+public class MessageUpcasterPipelineCoverageTests {
 #pragma warning disable WHIZ009
   public record OrderV1Event : IEvent {
     [StreamId] public Guid StreamId { get; set; }
@@ -42,7 +42,7 @@ public class EventUpcasterPipelineCoverageTests {
     // If the "no overlap -> continue" branch regressed to always widening, every rebuild/read-seam
     // scope would pull in this upcaster's source type even for callers who never asked for its
     // target — silently widening every unrelated perspective's stream scan.
-    var pipeline = new EventUpcasterPipeline([new V1ToV2Upcaster()]);
+    var pipeline = new MessageUpcasterPipeline([new V1ToV2Upcaster()]);
 
     var names = pipeline.ExtraInputTypeNamesFor([TypeNameFormatter.Format(typeof(OrderV3Event))]);
 

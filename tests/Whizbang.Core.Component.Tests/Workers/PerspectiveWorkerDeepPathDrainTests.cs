@@ -1032,7 +1032,7 @@ public partial class PerspectiveWorkerDeepPathDrainTests {
       IConsumerRegistry? consumerRegistry = null,
       IPerspectiveFanOutRegistry? fanOutRegistry = null,
       PerspectiveRewindOptions? rewindOptions = null,
-      EventUpcasterPipeline? upcasters = null) {
+      MessageUpcasterPipeline? upcasters = null) {
     var instanceProvider = new FakeInstanceProvider();
     var harness = new PerspectiveWorkerTestHarness();
 

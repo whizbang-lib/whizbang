@@ -24,9 +24,9 @@ namespace Whizbang.Core.Messaging;
 /// <param name="upcasters">The registered converters, or null: every message read here goes through them (#2837).</param>
 public sealed class JsonLifecycleMessageDeserializer(
     JsonSerializerOptions? jsonOptions = null, DataProtection.ProtectedPayloadLeases? protectedPayloads = null,
-    EventUpcasterPipeline? upcasters = null) : ILifecycleMessageDeserializer {
+    MessageUpcasterPipeline? upcasters = null) : ILifecycleMessageDeserializer {
   // Null without one, so a service that converts nothing pays one check.
-  private readonly EventUpcasterPipeline? _upcasters = upcasters is { HasAny: true } ? upcasters : null;
+  private readonly MessageUpcasterPipeline? _upcasters = upcasters is { HasAny: true } ? upcasters : null;
   private readonly DataProtection.ProtectedPayloadLeases _protectedPayloads = protectedPayloads ?? DataProtection.ProtectedPayloadLeases.None;
   private readonly JsonSerializerOptions? _hostOptions = jsonOptions;
 

@@ -68,7 +68,7 @@ public class ConvertedMessageHandlingTests {
 
   private static async Task<List<string>> _handledAsync(int cents, LifecycleStage stage, params IEventUpcaster[] upcasters) {
     var services = new ServiceCollection();
-    services.AddSingleton(new EventUpcasterPipeline(upcasters));
+    services.AddSingleton(new MessageUpcasterPipeline(upcasters));
     services.AddSingleton<IReceptorDedupStore, EnvelopeReceptorDedupStore>();
     services.TryAddWhizbangDefaults();
     await using var provider = services.BuildServiceProvider();
@@ -160,7 +160,7 @@ public class ConvertedMessageHandlingTests {
       Contract = new MessageContractStamp { Version = 4 },
     };
     IMessageEnvelope read(params IEventUpcaster[] upcasters) => stored.ReconstructWithPayload(
-      new JsonLifecycleMessageDeserializer(upcasters: new EventUpcasterPipeline(upcasters)).DeserializePayload(stored, TypeNameFormatter.Format(typeof(PaymentTaken))));
+      new JsonLifecycleMessageDeserializer(upcasters: new MessageUpcasterPipeline(upcasters)).DeserializePayload(stored, TypeNameFormatter.Format(typeof(PaymentTaken))));
 
     await Assert.That(read(new PaymentUpcaster()).Contract).IsNull().Because("its new type is at version 1, which is never written");
     await Assert.That(read().Contract?.Version).IsEqualTo(4);

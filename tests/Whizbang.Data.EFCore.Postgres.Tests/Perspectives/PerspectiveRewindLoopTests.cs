@@ -587,9 +587,9 @@ public partial class PerspectiveRewindLoopTests : EFCoreTestBase {
     services.AddScoped(_ => CreateDbContext());
     services.AddScoped<IWorkCoordinator>(sp => new EFCoreWorkCoordinator<WorkCoordinationDbContext>(
       sp.GetRequiredService<WorkCoordinationDbContext>(), jsonOptions));
-    services.AddSingleton(new EventUpcasterPipeline(upcasters));
+    services.AddSingleton(new MessageUpcasterPipeline(upcasters));
     services.AddScoped<IEventStore>(sp => new UpcastingEventStoreDecorator(new EFCoreEventStore<WorkCoordinationDbContext>(
-      sp.GetRequiredService<WorkCoordinationDbContext>(), jsonOptions), sp.GetRequiredService<EventUpcasterPipeline>()));
+      sp.GetRequiredService<WorkCoordinationDbContext>(), jsonOptions), sp.GetRequiredService<MessageUpcasterPipeline>()));
     services.AddScoped<IEventStoreQuery>(sp => new EFCoreFilterableEventStoreQuery(sp.GetRequiredService<WorkCoordinationDbContext>()));
     services.AddScoped<IPerspectiveCheckpointCompleter>(sp => new EFCorePostgresPerspectiveCheckpointCompleter(sp.GetRequiredService<WorkCoordinationDbContext>()));
     services.AddSingleton<IScopeContextAccessor>(new ScopeContextAccessor());

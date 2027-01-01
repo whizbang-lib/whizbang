@@ -48,7 +48,7 @@ public static class WhizbangDefaultsServiceCollectionExtensions {
       new Messaging.EnvelopeSerializer(sp.GetService<System.Text.Json.JsonSerializerOptions>(), sp.GetService<DataProtection.ProtectedPayloadLeases>()));
     services.TryAddSingleton<Messaging.ILifecycleMessageDeserializer>(sp =>
       new Messaging.JsonLifecycleMessageDeserializer(sp.GetService<System.Text.Json.JsonSerializerOptions>(), sp.GetService<DataProtection.ProtectedPayloadLeases>(),
-        sp.GetService<Messaging.EventUpcasterPipeline>()));
+        sp.GetService<Messaging.MessageUpcasterPipeline>()));
     // The perspective worker's completion default is the batched strategy sized from its retry
     // options, not the instant one: the instant strategy exists for tests and is never the default.
     services.TryAddSingleton<Workers.IPerspectiveCompletionStrategy>(sp => {
@@ -62,7 +62,7 @@ public static class WhizbangDefaultsServiceCollectionExtensions {
     services.TryAddSingleton<Messaging.IReceptorRegistry>(Messaging.NullReceptorRegistry.Instance);
     services.TryAddSingleton<Messaging.IReceptorRegistryQuery>(sp =>
       new Messaging.WhizbangReceptorRegistryQueryAdapter(
-        sp.GetRequiredService<Messaging.IReceptorRegistry>(), sp.GetService<ServiceAssemblyScope>(), sp.GetService<Messaging.EventUpcasterPipeline>()));
+        sp.GetRequiredService<Messaging.IReceptorRegistry>(), sp.GetService<ServiceAssemblyScope>(), sp.GetService<Messaging.MessageUpcasterPipeline>()));
     // The consumer registry is the receptor registry query's predicate-and-list face (#2058): one registry, so the
     // receive boundary and every "what do I consume" reader see the same answer, a host's own query included.
     services.TryAddSingleton<Messaging.IConsumerRegistry>(sp => sp.GetRequiredService<Messaging.IReceptorRegistryQuery>());

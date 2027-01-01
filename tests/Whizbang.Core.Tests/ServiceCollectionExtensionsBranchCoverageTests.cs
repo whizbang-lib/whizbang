@@ -30,7 +30,7 @@ public class ServiceCollectionExtensionsBranchCoverageTests {
 
   [Test]
   public async Task Decorate_ScopedStore_WithUpcasters_ReadsComeBackUpcastedAsync() {
-    var read = await _readThroughDecoratedStoreAsync(scoped: true, new EventUpcasterPipeline([new LegacyToCurrentUpcaster()]));
+    var read = await _readThroughDecoratedStoreAsync(scoped: true, new MessageUpcasterPipeline([new LegacyToCurrentUpcaster()]));
 
     await Assert.That(read).IsTypeOf<CurrentEvent>()
       .Because("with upcasters registered the inner store is wrapped, so every read sees the current shape");
@@ -38,7 +38,7 @@ public class ServiceCollectionExtensionsBranchCoverageTests {
 
   [Test]
   public async Task Decorate_ScopedStore_WithAnEmptyPipeline_ReadsPassThroughUnchangedAsync() {
-    var read = await _readThroughDecoratedStoreAsync(scoped: true, new EventUpcasterPipeline([]));
+    var read = await _readThroughDecoratedStoreAsync(scoped: true, new MessageUpcasterPipeline([]));
 
     await Assert.That(read).IsTypeOf<LegacyEvent>()
       .Because("an empty pipeline does not wrap the store, so reads are exactly what the inner store produced");
@@ -46,7 +46,7 @@ public class ServiceCollectionExtensionsBranchCoverageTests {
 
   [Test]
   public async Task Decorate_SingletonStore_WithUpcasters_ReadsComeBackUpcastedAsync() {
-    var read = await _readThroughDecoratedStoreAsync(scoped: false, new EventUpcasterPipeline([new LegacyToCurrentUpcaster()]));
+    var read = await _readThroughDecoratedStoreAsync(scoped: false, new MessageUpcasterPipeline([new LegacyToCurrentUpcaster()]));
 
     await Assert.That(read).IsTypeOf<CurrentEvent>()
       .Because("the singleton registration shape wraps with the upcasting layer too");
@@ -54,12 +54,12 @@ public class ServiceCollectionExtensionsBranchCoverageTests {
 
   [Test]
   public async Task Decorate_SingletonStore_WithAnEmptyPipeline_ReadsPassThroughUnchangedAsync() {
-    var read = await _readThroughDecoratedStoreAsync(scoped: false, new EventUpcasterPipeline([]));
+    var read = await _readThroughDecoratedStoreAsync(scoped: false, new MessageUpcasterPipeline([]));
 
     await Assert.That(read).IsTypeOf<LegacyEvent>();
   }
 
-  private static async Task<IEvent> _readThroughDecoratedStoreAsync(bool scoped, EventUpcasterPipeline pipeline) {
+  private static async Task<IEvent> _readThroughDecoratedStoreAsync(bool scoped, MessageUpcasterPipeline pipeline) {
     var services = new ServiceCollection();
     services.TryAddWhizbangDefaults();
     _ = services.AddWhizbang();

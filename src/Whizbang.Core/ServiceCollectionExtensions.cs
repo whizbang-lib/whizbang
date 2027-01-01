@@ -708,7 +708,7 @@ public static class ServiceCollectionExtensions {
         // Layer 0: Upcasting (innermost - transforms stored events to their current shape on
         // read, so every outer decorator and consumer sees upcasted events). Only wrapped when
         // upcasters are registered, so non-upcasting consumers pay nothing.
-        var upcasterPipeline = sp.GetService<Messaging.EventUpcasterPipeline>();
+        var upcasterPipeline = sp.GetService<Messaging.MessageUpcasterPipeline>();
         var archivedStore = _withArchive((Messaging.IEventStore)holder.Instance, sp);
         var innerStore = upcasterPipeline is { HasAny: true }
             ? new Messaging.UpcastingEventStoreDecorator(archivedStore, upcasterPipeline, sp.GetService<IStreamIdExtractor>())
@@ -761,7 +761,7 @@ public static class ServiceCollectionExtensions {
         // Layer 0: Upcasting (innermost - transforms stored events to their current shape on
         // read, so every outer decorator and consumer sees upcasted events). Only wrapped when
         // upcasters are registered, so non-upcasting consumers pay nothing.
-        var upcasterPipeline = sp.GetService<Messaging.EventUpcasterPipeline>();
+        var upcasterPipeline = sp.GetService<Messaging.MessageUpcasterPipeline>();
         var archivedStore = _withArchive((Messaging.IEventStore)holder.Instance, sp);
         var innerStore = upcasterPipeline is { HasAny: true }
             ? new Messaging.UpcastingEventStoreDecorator(archivedStore, upcasterPipeline, sp.GetService<IStreamIdExtractor>())

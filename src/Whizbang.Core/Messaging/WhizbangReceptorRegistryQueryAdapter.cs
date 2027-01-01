@@ -27,9 +27,9 @@ namespace Whizbang.Core.Messaging;
 /// <tests>tests/Whizbang.Core.Tests/ServiceScope/ScopedReceptorRegistryQueryTests.cs</tests>
 public sealed class WhizbangReceptorRegistryQueryAdapter(
     IReceptorRegistry runtimeRegistry, Whizbang.Core.ServiceAssemblyScope? scope = null,
-    EventUpcasterPipeline? upcasters = null) : IReceptorRegistryQuery {
+    MessageUpcasterPipeline? upcasters = null) : IReceptorRegistryQuery {
   // Null unless a converter changes a type, so a service without one is asked nothing more.
-  private readonly EventUpcasterPipeline? _upcasters = upcasters is { HasTypeChanges: true } ? upcasters : null;
+  private readonly MessageUpcasterPipeline? _upcasters = upcasters is { HasTypeChanges: true } ? upcasters : null;
 
   private readonly Whizbang.Core.Generated.ScopedReceptorRegistryQuery? _scoped =
     scope is { IsScoped: true } ? new(scope) : null;
@@ -83,7 +83,7 @@ public sealed class WhizbangReceptorRegistryQueryAdapter(
     => _consumesItself(payloadType) || (_upcasters is not null && _madeFrom(_upcasters, payloadType).Any(_consumesItself));
 
   // An event a converter reads is consumed when something it can become is (#2837).
-  private static IReadOnlyList<string> _madeFrom(EventUpcasterPipeline upcasters, string payloadType)
+  private static IReadOnlyList<string> _madeFrom(MessageUpcasterPipeline upcasters, string payloadType)
     => upcasters.TypeNamesMadeFrom(EventTypeMatchingHelper.NormalizeTypeName(payloadType));
 
   private bool _consumesItself(string payloadType)
@@ -112,7 +112,7 @@ public sealed class WhizbangReceptorRegistryQueryAdapter(
       : [.. consumed, .. _convertedInto(_upcasters, consumed, areEvents: true), .. _convertedInto(_upcasters, consumed, areEvents: false)];
   }
 
-  private static IEnumerable<ConsumedMessageInfo> _convertedInto(EventUpcasterPipeline upcasters, IReadOnlyList<ConsumedMessageInfo> consumed, bool areEvents) =>
+  private static IEnumerable<ConsumedMessageInfo> _convertedInto(MessageUpcasterPipeline upcasters, IReadOnlyList<ConsumedMessageInfo> consumed, bool areEvents) =>
     upcasters.ExtraInputTypeNamesFor([.. consumed.Where(c => c.IsEvent == areEvents).Select(static c => c.TypeName)])
       .Select(name => new ConsumedMessageInfo(name, areEvents));
 

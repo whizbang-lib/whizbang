@@ -61,7 +61,7 @@ public class InboxDispatchWorkerConvertedMessageTests {
   [Arguments(false)]
   public async Task AReceivedMessage_RunsTheNewTypesHandlers_AndTheOriginalsItsConverterKeepsAsync(bool keeps) {
     var handlers = new StartupHandlers();
-    var upcasters = new EventUpcasterPipeline([new BookingUpcaster(keeps)]);
+    var upcasters = new MessageUpcasterPipeline([new BookingUpcaster(keeps)]);
     var services = new ServiceCollection();
     services.AddSingleton(upcasters);
     services.AddSingleton<IReceptorRegistry>(handlers);

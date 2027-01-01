@@ -14,10 +14,10 @@ namespace Whizbang.Core.Tests.Messaging;
 /// stored event through registered <see cref="IEventUpcaster"/>s after deserialization and
 /// before routing/Apply. Pure (Rule 10): no reflection, no I/O, deterministic.
 /// </summary>
-public class EventUpcasterPipelineTests {
+public class MessageUpcasterPipelineTests {
   [Test]
   public async Task Apply_WithNoUpcasters_ReturnsEventUnchangedAsync() {
-    var pipeline = new EventUpcasterPipeline([]);
+    var pipeline = new MessageUpcasterPipeline([]);
     var original = new OrderV1Event { StreamId = Guid.NewGuid(), Data = "x" };
 
     var result = pipeline.Apply(original);
@@ -28,7 +28,7 @@ public class EventUpcasterPipelineTests {
 
   [Test]
   public async Task Apply_WithMatchingUpcaster_TransformsEventAsync() {
-    var pipeline = new EventUpcasterPipeline([new V1ToV2Upcaster()]);
+    var pipeline = new MessageUpcasterPipeline([new V1ToV2Upcaster()]);
     var v1 = new OrderV1Event { StreamId = Guid.NewGuid(), Data = "payload" };
 
     var result = pipeline.Apply(v1);
@@ -42,7 +42,7 @@ public class EventUpcasterPipelineTests {
 
   [Test]
   public async Task Apply_WithNonMatchingUpcaster_LeavesEventUntouchedAsync() {
-    var pipeline = new EventUpcasterPipeline([new V1ToV2Upcaster()]);
+    var pipeline = new MessageUpcasterPipeline([new V1ToV2Upcaster()]);
     var unrelated = new UnrelatedEvent { StreamId = Guid.NewGuid() };
 
     var result = pipeline.Apply(unrelated);
@@ -75,7 +75,7 @@ public class EventUpcasterPipelineTests {
   [Test]
   public async Task Apply_TellsAnUpcasterTheVersion_AndTheNextOneWhatItBecameAsync() {
     var asked = new List<int?>();
-    var pipeline = new EventUpcasterPipeline([new CentsToUnits(asked), new CentsToUnits(asked)]);
+    var pipeline = new MessageUpcasterPipeline([new CentsToUnits(asked), new CentsToUnits(asked)]);
     var stored = new PricedEvent { Price = 500 };
 
     await Assert.That(((PricedEvent)pipeline.Apply(stored, new MessageContractStamp { Version = 1 })).Price).IsEqualTo(5m);
@@ -88,7 +88,7 @@ public class EventUpcasterPipelineTests {
   [Test]
   public async Task Apply_ChainsUpcastersInRegistrationOrder_V1ToV3Async() {
     // Composition: V1->V2 then V2->V3 in a single forward pass.
-    var pipeline = new EventUpcasterPipeline([new V1ToV2Upcaster(), new V2ToV3Upcaster()]);
+    var pipeline = new MessageUpcasterPipeline([new V1ToV2Upcaster(), new V2ToV3Upcaster()]);
     var v1 = new OrderV1Event { StreamId = Guid.NewGuid(), Data = "d" };
 
     var result = pipeline.Apply(v1);
@@ -101,7 +101,7 @@ public class EventUpcasterPipelineTests {
   public async Task Apply_RegistrationOrderMatters_ReverseOrderStopsAtV2Async() {
     // Registered newest->oldest: the single forward pass can't reach V3 from a V1 input.
     // Documents that upcasters must be registered oldest-shape-first.
-    var pipeline = new EventUpcasterPipeline([new V2ToV3Upcaster(), new V1ToV2Upcaster()]);
+    var pipeline = new MessageUpcasterPipeline([new V2ToV3Upcaster(), new V1ToV2Upcaster()]);
     var v1 = new OrderV1Event { StreamId = Guid.NewGuid(), Data = "d" };
 
     var result = pipeline.Apply(v1);
@@ -112,7 +112,7 @@ public class EventUpcasterPipelineTests {
   [Test]
   public async Task Apply_RekeyUpcaster_MutatesStreamIdInPlaceAsync() {
     // The re-key shape (RFC): cast to the known concrete type, set [StreamId], return same instance.
-    var pipeline = new EventUpcasterPipeline([new RekeyUpcaster()]);
+    var pipeline = new MessageUpcasterPipeline([new RekeyUpcaster()]);
     var ev = new RekeyableEvent { StreamId = Guid.NewGuid(), SagaId = Guid.NewGuid(), Item = "abc" };
     var newKey = RekeyUpcaster.KeyFor(ev.SagaId, ev.Item);
 
@@ -124,7 +124,7 @@ public class EventUpcasterPipelineTests {
 
   [Test]
   public async Task Apply_WithNullEvent_ThrowsAsync() {
-    var pipeline = new EventUpcasterPipeline([new V1ToV2Upcaster()]);
+    var pipeline = new MessageUpcasterPipeline([new V1ToV2Upcaster()]);
 
     await Assert.That(() => pipeline.Apply(null!)).Throws<ArgumentNullException>();
   }
@@ -133,15 +133,15 @@ public class EventUpcasterPipelineTests {
 
   [Test]
   public async Task HasTypeChanges_OnlyWhenAnUpcasterDeclaresSourceAndTargetAsync() {
-    await Assert.That(new EventUpcasterPipeline([]).HasTypeChanges).IsFalse();
+    await Assert.That(new MessageUpcasterPipeline([]).HasTypeChanges).IsFalse();
     // A type-change upcaster that declares nothing is NOT a contributor (back-compat).
-    await Assert.That(new EventUpcasterPipeline([new V1ToV2Upcaster()]).HasTypeChanges).IsFalse();
-    await Assert.That(new EventUpcasterPipeline([new DeclaringV1ToV2Upcaster()]).HasTypeChanges).IsTrue();
+    await Assert.That(new MessageUpcasterPipeline([new V1ToV2Upcaster()]).HasTypeChanges).IsFalse();
+    await Assert.That(new MessageUpcasterPipeline([new DeclaringV1ToV2Upcaster()]).HasTypeChanges).IsTrue();
   }
 
   [Test]
   public async Task ExtraInputTypesFor_TargetRequested_ReturnsSourceTypeAsync() {
-    var pipeline = new EventUpcasterPipeline([new DeclaringV1ToV2Upcaster()]);
+    var pipeline = new MessageUpcasterPipeline([new DeclaringV1ToV2Upcaster()]);
 
     var extra = pipeline.ExtraInputTypesFor([typeof(OrderV2Event)]);
 
@@ -155,7 +155,7 @@ public class EventUpcasterPipelineTests {
   /// </summary>
   [Test]
   public async Task ExtraInputTypes_OfAChain_AreEveryTypeItStartsFromAsync() {
-    var pipeline = new EventUpcasterPipeline([new DeclaringV1ToV2Upcaster(), new DeclaringV2ToV3Upcaster()]);
+    var pipeline = new MessageUpcasterPipeline([new DeclaringV1ToV2Upcaster(), new DeclaringV2ToV3Upcaster()]);
     string[] stored = [TypeNameFormatter.Format(typeof(OrderV1Event)), TypeNameFormatter.Format(typeof(OrderV2Event))];
 
     await Assert.That(pipeline.ExtraInputTypesFor([typeof(OrderV3Event)])).IsEquivalentTo([typeof(OrderV1Event), typeof(OrderV2Event)]);
@@ -165,7 +165,7 @@ public class EventUpcasterPipelineTests {
 
   [Test]
   public async Task ExtraInputTypes_OfUpcastersThatUndoEachOther_EndAsync() {
-    var pipeline = new EventUpcasterPipeline([new DeclaringV1ToV2Upcaster(), new DeclaringV2ToV1Upcaster()]);
+    var pipeline = new MessageUpcasterPipeline([new DeclaringV1ToV2Upcaster(), new DeclaringV2ToV1Upcaster()]);
 
     await Assert.That(pipeline.ExtraInputTypesFor([typeof(OrderV2Event)])).IsEquivalentTo([typeof(OrderV1Event)]);
   }
@@ -186,7 +186,7 @@ public class EventUpcasterPipelineTests {
 
   [Test]
   public async Task ExtraInputTypesFor_TargetNotRequested_ReturnsEmptyAsync() {
-    var pipeline = new EventUpcasterPipeline([new DeclaringV1ToV2Upcaster()]);
+    var pipeline = new MessageUpcasterPipeline([new DeclaringV1ToV2Upcaster()]);
 
     // OrderV3Event isn't this upcaster's target → its source isn't pulled in.
     await Assert.That(pipeline.ExtraInputTypesFor([typeof(OrderV3Event)]).Count).IsEqualTo(0);
@@ -194,7 +194,7 @@ public class EventUpcasterPipelineTests {
 
   [Test]
   public async Task ExtraInputTypesFor_SourceAlreadyRequested_ReturnsEmptyAsync() {
-    var pipeline = new EventUpcasterPipeline([new DeclaringV1ToV2Upcaster()]);
+    var pipeline = new MessageUpcasterPipeline([new DeclaringV1ToV2Upcaster()]);
 
     // Both source and target requested → nothing extra to add.
     await Assert.That(pipeline.ExtraInputTypesFor([typeof(OrderV1Event), typeof(OrderV2Event)]).Count).IsEqualTo(0);
@@ -202,7 +202,7 @@ public class EventUpcasterPipelineTests {
 
   [Test]
   public async Task ExtraInputTypeNamesFor_TargetRequested_ReturnsSourceNameAsync() {
-    var pipeline = new EventUpcasterPipeline([new DeclaringV1ToV2Upcaster()]);
+    var pipeline = new MessageUpcasterPipeline([new DeclaringV1ToV2Upcaster()]);
 
     var names = pipeline.ExtraInputTypeNamesFor([TypeNameFormatter.Format(typeof(OrderV2Event))]);
 
@@ -212,7 +212,7 @@ public class EventUpcasterPipelineTests {
 
   [Test]
   public async Task ExtraInputTypesFor_NoTypeChangeUpcasters_ReturnsEmptyAsync() {
-    var pipeline = new EventUpcasterPipeline([new V1ToV2Upcaster(), new RekeyUpcaster()]);
+    var pipeline = new MessageUpcasterPipeline([new V1ToV2Upcaster(), new RekeyUpcaster()]);
 
     await Assert.That(pipeline.ExtraInputTypesFor([typeof(OrderV2Event)]).Count).IsEqualTo(0);
   }

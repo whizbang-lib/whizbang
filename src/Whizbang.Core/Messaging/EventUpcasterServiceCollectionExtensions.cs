@@ -9,7 +9,7 @@ using Microsoft.Extensions.Hosting;
 namespace Whizbang.Core.Messaging;
 
 /// <summary>
-/// Registration for <see cref="IEventUpcaster"/>s and the <see cref="EventUpcasterPipeline"/>.
+/// Registration for <see cref="IEventUpcaster"/>s and the <see cref="MessageUpcasterPipeline"/>.
 /// Registration is explicit (no assembly scanning) so it is AOT-safe and the apply order is
 /// the call order — register upcasters oldest-shape → newest-shape.
 /// </summary>
@@ -20,7 +20,7 @@ namespace Whizbang.Core.Messaging;
 public static class EventUpcasterServiceCollectionExtensions {
   /// <summary>
   /// Registers <typeparamref name="TUpcaster"/> as an <see cref="IEventUpcaster"/> (singleton —
-  /// upcasters are pure and stateless) and ensures the <see cref="EventUpcasterPipeline"/> is
+  /// upcasters are pure and stateless) and ensures the <see cref="MessageUpcasterPipeline"/> is
   /// resolvable. Upcasters apply in the order this is called.
   /// </summary>
   /// <typeparam name="TUpcaster">The upcaster implementation to register.</typeparam>
@@ -37,7 +37,7 @@ public static class EventUpcasterServiceCollectionExtensions {
     services.AddSingleton<IEventUpcaster, TUpcaster>();
 
     // One pipeline, built from whatever upcasters are registered (in order).
-    services.TryAddSingleton(sp => new EventUpcasterPipeline(sp.GetServices<IEventUpcaster>(), sp.GetServices<ICommandUpcaster>()));
+    services.TryAddSingleton(sp => new MessageUpcasterPipeline(sp.GetServices<IEventUpcaster>(), sp.GetServices<ICommandUpcaster>()));
     services.TryAddEnumerable(ServiceDescriptor.Singleton<IHostedService, ReplacedEventValidator>(static sp => new ReplacedEventValidator(sp)));
 
     return services;
@@ -56,7 +56,7 @@ public static class EventUpcasterServiceCollectionExtensions {
       where TUpcaster : class, ICommandUpcaster {
     ArgumentNullException.ThrowIfNull(services);
     services.AddSingleton<ICommandUpcaster, TUpcaster>();
-    services.TryAddSingleton(sp => new EventUpcasterPipeline(sp.GetServices<IEventUpcaster>(), sp.GetServices<ICommandUpcaster>()));
+    services.TryAddSingleton(sp => new MessageUpcasterPipeline(sp.GetServices<IEventUpcaster>(), sp.GetServices<ICommandUpcaster>()));
     return services;
   }
 }

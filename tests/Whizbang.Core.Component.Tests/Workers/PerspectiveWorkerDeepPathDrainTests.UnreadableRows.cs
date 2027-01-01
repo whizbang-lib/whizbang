@@ -256,7 +256,7 @@ public partial class PerspectiveWorkerDeepPathDrainTests {
     eventStore.EnqueueDeserialized([_envelope(declined, new ReplacedByDeepEvent())]);
     var runner = new DrainRunner();
 
-    var (worker, harness, _) = _createWorker(coordinator, eventStore, _registry(runner), upcasters: new EventUpcasterPipeline([new DecliningConverter()]));
+    var (worker, harness, _) = _createWorker(coordinator, eventStore, _registry(runner), upcasters: new MessageUpcasterPipeline([new DecliningConverter()]));
 
     using var cts = new CancellationTokenSource();
     await worker.StartAsync(cts.Token);

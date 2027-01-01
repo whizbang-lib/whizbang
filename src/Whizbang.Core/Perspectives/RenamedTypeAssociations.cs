@@ -48,22 +48,22 @@ public static class RenamedTypeAssociations {
   /// <param name="catalog">The application's message types, or null.</param>
   /// <param name="upcasters">The registered converters, or null.</param>
   /// <returns>One entry per type with another name, ordered by name; empty when there is none.</returns>
-  public static IReadOnlyList<RenamedMessageType> From(IMessageTypeCatalog? catalog, EventUpcasterPipeline? upcasters) =>
+  public static IReadOnlyList<RenamedMessageType> From(IMessageTypeCatalog? catalog, MessageUpcasterPipeline? upcasters) =>
     From(catalog, MessageRepresentations.Registered, upcasters);
 
-  /// <summary><see cref="From(IMessageTypeCatalog?, EventUpcasterPipeline?)"/>, with the representations to read.</summary>
+  /// <summary><see cref="From(IMessageTypeCatalog?, MessageUpcasterPipeline?)"/>, with the representations to read.</summary>
   /// <param name="catalog">The application's message types, or null.</param>
   /// <param name="representations">The local types that stand for other services' messages.</param>
   /// <param name="upcasters">The registered converters, or null.</param>
   internal static IReadOnlyList<RenamedMessageType> From(
-      IMessageTypeCatalog? catalog, MessageRepresentations representations, EventUpcasterPipeline? upcasters = null) {
+      IMessageTypeCatalog? catalog, MessageRepresentations representations, MessageUpcasterPipeline? upcasters = null) {
     ArgumentNullException.ThrowIfNull(representations);
     var named = _named(catalog, representations);
     return upcasters is { HasTypeChanges: true } ? _withConverted(named, upcasters) : named;
   }
 
   // What a converter reads is added as it is, a living type's name included: its events are what the converter is there for.
-  private static List<RenamedMessageType> _withConverted(List<RenamedMessageType> named, EventUpcasterPipeline upcasters) {
+  private static List<RenamedMessageType> _withConverted(List<RenamedMessageType> named, MessageUpcasterPipeline upcasters) {
     var others = named.ToDictionary(r => r.CurrentName, r => r.FormerNames, StringComparer.Ordinal);
     var converted = upcasters.ChangedTypes.Select(TypeNameFormatter.Format).ToDictionary(
       target => target,

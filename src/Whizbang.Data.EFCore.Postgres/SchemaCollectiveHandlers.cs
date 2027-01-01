@@ -67,6 +67,6 @@ public static class SchemaCollectiveHandlers {
     var services = serviceProvider
       ?? dbContext.GetService<IDbContextOptions>().FindExtension<CoreOptionsExtension>()!.ApplicationServiceProvider;
     return RenamedTypeAssociations.From(
-      (IMessageTypeCatalog?)services?.GetService(typeof(IMessageTypeCatalog)), (EventUpcasterPipeline?)services?.GetService(typeof(EventUpcasterPipeline)));
+      (IMessageTypeCatalog?)services?.GetService(typeof(IMessageTypeCatalog)), (MessageUpcasterPipeline?)services?.GetService(typeof(MessageUpcasterPipeline)));
   }
 }

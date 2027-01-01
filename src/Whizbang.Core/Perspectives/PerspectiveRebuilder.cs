@@ -860,7 +860,7 @@ public sealed partial class PerspectiveRebuilder(
     // own subscribed types, so the scoping below would skip it. Widen the scope with those
     // upcasters' source-type names (scoped to upcasters whose target this perspective subscribes
     // to). Empty for the common no-type-change case.
-    var extraNames = sp.GetService<EventUpcasterPipeline>()?.ExtraInputTypeNamesFor(relevantEventTypes) ?? [];
+    var extraNames = sp.GetService<MessageUpcasterPipeline>()?.ExtraInputTypeNamesFor(relevantEventTypes) ?? [];
     // #3288: a type renamed through the pinned-type ledger keeps its former name on every event stored before the
     // rename, and the JSON registry applies those events as the current type. A stream holding only such events is
     // one of this perspective's streams, so each name is read under every name it is stored by, as the mixed-stream

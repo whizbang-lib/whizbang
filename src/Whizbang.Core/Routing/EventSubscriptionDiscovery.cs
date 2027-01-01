@@ -31,7 +31,7 @@ public sealed class EventSubscriptionDiscovery {
   private readonly IRuntimeEventSubscription[] _runtimeSubscriptions;
   private readonly IConsumerRegistry? _consumers;
   private readonly IMessageTypeCatalog? _catalog;
-  private readonly EventUpcasterPipeline? _upcasters;
+  private readonly MessageUpcasterPipeline? _upcasters;
 
   /// <summary>
   /// Creates a new event subscription discovery service with no events consumed through receptors
@@ -80,7 +80,7 @@ public sealed class EventSubscriptionDiscovery {
       IEnumerable<IRuntimeEventSubscription> runtimeSubscriptions,
       IConsumerRegistry? consumers,
       IMessageTypeCatalog? catalog,
-      EventUpcasterPipeline? upcasters = null) {
+      MessageUpcasterPipeline? upcasters = null) {
     ArgumentNullException.ThrowIfNull(routingOptions);
     ArgumentNullException.ThrowIfNull(runtimeSubscriptions);
     _routingOptions = routingOptions.Value;

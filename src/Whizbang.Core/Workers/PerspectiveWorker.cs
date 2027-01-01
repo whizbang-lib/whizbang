@@ -2125,7 +2125,7 @@ public partial class PerspectiveWorker(
     // #2918: the keys every protected model the batch's perspectives load, apply, snapshot and save is sealed under, for
     // the subjects its events name, resolved in one call before anything is applied, so no model waits for the key store.
     await leases.PrefetchDocumentKeysAsync(typedEvents.Select(static e => (object?)e.Payload), cancellationToken).ConfigureAwait(false);
-    var converted = _readAgainAsStored(scope.ServiceProvider.GetService<EventUpcasterPipeline>(), eventStore, rowsToParse, typedEvents, eventTypes, rowErrors);
+    var converted = _readAgainAsStored(scope.ServiceProvider.GetService<MessageUpcasterPipeline>(), eventStore, rowsToParse, typedEvents, eventTypes, rowErrors);
     var nothingToApply = await _failUnreadableDrainRowsAsync(
       rowsToParse, typedEvents, eventTypes, converted, rowErrors,
       ConsumedMessageTypes.HandledCollectiveEventTypes(scope.ServiceProvider), cancellationToken).ConfigureAwait(false);
@@ -2406,7 +2406,7 @@ public partial class PerspectiveWorker(
   /// <docs>operations/workers/perspective-worker#unreadable-stored-events</docs>
   /// <tests>tests/Whizbang.Core.Component.Tests/Workers/PerspectiveWorkerDeepPathDrainTests.UnreadableRows.cs:DrainMode_RowAConverterDeclined_IsCompleted_AndOneItsTypeCouldNotReadIsFailedAsync</tests>
   private ConvertedRows _readAgainAsStored(
-      EventUpcasterPipeline? upcasters, IEventStore eventStore, List<StreamEventData> rows, List<MessageEnvelope<IEvent>> typedEvents,
+      MessageUpcasterPipeline? upcasters, IEventStore eventStore, List<StreamEventData> rows, List<MessageEnvelope<IEvent>> typedEvents,
       IReadOnlyList<Type> eventTypes, Dictionary<Guid, Exception> rowErrors) {
     var converted = new ConvertedRows(upcasters?.ExtraInputTypesFor(eventTypes) ?? [], []);
     if (converted.Types.Count == 0) {

@@ -56,7 +56,7 @@ public class RekeyThroughRebuildTests : EFCoreTestBase {
     services.AddEventUpcaster<RekeyUpcaster>();
     services.AddScoped<IEventStore>(sp => {
       var raw = new EFCoreEventStore<WorkCoordinationDbContext>(sp.GetRequiredService<WorkCoordinationDbContext>());
-      var pipeline = sp.GetService<EventUpcasterPipeline>();
+      var pipeline = sp.GetService<MessageUpcasterPipeline>();
       return pipeline is { HasAny: true }
           ? new UpcastingEventStoreDecorator(raw, pipeline)
           : (IEventStore)raw;

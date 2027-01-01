@@ -93,7 +93,7 @@ public class WhizbangReceptorRegistryQueryRepresentedTests {
   [Test]
   public async Task AnEventAConverterReads_IsConsumedWhenWhatItMakesIsAsync() {
     var (replaced, other) = (TypeNameFormatter.Format(typeof(Replaced)), TypeNameFormatter.Format(typeof(ReplacedByNothingConsumed)));
-    IConsumerRegistry sut = new WhizbangReceptorRegistryQueryAdapter(NullReceptorRegistry.Instance, upcasters: new EventUpcasterPipeline([
+    IConsumerRegistry sut = new WhizbangReceptorRegistryQueryAdapter(NullReceptorRegistry.Instance, upcasters: new MessageUpcasterPipeline([
       new Converter(typeof(Replaced), typeof(Consumed)), new Converter(typeof(ReplacedByNothingConsumed), typeof(Unconsumed))]));
 
     using (Assert.Multiple()) {
@@ -112,7 +112,7 @@ public class WhizbangReceptorRegistryQueryRepresentedTests {
   [Test]
   public async Task AMessageAConverterReads_HasTheHandlersOfWhatItMakesAsync() {
     var (replaced, other) = (TypeNameFormatter.Format(typeof(Replaced)), TypeNameFormatter.Format(typeof(ReplacedByNothingConsumed)));
-    var sut = new WhizbangReceptorRegistryQueryAdapter(NullReceptorRegistry.Instance, upcasters: new EventUpcasterPipeline([
+    var sut = new WhizbangReceptorRegistryQueryAdapter(NullReceptorRegistry.Instance, upcasters: new MessageUpcasterPipeline([
       new Converter(typeof(Replaced), typeof(Consumed)), new Converter(typeof(ReplacedByNothingConsumed), typeof(Unconsumed))]));
 
     using (Assert.Multiple()) {
@@ -149,7 +149,7 @@ public class WhizbangReceptorRegistryQueryRepresentedTests {
       ConsumedMessages = [new ConsumedMessageInfo(handled, IsEvent: false)],
     });
     WhizbangReceptorRegistryQuery.ClearCacheForTesting();
-    var sut = new WhizbangReceptorRegistryQueryAdapter(NullReceptorRegistry.Instance, upcasters: new EventUpcasterPipeline([], [new CommandConverter()]));
+    var sut = new WhizbangReceptorRegistryQueryAdapter(NullReceptorRegistry.Instance, upcasters: new MessageUpcasterPipeline([], [new CommandConverter()]));
 
     using (Assert.Multiple()) {
       await Assert.That(sut.GetHandledMessages()).Contains(
