@@ -44,6 +44,7 @@ internal static class MessageContractLockWriter {
     _addWhen(parts, "streamId", field.StreamId);
     _addWhen(parts, "protected", field.Protected);
     _addWhen(parts, "ignored", field.Ignored);
+    _addWhen(parts, "formerly", field.Formerly);
     return $"{{ {string.Join(", ", parts)} }}";
   }
 

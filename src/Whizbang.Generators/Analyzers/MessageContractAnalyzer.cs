@@ -52,6 +52,7 @@ public class MessageContractAnalyzer : DiagnosticAnalyzer {
     DiagnosticDescriptors.MessageMemberNameUsedTwice,
     DiagnosticDescriptors.InVersionsOutsideMessage,
     DiagnosticDescriptors.FormerNameUnreadable,
+    DiagnosticDescriptors.FormerNameInvalid,
   ];
 
   /// <summary>The property of a WHIZ223 that carries the file: its kind, path and text, the last two in base64url.</summary>

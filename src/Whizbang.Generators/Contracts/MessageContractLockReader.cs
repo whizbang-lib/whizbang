@@ -59,7 +59,8 @@ internal static class MessageContractLockReader {
 
   private static ContractField _field(JsonElement field) => new(
     _text(field, "name"), _text(field, "type"), _flag(field, "required"), _flag(field, "nullable"),
-    _optionalText(field, "default"), _flag(field, "streamId"), _optionalText(field, "protected"), _optionalText(field, "ignored"));
+    _optionalText(field, "default"), _flag(field, "streamId"), _optionalText(field, "protected"), _optionalText(field, "ignored"),
+    _optionalText(field, "formerly"));
 
   private static ContractType _type(JsonElement type) => new(
     _text(type, "name"), _text(type, "kind"),

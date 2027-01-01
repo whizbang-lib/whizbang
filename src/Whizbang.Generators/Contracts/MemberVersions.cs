@@ -19,6 +19,8 @@ internal sealed class MemberVersions {
 
   private const string IN_VERSIONS_ATTRIBUTE = "global::Whizbang.Core.Attributes.InVersionsAttribute";
 
+  private const string FORMER_NAME_ATTRIBUTE = "global::Whizbang.Core.Attributes.FormerNameAttribute";
+
   private readonly List<Range> _ranges;
 
   private MemberVersions(IPropertySymbol property, List<Range> ranges) {
@@ -49,30 +51,38 @@ internal sealed class MemberVersions {
     : [(range.From, range.Reason, false), (range.Through + 1, range.Reason, true)];
 
   /// <summary>The JSON names the member had, oldest first, leaving out its own.</summary>
-  public IEnumerable<string> FormerNames => _ranges.Select(static r => r.Name).OfType<string>().Distinct()
-    .Where(name => name != (JsonMemberRules.PropertyName(Property) ?? Property.Name));
+  public IEnumerable<string> FormerNames => _ranges.Select(static r => r.Name).OfType<string>().Concat(NamesGiven).Distinct()
+    .Where(name => name != OwnName && !string.IsNullOrWhiteSpace(name));
+
+  /// <summary>The member's JSON name.</summary>
+  public string OwnName => JsonMemberRules.PropertyName(Property) ?? Property.Name;
+
+  /// <summary>The names <c>[FormerName]</c> gives it, as written: it is for a type messages carry, which has no versions.</summary>
+  public IReadOnlyList<string> NamesGiven { get; private set; } = [];
 
   /// <summary>Reads the attributes on <paramref name="property"/>, or on the constructor parameter it comes from.</summary>
   public static MemberVersions Read(INamedTypeSymbol owner, IPropertySymbol property) {
     var parameters = owner.InstanceConstructors.SelectMany(static c => c.Parameters)
       .Where(p => string.Equals(p.Name, property.Name, System.StringComparison.OrdinalIgnoreCase));
-    var attributes = property.GetAttributes().Concat(parameters.SelectMany(static p => p.GetAttributes()))
-      .Where(static a => TypeNameUtilities.IsFullyQualifiedNamed(a.AttributeClass, IN_VERSIONS_ATTRIBUTE)).ToList();
+    var all = property.GetAttributes().Concat(parameters.SelectMany(static p => p.GetAttributes())).ToList();
+    var attributes = all.Where(static a => TypeNameUtilities.IsFullyQualifiedNamed(a.AttributeClass, IN_VERSIONS_ATTRIBUTE)).ToList();
+    IReadOnlyList<string> names = [.. all.Where(static a => TypeNameUtilities.IsFullyQualifiedNamed(a.AttributeClass, FORMER_NAME_ATTRIBUTE))
+      .Select(static a => a.ConstructorArguments.FirstOrDefault().Value as string ?? "")];
     var ranges = new List<Range>();
     foreach (var attribute in attributes) {
       var from = AttributeUtilities.GetIntValue(attribute, "From", 0);
       var through = AttributeUtilities.GetIntValue(attribute, "Through", 0);
       var name = AttributeUtilities.GetStringValue(attribute, "Name");
       if (_problemOf(from, through, name) is { } problem) {
-        return new(property, []) { Problem = problem };
+        return new(property, []) { Problem = problem, NamesGiven = names };
       }
       ranges.Add(new(from == 0 ? 1 : from, through == 0 ? int.MaxValue : through, name, AttributeUtilities.GetStringValue(attribute, "Reason")));
     }
     ranges.Sort(static (a, b) => a.From.CompareTo(b.From));
     var twice = ranges.Zip(ranges.Skip(1), static (first, second) => (first, second)).FirstOrDefault(static pair => pair.second.From <= pair.first.Through);
     return twice.second is null
-      ? new(property, ranges)
-      : new(property, []) { Problem = $"version {_number(twice.second.From)} is given twice." };
+      ? new(property, ranges) { NamesGiven = names }
+      : new(property, []) { Problem = $"version {_number(twice.second.From)} is given twice.", NamesGiven = names };
   }
 
   /// <summary>The member's JSON name in <paramref name="version"/>, or null when it isn't in it.</summary>

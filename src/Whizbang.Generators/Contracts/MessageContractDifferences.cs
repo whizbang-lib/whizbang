@@ -35,16 +35,36 @@ public static class MessageContractDifferences {
     private void _fields(string path, IEnumerable<ContractField> old, IEnumerable<ContractField> current) {
       var oldFields = old.ToDictionary(static f => f.Name, StringComparer.Ordinal);
       var currentFields = current.ToDictionary(static f => f.Name, StringComparer.Ordinal);
+      foreach (var (from, to) in _renamed(oldFields, currentFields)) {
+        Found.Add($"'{path}{from}' is called '{path}{to}' now");
+        _field(path + to, oldFields[from] with { Formerly = currentFields[to].Formerly }, currentFields[to]);
+        oldFields.Remove(from);
+        currentFields.Remove(to);
+      }
+      var added = currentFields.Values.Where(f => !oldFields.ContainsKey(f.Name)).ToList();
       foreach (var name in oldFields.Keys.Union(currentFields.Keys, StringComparer.Ordinal).OrderBy(static n => n, StringComparer.Ordinal)) {
         if (!oldFields.TryGetValue(name, out var was)) {
           Found.Add($"added '{path}{name}' ({_plain(currentFields[name].Type)})");
         } else if (!currentFields.TryGetValue(name, out var now)) {
-          Found.Add($"removed '{path}{name}' ({_plain(was.Type)})");
+          Found.Add($"removed '{path}{name}' ({_plain(was.Type)}){_keepingIt(path, was, added)}");
         } else {
           _field(path + name, was, now);
         }
       }
     }
+
+    // A carried type's member that says it had the name of one that is gone.
+    private static List<(string From, string To)> _renamed(Dictionary<string, ContractField> old, Dictionary<string, ContractField> current) =>
+      [.. current.Values.Where(now => now.Formerly is not null && !old.ContainsKey(now.Name))
+        .SelectMany(now => (now.Formerly ?? "").Split([", "], StringSplitOptions.None).Where(name => old.ContainsKey(name) && !current.ContainsKey(name)).Take(1)
+          .Select(name => (From: name, To: now.Name)))];
+
+    // Inside a carried type nothing else tells a rename from a member gone and another added, and locked as that, older
+    // messages lose the value.
+    private static string _keepingIt(string path, ContractField was, List<ContractField> added) =>
+      path.Length > 0 && added.Find(f => f.Type == was.Type) is { } perhaps
+        ? $". If it is '{path}{perhaps.Name}' now, mark that [FormerName(\"{was.Name}\")] so older messages keep its value"
+        : "";
 
     private void _field(string path, ContractField was, ContractField now) {
       _type(path, was.Type, now.Type);
@@ -54,6 +74,7 @@ public static class MessageContractDifferences {
       _value(path, was.Default, now.Default, "defaulted to", "defaults to", "nothing");
       _value(path, was.Protected, now.Protected, "was protected as", "is protected as", "nothing");
       _value(path, was.Ignored, now.Ignored, "was left out", "is left out", "never");
+      _value(path, was.Formerly, now.Formerly, "was also read as", "is also read as", "nothing");
     }
 
     private void _flag(string path, bool was, bool now, string gained, string lost) {

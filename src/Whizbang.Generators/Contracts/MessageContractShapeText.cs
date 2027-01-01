@@ -52,6 +52,10 @@ internal sealed class MessageContractShapeText {
     foreach (var field in fields.OrderBy(static f => f.Name, System.StringComparer.Ordinal)) {
       _append("field", field.Name, _numbered(field.Type), field.Required ? "required" : null,
         field.Nullable ? "nullable" : null, field.Default, field.StreamId ? "stream" : null, field.Protected, field.Ignored);
+      // Only when there is one, so every lock written before names were kept still has its hash.
+      if (field.Formerly is not null) {
+        _append("formerly", field.Formerly);
+      }
     }
   }
 

@@ -1263,7 +1263,7 @@ public static class DiagnosticDescriptors {
   public static readonly DiagnosticDescriptor InVersionsOutsideMessage = new(
       id: "WHIZ229",
       title: "InVersions Outside a Message",
-      messageFormat: "[InVersions] on '{0}.{1}' has no effect: '{0}' is not a message, and its members are part of whichever message uses it. Version the message instead.",
+      messageFormat: "[InVersions] on '{0}.{1}' has no effect: '{0}' is not a message, and its members are part of whichever message uses it. Version the message instead, and mark a renamed member [FormerName].",
       category: CATEGORY,
       defaultSeverity: DiagnosticSeverity.Error,
       isEnabledByDefault: true,
@@ -1284,6 +1284,22 @@ public static class DiagnosticDescriptors {
       defaultSeverity: DiagnosticSeverity.Error,
       isEnabledByDefault: true,
       description: "A message written before a member was renamed is read into it after construction. A member without a setter, or in a struct, would lose the value.",
+      customTags: WellKnownDiagnosticTags.CompilationEnd
+  );
+
+  /// <summary>
+  /// WHIZ235: Error: former name can't be right (#3375).
+  /// </summary>
+  /// <docs>operations/diagnostics/whiz235</docs>
+  /// <tests>tests/Whizbang.Generators.Tests/Analyzers/MessageContractFieldVersionTests.cs</tests>
+  public static readonly DiagnosticDescriptor FormerNameInvalid = new(
+      id: "WHIZ235",
+      title: "A Former Name Can't Be Right",
+      messageFormat: "[FormerName] on '{0}.{1}' can't be right: {2}",
+      category: CATEGORY,
+      defaultSeverity: DiagnosticSeverity.Error,
+      isEnabledByDefault: true,
+      description: "[FormerName] gives a member of a type messages carry a name it had before it was renamed. The name has to have been that member's alone. A message's own members use [InVersions].",
       customTags: WellKnownDiagnosticTags.CompilationEnd
   );
 

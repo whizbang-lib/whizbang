@@ -21,7 +21,10 @@ internal static class FieldVersionCheck {
   public static List<MemberVersions>? Read(CompilationAnalysisContext context, INamedTypeSymbol message) {
     var members = MessageContractShapeReader.MembersOf(message).Select(p => MemberVersions.Read(message, p)).ToList();
     var problems = members.Where(static m => m.Problem is not null)
-      .Select(m => _on(DiagnosticDescriptors.MessageMemberVersionsInvalid, message, m, m.Problem)).ToList();
+      .Select(m => _on(DiagnosticDescriptors.MessageMemberVersionsInvalid, message, m, m.Problem))
+      .Concat(members.Where(static m => m.NamesGiven.Count > 0).Select(m => _on(DiagnosticDescriptors.FormerNameInvalid, message, m,
+        $"'{TypeNameUtilities.SimpleName(message)}' is a message, whose versions say when a member had another name. Use [InVersions(Through = n, Name = \"{m.NamesGiven[0]}\")].")))
+      .ToList();
     if (problems.Count == 0) {
       var versions = Enumerable.Range(
         DeclaredContractReader.FirstVersionOf(message),
@@ -45,11 +48,34 @@ internal static class FieldVersionCheck {
   public static void ReportOutsideMessages(CompilationAnalysisContext context, IEnumerable<INamedTypeSymbol> messages, IEnumerable<INamedTypeSymbol> others) {
     var bases = new HashSet<ISymbol>(messages.SelectMany(_basesOf), SymbolEqualityComparer.Default);
     foreach (var type in others.Where(t => !t.IsAbstract && t.TypeKind is TypeKind.Class or TypeKind.Struct && !bases.Contains(t.OriginalDefinition))) {
-      foreach (var member in type.GetMembers().OfType<IPropertySymbol>().Select(p => MemberVersions.Read(type, p)).Where(static m => m.IsGiven)) {
-        context.ReportDiagnostic(_on(DiagnosticDescriptors.InVersionsOutsideMessage, type, member));
+      var members = type.GetMembers().OfType<IPropertySymbol>().Select(p => MemberVersions.Read(type, p)).ToList();
+      foreach (var problem in members.Where(static m => m.IsGiven).Select(m => _on(DiagnosticDescriptors.InVersionsOutsideMessage, type, m))
+          .Concat(_formerNameProblems(type, members)).Concat(UnreadableFormerNames(type, members.Where(static m => !m.IsGiven)))) {
+        context.ReportDiagnostic(problem);
       }
     }
   }
+
+  // What is wrong with the names [FormerName] gives the members of a type messages carry. A name that was two members' puts an
+  // old value in the wrong one, whatever the case it was written in.
+  private static IEnumerable<Diagnostic> _formerNameProblems(INamedTypeSymbol type, List<MemberVersions> members) => members
+    .SelectMany(member => member.NamesGiven.Select(name => (Member: member, Problem: _problemOf(name, member, members))).Where(static found => found.Problem is not null).Take(1))
+    .Select(found => _on(DiagnosticDescriptors.FormerNameInvalid, type, found.Member, found.Problem));
+
+  private static string? _problemOf(string name, MemberVersions member, List<MemberVersions> members) {
+    if (string.IsNullOrWhiteSpace(name)) {
+      return "the name is blank.";
+    }
+    if (name == member.OwnName) {
+      return $"'{name}' is its own name.";
+    }
+    // Two members that had one name are one mistake, reported on the first.
+    var others = members.Where(other => (other != member && _isCalled(other, name))
+      || (members.IndexOf(other) > members.IndexOf(member) && other.NamesGiven.Contains(name, StringComparer.OrdinalIgnoreCase)));
+    return others.FirstOrDefault() is { } taken ? $"'{name}' is or was the name of '{taken.Property.Name}', so nothing tells whose an older value is." : null;
+  }
+
+  private static bool _isCalled(MemberVersions member, string name) => string.Equals(member.OwnName, name, StringComparison.OrdinalIgnoreCase);
 
   private static IEnumerable<INamedTypeSymbol> _basesOf(INamedTypeSymbol type) {
     for (var level = type.BaseType; level is not null; level = level.BaseType) {

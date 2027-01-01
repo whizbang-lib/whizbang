@@ -106,7 +106,13 @@ public static class MessageContractShapeReader {
       Default: MemberDefaults.Of(property, _parameterOf(owner, property), context.Compilation),
       StreamId: ProtectedDataResolver.AttributeOf(owner, property, StandardInterfaceNames.STREAM_ID_ATTRIBUTE) is not null,
       Protected: _protectionOf(owner, property),
-      Ignored: JsonMemberRules.IgnoreCondition(property));
+      Ignored: JsonMemberRules.IgnoreCondition(property),
+      Formerly: _formerlyOf(owner, property));
+
+  private static string? _formerlyOf(INamedTypeSymbol owner, IPropertySymbol property) {
+    var names = MemberVersions.Read(owner, property).NamesGiven;
+    return names.Count == 0 ? null : string.Join(", ", names.OrderBy(static n => n, System.StringComparer.Ordinal));
+  }
 
   private static string? _protectionOf(INamedTypeSymbol owner, IPropertySymbol property) {
     if (ProtectedDataResolver.AttributeOf(owner, property, ProtectedDataResolver.PROTECTED_ATTRIBUTE) is not { } attribute) {
