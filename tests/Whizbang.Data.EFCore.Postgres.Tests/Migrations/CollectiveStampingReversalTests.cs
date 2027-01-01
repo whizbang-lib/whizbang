@@ -22,6 +22,7 @@ namespace Whizbang.Data.EFCore.Postgres.Tests.Migrations;
 [Category("Shard3")]
 public class CollectiveStampingReversalTests : EFCoreTestBase {
   private static readonly string[] _reverseScripts = [
+    "2002_ASettledFlagAsksForNoCatchUp",
     "1355_CollectiveHistoryChangesReadTheSharedRules",
     "1354_ACollectiveModelIsRegisteredWhenItsHostStarts",
     "1353_ACollectiveApplyCatchesUpARecordThatWasAway",
