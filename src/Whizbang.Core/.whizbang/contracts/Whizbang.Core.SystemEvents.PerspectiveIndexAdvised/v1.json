@@ -6,6 +6,9 @@
   "pinnedId": "f4b31d16-06eb-4b0c-a152-d014db86286f",
   "kind": "event",
   "reasons": [],
+  "attributes": [
+    "Whizbang.Core.Attributes.AuditEvent(Exclude = true, Reason = \"System event - an advisory about the store is not itself audited\")"
+  ],
   "fields": [
     { "name": "Exposure", "type": "string", "required": true },
     { "name": "Id", "type": "guid", "default": "TrackedGuid . New ( )", "streamId": true },

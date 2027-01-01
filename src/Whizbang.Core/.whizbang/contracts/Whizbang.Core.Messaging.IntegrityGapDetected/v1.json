@@ -6,6 +6,9 @@
   "pinnedId": "a1e6d8c2-3f7b-4a95-8d21-6e4c9b0f7a38",
   "kind": "event",
   "reasons": [],
+  "attributes": [
+    "Whizbang.Core.Messaging.SystemControlTag(Tag = \"sys-control\", Properties = new string[] {  })"
+  ],
   "fields": [
     { "name": "ActualCount", "type": "int", "required": true },
     { "name": "AutoRepairRequested", "type": "bool" },

@@ -6,6 +6,9 @@
   "pinnedId": "7291e4ab-917e-4955-a78c-e41da5ee1af3",
   "kind": "event",
   "reasons": [],
+  "attributes": [
+    "Whizbang.Core.Attributes.AuditEvent(Exclude = true, Reason = \"Infrastructure event — no ambient security context during background rewind\")"
+  ],
   "fields": [
     { "name": "HasSnapshot", "type": "bool" },
     { "name": "PerspectiveName", "type": "string" },

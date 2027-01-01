@@ -30,6 +30,9 @@ internal static class MessageContractLockWriter {
     }
     parts.Add(_part("kind", _text(shape.Kind)));
     parts.Add(_part("reasons", _lines(contractLock.Reasons.Select(_text), "  ")));
+    if (shape.Attributes is { } attributes) {
+      parts.Add(_part("attributes", _lines(attributes.Select(_text), "  ")));
+    }
     parts.Add(_part("fields", _lines(shape.Fields.Select(_field), "  ")));
     parts.Add(_part("types", _lines(shape.Types.Select(_type), "  ")));
     parts.Add(_part("hash", _text(shape.Hash)));
@@ -45,6 +48,10 @@ internal static class MessageContractLockWriter {
     _addWhen(parts, "protected", field.Protected);
     _addWhen(parts, "ignored", field.Ignored);
     _addWhen(parts, "formerly", field.Formerly);
+    _addWhen(parts, "member", field.Member);
+    if (field.Attributes is { } attributes) {
+      parts.Add(_part("attributes", $"[{string.Join(", ", attributes.Select(_text))}]"));
+    }
     return $"{{ {string.Join(", ", parts)} }}";
   }
 

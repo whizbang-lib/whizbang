@@ -6,6 +6,10 @@
   "pinnedId": "a917ce3a-52ce-4c20-92de-99ab649c2ebe",
   "kind": "event",
   "reasons": [],
+  "attributes": [
+    "Whizbang.Core.Attributes.AuditEvent(Exclude = true, Reason = \"System event - prevents infinite self-auditing loop\")",
+    "Whizbang.Core.SystemEvents.SystemAuditTag(Tag = \"sys-audit\", Properties = new string[] { \"Id\", \"OriginalEventId\", \"OriginalEventType\", \"OriginalStreamId\", \"OriginalStreamPosition\", \"Timestamp\", \"TenantId\", \"UserId\", \"CorrelationId\", \"CausationId\", \"AuditReason\", \"ActivityName\", \"ActivityDescription\", \"AuditLevel\" })"
+  ],
   "fields": [
     { "name": "ActivityDescription", "type": "string", "nullable": true },
     { "name": "ActivityName", "type": "string", "nullable": true },

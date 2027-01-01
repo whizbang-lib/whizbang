@@ -6,6 +6,9 @@
   "pinnedId": "56514b57-149d-47aa-9a10-afcb4e38539c",
   "kind": "event",
   "reasons": [],
+  "attributes": [
+    "Whizbang.Core.Attributes.AuditEvent(Exclude = true, Reason = \"Infrastructure event — no ambient security context during background rewind\")"
+  ],
   "fields": [
     { "name": "CompletedAt", "type": "datetimeoffset" },
     { "name": "EventsReplayed", "type": "int" },

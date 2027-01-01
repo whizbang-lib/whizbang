@@ -6,6 +6,10 @@
   "pinnedId": "e2b7d9f4-6c15-4a83-b270-9d4e1c8f5a36",
   "kind": "event",
   "reasons": [],
+  "attributes": [
+    "Whizbang.Core.Attributes.Ephemeral",
+    "Whizbang.Core.Messaging.SystemControlTag(Tag = \"sys-control\", Properties = new string[] {  })"
+  ],
   "fields": [
     { "name": "AnswerDigestCount", "type": "int", "nullable": true },
     { "name": "AnswerId", "type": "guid", "nullable": true },

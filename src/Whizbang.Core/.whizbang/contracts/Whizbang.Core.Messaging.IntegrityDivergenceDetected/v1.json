@@ -6,6 +6,9 @@
   "pinnedId": "f8a3c6e1-9d47-4b28-a5c1-3e7b0d9f2a64",
   "kind": "event",
   "reasons": [],
+  "attributes": [
+    "Whizbang.Core.Messaging.SystemControlTag(Tag = \"sys-control\", Properties = new string[] {  })"
+  ],
   "fields": [
     { "name": "AuditedStreamId", "type": "guid", "required": true },
     { "name": "AutoRepairRequested", "type": "bool" },

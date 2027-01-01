@@ -39,9 +39,9 @@
       "name": "Whizbang.Core.Observability.MessageContractStamp",
       "kind": "object",
       "fields": [
-        { "name": "i", "type": "list<{Whizbang.Core.Observability.MessageContractStamp}?>", "nullable": true, "ignored": "WhenWritingNull" },
-        { "name": "k", "type": "string", "nullable": true, "ignored": "WhenWritingNull" },
-        { "name": "v", "type": "int" }
+        { "name": "i", "type": "list<{Whizbang.Core.Observability.MessageContractStamp}?>", "nullable": true, "ignored": "WhenWritingNull", "member": "Inner" },
+        { "name": "k", "type": "string", "nullable": true, "ignored": "WhenWritingNull", "member": "Key" },
+        { "name": "v", "type": "int", "member": "Version" }
       ]
     }
   ],

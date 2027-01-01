@@ -67,7 +67,7 @@ public class MessageContractShapeReaderTests {
         """;
     const string noted = """
         [Superseding, SchemaVersion(1), PinnedId("6f0c1a52-8a57-4f0e-9d0c-2b8a4c1f7e10"), Obsolete("not ours")]
-        [StreamEndOfLife, SequenceIntegrity(Whizbang.Core.Messaging.SequenceIntegrity.Bounded, Cart.HOLD)]
+        [SignalTag(Tag = "carts", Properties = new[] { "CartId", "area" }), StreamEndOfLife, SequenceIntegrity(Whizbang.Core.Messaging.SequenceIntegrity.Bounded, Cart.HOLD)]
         public record Cart : IEvent {
           internal const int HOLD = 250;
           [StreamId] public Guid CartId { get; init; }
@@ -81,7 +81,8 @@ public class MessageContractShapeReaderTests {
     await Assert.That(MessageContractDifferences.Between(_read(plain), shape)).IsEmpty();
     await Assert.That(shape.Attributes!.ToArray()).Contains(static a => a.EndsWith(".Superseding", StringComparison.Ordinal))
       .And.Contains(static a => a.Contains(".SequenceIntegrity(", StringComparison.Ordinal) && a.EndsWith(".Bounded, 250)", StringComparison.Ordinal));
-    await Assert.That(shape.Attributes!.Length).IsEqualTo(3).Because("what the lock says otherwise, and what isn't Whizbang's, is left out");
+    await Assert.That(shape.Attributes!.ToArray()).Contains("Whizbang.Core.Attributes.SignalTag(Tag = \"carts\", Properties = new string[] { \"CartId\", \"area\" })");
+    await Assert.That(shape.Attributes!.Length).IsEqualTo(4).Because("what the lock says otherwise, and what isn't Whizbang's, is left out");
     var region = shape.Fields.Single(static f => f.Name == "area");
     await Assert.That(region.Member).IsEqualTo("Region");
     await Assert.That(region.Attributes!.Single()).EndsWith(".SupersedingKey");

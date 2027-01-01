@@ -6,6 +6,9 @@
   "pinnedId": "b5e8d2a7-4f91-4c36-8a05-6d3c9e1b7f48",
   "kind": "event",
   "reasons": [],
+  "attributes": [
+    "Whizbang.Core.Messaging.SystemControlTag(Tag = \"sys-control\", Properties = new string[] {  })"
+  ],
   "fields": [
     { "name": "AutoRebuildRequested", "type": "bool" },
     { "name": "EventCount", "type": "int", "required": true },

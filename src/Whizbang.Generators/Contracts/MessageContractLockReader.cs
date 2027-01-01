@@ -47,7 +47,7 @@ internal static class MessageContractLockReader {
     var shape = new MessageContractShape(
       _text(root, "kind"),
       [.. _items(root, "fields").Select(_field)],
-      [.. _items(root, "types").Select(_type)]);
+      [.. _items(root, "types").Select(_type)], _notes(root));
     var contractLock = new MessageContractLock(
       _text(root, "message"), _number(root, "version"), _text(root, "type"), _optionalText(root, "pinnedId"),
       [.. _items(root, "reasons").Select(_textOf)], shape);
@@ -60,7 +60,11 @@ internal static class MessageContractLockReader {
   private static ContractField _field(JsonElement field) => new(
     _text(field, "name"), _text(field, "type"), _flag(field, "required"), _flag(field, "nullable"),
     _optionalText(field, "default"), _flag(field, "streamId"), _optionalText(field, "protected"), _optionalText(field, "ignored"),
-    _optionalText(field, "formerly"));
+    _optionalText(field, "formerly"), _optionalText(field, "member"), _notes(field));
+
+  // Written only when there are some, so none is the same as no list.
+  private static EquatableArray<string>? _notes(JsonElement parent) =>
+    _find(parent, "attributes") is { } notes ? [.. _itemsOf(notes).Select(_textOf)] : null;
 
   private static ContractType _type(JsonElement type) => new(
     _text(type, "name"), _text(type, "kind"),

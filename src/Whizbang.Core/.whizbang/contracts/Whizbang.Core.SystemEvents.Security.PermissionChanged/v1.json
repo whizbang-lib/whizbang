@@ -6,6 +6,9 @@
   "pinnedId": "b7deb3af-385c-4167-be12-d525100f17bd",
   "kind": "event",
   "reasons": [],
+  "attributes": [
+    "Whizbang.Core.Attributes.AuditEvent(Exclude = true, Reason = \"System event - security events are not self-audited\")"
+  ],
   "fields": [
     { "name": "ChangeType", "type": "{Whizbang.Core.SystemEvents.Security.PermissionChangeType}", "required": true },
     { "name": "ChangedBy", "type": "string", "required": true },

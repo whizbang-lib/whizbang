@@ -6,6 +6,10 @@
   "pinnedId": "7d2a9c4e-5b83-4f1a-9e67-0c8d3b2a1f54",
   "kind": "event",
   "reasons": [],
+  "attributes": [
+    "Whizbang.Core.Attributes.Ephemeral",
+    "Whizbang.Core.Messaging.SystemControlTag(Tag = \"sys-control\", Properties = new string[] {  })"
+  ],
   "fields": [
     { "name": "Buckets", "type": "list<{Whizbang.Core.Messaging.CheckpointBucket}>", "default": "[]" },
     { "name": "CheckpointStreamId", "type": "guid", "required": true, "streamId": true },

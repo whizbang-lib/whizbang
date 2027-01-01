@@ -6,6 +6,9 @@
   "pinnedId": "8c5ce34e-8a74-4bb6-b56f-07e33fb8716c",
   "kind": "event",
   "reasons": [],
+  "attributes": [
+    "Whizbang.Core.Attributes.AuditEvent(Exclude = true, Reason = \"System event - security events are not self-audited\")"
+  ],
   "fields": [
     { "name": "Id", "type": "guid", "default": "TrackedGuid . New ( )", "streamId": true },
     { "name": "Permissions", "type": "set<{Whizbang.Core.Security.Permission}>", "required": true },
@@ -19,22 +22,22 @@
       "name": "Whizbang.Core.Lenses.PerspectiveScope",
       "kind": "object",
       "fields": [
-        { "name": "ap", "type": "list<string>", "default": "[]" },
-        { "name": "c", "type": "string", "nullable": true, "ignored": "WhenWritingNull" },
-        { "name": "dec", "type": "bool", "ignored": "WhenWritingDefault" },
-        { "name": "ex", "type": "list<{Whizbang.Core.Lenses.ScopeExtension}>", "default": "[]" },
-        { "name": "o", "type": "string", "nullable": true, "ignored": "WhenWritingNull" },
-        { "name": "sys", "type": "bool", "ignored": "WhenWritingDefault" },
-        { "name": "t", "type": "string", "nullable": true, "ignored": "WhenWritingNull" },
-        { "name": "u", "type": "string", "nullable": true, "ignored": "WhenWritingNull" }
+        { "name": "ap", "type": "list<string>", "default": "[]", "member": "AllowedPrincipals" },
+        { "name": "c", "type": "string", "nullable": true, "ignored": "WhenWritingNull", "member": "CustomerId" },
+        { "name": "dec", "type": "bool", "ignored": "WhenWritingDefault", "member": "IsDeclaredUnscoped" },
+        { "name": "ex", "type": "list<{Whizbang.Core.Lenses.ScopeExtension}>", "default": "[]", "member": "Extensions" },
+        { "name": "o", "type": "string", "nullable": true, "ignored": "WhenWritingNull", "member": "OrganizationId" },
+        { "name": "sys", "type": "bool", "ignored": "WhenWritingDefault", "member": "IsSystem" },
+        { "name": "t", "type": "string", "nullable": true, "ignored": "WhenWritingNull", "member": "TenantId" },
+        { "name": "u", "type": "string", "nullable": true, "ignored": "WhenWritingNull", "member": "UserId" }
       ]
     },
     {
       "name": "Whizbang.Core.Lenses.ScopeExtension",
       "kind": "object",
       "fields": [
-        { "name": "k", "type": "string", "default": "\"\"" },
-        { "name": "v", "type": "string", "nullable": true, "ignored": "WhenWritingNull" }
+        { "name": "k", "type": "string", "default": "\"\"", "member": "Key" },
+        { "name": "v", "type": "string", "nullable": true, "ignored": "WhenWritingNull", "member": "Value" }
       ]
     },
     {

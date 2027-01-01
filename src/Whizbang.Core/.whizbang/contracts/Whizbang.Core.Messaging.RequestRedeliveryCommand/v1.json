@@ -6,6 +6,9 @@
   "pinnedId": "4f8e2b7a-9d31-4c6e-8b5f-2a1d0c9e7f43",
   "kind": "command",
   "reasons": [],
+  "attributes": [
+    "Whizbang.Core.Messaging.SystemControlTag(Tag = \"sys-control\", Properties = new string[] {  })"
+  ],
   "fields": [
     { "name": "AcceptsStreamSpanningBundles", "type": "bool" },
     { "name": "BackfillId", "type": "guid", "nullable": true },

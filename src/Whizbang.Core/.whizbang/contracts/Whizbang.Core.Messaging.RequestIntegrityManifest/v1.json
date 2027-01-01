@@ -6,6 +6,9 @@
   "pinnedId": "c9f4b1e7-2a6d-4c38-9b05-7e1f8d3a6c92",
   "kind": "command",
   "reasons": [],
+  "attributes": [
+    "Whizbang.Core.Messaging.SystemControlTag(Tag = \"sys-control\", Properties = new string[] {  })"
+  ],
   "fields": [
     { "name": "AlignsToEpochs", "type": "bool" },
     { "name": "AuditPositionsWalked", "type": "long", "nullable": true },

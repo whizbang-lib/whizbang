@@ -66,7 +66,7 @@ public static class MessageContractShapeReader {
       INamedTypeSymbol message, string kind, Compilation compilation, System.Func<IPropertySymbol, string?> nameOf) {
     var context = new ReadContext(compilation, new(System.StringComparer.Ordinal), []);
     var fields = _fieldsOf(message, context, nameOf);
-    return new MessageContractShape(kind, fields, [.. context.Types.OrderBy(static t => t.Name, System.StringComparer.Ordinal)]);
+    return new MessageContractShape(kind, fields, [.. context.Types.OrderBy(static t => t.Name, System.StringComparer.Ordinal)], ContractNotes.Of(message));
   }
 
   /// <summary>One reading: the compilation, the names of the types met so far, and the types described.</summary>
@@ -107,7 +107,9 @@ public static class MessageContractShapeReader {
       StreamId: ProtectedDataResolver.AttributeOf(owner, property, StandardInterfaceNames.STREAM_ID_ATTRIBUTE) is not null,
       Protected: _protectionOf(owner, property),
       Ignored: JsonMemberRules.IgnoreCondition(property),
-      Formerly: _formerlyOf(owner, property));
+      Formerly: _formerlyOf(owner, property),
+      Member: JsonMemberRules.PropertyName(property) is { } own && own != property.Name ? property.Name : null,
+      Attributes: ContractNotes.Of(property, _parameterOf(owner, property)));
 
   private static string? _formerlyOf(INamedTypeSymbol owner, IPropertySymbol property) {
     var names = MemberVersions.Read(owner, property).NamesGiven;
