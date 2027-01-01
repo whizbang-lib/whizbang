@@ -97,7 +97,13 @@ public class DispatcherCompositePublishFanoutTests {
     public int InnerOutboxCascadeCount { get; private set; }
     public string? ThrowOnInnerId { get; set; }
 
+    /// <summary>When set, a constituent goes on to the real event-store write, so its stored row can be read.</summary>
+    public bool WritesThrough { get; init; }
+
     protected override Task CascadeToEventStoreOnlyAsync(IMessage message, Type messageType, IMessageEnvelope? sourceEnvelope = null, Guid? eventId = null) {
+      if (WritesThrough) {
+        return base.CascadeToEventStoreOnlyAsync(message, messageType, sourceEnvelope, eventId);
+      }
       if (ThrowOnInnerId is not null && message is InnerEvt e && e.Id == ThrowOnInnerId) {
         throw new InvalidOperationException($"injected failure for inner '{e.Id}'");
       }
@@ -119,7 +125,7 @@ public class DispatcherCompositePublishFanoutTests {
     protected override DispatchModes? GetReceptorDefaultRouting(Type messageType) => null;
   }
 
-  private static FanoutDispatcher _build(bool ownTestNamespace, CapturingStrategy? strategy = null) {
+  private static FanoutDispatcher _build(bool ownTestNamespace, CapturingStrategy? strategy = null, bool writesThrough = false) {
     var coordinator = new NoOpWorkCoordinator();
     var services = new ServiceCollection();
     services.AddSingleton<IServiceScopeFactory>(sp => new ScopeFactory(sp));
@@ -134,7 +140,7 @@ public class DispatcherCompositePublishFanoutTests {
       }
     });
     var sp = services.BuildServiceProvider();
-    return new FanoutDispatcher(sp);
+    return new FanoutDispatcher(sp) { WritesThrough = writesThrough };
   }
 
   [Test]
@@ -287,10 +293,12 @@ public class DispatcherCompositePublishFanoutTests {
 
   // #3501: a constituent is caused by its composite on both sides. The producer's stored child names the composite's
   // id as its causation id, as the child every receiver expands does; it used to name the composite's own cause.
+  // The producer side is read off the first hop of the row the dispatcher actually stored for each constituent, so a
+  // hop builder that stopped taking the source message's id fails here.
   [Test]
   public async Task OwnedComposite_StoredConstituents_AreCausedByTheComposite_AsEveryReceiversAreAsync() {
     var strategy = new CapturingStrategy();
-    var dispatcher = _build(ownTestNamespace: true, strategy);
+    var dispatcher = _build(ownTestNamespace: true, strategy, writesThrough: true);
     var composite = new OwnedComposite {
       StreamId = (Guid)TrackedGuid.New(),
       Inner = [new InnerEvt("a"), new InnerEvt("b")],
@@ -300,8 +308,10 @@ public class DispatcherCompositePublishFanoutTests {
 
     var wireRow = strategy.Rows.Single(r => r.MessageType.Contains(nameof(OwnedComposite), StringComparison.Ordinal));
     var received = CompositeInboxFanout.TryExpand(composite, wireRow.Envelope, dispatcher.Services);
-    var producerCauses = dispatcher.LocalEventStores.Where(c => c.Message is InnerEvt)
-      .Select(c => CascadeContext.ResolveHopFirstIdentity(c.Source).Causation?.Value).ToList();
+    var storedChildren = strategy.Rows.Where(r => r.MessageType.Contains(nameof(InnerEvt), StringComparison.Ordinal)).ToList();
+    await Assert.That(storedChildren).Count().IsEqualTo(2)
+      .Because("the producer stores each constituent, and the stored rows are what this test reads");
+    var producerCauses = storedChildren.Select(r => r.Envelope.Hops[0].CausationId?.Value).ToList();
     var receiverCauses = received.Children.Select(c => c.Envelope.Hops[0].CausationId?.Value).ToList();
     await Assert.That(producerCauses).IsEquivalentTo(new Guid?[] { wireRow.MessageId, wireRow.MessageId }, TUnit.Assertions.Enums.CollectionOrdering.Matching)
       .Because("each stored constituent is caused by the composite it was expanded from");
