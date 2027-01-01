@@ -58,6 +58,13 @@ Describe 'The output of every ILRepack merge' {
     }
   }
 
+  It 'is logged to an absolute path, which a build on threads (-mt) needs: they share one current directory' {
+    foreach ($project in $AProject, ($AProject -replace '\.csproj$', '.RoslynBaseline.csproj')) {
+      $log = [string](dotnet msbuild $project -nologo -getProperty:WhizbangMergeLog)
+      [System.IO.Path]::IsPathFullyQualified($log.Trim()) | Should -BeTrue -Because $log
+    }
+  }
+
   It 'cannot fill the pipe, even when one process runs every merge of a build' {
     $merges = @($Targets | ForEach-Object { Get-ChildItem -LiteralPath $_.DirectoryName -Filter '*.csproj' -File }).Count
     $merges | Should -BeGreaterOrEqual $Targets.Count
