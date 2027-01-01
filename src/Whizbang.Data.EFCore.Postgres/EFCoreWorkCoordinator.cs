@@ -3476,7 +3476,7 @@ public class EFCoreWorkCoordinator<TDbContext>(
   /// <remarks>
   /// Degrades to the empty reading rather than throwing: a metrics refresh that cannot reach the
   /// ledger must never take down the caller. It is logged, because a gauge silently pinned at zero
-  /// reads exactly like a healthy system — the failure mode this whole change exists to avoid.
+  /// reads exactly like a healthy system, the failure mode this whole change exists to avoid.
   /// </remarks>
   public async Task<Whizbang.Core.Observability.LedgerGaugeSnapshot> GetIntegrityLedgerSummaryAsync(
       int maxRepairAttempts, CancellationToken cancellationToken = default) {
@@ -3511,7 +3511,7 @@ public class EFCoreWorkCoordinator<TDbContext>(
         UnknownKindBuckets = reader.GetInt64(12),
       };
       await reader.DisposeAsync().ConfigureAwait(false);
-      // Per-origin verified watermarks for the sealed_through gauge — a handful of rows read in
+      // Per-origin verified watermarks for the sealed_through gauge: a handful of rows read in
       // the same breath (same connection scope, same cadence) as the ledger summary.
       var sealsSchema = BuildSchemaQualifiedName(schema, "wh_integrity_seals");
       await using var sealsCmd = __scope.Connection.CreateCoordinatorCommand();
@@ -3644,7 +3644,7 @@ public class EFCoreWorkCoordinator<TDbContext>(
   }
 
   /// <summary>
-  /// Calls a ledger function. On failure the caller's prior behaviour is preserved via
+  /// Calls a ledger function. On failure the caller's prior behavior is preserved via
   /// <paramref name="failOpen"/>: reporting proceeds (over-reporting is recoverable), repair does
   /// not (an unbounded repair request against real data is not).
   /// </summary>
@@ -3661,7 +3661,7 @@ public class EFCoreWorkCoordinator<TDbContext>(
       // Bind first, then build the call from the bound names. Positional $n placeholders require
       // POSITIONAL parameters in Npgsql; binding by name against them fails at execute time with
       // "bind message supplies 0 parameters", which the catch below would have turned into a
-      // silent fail-open — reporting unbounded and repair permanently off, i.e. worse than the
+      // silent fail-open: reporting unbounded and repair permanently off, i.e. worse than the
       // in-memory ledger this replaces. Deriving the argument list from the parameters themselves
       // makes the two impossible to disagree.
       bind(cmd);
@@ -4214,7 +4214,7 @@ public class EFCoreWorkCoordinator<TDbContext>(
     return await CoordinatorFleetSql.GetStandbyRequestAsync(cmd, PgIdentifier.QualifyPrefix(schema), cancellationToken).ConfigureAwait(false);
   }
 
-  /// <summary>Executes a schema-qualified scalar function with named parameters — the shared
+  /// <summary>Executes a schema-qualified scalar function with named parameters: the shared
   /// shape of the standby/eviction calls.</summary>
   private async Task<T?> _scalarFunctionAsync<T>(
       string functionName, CancellationToken cancellationToken, params (string Name, object Value)[] args) {
@@ -4628,7 +4628,7 @@ public class EFCoreWorkCoordinator<TDbContext>(
     CancellationToken cancellationToken) =>
     _withCoordinatorCommandAsync(async (cmd, schema) => {
       // Bounded by the chunk: stream_id = ANY(named set). A NULL origin sequence never satisfies
-      // a window comparison, so windowed folds naturally exclude unsequenced rows — matching the
+      // a window comparison, so windowed folds naturally exclude unsequenced rows, matching the
       // answer side; a null window includes them (full history).
       var digestId = DigestRuleSql.DigestIdEs(schema);
       // #2363: an unwindowed (full history) fold adds what cuts carried, as the bucket does. #2978: a window adds the carried
@@ -5324,7 +5324,7 @@ public class EFCoreWorkCoordinator<TDbContext>(
   /// <inheritdoc />
   public Task AdvanceIntegritySealAsync(Guid originServiceId, long through, CancellationToken cancellationToken = default) =>
     _withCoordinatorCommandAsync<int>(async (cmd, schema) => {
-      // GREATEST: monotonic by construction — a late or replayed advance can only move forward.
+      // GREATEST: monotonic by construction: a late or replayed advance can only move forward.
       // 795 (#2666): every held stream the seal now passes is made due at once, so it is retried on the next run rather
       // than after its backoff. It runs only on an advance, and reads only that origin's held streams below the seal.
       // #3024 (migration 1251): and the seal takes every range kept above it that it now reaches.

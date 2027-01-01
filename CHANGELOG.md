@@ -11,6 +11,5765 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.8901.0] - 2027-01-01
+
+### Added
+
+- **GraphQL lens fields run on Whizbang's own SQL engine by default (#3166).** Filtering, sorting, paging and projection
+  on a generated `[GraphQLLens]` field are translated from HotChocolate's syntax tree to parameterized SQL over the
+  perspective's JSONB document and its physical columns, and executed through Npgsql, with no LINQ provider in the path,
+  so they also run under native AOT. One switch, `Whizbang:Core:QueryEngine` (`WhizbangCoreOptions.QueryEngine`), picks
+  the engine: `WhizbangSql` (the default) or `EFCore`, which keeps the Entity Framework Core path exactly as it was. The
+  SQL lives behind a dialect seam (`IPerspectiveSqlDialect`, PostgreSQL its one implementation), and a test fails when
+  PostgreSQL syntax appears outside it. Scope, soft-delete, expiry and protected members are enforced by the engine, not
+  by the field: a sealed member cannot be filtered or ordered by, and an indexed one answers `eq`, `neq` and `in` through
+  its lookup hash. A regression baseline of every member kind's filter and sort surface runs against both engines in CI,
+  and any difference not recorded below fails it.
+- **A GraphQL lens whose implementation customizes its query keeps running through it (#3166).** The generator reads
+  each implementation's `Query`; anything but the model's lens query passed through (a `Where`, a call, a query from
+  another type) keeps the lens's field on its implementation, Entity Framework Core's path, on every engine, with the
+  build warning WHIZ066: the custom logic runs, and the field is not native AOT ready until the logic is expressed as
+  `[GraphQLLens(DefaultFilter = ...)]`. An implementation the build cannot read (another assembly, or one registered in
+  place of the one it read), and a lens query a host registers for the model in place of Whizbang's, are checked when
+  the schema is built and kept on their own query the same way, with a logged warning.
+- **Polymorphic members filter and sort by subtype on the SQL engine (#3166).** An abstract member stored with its
+  type discriminator gains one `as{Subtype}` field per subtype in its filter and sort inputs (`shape: { asCircle: {
+  radius: { gt: 1 } } }`, and inside `some`/`all`/`none` on a list of them), read through the stored discriminator. A
+  lens field over a model with a `[VectorField]` member takes `orderByDistance` (`{ embedding: { to: [...], metric:
+  COSINE } }`), nearest first, ahead of `order`. Both are offered on Whizbang's SQL engine only; the EFCore engine's
+  schema is unchanged.
+- **A `char` member is a one-character `String` (#3166),** in a lens's output, filter input and sort input, on both
+  engines. HotChocolate has no type for `char`, so a model with one could not be served at all; a comparison with a
+  string that is not one character long is refused.
+- **Results the SQL engine fixes (#3166).** Each was wrong on the Entity Framework Core engine, which still answers as it
+  did:
+  - A key or value filter on a dictionary member (`some: { key: ... }`, `some: { value: ... }`) failed with "Property
+    'Key' is not defined"; it now finds the rows whose dictionary has a matching entry.
+  - A filter on the elements of a list of abstract (polymorphic) members failed with "could not be translated"; it now
+    filters on the stored elements.
+- **What the SQL engine refuses rather than answers (#3166).** As Entity Framework Core's path refuses them,
+  an ordering against null (`gt: null`, `nlte: null` and the rest) and an `any` given neither true nor false are
+  refused with `WHIZBANG_SQL_UNTRANSLATABLE` instead of being read as "no rows" or "has no elements". A quantifier or
+  `any` on the elements of a list of lists, a row field a host's own row filter or sort type adds without a column of
+  its own, and a member the generated member map does not place are refused the same way, naming the field.
+
+#### Security
+- **Offloaded-body keys rotate through a keyring of any number of retired keys, with a wrap budget (#2792).** The
+  settings-driven cipher accepts `Whizbang:BodyOffload:Cipher:RetiredKeys:N:KeyId` and `:KeyEncryptionKey` beside the
+  existing `PreviousKeyId` pair, so a body sealed two or more rotations ago still opens while its key is retained, and a
+  body whose key is gone fails naming the key id. A sealed body's descriptor is now also stored beside the body
+  (Azure Blob metadata `whizbang_cipher`; the in-memory store keeps it too), and receivers prefer that copy when it
+  describes the same body as the claim's, falling back to the claim's when none is stored. The new operator command
+  `RewrapOffloadedBodyKeysCommand(ProviderName, CipherName)` walks a store, re-wraps every format 2 body's data key under
+  the current key without touching the body, and logs what it moved, the format 1 bodies it cannot move, and the
+  retired keys still referenced, so a retired key can be dropped safely. Drop a key only after every receiver runs this
+  release: an earlier receiver opens with the claim's descriptor. A custom `IMessageBodyStore` keeps working unchanged;
+  it opts in to stored descriptors by implementing the four new members. Every wrap is counted per key
+  encryption key against the AES-GCM random-nonce limit of 2^32, and the `offload-key-budget` health component reads
+  degraded once one process has used `Whizbang:BodyOffload:KeyWrapBudgetWarningFraction` (1/64 by default) of a key's
+  limit: rotate the key then.
+- **The offloaded-body cipher descriptor is versioned and self-describing (#2793).** A descriptor now records its
+  format version and the key-wrap algorithm. Format 2 binds the cipher name, the body algorithm and the wrap
+  algorithm into both the body's authentication tag and the wrapped data key, so an altered algorithm field fails to
+  open, and leaves the key id out of the body's tag so a data key can be re-wrapped later. Format 1 descriptors,
+  including every one written before this release, still open. Format 2 is the declared default
+  (`AesGcmEnvelopeCipherOptions.DEFAULT_SEAL_FORMAT_VERSION`), but this release pins an unset
+  `Whizbang:BodyOffload:Cipher:SealFormatVersion` to format 1, because a receiver on an earlier release fails closed on
+  a format 2 body. Set it to 2 once every receiver is upgraded; the next release removes the pin and format 2 becomes
+  effective for unset settings (set 1 to keep format 1). An explicit value is never pinned.
+  One cipher can also hold several key wrappers keyed by wrap algorithm (`AesGcmEnvelopeCipherOptions.OpenOnlyWrappers`),
+  so a deployment can move to a new wrap scheme while older bodies still open. **Upgrade:** a custom
+  `IMessageBodyKeyWrapper` now implements `WrapAlgorithm` and takes an `associatedData` argument on `WrapAsync` and
+  `UnwrapAsync`, which it authenticates when its scheme supports associated data.
+- **A central service holds the shared subject key store, so every service reaches its keys through one authorized,
+  audited place (#2852, part of #2850).** Two new packages. `Whizbang.Central` is the server, a library a deployment
+  hosts in its own ASP.NET Core app: `AddWhizbangCentral()` keeps keys in the separate key database
+  (`Whizbang:DataProtection:KeyDatabase:*`) and `MapWhizbangCentral()` maps the token exchange, the public signing keys
+  and the batched key endpoints under `/whizbang/central/keys` (get-or-create, get, describe, destroy with dry run,
+  index keys) over HTTP/2 with source-generated JSON. Any application service can hold the role instead of a dedicated
+  host; its own keys are then reached in process, and registering both the role and a client fails at registration.
+  `Whizbang.Central.Client` is what every other service registers: `AddWhizbangCentralClient()` makes the central
+  service its `ISubjectKeyStore`. Services authenticate with Whizbang-issued ES256 access tokens (15 minutes by default)
+  exchanged for an assertion signed with an enrolled key pair, or for a trusted cloud identity's token
+  (`TokenCredential`, mapped to an enrolled service); signing keys are wrapped by the key database's key encryption key
+  and rotate with an overlap. Every key operation needs its grant (`keys:read`, `keys:create`, `keys:destroy`,
+  `keys:describe`; enrolled with read and create by default), every destroy is audited with its caller and removed set,
+  and key access is counted per caller (`Whizbang.Central` meter). Enrollment goes through `whizbang central keygen`,
+  `enroll` and `revoke`, or `MapWhizbangCentralEnrollment()`. A central service that does not answer is never read as
+  an erased key: the client throws `CentralServiceUnavailableException`, so a protected write fails and a read is held.
+  The `CentralKeyStore` startup step requires the central service to answer before an instance is ready, the
+  `whizbang-central` health check reports reachability, and the client's HTTP client is exempt from the operating-mode
+  egress filter (`AsWhizbangInfrastructure()`, new), while a destroy follows the mode's rule for writes.
+  Configuration: `Whizbang:Central:*` and `Whizbang:Central:Client:*`. A sample host is in `samples/CentralService`.
+- **Every service follows the erasure feed through the central service (#2852).** The central service serves the key
+  store's erasure feed (`GET /whizbang/central/keys/erasures/sequence` and `.../erasures?after=&max=`, grant `keys:read`),
+  and the client implements `GetErasureSequenceAsync` and `ReadErasuresAsync` over them, so each service's erasure
+  follower drops and cascades every erasure, and a service that was down catches up from its cursor when it starts. Every
+  key response carries the feed's head; the client hands it to the follower through the new
+  `SubjectErasureFollower.SequenceSeen`, which pulls at once instead of waiting for the poll. A feed the central service
+  does not answer for is unavailable, never empty. Each destroy names its audit record in the erasure it appends, in the
+  same transaction (`PostgresSubjectKeyStore.DestroyManyAsync(selector, requestedBy)`; the key database's feed gains a
+  `requested_by` column, added on start), so a destroy audit record always reads what its destroy removed
+  (`CentralDestroyRecord.ErasureSequence`).
+- **Command and event fields can be encrypted per data subject, so destroying the subject's keys erases them
+  (#2875, part of #2850).** Mark the subject with `[DataSubjectId]` and each sensitive field with
+  `[Protected(DataClass, Purpose)]`. Each field is encrypted with AES-256-GCM under its own key for the subject,
+  data class and purpose before it leaves the process, and stays ciphertext on the wire and in the event store.
+  Keys live in a separate key database registered with `AddWhizbangSubjectKeyDatabase(...)`
+  (`Whizbang:DataProtection:KeyDatabase:*`), which refuses to start against the service's own database. Events
+  record their subjects in `wh_event_store.subject_ids` (migration 932). A destroyed key reads back as the field
+  type's default. Analyzers WHIZ144 to WHIZ149 refuse invalid declarations. Not yet supported, each refused with
+  `ProtectedDataException`: a protected event in a composite fan-out, a protected `[Superseding]` event received from
+  another service, and subject lookup on streams restored from the archive. **Upgrade:** `EnvelopeSerializer`,
+  `JsonLifecycleMessageDeserializer`, `EventEnvelopeJsonbAdapter` and `EFCoreDirectAppendRowBuilder` take an
+  optional `ProtectedPayloadLeases` constructor parameter; rebuild against this release.
+- **Protected members of a perspective model are stored sealed in their projection rows (#2918, part of #2850).**
+  `[Protected]` now applies to perspective models as well as commands and events. Each protected member is stored
+  per its new `Storage` (`ProtectedStorage.Ciphertext` or `Plaintext`), or, when it names none, per the service's
+  `Whizbang:DataProtection:DefaultProjectionStorage`, whose shipped default is `Ciphertext`. A ciphertext member is
+  sealed under its subject's key (the document form names its key: subject, class and purpose), so the row holds no
+  plaintext and destroying the key erases it there; a plaintext member is stored and queried as any other member.
+  The perspective pipeline (workers, runners, the EF Core and Dapper perspective stores and every EF Core lens query)
+  names the service's keys for the models it writes and reads; a protected model serialized outside it throws rather
+  than store plaintext. Lens reads return plaintext, and a destroyed key reads as the member's default. Readers accept
+  both stored forms, so changing the default on a running service is safe: rows already written still read, new
+  writes take the new form, and a rebuild converts the rest. The data protection analyzer now treats a perspective
+  model like a message (WHIZ149 and WHIZ146 apply; WHIZ147 no longer fires for one). A protected member that is not a
+  scalar the document maps (a `[PhysicalField]`, a split model's promoted column, a nested object) is refused when the
+  EF Core model is built (and is now WHIZ153 at build time).
+- **Hashed lookups on protected model members, and a query guard (#2918).** `[Protected(..., Indexed = true)]` stores a
+  keyed hash (HMAC-SHA256 under an index key per data class and purpose, held in the key store and loaded at startup)
+  beside the sealed value; an EF Core lens query's `==`, `!=` or `Contains` on the member compares the hash, computed on the
+  client as a query parameter and served by a generated index. A lens query that filters, sorts, groups or joins on a
+  sealed member, or asks an indexed one anything else, is refused: WHIZ152 at build time, `ProtectedDataException` at query
+  translation, naming the model, member and operator. `ISubjectKeyStore.GetOrCreateIndexKeysAsync` is new (the key
+  database keeps index keys in `wh_index_keys`; a provider that holds none refuses, failing start for a service that
+  declares hashed lookups). The perspective drain never waits on a thread for a key: it prefetches each batch's keys for the subjects
+  its protected events name, and the perspective runner resolves the keys of every model it folds, in one call, before
+  anything serializes it (`ProtectedPayloadLeases.PrefetchModelKeysAsync`), and of every snapshot or stored row it reads
+  before deserializing it (`ProtectedDocuments.PrefetchStoredKeysAsync`, which the EF Core and Dapper stores' raw reads
+  use too). An asynchronous lens query prefetches its rows' keys before materializing; only a synchronous query waits, at
+  most `Whizbang:DataProtection:KeyFetchTimeout` (default 10 seconds). A destroyed protected date or time now reads as its type's
+  default rather than the epoch.
+- **Erasing a data subject reaches every service, including one that was down (#2980, part of #2850).** `ISubjectEraser`
+  (registered with the key store) erases a whole subject, one data class or one purpose (`EraseSubjectAsync`,
+  `EraseSubjectClassAsync`, `EraseSubjectPurposeAsync`), or every key a selector matches (`EraseManyAsync`). Each takes
+  `dryRun`, whose preview (the keys and this service's streams) is exactly what the same call then erases; a fully open
+  selector is refused. The key store keeps an ordered erasure feed: `ISubjectKeyStore.GetErasureSequenceAsync` and
+  `ReadErasuresAsync` are new, and the key database appends each destroy to `wh_subject_erasures` in the statement that
+  deletes the keys, numbered gap-free in commit order (a dry run appends nothing). Every instance runs the new erasure
+  follower (`Whizbang:DataProtection:Erasure:PollInterval`, default 30 seconds, and `BatchSize`, default 100): it drops each
+  erasure's keys from its cache, and one instance per service cascades each erasure from a cursor in the service's own
+  database (migration 1176), ringing the others with a durable `SubjectErasedSignal` that carries only the feed sequence.
+  The cascade finds rows through `wh_event_store.subject_ids` and through each protected read model's own `subject_ids`
+  column (GIN-indexed, kept by a trigger from the model's `[DataSubjectId]` members on every write, added by the
+  `PerspectiveSubjectIds` startup step), so a row keyed by any stream is found. It redacts their perspective snapshots
+  (never deleting one), rebuilds a Sourced projection that stores a member under an erased key as plaintext
+  (`RebuildTrigger.Erasure`), removes in place the erased members of a row no rebuild reaches, removes the keyed hashes
+  of sealed members under an erased key, purges the rows of ephemeral streams, and records a tombstone with no personal
+  data. A restored archived stream names its subjects again. A key store that does not answer never redacts: the poll
+  fails, the cursor stays, and the `subject-erasure` health component reports degraded, as it does for a cascade that
+  keeps failing.
+- **`Disposition.CryptoShred` is carried out by the prefix truncate (#2980).** It discards the range as `Delete` does once
+  every subject key its protected events are sealed under is destroyed, and keeps it (`crypto_shred_keys_live`) while one
+  is held or cannot be checked. A key store that does not answer aborts the truncate. The ephemeral reaper (holding the
+  batch, never forcing it through its failure path) and the whole-stream disposition (deferring the stream) give it the
+  same meaning.
+- **An erasure can be scheduled, and retention periods erase on their own (#3009, part of #2850).**
+  `ISubjectErasureScheduler` (registered with the key store) schedules the erasure of a subject, of one data class or of
+  one purpose for a future time (`ScheduleSubjectAsync`, `ScheduleSubjectClassAsync`, `ScheduleSubjectPurposeAsync`), and
+  lists, reschedules and cancels it until it fires. A scheduled erasure is a keyed one-shot schedule on the temporal
+  engine: it fires once, survives a restart, a canceled one never fires, and scheduling the same target again moves it.
+  When it fires, a built-in receptor erases through `ISubjectEraser`, so the feed entry, the cascade and the tombstone
+  are those of an erasure asked for directly. Retention policies (`Whizbang:DataProtection:Retention:Policies`, or
+  `AddWhizbangSubjectRetention` in code) erase the keys of a (data class, purpose) once they are older than the policy's
+  period: the retention worker sweeps every `SweepInterval` (default 1 hour), as bulk erasures of at most `BatchSize`
+  keys (default 500), one instance of a service at a time under a named session lock, and
+  `ISubjectRetentionSweeper.SweepAsync(dryRun: true)` reports exactly what the next sweep erases. A key's age runs from
+  its creation, which the key database now dates on its own clock.
+- **Every erasure records why it ran (#3009).** `SubjectKeySelector.Origin` (`OnDemand`, `Scheduled`, `Retention`)
+  travels with the selector into the key store's erasure feed (`wh_subject_erasures.origin`) and into each service's
+  audit tombstone (`wh_subject_erasure_tombstones.origin`, migration 1306). `SubjectKeySelector.CreatedBefore` narrows a
+  selection to keys created before a time; it is applied by the key store, is never an axis on its own (a selector that
+  sets nothing else is still refused as open), and is recorded in the feed. A key store that serves keys over an API
+  carries both with the selector.
+- **Erasures and key activity are measured (#3009).** The new `Whizbang.DataProtection` meter reports erasure requests
+  by level (`subject`, `class`, `purpose`, `selector`) and origin, keys destroyed, the streams rebuilt, rows redacted in
+  place, rows purged, snapshots redacted and hashes cleared by each service's cascade, how far a service is behind the
+  erasure feed, whether its cascade is stalled and for how long, key cache hits and misses, and synchronous key fetches
+  that had to wait. `SubjectKeyCache.Hits` and `Misses` are new.
+- **An age bound is honored or refused, never dropped (#3009).** `ISubjectKeyStore.SupportsCreatedBefore` is new and
+  `false` unless a provider overrides it: the store a service resolves refuses a selector that carries `CreatedBefore`
+  for a provider that does not apply it (`NotSupportedException`), and a retention sweep does not run over one. The key
+  database and the central service's client apply it. The central service carries `CreatedBefore` and `Origin` with
+  the selector; a selector with an age bound is sent on routes of its own (`/keys/aged/...`), which a central service
+  that predates the bound does not serve, so it refuses the call instead of matching every key. Providers prove the
+  behavior with `SubjectKeyStoreContractTests` in `Whizbang.Testing`.
+- **The central service can keep its key encryption key in Azure Key Vault (#3065, part of #2850).** The new
+  `Whizbang.Central.AzureKeyVault` package: `AddWhizbangCentralAzureKeyVault()` (with `AddWhizbangCentral()`, in either
+  order) wraps every subject key, index key and signing key under a Key Vault RSA key
+  (`Whizbang:Central:AzureKeyVault:KeyId`), reached with the host's `TokenCredential`. The vault wraps one key per
+  instance, which wraps data keys in process, so the drain's batched key reads cost no vault call; an instance asks the
+  vault again every `Whizbang:Central:VaultKeyLifetime` (default one hour), so disabling the vault key stops the service
+  within that time. The key catalog, the erasure feed and the destroy audit stay in the key database for every backend:
+  a destroy never reaches the vault and the feed stays gap-free. Companion packages for other vaults implement the new
+  `ICentralKeyVault`.
+- **Keys move between key backends without touching data (#3065).** `Whizbang:Central:KeyBackend` names the backend new
+  keys are wrapped under (`key-database` or `azure-key-vault`; unset, the registered vault); every other configured
+  backend stays readable, read after it. `whizbang central migrate-keys` (and `MapWhizbangCentralKeyMigration()`, operator
+  endpoints the application puts behind its own authorization) re-wraps the keys in bounded batches with progress and
+  `--dry-run`; a key keeps its id, material and age, a stopped migration resumes, an erasure during it is recorded once,
+  and a key created during it is wrapped under the new backend already. `PostgresSubjectKeyStore.RewrapAsync` and
+  `GetRewrapStatusAsync` are new.
+- **The key database can pseudonymize subject ids (#3065).** Off by default:
+  `Whizbang:DataProtection:KeyDatabase:PseudonymizeSubjects` stores each key under the first 128 bits of
+  `HMAC-SHA256(pepper, subject)`, with the subject id sealed beside it (AES-256-GCM under a key derived from the pepper,
+  random nonce), and keeps the erasure feed's and the central service's destroy audit's subject ids sealed too, so a copy
+  of the key database alone does not say whose keys it holds. `ISubjectKeyStore` is unchanged: services still read real
+  ids from keys, the feed and the audit. The pepper comes from `Whizbang:DataProtection:KeyDatabase:SubjectPepper`
+  (sensitive), from `SubjectKeyDatabaseOptions.PepperSource` (the new `ISubjectPepperSource`), or, behind the central
+  service with a vault, from the vault, which keeps it wrapped. Turning it on for a database that holds keys, a pepper
+  rotation (`SubjectPepperId`, `RetiredSubjectPeppers`) and turning it off are the backend migration; meanwhile keys are
+  found, and erased, in either form.
+- **Idle services learn about an erasure at once, through a broker notification from the central service (#3066, part
+  of #2850).** When a transport is registered, the central service publishes a notification on the new
+  `whizbang.subject-erasure` topic after each destroy commits (never for a dry run or a destroy that removed nothing),
+  carrying only the erasure feed's new head (`SubjectErasureNotice`). Every service with the central-service client, and
+  the central service's own instances, subscribe once per service and wake their erasure follower, which pulls the feed
+  from its cursor as before: the notification never erases anything itself, and a missed, repeated, older or
+  out-of-the-feed one changes nothing the feed does not say. It is turnkey: on with a transport, absent without one, with
+  no error. A publish that fails never fails the destroy; it is logged and counted. Like the operating-mode control
+  topic, the erasure topic passes the messaging Hold, judged on the payload's own type, except on a broker that belongs
+  to another environment. An erasure the service holding the central role makes in process is announced the same way,
+  through the new `ISubjectErasureAnnouncer` (`SubjectEraser.Announcer`). The `Whizbang.DataProtection` meter adds
+  `whizbang.data_protection.erasure.notices_published`, `notice_publish_failures` and `notices_received`. The erasure
+  follower now settles on the head the feed reports after each poll, so a notification naming a sequence the feed does
+  not have can never silence the next real one.
+- **The key encryption key rotates without downtime (#3089, part of #2850).** Configure a new
+  `Whizbang:DataProtection:KeyDatabase:KeyEncryptionKey` with a new `KeyEncryptionKeyId` and keep the old one under
+  `RetiredKeyEncryptionKeys:{n}:Id` and `:Key` (sensitive): every key stays readable, and the re-wrap
+  (`PostgresSubjectKeyStore.RewrapAsync`, or `whizbang central migrate-keys` behind the central service) moves every
+  subject key, every version of each, every index key and every signing key under the new one in resumable batches.
+  `SubjectKeyRewrapStatus.ByKeyEncryptionKey` and the migration report's `byKeyEncryptionKey` count keys by the key
+  encryption key they are under. A store, or a central service, holding keys under a key encryption key that is no
+  longer configured refuses to start (`SubjectKeyEncryptionKeyRetiredException`, naming it and the count), so one is
+  never retired too early. A new Azure Key Vault key version is the same migration: the keys the vault holds are
+  re-wrapped under the current version (`vaultKeyVersion`, `vaultKeysRemaining`), after which the earlier one can be
+  disabled. `ICentralKeyVault` gains `GetCurrentKeyVersionAsync`.
+- **Data keys have versions (#3089).** `ISubjectKeyRotator.RotateAsync(selector, dryRun)` gives every matched key a new
+  version under the same key id; new writes use it, and every value sealed before keeps opening with the version its
+  envelope pins, in events, read model rows and snapshots. `ISubjectKeyStore` gains, as its last members,
+  `GetKeyVersionsAsync` (default: the current version), `RotateManyAsync` and `RetireVersionsAsync` (default: refuse,
+  naming the provider); the key database and the central service (`/keys/versions`, `/keys/rotate`,
+  `/keys/versions/retire`) implement them, and `SubjectKeyStoreContractTests` holds every provider to them. An erasure
+  destroys every version. The key cache holds, revokes (`RevokeVersions`) and refreshes (`Forget`) per version, and
+  fetches a key again once it is older than `Whizbang:DataProtection:KeyCache:MaxAge` (default 15 minutes), however hot,
+  so a rotation reaches every process.
+- **Eager re-encryption after a suspected compromise (#3089).** `ISubjectKeyRotator.ReencryptAsync(selector, options)`
+  finds every event, read model row and snapshot of the service that holds a value under an earlier key version, through
+  the erasure cascade's locator, seals each value again under the current version in place, and with `Retire` destroys
+  the earlier versions once a pass finds nothing left and the key cache's maximum age has passed since the rotation. Its
+  dry run is exactly its effect; it is resumable, leaves a document written concurrently for its next pass, stops for a
+  subject erased meanwhile, and records each run in `wh_subject_key_reencryptions` (migration 1310) with no personal
+  data. Stored events keep their identity, position and digests: only their sealed bytes change.
+- **Rotation is measured (#3089).** The `Whizbang.DataProtection` meter adds `whizbang.data_protection.keys.rewrapped`,
+  `keys.versions_created`, `reencryption.documents` (tag `kind`) and `kek.oldest_age`.
+- **Changing how a protected member is stored rewrites its existing rows automatically (#3186).** Whizbang records how
+  each protected perspective member is stored (plaintext or ciphertext), and when a release changes it, a startup step
+  and a worker that checks every 30 seconds queue a whole rebuild of that perspective's table on the background
+  rebuild queue (requester `protected-storage`). Until the rebuild settles, the member is treated as ciphertext by the
+  EF Core query paths: it is opened on read, never projected by the database, and refused for filter and sort. An
+  erasure treats a member still converting as plaintext, so rows still holding the value in the clear are erased too.
+  A rebuild that ends without settling is queued again after 5 minutes. During a rolling deploy, a change toward
+  plaintext waits until no live instance writes ciphertext, and a rebuild is queued and settled only while every live
+  instance writes the recorded form.
+  - New migration 1561 adds `wh_perspective_protected_forms` and `wh_perspective_protected_form_declarations`.
+  - **Upgrade:** on the first start, a protected member stored as plaintext on a table that already has rows is
+    treated as converting and gets one rebuild. Instances older than this release cannot read the record: after a
+    change toward ciphertext, an older instance may still query the member in the database until it is replaced.
+
+#### Rebuilds
+- **A blue-green rebuild now loads its shadow table with `COPY` and builds its plain indexes after the load (#2248).**
+  The first pass of every blue-green rebuild writes an empty table that only the rebuild writes, so its rows are now
+  held and copied in chunks (1,000 rows by default, `BlueGreenRebuildOptions.StagingChunkRows`) instead of upserted one
+  at a time, a row the rebuild has not written is known absent without a read, and the shadow's indexes that no key,
+  uniqueness rule or constraint depends on are dropped for the load and built once every row is in. The catch-up of
+  writes committed during the rebuild, and the swap, are unchanged and run the per-row write with every index in place.
+  A row the table refuses fails only its own stream, as before: its cursor is not written and the rebuild reports it.
+  It is chosen for every blue-green rebuild; a service can switch it off with `BlueGreenRebuildOptions.StagingLoad =
+  false`. Rebuilds of selected streams are in place and unaffected. The swap now also gives the installed table the
+  live table's owner and exactly its grants, which `CREATE TABLE … (LIKE … INCLUDING ALL)` never copied, so a role
+  granted access to a perspective table keeps it across a rebuild. Nothing to change.
+- **Each service keeps a durable ledger of the rebuilds it was asked to run, so queued rebuilds survive restarts
+  (#2724, fixes #2721).** Every rebuild request a service handles (an operator's `RebuildPerspectiveCommand` and the
+  integrity audit's repair alike) is recorded in the framework table `wh_operations` (migration 870): what was asked
+  for, who asked, its state (requested, running, succeeded, failed, refused, abandoned), its attempts, the counts its
+  last attempt reported and why it failed. The background rebuild worker claims queued blue-green rebuilds from the
+  ledger by lease instead of an in-memory queue, so a stopping host no longer drops them: the next start, or another
+  instance, runs them, and two instances never run the same one. `IOperationLedger.ReadOperationAsync` reads an
+  operation by the id derived from the command's `RequestId` (`OperationIds.ForRebuild`);
+  `ReadLastStreamRebuildAsync` returns the last rebuild that covered a stream and whether events arrived since.
+  Finished operations are reaped after `Whizbang:Operations:FinishedRetention` (default 7 days). The background
+  rebuild worker now starts at Accept commands with the other workers that take work, and obeys the run permit. No
+  action is needed.
+
+#### Storage
+- **Received streams stored out of their origin's order can be re-sequenced in place (#1629).** Before #1607 a
+  receiver could store one producer stream's events out of the producer's order. `IReceivedStreamResequencer`
+  (registered by both Postgres drivers) finds such streams and stores each origin's events in that origin's order,
+  in the versions those events already hold; local events, and the interleaving of different origins, keep their
+  versions. The order is the one a replay already folds (`ReplayEventOrder`), so reads by version and replays now
+  agree. Each re-sequenced stream's snapshots are removed and its perspectives are flagged to rewind from the stream's
+  start (migration 555). The run walks the store in bounded batches, takes no lock it would wait for (a stream being
+  written is reported busy), checks every planned event is still where it was read, and can be repeated or resumed;
+  a dry run changes nothing and reports what it would. Streams with ephemeral or collective events, or archived
+  history, are reported and left alone. Audit records keep the stream position they recorded. Nothing to change; run
+  it once (dry run first) on a receiver that stored events before the #1607 fix.
+- **The stored events of a deleted event type are retired by name (#2329).** Name the type under
+  `Whizbang:EventStore:RetiredTypes:Names` and the maintenance cycle purges every stored event of it, from every stream,
+  including long-lived streams it shares with types that stay, in bounded batches (`BatchStreams`, default 500;
+  `MaxBatchesPerCycle`, default 10), whether or not its class still exists. The other types in those streams stay, the
+  digests are recounted, a stream a destruction hold, a snapshot, the stamper or a perspective cursor holds waits whole,
+  and a cursor on a retired event steps back to the event before it. A retired type is an eligibility rule: no integrity
+  digest counts it on either side of a service pair, and the receive boundary turns it away (discard reason
+  `RetiredType`). A name the service still declares as an event type is not retired there: its events are neither purged
+  nor turned away, and every maintenance cycle logs a warning naming it. A name nothing is stored under is reported
+  once. Streams a cursor or snapshot holds for good are counted in each cycle's log line and left. Rule semantics move
+  to version 3 and the rules library to 3.0.0. **Upgrade:** every type's rule hash changes, so a service on this release
+  and one on an earlier release halt their integrity pair until both run it, as with any rule-semantics change. Declare
+  a retirement in every service that stores the type: until both sides of a pair declare it, the pair is halted for that
+  type.
+- **One Azure Blob package for body offload and the event archive, active when referenced and configured (#2502).**
+  `Whizbang.Storage.AzureBlob` holds both Azure Blob providers and no database code. A host that references it and
+  names an account under `Whizbang:Storage:AzureBlob` (`ConnectionString`, `ServiceUri`, or `ConnectionName` naming a
+  `ConnectionStrings` entry) gets each feature whose section is set (`Offloads`, `Archive`) with no registration call;
+  an explicit `AddWhizbangAzureBlobStorage(...)` wins, before or after `AddWhizbang()`, and
+  `WhizbangCoreOptions.AutoRegisterStorageProviders = false` keeps the package loaded but inactive. The startup log
+  names the provider each feature uses and why, and warns, naming the package, when configuration names an account
+  for a package that is not loaded. `Whizbang.Offloads.AzureBlob` and `Whizbang.Archive.AzureBlob` ship this release
+  as shims over the new package: their registration calls are `[Obsolete]` and still work, and their keys
+  (`Whizbang:Offloads:AzureBlob`, `Whizbang:Archive:AzureBlob`, and `Whizbang:BodyOffload:ProviderName` beside the new
+  offload section) still bind with a startup warning naming the new key; the new key wins. Nothing stored changes.
+  **Upgrade:** reference `Whizbang.Storage.AzureBlob`, move the settings to `Whizbang:Storage:AzureBlob` and remove
+  the registration calls. Code that names the options or store types (`AzureBlobOffloadOptions`,
+  `AzureBlobArchiveOptions`, `AzureBlobMessageBodyStore`) adds `using Whizbang.Storage.AzureBlob;`: they moved there
+  from `Whizbang.Offloads.AzureBlob` and `Whizbang.Archive.AzureBlob`.
+- **Event readers accept vectors stored as packed binary32 (#2624).** Every `float[]` and `IReadOnlyList<float>`
+  property of an event now reads either a JSON array of numbers or one base64 string of the big-endian binary32 bits
+  of its elements, bit-exact (`-0`, subnormals and NaN payloads included). Writing is unchanged: this release writes
+  only arrays, so it can read the smaller stored form a later release will write once every live instance can read
+  it. Mark a property `[StoredAsJsonArray]` to keep it stored as numbers; `double[]` is never packed. Nothing to change.
+- **Vector event bodies are stored packed once every live instance can read them (#2625).** The stored body of an
+  event (not the outbox, inbox or wire) holds each vector property as base64 of its binary32 bits instead of JSON
+  numbers, lossless, written in SQL by both emit chains and the direct append. Packing waits for the fleet: each
+  heartbeat now records `stored_form_level` 2, and the `vector-packing-gate` maintenance step opens packing only once
+  every live instance records it. Opening journals the conversion (`stored-form:wh_event_body:packed-vectors`) with the
+  library version, so an older library stands down at startup instead of meeting a body it cannot read; an application
+  rolled back on the same library is not affected. The generator registers each event type's vector paths, and a
+  vector inside a collection element, behind a polymorphic member or in a self-referencing type stays a JSON array and
+  is reported as WHIZ064 (Info). A `List<float>` or `ReadOnlyMemory<float>` on an event counts as a vector when it is
+  marked `[VectorField]` (an unmarked one is left alone); on an event, `[VectorField]` needs no pgvector package.
+  Nothing to change; mark a property `[StoredAsJsonArray]` to keep it as numbers. Once a path has been packed, a
+  build that no longer reads it as a vector (opted out, retyped, unmarked or removed) does not start: the blocking
+  `StoredVectorReaders` startup step fails with `PackedVectorsNoLongerReadException`, naming each type and property.
+- **Stored bodies leave the database as JSON numbers (#2626).** A packed vector (#2625) never leaves packed: the
+  redelivery selection (which an integrity repair sends to a peer and the audit rebuild re-records) and the trace
+  store's payload read the body through `wh_event_body_wire_form`, which writes each packed vector back as the numbers
+  it was packed from. A test derives every read of a stored body by machine and fails an export that skips the wire
+  form. Nothing to change.
+- **Vector bodies stored before packing began are packed too, and an operator can unpack every stored body before a
+  planned downgrade (#2627).** Once the packing gate is open, the `stored-vector-conversion` maintenance step packs
+  the vector events stored earlier, in bounded, resumable batches per event type, each body once, and only when the
+  packed body stores smaller after compression: a vector rounded to a few decimals stays JSON numbers. Before rolling back
+  to a build that cannot read packed vectors (or one whose `[StoredAsJsonArray]` opt-outs differ), run
+  `SELECT wh_request_vector_unpack('<who>', '<why>')`: packing stops at once and stays held, the step writes every
+  packed vector in the event store and the archive back as the JSON numbers it held (byte-equal), and once nothing is
+  packed it clears `wh_packed_vector_paths` and the packed-vectors journal entry, so the older build starts. Run
+  `SELECT wh_resume_vector_packing('<who>', '<why>')` to pack again. Nothing to change otherwise.
+- **A read model can store each exact vector once with `[VectorField(Shared = true)]` (#2629, #2630, #2631).** Rows
+  that repeat an embedding hold a 32-byte reference to one stored copy instead of the whole vector: about 78% less
+  storage on a read model whose rows repeat vectors. Search through a declared vector index still uses the index.
+  Vectors no row references any more are reclaimed by maintenance. Turning `Shared` on or off for a deployed field
+  converts its rows in the background, in either direction; start never waits on it and reads stay correct while
+  it runs. A rollback across a conversion stands down at start. Fields without `Shared` are unchanged.
+- **An archive can be kept in several storage locations as replicas, and a replica added later is backfilled
+  (#2870).** List replicas under `Whizbang:Storage:AzureBlob:Archive:Replicas`. Each replica is a full location (account,
+  connection name, container) and is `Required` (the default) or optional. A stream's live rows are deleted only once
+  the primary and every in-sync Required replica hold a verified copy; if one is down, the stream stays live and
+  archiving retries. Optional replicas are filled in the background. A read or restore falls back to the next replica
+  when a copy is missing or fails its checksum, and purging a stream removes its copies everywhere. A replica added
+  after archiving has been running fills itself from verified copies in budgeted, resumable runs
+  (`RepairMaxObjectsPerRun`, `RepairMaxBytesPerRun`). Its progress shows in metrics, `ArchiveReplicaBackfillCommand`
+  starts or pauses it, and it is not used for reads or counted toward the quorum until it is in sync. Migration 970
+  records each object's copy per location; existing archives become their primary's copies, and nothing is moved. A
+  single-location configuration is unchanged. No action is needed.
+- **Heavy maintenance and integrity work is admitted across the whole database server (#2913).** Table rewrites,
+  history re-walks (the misattributed-origin correction), the coverage audit's walk of the store and the ephemeral reap
+  scans were gated only per process or per database, so on a server shared by many databases every maintainer ran
+  them at once. Each now runs under a lease: a connection named `whizbang-heavy-<kind>`, admitted only while fewer
+  than `Whizbang:HeavyWork:MaxConcurrent` (default 3) such connections are on the server, across every database, and
+  the server's backends are below `Whizbang:HeavyWork:MaxBackendShare` (default 0.8) of `max_connections`. Refused
+  work waits a jittered `RetryDelay` (default 15 seconds) up to `MaxWait` (default one minute) and is otherwise
+  deferred to its next cycle; a deferred reap read deletes nothing that cycle. On by default on both PostgreSQL
+  drivers; `Whizbang:HeavyWork:Enabled=false` runs heavy work at once, as before. A maintenance step joins by
+  implementing `IHeavyMaintenanceStep`.
+
+#### Audit
+- **An operator can settle the identity-unresolved rows of an origin that will never name its children's ids (#3070).**
+  Rows an origin's release never resolves (it never announced that it names composite children's ids, as a retired service
+  never will) stayed unresolved with no timeout, by design. A new, explicit and audited command settles them:
+  `IIdentityUnresolvedSettlement`, registered by both Postgres drivers, and the opt-in operator endpoint
+  `POST /whizbang/integrity/identity-unresolved/settle` (`MapWhizbangIdentityUnresolvedSettlementEndpoints`). It requires the
+  origin, a reason and who asked; records each row it releases as a loss (`lost_reason` `operator-settled`, with the note
+  and the time, in the new `lost_note` column); audits each call in `wh_integrity_operator_settlements`; and settles at most
+  `maxRows` (default 1,000, at most 10,000) a call, answering a cursor to resume from (migration 1342). Nothing settles
+  them automatically. A settled row still explains its window as a loss does, and is released should the origin name the
+  ids after all.
+
+#### Startup
+- **Each instance's assignment is one readable fact, on both Postgres drivers (#2595).** `wh_instance_assignments()`
+  derives, per registered instance, its valid roles with their epochs, its share of the partitions, the published map's
+  revision and its kind: `starting`, `standard-worker`, `role-holder`, `awaiting-share`, `draining`, `ineligible` or
+  `evicted`. Nothing new is stored: moving a partition or a role changes the answer. `IInstanceAssignmentReader` reads
+  it, `FleetInstanceStatus` gains `Assignment` and `OwnedPartitions`, and the Dapper driver now registers the fleet
+  status source it lacked, through the same reader as the EF Core driver. Readiness does not wait for a share;
+  `awaiting-share` is how a missing one is seen.
+- **Each instance logs and reports what it was given (#2595).** From the Coordinate stage on, every Postgres instance
+  reads its own assignment every `ObserveInterval` (default 30 seconds) and logs `Assigned: ...` when it first appears
+  and on every change ("Assigned: role holder (partition-assigner), 2500 partitions, map 12"). A new `assignment`
+  health component reports it: an instance awaiting its share is Operational inside `AwaitingShareGrace` and Degraded
+  past it (default: two partition-assigner settle windows plus one role renew interval, 15 seconds); a fresh instance not yet
+  observed reads Operational too, and Degraded only if no read has succeeded by the end of the grace from the
+  monitor's start; after a successful read, a failed read, an instance not in the fleet and an evicted one are Degraded;
+  never Faulted. Both options bind from
+  `Whizbang:Database:InstanceAssignment`. Readiness still does not wait for a share.
+- **An operating mode the framework owns, with an environment fence (#2712).** `Whizbang:OperatingMode`
+  (`Normal`, `Isolated`, `ReadOnly`; missing means `Normal`) is a named set of capability outcomes, set from
+  configuration or at runtime through `IOperatingModeController`; the effective state is the most restrictive
+  source, and only the source that tightened it can loosen it. `Isolated` holds outbound messaging on any broker
+  not proven to belong to this environment, holds schedules and dead-letter replay, and never marks an outbox row
+  sent unless it was. `ReadOnly` refuses new commands and answers mutations 503. The environment fence detects a
+  restored or moved database and a broker owned by another environment and isolates the service
+  (`Whizbang:EnvironmentFence:OnRestoreDetected`, `RebindEnvironment`, `ProtectedNamespaces`; set
+  `Whizbang:EnvironmentId` to verify the broker). Applications read the state through `IOperatingState`, react
+  through `IOperatingModeParticipant`, and expose it with `MapWhizbangOperatingState()`. Diagnostics WHIZ704 to
+  WHIZ710; migration 860 applies at startup.
+- **Fleet-wide operating-mode changes and the events every service emits (#2713).**
+  `IOperatingModeController.RequestFleetAsync` publishes `RequestOperatingModeChange` on a Whizbang-owned control
+  topic every service with a transport subscribes to, with no application wiring. Each receiving service authorizes
+  it (`IOperatingModeChangeAuthorizer`, registered with `AddOperatingModeChangeAuthorizer<T>()`; the default allows
+  tightening and rejects loosening), applies it once per request id and only above the last fleet sequence it
+  applied, never loosens past configuration or the environment fence, and releases it at `ExpiresAt` when one is
+  set. The control topic is consumed while messaging is held, except on a broker the fence says belongs to another
+  environment. Every service reports `OperatingModeChangeRequested`, `OperatingModeChanged` (on every transition and
+  once at start), `OperatingModeChangeRejected`, `EnvironmentRestoreDetected` and `EnvironmentRebound`, which
+  `IOperatingFleetState` turns into each instance's mode, last change and the stragglers for a request.
+- **Application hooks for the operating mode (#2714).** `IExternalEffectGate.RunAsync(capability, target, effect)`
+  runs, substitutes or suppresses an effect by its capability, writes the dry-run ledger and counts
+  `whizbang.operating_mode.suppressed` and `whizbang.operating_mode.substituted`; `[RequiresCapability("...")]` on a
+  receptor is applied before it runs on every invocation path; `services.AddExternalEffect<T>(capability)` gates
+  every call on an interface with a decorator generated at compile time (WHIZ181, WHIZ182 report what cannot be
+  gated); every `IHttpClientFactory` client is gated under `whizbang.external` unless mapped with
+  `.RequiresCapability("...")`; and `OperatingModeGuard.FindUngatedClients` in Whizbang.Testing lets a test fail when
+  an outbound client skips the gate. An inbox message whose `[RequiresCapability]` resolves to Hold is parked, not
+  retried: it waits on the capability's lock with no attempt spent and no dead letter, later messages of its stream
+  wait behind it, and when the capability stops holding every instance returns the parked messages to the inbox in
+  their order. Parked messages are reported by the `locks` health component and the `whizbang.locks.waiters` and
+  `whizbang.locks.waiters.oldest_age` gauges, and listed by `ILockAdmin`, which refuses to force-release the operating mode's holding of a capability that still
+  holds (changing the mode releases it); a park under Hold holds the key again if it was released some other way, so a
+  parked message never bounces between the inbox and its lock. Whizbang.Core now depends on Microsoft.Extensions.Http. Migration 871 applies at
+  startup.
+- **Restored copies between lower environments rebind themselves (#2901).** List the environment ids in
+  `Whizbang:EnvironmentFence:AutoRebindFrom` (a comma-separated value, `sand,dev,qa`, or a list). When the
+  environment fence detects a restored copy whose recorded environment id and this instance's
+  `Whizbang:EnvironmentId` are both listed, it performs the audited rebind `RebindEnvironment` would, instead of
+  starting isolated. A copy from an unlisted environment (production), a copy with no recorded environment id, and a
+  copy running on its source's broker or on a broker whose marker cannot be read are never rebound; the last two log
+  the new WHIZ712. Nothing to change for a host that does not set it.
+
+#### Messaging & delivery
+- **An order-critical event reaches its receivers in order, and received streams are re-sequenced on a schedule
+  (#1627).** An event of `SequenceIntegrity.UntilStamped` now also carries its stream's previous published event: the
+  commit-order stamper records that event's commit sequence and type with the stamp it already writes, and the drain
+  puts both on the wire (`pseq`, `ptyp`) beside the event's own position. A receiver that consumes the predecessor's
+  type holds an event that arrived before its predecessor, unstored and undispatched (inbox state
+  `AwaitingPredecessor`), until the predecessor is stored or a bounded gap wait passes: the type's own
+  `[SequenceIntegrity(..., GapWaitMilliseconds = ...)]`, else `Whizbang:Core:SequenceGapWait` (default 30 seconds,
+  zero turns it off). At the bound the event proceeds and the existing late-event rewind corrects the read model, so a
+  lost or filtered predecessor never stalls a stream. A predecessor of a type the receiver does not consume is not
+  waited for. Events of `None` and `Bounded` put nothing new on the wire, and a producer that sends no predecessor
+  (an older release) is received as before. The received-stream re-sequence (#1629) now runs in the maintenance cycle
+  by default, in bounded laps (`Whizbang:ReceivedStreamResequence`: `Enabled` true, `Interval` 1 hour, `BatchSize`
+  100, `MaxStreamsPerCycle` 1000). The Dapper driver's drain now carries each event's commit sequence on the wire, which
+  it previously left out. Migrations 850 to 853. No action is needed.
+- **Events choose their sequence integrity: publish at once, hold briefly for the commit-order stamp, or hold until
+  stamped (#2542).** A receiver now stores an event with its origin position instead of none whenever the origin
+  holds it for its stamp. Set it per dispatch on `DispatchOptions`, per event type with
+  `[SequenceIntegrity(mode, holdMilliseconds)]`, or for the service with `Whizbang:Core:SequenceIntegrity` and
+  `Whizbang:Core:SequenceHoldTime`. The default is `Bounded` with a 1 second hold, released as soon as the stamp lands;
+  a stream with a held event holds its later events too. `None` keeps the previous behavior. The gauge
+  `whizbang.outbox.sequence_hold.oldest_age_seconds` reports the oldest held event. **Upgrade:** published events may
+  now leave up to the hold time later when the stamper is behind; set `SequenceIntegrity` to `None` on a type, a
+  dispatch or the service to keep publishing at once.
+- **Sequence integrity follows priority: an ambient scope, and cascades inherit their parent's setting (#2566).**
+  `SequenceIntegrityContext.Enter(mode, holdTime)` sets the sequence integrity of every dispatch inside the scope
+  that sets none itself, the way `PriorityContext.Enter` sets an ambient priority; disposing it restores the
+  enclosing setting. What a receptor produces (an event it returns, that event's own cascades, and anything it
+  dispatches while handling) inherits its parent dispatch's setting when the parent set one explicitly, through
+  `DispatchOptions.WithSequenceIntegrity` or a scope. Precedence, most specific first: the dispatch's own options,
+  the scope or inherited setting, the type's `[SequenceIntegrity]`, configuration, then `Bounded`; the hold time
+  resolves the same way. Inheritance stays within the service: the setting is not carried on the wire. With nothing
+  set explicitly, behavior is unchanged, and a command is still never held. Nothing to change.
+- **An operator can exclude received events from integrity checks, and reverse it (#2588).** An escape hatch, never
+  a repair: `IIntegrityExclusions` (registered by both Postgres drivers) marks received events by id or by selection
+  (origin, types, a time range, or what is currently unresolved before a time), with a reason and who asked, and with
+  a dry run. The integrity engine then stops comparing, asking about, holding, healing and alarming on them, on both
+  sides of every comparison: the event leaves this service's folds through the eligibility rule and is removed from
+  the origin's answer before it is compared, so it never shows as a mismatch, and the origin is told nothing. Only
+  received history this service stores can be excluded; its own events are refused (their consumers compare against
+  them), and excluding events a service is missing is open question #2616. Larger calls are queued and applied by a
+  maintenance step in bounded batches. Every mark and unmark is written to an append-only audit log and logged as a
+  Warning per origin; `excluded_events`, `exclusions_pending`, `exclusions_marked` and `exclusions_unmarked` report
+  them. Opt-in operator endpoints: `app.MapWhizbangIntegrityExclusionEndpoints()`. New keys under
+  `Whizbang:StreamIntegrity:Exclusions` (`BatchSize`, `InlineLimit`, `LogRetention`).
+- **The integrity eligibility rule is version 2, and two services on different rules versions pause (#2588).** It
+  leaves out an excluded event, so the rules library moves to `4.0.0`. The pair guard compares the rules' meaning (the
+  rules versions and each shared type's rule hash), never the package version, so an ordinary upgrade pauses nothing.
+  Two services on different rules versions are an expected state while they upgrade separately: the pair compares
+  nothing until both run version 2, reported as a Warning with `pair_rules_version_pauses`, the `paused` pair state and
+  one Warning reminder (`pair_rules_version_pause_alerts`) past `PairGuard:HaltedAlertAfter`, and never the Critical
+  pair-halt alert, which stays for real halts. Shipping the rules library on its own version is #2378; comparing a mixed
+  pair under the older rule is open question #2615.
+- **A receptor can refuse a command (#2653).** Throw `CommandRefusedException(code, reason)` from a receptor: the
+  command completes with no retry and no dead letter, anything the receptor queued is dropped, and a refusal event
+  (`CommandRefused` by default, or the app's own `IRefusal` event) goes back to the sender. A local `SendAsync`
+  caller gets the exception. A receptor's outbox writes are now held until its body returns, so a wait inside the
+  body for its own event fails at once with the reason instead of timing out.
+- **Appends check the stream version their handling read: optimistic concurrency with nothing to write (#2659).** A
+  receptor that reads its stream through `IStreamModel<T>` (`GetAsync` or `GetUnscopedAsync`) now carries the stream's
+  version, read before the fold, on its handling, and the handling's first event on that stream (published before or
+  after the read, or returned) names it. The emit chain's append checks it in the statement that numbers the event,
+  under the per-stream lock it already holds, so of two handlings that read the same version exactly one commits; no
+  extra round trip and no extra write. A local caller of the loser gets the new `StreamVersionConflictException`
+  (`StreamId`, `ExpectedVersion`, `ActualVersion`) and nothing of its write is stored; an inbox delivery fails its
+  attempt with the new `MessageFailureReason.StreamVersionConflict` and is delivered again, reading the stream afresh.
+  Code that read some other way names a version with `StreamVersionExpectation.Expect(streamId, version)` (0 for a
+  stream that must not exist yet). Checked on writes their caller awaits (the default `Scoped` strategy and `Immediate`);
+  background flushes, handler commits and direct `IEventStore` appends are not checked, and a handling that read
+  nothing appends as before. Migration 840 adds the check; the version rides only the store call
+  (`OutboxMessage.ExpectedStreamVersion`), so stored rows and the wire are unchanged and an older producer is never
+  checked. No action is needed.
+- **Services tell each other what they consume in a handshake, and every publisher stamps who should receive each
+  message, without changing delivery yet (#2847, phase 1 of addressed delivery).** Each instance enumerates what its
+  receive gate keeps (compiled consumers, tag hooks, composites, runtime-registered receptors and event subscriptions,
+  and absorbed namespaces); the service's set is the union of its live instances, keeping a type a departed instance
+  kept for a dwell. On a new topic, `whizbang.addressed-delivery`, the instance holding a starting service's
+  maintainer role says hello with the set's hash; each live service answers once, addressed to it alone, and a set
+  travels only when the hashes differ, so a rolling deploy with an unchanged set costs a hello and one reply per
+  service. A runtime registration change sends the new set to every service. Every service stores what it hears in its
+  own database (migration 931) as a consumer directory, and nothing polls: the signal bus tells each instance to
+  reload, and each integrity checkpoint carries its sender's hash, so a lost message is healed by redoing the exchange
+  with no extra traffic. Every message published through the transport now carries `whizbang.addressed` plus one
+  `whizbang.to.<service>` property per consuming service, or `whizbang.broadcast` while the directory is cold or
+  warming up and for framework traffic. Subscriptions on event topics keep their current rules, so nothing is
+  delivered differently; the stamps and the new report (`MapWhizbangAddressedDeliveryEndpoints`, "who would receive
+  each type") are what a later release switches subscriptions to. On by default; settings under
+  `Whizbang:AddressedDelivery`. Silence never removes an entry: an operator retires a service gone for good, once,
+  for the whole fleet, and the call reports how many services confirmed.
+- **`IntegrityDeliveryWorker.DrainOnceAsync` runs one drain pass of the integrity delivery queue (#3010).** It returns how
+  many deliveries the pass ended, so a host or a test harness that drives integrity work itself can empty the queue by
+  running passes until one returns 0, as `RepairDrainWorker.DrainOnceAsync` and `IntegrityLedgerRecheckWorker.RecheckOnceAsync`
+  already allow for their work.
+- **`AddTransportConsumer(destinations)` consumes exactly the destinations a host names, and hosting the transport
+  consumer worker any other way is a build error, WHIZ502 (#3144).** A host that named its topics and subscriptions by
+  hand had to host `TransportConsumerWorker` itself, which skipped the registrations it depends on: the host failed
+  container validation on the first one missing, or, once that was registered by hand, ran without its health checks,
+  readiness or broker filtering. The new form, on `WhizbangBuilder` and on the `WithEFCore<T>().WithDriver.Postgres`
+  chain, wires everything the routed form does, derives no destinations from routing (so `WithRouting` is not required
+  for it), and provisions no routed topology. WHIZ502 reports `AddWhizbangWorker<TransportConsumerWorker>()`,
+  `AddHostedService<TransportConsumerWorker>()`, and any other registration that names the worker by type argument,
+  `new` or `typeof`; constructing the worker outside a registration, as a test does, is not reported.
+
+  **Upgrade:** replace a hand-hosted consumer (`AddSingleton(new TransportConsumerOptions { ... })` plus
+  `AddWhizbangWorker<TransportConsumerWorker>()` or a factory) with `.AddTransportConsumer([destinations])`, and drop
+  the hand registrations of its dependencies.
+
+#### Work coordination, perspectives & sagas
+- **Named locks hold a key across a multi-step operation, a saga or a running process (#1390).** Declare a lock once,
+  `[LockDefinition("name", Kind = ..., Order = ...)]` on a `sealed partial class`, and take it with
+  `[TakesLock<TLock>(Key = ..., OperationId = ...)]` on a command, end it with `[ReleasesLock<TLock>]` on the events
+  that end the operation (with no `OperationId`, an ending releases what its cascade carries), fence a later step with
+  `[RequiresLock<TLock>]`, hold it for a saga's life or from one of its hooks through another with `[HoldsLock<TLock>]`
+  (taken before the run's initiation event, released when its ending is decided, renewed by its watchdog while it makes
+  progress, and a lock another holder took rolls the run back unless `OnLost = SagaLockLoss.Continue`), or use `ILocks`
+  for keys known only after loading state and for session locks a process keeps alive. Kinds: exclusive, read-write,
+  semaphore (a use may take several permits) and session. A contended key refuses the command as a command refusal
+  (`LockRequestRefused`: completed, not retried, not dead-lettered), or, when the use, the definition or
+  `Whizbang:Locks:DefaultContention` says `Wait`, queues it in request order (an inbox command is parked on the lock and
+  returns holding its key). A receptor that fails gives back what it acquired; a lease that runs out while live work
+  still carries the grant is renewed; deadlocks are detected and broken (the least urgent, then the youngest operation
+  loses). Operators read and release holdings through `ILockAdmin`, and an ASP.NET Core host can map a read-only view
+  with `MapWhizbangLocks()` (`GET /whizbang/locks`); faults are published as events (`LockExpired`, `LockLost`,
+  `LockDeadlockDetected`, `LockStoreFailedOver`, `LockForceReleased`) and counted on the `Whizbang.Locks` meter. The
+  build reports misuse as WHIZ183 to WHIZ193. Migration 882 adds the engine's functions to the lock tables 871 created.
+  **Upgrade:** nothing to change for a host. `ILockAdmin` gained members and is now served by the named-lock engine (the
+  operating mode still refuses to release a capability that holds); code that implemented `ILockStore` keeps its two
+  operator members, since `ILockStore` no longer extends `ILockAdmin`.
+- **An opt-in write-behind perspective write mode, for read models with a few very hot streams (#2247).**
+  `PerspectiveWriteMode.WriteBehind` (service-wide through `PerspectiveWorkerOptions.WriteMode`, or per perspective
+  with `[PerspectiveWriteMode(PerspectiveWriteMode.WriteBehind)]`) holds each folded model in memory across drains and
+  writes it later, with the same set-based writer, so a stream's many small batches cost one write. It is never the
+  default. Its cache is bounded: `Whizbang:Workers:Perspective:WriteBehind:MaxModels` and `MaxBytes` are required, and
+  a worker that writes anything behind without them does not start; `MaxFlushIntervalMilliseconds` (default 1,000, at
+  most half of the lease less its grace) and `MaxBatchesPerModel` (default 32) bound how long and how much a model is
+  held. A held batch's checkpoint, sync signal and post-perspective stages wait for its flush; a sync wait on a held
+  event, a rewind, a claimed or per-pair apply of the same stream, and the worker stopping flush it at once; a crash
+  loses only the held models, which replay from their checkpoints; a model whose lease ran out is dropped, never
+  written; and a writer outside the runner that changed the row meanwhile is met by the version check of the merged
+  write, which re-applies each held batch on the row it finds. New metrics:
+  `whizbang.perspective.write_behind.models`, `.bytes`, `.lookups` (hit rate), `.flush_lag`, `.forced_flushes` and
+  `.dropped`. `PerspectiveWorker.FlushWriteBehindAsync` flushes every held model on demand.
+- **With ownership by map on, every instance claims against the one published map, and none ranks itself (#2554).** A
+  claimer with no valid map claims nothing and waits, instead of ranking the live instances itself, so two claimers can
+  never use two maps at once. A map stays valid while its lease runs, and past its lease while every one of its members
+  is live, so an assigner that lapses never stalls claims; the claim says when it waits
+  (`whizbang.partition_map_unavailable`). The wake-up notification goes to the instance the map names for each stream's
+  partition, with the switch off as well: a stream no instance holds wakes its partition's owner in the published map
+  while that owner is live, and the live list's residue only when the map names no live owner. With the switch off,
+  claims rank as before, by the published map's share (#2558). Migrations 565 and 566.
+- **Stream ownership can come from the published partition map alone, behind a per-service switch (#2555).** A
+  partition ownership table (one row per partition: owner, epoch, state) is written by the partition assigner with
+  every map it publishes, under its role epoch, and one predicate (`wh_i_own`) answers whether an instance may claim a
+  partition. With the switch on, every claim path (outbox, inbox, perspective, multi-stream, the event fetch, outbox
+  continuation and schedules) decides through that table alone: a stream's first writer is no longer pinned as its
+  owner, new perspective work is leased by partition rather than to a stored owner, and a live stored owner no longer
+  keeps a stream the map has moved. The switch is per service and one-way: the assigner turns it on only once every live
+  instance of the service supports it, and only when `PartitionAssigner.OwnershipByMap` is set, which defaults off until
+  the handover and fencing that make a moved partition safe are released. Ownership follows the incremental partition
+  map (#2558): only a partition the map moves gets a new owner and epoch, and a republish of the same map writes
+  nothing. Once the switch is on, an instance that does not support the mode is no assignment candidate and owns no
+  partition. Off, the claims work as before. Every heartbeat now records `partition_ownership_level` in the instance's registry metadata. Migrations 565 to 567.
+- **A write made under a partition epoch that has moved on lands nowhere, and is reported (#2556).** With ownership by
+  map on, a claim carries the epoch at which this instance held each claimed stream's partition
+  (`WorkBatch.StreamEpochs`, `WorkBatch.StreamPartitions`), and every write that commits a result names it: outbox
+  completions and publish marks, perspective work completions and cursor advances, failures, and handler commits. A
+  write whose epoch is no longer its partition's affects no row, and the work stays for the partition's current owner.
+  It is never silent: the coordinator counts it on `whizbang.work_coordinator.fenced_writes` (tagged `kind`) and logs
+  what was fenced at debug, and a fenced handler commit is returned as `HandlerBatchResult.Fenced`, not as a failure.
+  A write that names no epoch, and every write with the switch off, is unchanged. The perspective row-version check
+  stays: it protects concurrent edits, the epoch protects ownership. A claim that waits because no valid partition map
+  is published is no longer silent either: it sets `WorkBatch.PartitionMapUnavailable`, is counted on
+  `whizbang.work_coordinator.partition_map_unavailable`, and is warned once per streak, by both PostgreSQL drivers.
+  No worker carries an epoch: the work coordinator records each claim's tenures and each fetched piece of work in one
+  ledger per process (`PartitionTenures`) and names the epoch on every write itself, a failure reported on its own
+  included (migration 572). A perspective row is fenced as well: the set-based and write-behind sink reports a stale
+  write `PerspectiveWriteStatus.Fenced` and writes the rest, the per-pair upsert throws `PartitionOwnershipLostException`
+  before writing, and a write-behind model whose flush is fenced is dropped. The perspective fence is in the statement
+  that writes the row: it holds the row's partition at its claimed epoch until the write commits, so a takeover cannot
+  land between a check and the write, and it costs no extra round trip. A perspective write is fenced by the work in
+  flight on its stream, so once that work ends (completed, failed, or dropped with the ledger's oldest entries) a later
+  write of the stream, such as a local rebuild after its partition moved, is not. Every other fenced write (completions,
+  publish marks, cursor advances, failures and handler commits) holds its partitions the same way within its statement,
+  in partition order, and the Entity Framework write path opens its own transaction around the hold and the write when
+  the caller has none. Migrations 570, 572, 577 and 580. **Upgrade:** `IWorkCoordinator` gains epoch-taking overloads of `CompleteOutboxPublishedAsync` and
+  `CompletePerspectiveAsync` whose default implementations ignore the epochs, so a custom coordinator is unaffected;
+  `HandlerBatchResult` gains an optional `Fenced`.
+- **A perspective declares the rows another stream's event targets, by a key column (#2618).** A perspective
+  implements `IPerspectiveFanOutFor<TModel, TEvent>` for an event of another stream: `Targets` names the key with
+  `FanOut.By<TModel>(row => row.Key)`, and `Apply` returns the set-based change, as a `[CollectiveApplyFor]` handler
+  does. The build reads the key and refuses a declaration it could not run as written: a `Targets` that names no key
+  property (WHIZ124), a key that is not a `[PhysicalField]` (WHIZ125), has no `[Indexed]` (WHIZ126) or is not a `Guid`
+  or a strongly typed id over one (WHIZ127), and a set-based apply that assigns a fan-out key (WHIZ128). WHIZ106 now
+  also holds a fan-out's `Apply` to reading only the row and the event. Each accepted fan-out is registered with its key
+  column in the `IPerspectiveFanOutRegistry` the host serves, with nothing to register by hand. The fan-out member is
+  `Apply(TEvent)`, as every other member that turns an event into a row change is.
+- **A foreign event a perspective fans out updates every row it targets, live, in one set-based statement per batch
+  (#2619, #2620).** The startup associations step writes each fan-out event type as a perspective association to the
+  collective sink, so both emit chains give the event one sink row with no new statement on the store's hot path, and
+  the associations hash covers the fan-out set, so the release that first carries a fan-out runs the standby
+  handshake. The sink dispatches the event through the collective dispatcher, scoped to the event's stream and tenant:
+  on EF Core and Dapper alike it is one keyset-batched `UPDATE ... WHERE key = stream AND tenant = tenant`, under the
+  apply lock and the resumable progress record, so a redelivered event applies once and an interrupted apply resumes.
+  A foreign delete marks or clears rows and never removes them. There is nothing to register: the EF Core Postgres
+  driver registers the collective dispatcher for a host that declares a fan-out, and the dispatcher makes each fan-out
+  model's executor. A host that declares a fan-out it could not apply (no collective dispatcher, or a Dapper host,
+  which has no associations step or perspective worker) is refused at startup with the models and the fix in the
+  message. A strongly typed id key matches by its Guid. Two more build errors: a fan-out on a type the generated
+  registry cannot reach (WHIZ129) and a fan-out of a collective event (WHIZ143). A sink row this build cannot apply is
+  completed as before but counted on `whizbang.collectives.unhandled` and named in a Warning. Rebuild and rewind of
+  fan-out rows follow in the next slice.
+- **A rebuild or rewind of a row another stream fans out to comes out as the live row did (#2621).** When a row's fan-out
+  key takes a stream (the event that sets `CustomerId`, or the snapshot a rewind starts from), the replay reads that
+  stream's fan-out events by its id and folds those committed after that point, merged with the row's own events in
+  commit order, and only while the key still holds that stream: a rename committed before `OrderPlaced` reaches no row,
+  an order moved to another customer takes only the new customer's later renames, and a received stream's renames fold
+  in their producer's order (`ReplayEventOrder`). A foreign stream archived through a prefix or whole is read as the
+  rebuild reads any stream (`RebuildArchivedData`), a rewind from a snapshot never folds again what the snapshot holds,
+  and the reap-boundary snapshot of an ephemeral perspective holds the fan-outs before its boundary. A fan-out still
+  being applied live folds only into the rows the sink reached, as a collective does. Nothing is registered by hand:
+  the generated fan-out entry gives its model the replay's in-memory executor. Adding a fan-out to a deployed
+  perspective rebuilds nothing: the rows it targets take the foreign events committed from then on, and a rebuild or
+  any rewind of a row folds the earlier ones.
+- **A fan-out row comes out live as its rebuild does when its own events and the foreign events interleave (#2622).**
+  The collective sink and a row's runner apply independently, so a rename can land before or after an order's own
+  events. A live batch of a row a fan-out targets now folds again each foreign event the sink has already applied
+  that was committed after one of the batch's events (a rename applied before `OrderPlaced` was folded, or before an
+  older event that would overwrite it), and leaves one the sink has not applied yet to the sink. After each fan-out it
+  applies, the sink rewinds every targeted row that had already folded a newer event of its own, from that row's first
+  event after the foreign one (`wh_rewind_fan_out_rows_applied_late`, migration 760, found by the key's index). A model
+  with no fan-out does none of this. The one interleaving neither side sees (the sink's update misses a row whose key
+  is written a moment later, while the row's read missed the update) is found after each live write of such a row:
+  `wh_rewind_row_fan_outs_missed` (migration 761) reads each key's stream for an applied foreign event the write did
+  not fold and, only then, flags the row for a rewind.
+- **A receptor reads its own stream's model as of every event (#2640).** Inject `IStreamModel<TModel>` and call
+  `GetAsync(streamId)`: it folds the stream's newer committed events and the receptor's own pending ones onto the
+  stored row in memory, so back-to-back commands on one stream see each other without waiting for the perspective.
+  It is registered for every model kept by a single-stream perspective. New warnings WHIZ901-WHIZ903 point
+  command receptors away from `[AwaitPerspectiveSync]` and lens reads of their own stream. A perspective sync
+  with no event types listed now waits for the perspective's own events instead of nothing.
+- **A saga run decides its ending once and closes its books (#2690).** A run's completion claim is now its finality
+  claim: the ending that wins it is recorded as the claim's holder, and a completer that loses runs the follow-ups
+  (continuations, the outcome signal) only when the winner was a completion. Once every follow-up has gone out, the
+  run publishes `SagaClosedEvent` (final status, outcome, reason, times, counts and up to
+  `Whizbang:Sagas:ClosingSummaryFailureLimit` failed items, 1,000 by default) under a `saga-closed:` claim that is
+  never pruned. Every recovery path reads that marker before it reads a run's progress: the watchdog tick, the
+  stranded-saga sweep and the in-memory tracker. A tick that finds a run final but not closed finishes it from the
+  projection's status or the claim's holder, and when neither says which ending won it logs a warning and returns
+  the new `WatchdogTickOutcome.AwaitingOperator`. New: `BaseSagaModel.ClosedAt`, `SagaApplyHelper.TrackClosed`,
+  `BaseSagaService.GetRunStateAsync` (`SagaRunState`), `IClaimedEmissionStore.GetClaimedByAsync`, an
+  `IDispatcher.PublishOnceAsync` overload that names the claim's holder, and a Dapper driver claim store
+  (`DapperClaimedEmissionStore`, registered with the general claim prune), so `PublishOnceAsync` and saga completion
+  work on the Dapper driver. **Upgrade:** apply `SagaClosedEvent` in each saga projection with
+  `SagaApplyHelper.TrackClosed`; code that calls `SagaItemCompletionReconciler` directly checks
+  `GetRunStateAsync` for `Open` first.
+- **A saga run can be canceled from another service (#2694).** Send `CancelSagaCommand(SagaName, SagaId, EntityId,
+  Reason)`, routed like any command, to the service that owns the run. A `[Saga]` receives it through its generated
+  `SagaCancelHandler`, and a saga service registered with `AddSagaService` through the framework's `SagaCancelRouter`
+  and the new `ISagaWatchdogParticipant.CancelAsync`; either cancels the run as `CancelSagaAsync` does. A run the cancel
+  decides, or that an earlier cancel decided, answers the ephemeral `SagaCancelAccepted`; a run another ending won first
+  refuses the command with `saga-run-closed`, so the sender receives `CommandRefused` with no retry and no dead letter.
+  Every saga host receives the command; a host that does not own the named saga drops it (logged at Debug) without
+  answering, so the sender gets one answer, and a cancel naming a saga no host owns gets none and should time out.
+  Routing the command to its owner alone is #2740. Registering a saga declares
+  the command as a runtime command subscription, through the new `AddRuntimeCommandSubscription<TCommand>()`, which
+  subscribes a host's inbox to a command handled only by a receptor registered at startup. **Upgrade:** a custom
+  `ISagaWatchdogParticipant` implements `CancelAsync`.
+- **A closed saga run's progress is reclaimed once its bookkeeping proves it is finalized past the grace (#2695).**
+  When a run's books close, the saga schedules a `SagaReclaimDueEvent` for the close plus the reclaim grace
+  (`Whizbang:Sagas:ClosedRunReclaimGrace`, default seven days; per saga `Whizbang:Sagas:Types:<SagaName>:ReclaimGrace`).
+  When it arrives, the new database function `wh_reclaim_closed_saga_run` (migration 890) locks the run's retained
+  closed claim and removes nothing unless that claim exists and is at least the grace old on the database clock, checked
+  in the same statement that deletes: a run that is open, final but not closed, or closed inside the grace is never
+  touched, whatever asked. Then, by default, the run's item streams are purged (each marked purged, so a late item event
+  is skipped rather than recreating its row) and the saga stream is truncated to its closing event, under every guard of
+  the stream purge and prefix truncate (unprocessed perspective work and destruction holds defer it; `debug_mode` keeps
+  everything). Choose `Archive` (item streams sealed, the saga stream's prefix archived) or `Keep` (nothing scheduled)
+  per saga with `[Saga(..., Progress = SagaProgressDisposition.Archive)]` or
+  `Whizbang:Sagas:Types:<SagaName>:ProgressDisposition`, configuration winning. Both Postgres drivers register the new
+  `IClosedRunReclaimer`. A hand-written saga service whose item events live on streams of its own choosing overrides
+  `LoadItemStreamIdsAsync`. Runs closed before this release scheduled no reclaim and are left as they are.
+- **A saga projection that does not apply how a run ends is warned about (WHIZ047, #2696).** A perspective whose model
+  derives `BaseSagaModel` and has no `Apply` for `SagaCanceledEvent`, `SagaAbandonedEvent` or `SagaClosedEvent` gets
+  one warning per missing event: without them its row keeps showing an ended run as running, and a rebuild after the
+  run's progress is reclaimed reconstructs nothing. Correctness never depends on the projection, so it is a warning.
+  **Upgrade:** apply each event through `SagaApplyHelper.TrackCanceled`, `TrackAbandoned` and `TrackClosed`; a build
+  that treats warnings as errors fails until they are applied.
+- **A sample saga, `samples/SagaClosingTheBooks`, shows the declared abandon timeframe, cancel, abandonment, the
+  stalled state, closure and starting over (#2696)**, with a projection that applies every ending. The docs page
+  `fundamentals/sagas/closing-the-books` records each design choice of the closing-the-books design with its reason
+  and the test that fails if it flips, and the recipe for reclaiming saga runs that finished before this release: the
+  stream end-of-life idle policy with a threshold longer than the longest declared `AbandonAfter`.
+- **A one-time catch-up pass finds read models applied out of replay order and rewinds them (#2810). Transitional:
+  removed before 1.0.** Read models applied before the ordering fixes can hold rows built in arrival order, and nothing
+  revisited a settled stream. The `replay-order-catch-up` maintenance step walks every perspective cursor once, in
+  bounded batches from a durable mark, compares the order its stream's events were applied in with the replay order
+  (using a cursor's origin marks where they are complete, which skips it), and declares a rewind from the earliest
+  out-of-place event. It is housekeeping-gated and resumable. **It repairs on first deploy, with no configuration:** the
+  default mode (`Whizbang:Workers:Perspective:ReplayOrderCatchUp:Mode` = `Declare`) declares the rewinds, at most
+  `MaxRewindsPerPass` (default 100) a maintenance pass, so a large backlog drains over several passes without flooding
+  the workers; `BatchCursors` (200) and `MaxBatchesPerPass` (10) bound the walk. To only count, set the mode to `DryRun`:
+  it logs, per perspective, what it would rewind and writes nothing; setting it back to `Declare` walks again and repairs.
+  `whizbang.perspective.replay_order_catch_up.remaining` says how much of the walk is left, and
+  `...out_of_order` and `...declared` count what it found and declared. The step, its options and migration 917's
+  objects are transitional and will be removed before the 1.0 release.
+- **Keyed perspectives: one stream projects into many rows (#3013).** A perspective model can now declare its owning
+  stream (`[StreamId]`) plus one or more row-key parts (`[RowKey(Order = n)]`), and its table gets a composite primary
+  key of the stream then the parts. The perspective routes each event with `IRouteOne<TModel, TEvent>` (a
+  `RowKey(TEvent)` method picks the row and a pure `Apply` changes it) or `IRouteMany<TModel, TEvent>` (a `Change(TEvent)`
+  returns one set-based `RowsChange` update or delete, limited to the event's stream). Events need nothing new. Use it
+  when one aggregate owns many row-shaped items, instead of one large JSON row or a stream per item.
+  - Rows are read with generated typed lookups by stream (`ListAsync(ownerId)`) or by full key
+    (`GetAsync(ownerId, levelId, criterionId)`) on the keyed store and on a lens.
+  - Rebuilding or rewinding a stream deletes its rows and replays it from its start in one transaction, so the rows
+    match what live application wrote. A blue-green rebuild of a keyed perspective runs in place.
+  - A batch applies each event exactly once: an event a row already records is skipped, a row ahead of an event
+    replays the stream, and a many-row change skips rows that already record it. Batches carry the partition and cursor
+    write fences ordinary perspective writes carry.
+  - Build checks: WHIZ194 (a perspective or model the generator cannot build from, including a `RowKey` tuple whose
+    element names and types do not match the `[RowKey]` parts in order), WHIZ199 (an `Apply` or many-row setter assigns
+    a key property), WHIZ203 (a many-row route of a `[Superseding]` or ephemeral event, unless the perspective is marked
+    `[DangerouslyAllowManyRowRoutesOfReapedEvents]`) and WHIZ204 (informational: a many-row predicate that reads every
+    row of its stream).
+  - Maintenance keeps every event a keyed perspective routes to many rows: the generated reach catalog records, per
+    perspective and event type, whether a route reaches one row or the whole stream, and such an event is never
+    superseded or reaped as ephemeral.
+  - Key parts are `Guid`, `string`, `int` or `long`, an enumeration (stored as its number), or a strongly typed id over
+    one of them (a `[WhizbangId]`, or a type with a public `Value` and a static `From`; stored as the value it wraps).
+  - Code fixes: "Remove the key assignment" for WHIZ199, and "Name the RowKey tuple after the key parts" for WHIZ194's
+    tuple-naming reason.
+  - Provided by the EF Core PostgreSQL driver; a project on a Dapper driver is refused at build time (WHIZ205).
+- **A constructor that asks for a lens query over a model no perspective produces is a build error, WHIZ403
+  (#3143).** `ILensQuery<T>` is registered for the model of each perspective of the project's DbContexts, so a class
+  whose constructor took `ILensQuery<T>` for any other `T` compiled cleanly and failed at startup, when the container
+  could not build it (in Development when the container is validated, otherwise when it is first resolved). The EF Core
+  generator now reports it on the parameter, naming the class and the model. A project with no DbContext is not checked,
+  since its lens queries are registered elsewhere. The ECommerce sample's BFF, which read orders no perspective wrote,
+  gains an order perspective over the order, payment and shipping events.
+
+  **Upgrade:** a build that reports WHIZ403 has a lens that never resolved: add the perspective that produces the model,
+  or, when a referenced project registers the lens query, suppress WHIZ403 at that parameter.
+
+#### Context, identity & serialization
+- **A strong id can accept a list of UUID versions, between UUIDv7 only and any version (#2516).**
+  `[WhizbangId(Versions = UuidVersions.V7 | UuidVersions.V4)]` generates an id whose `From`, `Parse`, explicit
+  cast, transport JSON reader and GraphQL scalar accept exactly the listed versions, with the RFC 9562 variant, and
+  throw an `ArgumentException` naming them otherwise (`CustomerId requires UUIDv4 or UUIDv7 (RFC 9562 variant) but
+  received version 5, variant 8`). It is for values the application did not make, such as ids already stored or
+  issued by another system: ids it mints (`New()`) or derives through the framework (`GeneratedStreamIdentity`,
+  `EmissionIdentity`, `CompositeChildIdentity`) are all UUIDv7. A value of another version is not time-ordered:
+  `CompareTo` and `GetTimestamp()` do not follow creation order, and as a stream id it loses index locality. That is
+  the only cost: a stream id of a listed version is not reported as not time-ordered, nor refused when
+  `StreamIdOrderingViolationSeverity` is `Error`, on the event store append, the outbox or the inbox, as for
+  `AcceptAnyVersion`; a version the list does not hold still is. The event store append now reads the stream id's type
+  from the event, so an `AcceptAnyVersion` stream id is no longer reported there either.
+  Every generated id also gets `IsAccepted(Guid)`, its rule (and a grandfathered value, #2517) without an exception;
+  the stream-id report asks it, registered by each id (`WhizbangIdProviderRegistry.RegisterAcceptance`), instead of
+  calling `From` and catching what it throws. A grandfathered-values hook that throws is logged at Warning, once per
+  stream id, naming the id type and the stream id; the append goes on. An id type that declares its own member named
+  `IsAccepted` gets the new error WHIZ045. The generated JSON converter reads the object form `{"Value": "..."}` as
+  well as the UUID string (#2518).
+  `Guid.Empty` is refused, `New()` still mints UUIDv7, and the constructor and `Value` initializer stay unchecked.
+  `AcceptAnyVersion = true` remains the shorthand for any non-empty Guid. `Versions` defaults to `UuidVersions.V7`,
+  so existing ids generate the same code. Declarations of one id (struct, property, parameter) that list different
+  versions resolve to the versions they have in common, reported by the new warning WHIZ048; WHIZ029 names the
+  versions an ignored `AcceptAnyVersion` opt-in resolves to, including when the lists have none in common.
+  `AcceptAnyVersion = true` written with `Versions` is the new error WHIZ039, an id that accepts no version is the new
+  error WHIZ043, and a `Versions` bit outside versions 1 to 8 is the new error WHIZ044. `DeriveFrom` (#2604) always
+  derives a UUIDv7, so a call to `DeriveFrom` on a pinned id whose `Versions` leave out version 7 is the new error
+  WHIZ046, reported at the call; such an id that is never derived reports nothing.
+- **A strict strong id can accept a frozen set of grandfathered values (#2517).** A generated `[WhizbangId]` type
+  with the default rule or a `Versions` list declares `static partial void _isGrandfathered(Guid value, ref bool
+  grandfathered)`. An id type that implements it (typically a `FrozenSet<Guid>` lookup) lets `From`, `Parse`, the
+  explicit cast, the transport JSON reader and the GraphQL scalar accept the values it names even when their version
+  breaks the id's rule (UUIDv7, or its `Versions` list), while every other value is still refused. Seed data with
+  hand-typed ids and well-known system identities can stay as they are without opening the whole type with
+  `AcceptAnyVersion = true`. Implement it without an accessibility modifier, as declared: adding `private` is CS8799.
+  A grandfathered value used as a stream id is not reported as not time-ordered either. The hook is never asked about
+  `Guid.Empty`, which stays refused, and `New()` still mints UUIDv7. An id that does not
+  implement the hook behaves as before: the compiler removes the call. An `AcceptAnyVersion` id has no hook, since it
+  refuses only the empty Guid; implementing one there is CS0759.
+- **A strong id can derive from the handling it is created in: `OrderId.DeriveFrom(Handling.Current, "order")`
+  (#2604).** Every generated `[WhizbangId]` type now has `DeriveFrom(handling, purpose)`. Inside a receptor body it
+  returns an id derived from the handled message, the service, the handler, the receptor, the type's pinned id and the
+  purpose, so a retry of the handling (a lapsed lease, a completion that never committed) gets the same id instead of
+  a new one that nothing else refers to. The id is a UUIDv7 that sorts with the handled message. One id per purpose:
+  a second call for the same type and purpose in one handling throws, so name the item in the purpose for a
+  collection (`$"line:{sku}"`). Outside a receptor body, or after the body returned, `DeriveFrom` throws and says why;
+  `New()` still mints. The derivation input is the type's pinned id, never its name, so a rename or a namespace move
+  keeps every id it derives: pin the type with `[PinnedId("<guid>")]` on its struct, or
+  `[WhizbangId(PinnedId = "<guid>")]` where it is declared (a property or parameter has no struct to pin). The
+  pinned-type ledger records pinned strong ids (kind `strong-id`) and the pinned-id registry maps them. New
+  diagnostics: WHIZ118 (error) for a `DeriveFrom` call on an unpinned id, WHIZ119 (error) when a strong id's pinned id
+  disappears from the ledger (changing it changes every derived id), and WHIZ123 (error) when declarations of one id
+  pin it differently. WHIZ112 now also checks a strong id's pin. **Upgrade:** nothing to change; ids stay unpinned
+  until you pin them, and `DeriveFrom` is only needed where you call it.
+
+#### Observability & tooling
+- **An origin whose seal a repair gave up on is named, and the streams each origin's seal holds are counted (#2667).**
+  An origin's seal advances only when the whole window above it matches, so a discrepancy repair gave up on
+  (exhausted or unhealable) at or above the seal pins it, and the "cut waits for seal" gate then holds every stream
+  holding that origin's events from archiving. The new `seal-pin-report` maintenance step, registered by the EF Core
+  Postgres driver, logs one Warning per pinned origin, naming the origin, the lowest such discrepancy's tenant, type and
+  positions, how many there are and how many streams the seal holds; it is not repeated per stream or per run, and is
+  logged again only after the pin clears and returns (or after a restart or a maintainer handover). The new
+  `whizbang.maintenance.eligible_not_yet_deleted_by_origin` gauge counts the held streams per `origin_service_id`,
+  beside the existing `whizbang.stream_integrity.sealed_through` (the seal's position) and `verified_percent` (its
+  lag). Migration 796 adds `wh_integrity_cuts_held_by_origin` and `wh_integrity_seal_pins`. No action is needed.
+- **Tests of hand-written SQL against read models run on the framework's real storage (#2774).** A context's
+  generated `CreateWhizbangReadModelSchemaAsync` creates the schema of the read models a test names, without a host,
+  from the same SQL the schema pass runs, side tables and views included. `ReadModelSeeder.SeedAsync`
+  (`Whizbang.Data.EFCore.Postgres`) writes rows through the store as each model's runner writes them, one binary copy
+  per batch, so thousands of full-width vectors seed quickly and land in whatever layout the model selects.
+  `StorageLayoutMatrix.RunAsync` (`Whizbang.Testing`) runs one test body under every storage layout a model can be in
+  (unconverted, mid-conversion, converted, converted back) and names each layout it fails under. Generated runners now
+  register each read model's row form in `PerspectiveRowForms`.
+- **A receptor handling that holds its outbox writes for a long time now says so (#2782).** A handling's writes are
+  written only when its receptor returns, so a receptor doing long work holds everything it sent for the whole run. At
+  release, once per handling, a hold longer than `Whizbang:Guardrails:HeldWritesWarningThreshold` (default 5 s; zero
+  turns the warning off) logs a warning naming the receptor, the handled message, the hold and the number of writes,
+  and pointing at the shape for long work: one handling per item, chained by events. Every hold is recorded on
+  `whizbang.dispatcher.held_writes.duration` and each long one counted on `whizbang.dispatcher.held_writes.long_holds`
+  (meter `Whizbang.Dispatcher`, tagged by receptor and message type), so it can be alerted on. Nothing else changes:
+  the writes are still released together, or dropped together on a refusal.
+- **The cost of the received-stream re-sequence and the fill's progress are visible (#3256).**
+  `whizbang.perspective.received_stream_resequence.declared` is tagged with the perspective each rewind flagged, and each
+  declaring pass logs its rewinds by perspective. The origin-position fill counts each cycle in which an origin's count
+  of received events without a position has not moved for three cycles or more
+  (`whizbang.stream_integrity.origin_position_fill.no_progress`) and names the origin in a warning when it is first
+  stalled. Its per-answer line also says how many events the answer gave their origin stream version, so a stream-version
+  answer no longer reads as "Filled 0" with nothing else done.
+- **A meter for how long each integrity and maintenance run takes (#3341).** `whizbang.housekeeping.run_duration`
+  records, in seconds, how long each run held the housekeeping slot, tagged by `activity` (`Integrity`, `Maintenance`,
+  `DeadLetterRecovery`), and by `requester` for integrity work. Its count is the number of runs that ended, so a run
+  too short for `whizbang.housekeeping.running` to catch between two exports is still counted. Releasing a slot nothing
+  holds no longer lowers `whizbang.housekeeping.running`, nor re-arms dead-letter recovery's deferral ceiling.
+- **Meters show what the end-of-life policies did and what still waits (#3378).** On the `Whizbang.Maintenance` meter:
+  `whizbang.maintenance.stream_disposition.streams` and `.events` count what the step disposed of, by `outcome`
+  (`archived`, `purged`, `compacted`, `truncated`) and `trigger`; `.put_off` counts the streams it put off or was refused,
+  by `reason`; `.waiting` and `.oldest_waiting_age_seconds` say how many streams are past their policy and not reached
+  yet, counted up to 100,000 after each run, and how long ago the first of them came due; `.duration` is how long a run
+  took. No tag names a stream or a tenant. **Upgrade:** migration 1830 applies on start.
+
+### Changed
+
+- **CI's self-hosted runner pool now copes with machines that come and go (#1880).** A pool machine takes a job only
+  while a recent self-check shows it can do that job (PowerShell 7, free disk, upload speed for the build, a working
+  Docker for the container suites), so a machine that is online but unfit is skipped without anyone changing its
+  labels. A run whose pool job no machine will start is canceled once nothing else is running, and a run that
+  failed only because a pool machine was lost has its failed jobs re-run on GitHub-hosted runners, where they must
+  still pass. A job re-run without the picker ("Re-run failed jobs") now runs on GitHub-hosted runners instead of
+  the labels picked for the first attempt. Merge-queue runs are not re-run: requeue the pull request. Nothing to
+  change for consumers of the packages.
+- **The Aspire hosting packages move to Aspire 17, and net11.0 builds take the Microsoft.Extensions 11 line
+  (#2475).** `Whizbang.Hosting.Azure.ServiceBus` and `Whizbang.Hosting.RabbitMQ` now depend on Aspire.Hosting
+  17.0.0 (was 13.6.5). Where a package depends on Microsoft.Extensions.Hosting, DependencyInjection,
+  Diagnostics.HealthChecks or FileSystemGlobbing, its net11.0 dependency group now floors them at 11.0.0,
+  which Aspire 17 requires on net11.0. The net10.0 group is unchanged and still floors them at 10.0.15, so a
+  net10.0 (LTS) app is not moved onto Microsoft.Extensions 11. **Upgrade:** an AppHost on Aspire 13 moves to
+  Aspire 17 (`Aspire.AppHost.Sdk/17.0.0`) before taking this release; `AddProject` is obsolete there in favor
+  of `AddDotnetProject` from `Aspire.Hosting.Dotnet`, and `Aspire.Hosting.NodeJs` is replaced by
+  `Aspire.Hosting.JavaScript`.
+- **Members that built a new collection on every read are now methods (#2869).** A property that returned a
+  fresh snapshot each time it was read looked as cheap as a field. Each is now a `Get…()` method, so a caller can see
+  that every call takes a snapshot. **Upgrade:** rename these calls:
+  - `IntegrityDomainOwnership.Owners` and `.ConflictedDomains` to `GetOwners()` and `GetConflictedDomains()`;
+  - `IntegrityPairGuard.Pairs` to `GetPairs()`;
+  - `OperatingModeMatrix.Capabilities` and `.SelectableModes` to `GetCapabilities()` and `GetSelectableModes()`;
+  - `RequiredCapabilities.All` to `GetAll()`;
+  - `IWhizbangRunController.HaltedReasons` to `GetHaltedReasons()`, which a custom run controller now implements;
+  - `IReleasesHeldRoles.HeldRoles` and `PgRoleElector.HeldRoles` to `GetHeldRoles()`;
+  - `DictionaryMemberForms.Registered` and `PerspectiveDocumentModels.Registered` to `GetRegistered()`;
+  - `ServiceRegistrationCallbacks.StorageProviders` to `GetStorageProviders()`;
+  - `RecordingInstanceExit.Requests` (Whizbang.Testing) to `GetRequests()`.
+- **The ECommerce sample's API services use the native AOT setups of FastEndpoints, its OpenAPI support and
+  HotChocolate (#3138).** OrderService.API and BFF.API move to FastEndpoints 9 with its source generator (endpoints
+  discovered at compile time, serializer contexts generated), to FastEndpoints.OpenApi on
+  `Microsoft.AspNetCore.OpenApi` in place of the NSwag-based FastEndpoints.Swagger, and to HotChocolate 16 with its
+  source generator (`[QueryType]` and `[MutationType]` root types registered by a generated `Add...Types()` call). A
+  native AOT publish exports the OpenAPI document at build time and ships it as `wwwroot/openapi/v1.json`. The versions
+  are set for the sample alone; the shipped `Whizbang.Transports.FastEndpoints` and `Whizbang.Transports.HotChocolate`
+  packages are unchanged. A service modeled on the sample can follow the same setup to publish with native AOT.
+- **`Whizbang.Transports.HotChocolate` moves to HotChocolate 16, and its GraphQL fields are written at compile time
+  instead of bound by reflection (#3142).** The transport's own query fields (`whizbangStartup`, `whizbangApplyStacks`,
+  `whizbangApplyStackStreams`) come from HotChocolate's source generator, and the fields the Whizbang generator writes
+  for `[GraphQLLens]` lenses and `[CommandEndpoint(GraphQLMutation = ...)]` commands are declared through the
+  descriptor with resolver delegates, so HotChocolate no longer compiles their resolvers from C# members at run time,
+  which native AOT cannot do. The `[WhizbangId]` scalar implements HotChocolate 16's coercion API, the lens options
+  reach the schema through the descriptor context's features, and `[UseRequirePermission]` applied where HotChocolate
+  supplies no member now fails schema creation instead of letting every caller through. Generated mutations compile
+  again: their dispatch passed a cancellation token to an `IDispatcher.LocalInvokeAsync` overload that does not take
+  one. On a native binary, the transport's own fields, string filters and sorts, and `[WhizbangId]` equality filters
+  now run. HotChocolate 16 itself is not yet clean under native AOT; what still needs reflection or run-time code
+  (schema creation, member-bound output and input types, and `IQueryable` filtering, sorting, projections and paging
+  over value types) is tracked upstream and in #3142.
+- **A native AOT or trimmed publish of an application using `Whizbang.Transports.HotChocolate` now builds its GraphQL
+  schema without hand-written trimming roots (#3142).** HotChocolate 16 creates its schema type interceptors from types
+  it keeps without trimming annotations and reads its own GraphQL types by reflection, so a native binary failed to
+  create its schema ("A suitable constructor for type 'HotChocolate.Fetching.DataLoaderRootFieldTypeInterceptor' could
+  not be located"). The package now ships buildTransitive MSBuild targets that, when `PublishAot` or `PublishTrimmed` is
+  set, add a trimming descriptor rooting the HotChocolate and GreenDonut assemblies a schema needs (types, cursor
+  paging, errors, mutations, queries, data, cost analysis, authorization and the DataLoader assemblies), plus
+  HotChocolate's ASP.NET Core pipeline when the application serves GraphQL over HTTP, and it roots the application's own
+  assembly too, because HotChocolate reads the members of the application's GraphQL types by reflection (a trimmed sort
+  or filter input type loses its fields). It roots WHOLE assemblies, so the native binary is bigger. The transport also
+  declares what HotChocolate reads from its own types, so the report types of `whizbangStartup`, `whizbangApplyStacks`
+  and `whizbangApplyStackStreams` keep their fields, and the filter and sort conventions `AddWhizbangLenses` registers
+  keep their constructors, in a trimmed binary. It is a workaround
+  for [ChilliCream/graphql-platform#10566](https://github.com/ChilliCream/graphql-platform/issues/10566) and is removed
+  once that issue is fixed. Set `<WhizbangRootApplicationAssembly>false</WhizbangRootApplicationAssembly>` to root the
+  application's GraphQL types another way (its own trimming descriptor), or
+  `<WhizbangRootHotChocolateAssemblies>false</WhizbangRootHotChocolateAssemblies>` to leave every root out.
+
+  **Upgrade:**
+  - Move the application to HotChocolate 16 (16.8.2 or later) and add `HotChocolate.Types.Analyzers` for its own
+    types; see HotChocolate's 15 to 16 migration guide for the API renames (`ISchema` to `Schema`,
+    `IOperationResult` to `OperationResult`, the scalar coercion methods, `...Definition` to `...Configuration`).
+  - Register generated mutations with `.AddWhizbangMutations()` (generated next to them, and it adds a mutation type
+    when there is none) instead of `.AddTypeExtension<XCommandMutation>()` for each one: the mutation classes no
+    longer carry `[ExtendObjectType]`. Their partial hooks (`OnBeforeExecuteAsync`, `OnAfterExecuteAsync`, `OnErrorAsync`, `MapRequestToCommandAsync`)
+    are unchanged.
+  - The generated lens fields extend the query type by name, so an application no longer needs a `Query` class in the
+    lens's namespace for them; `AddWhizbangLensQueries()` is still the registration, and calling it twice adds the
+    fields once.
+  - `WhizbangStartupQueries` and `WhizbangApplyStackQueries` are no longer public: add the fields with
+    `AddWhizbangStartupStatus()` and `AddWhizbangApplyStacks()`, the only supported way.
+  - `GraphQLLensScopeResolver.OPTIONS_CONTEXT_KEY` is removed; the options are read with
+    `IDescriptorContext.Features.Get<WhizbangGraphQLOptions>()`.
+- **The ECommerce sample's catalog GraphQL fields are generated lens fields (#3180).** `products` and `inventory` are
+  `[GraphQLLens]` fields, so they run on the service's query engine; deleted products are left out by the lens's
+  `DefaultFilter`, which every request's `where` is combined with, so a request can narrow the catalog but never see a
+  deleted product.
+
+#### Security
+- **A service that consumes or writes a protected type without a key store now fails start (#2900, part of #2850).**
+  The `SubjectKeyStore` startup step checked only the events a service's perspectives read, so a receptor-only
+  consumer of a protected event, or a service whose receptor returns one, started and then refused those messages one
+  by one. The step now checks every protected type the service reads, consumes or writes, names each with how the
+  service handles it, and still answers only for the service's own types. The new author registry
+  (`IAuthorRegistry.GetWrittenMessageTypes`, implemented by the generated receptor registry and registered by
+  `AddWhizbang`) lists the commands and events a service's receptors return, unwrapped through tuples, arrays,
+  collections, `Routed<T>` and nullable values. **Upgrade:** a service that handles a protected type with no key
+  store registered now fails start; register one (for example `AddWhizbangSubjectKeyDatabase`).
+- **A message refused for a missing required security context is dead-lettered under its own reason and held,
+  never retried (#3079).** A receiver whose security policy requires a context and finds none on the message now
+  moves the inbox row to the dead-letter store at the first refusal, under the new
+  `MessageFailureReason.SecurityContextRequired` (35), before any receptor runs. Its recovery rule holds it for
+  review with no attempts, so it is no longer filed as `MaxAttemptsExceeded` after the attempts bound and then
+  retried, which wrote a second dead letter for the same refusal. `SecurityContextEstablishmentFailure` (10) keeps
+  meaning a timeout, which is still retried. The fix for such a message is at the sender (send it with a context,
+  such as `AsSystem()` or a tenant) or in the receiver's policy (the type's exemption).
+- **A send handled nowhere locally is refused at the caller when the security policy requires a context it lacks
+  (#3079).** With message security registered and `AllowAnonymous` false, a send that only goes to the outbox, for
+  another service, and carries no caller context throws `SecurityContextRequiredException` naming the message type,
+  before anything is written: every receiver under that policy would refuse it. A `SendManyAsync` batch is checked whole
+  first, and is refused whole, with nothing run or written, when any message it sends is handled nowhere here and lacks
+  the context. A send also handled here keeps running
+  as before (#1419), and its copy is caught by the receiver. Control-plane messages, system events and
+  `ExemptMessageTypes` are never refused. **Upgrade:** a service that sends to another with no caller context sends
+  under `AsSystem()`, a tenant, or the caller's own context; one whose receivers read the context from the payload sets
+  the new `Whizbang:MessageSecurity:RefuseRemoteSendsWithoutContext` to false.
+- **The timings of the rebuild after a protected member's storage change are settings (#3298).** How often a running
+  instance reconciles the stored forms of protected perspective members is
+  `Whizbang:DataProtection:StorageChange:CheckInterval` (default 30 seconds), and how long a rebuild that ended without
+  settling waits before another is queued is `Whizbang:DataProtection:StorageChange:RetryAfter` (default 5 minutes),
+  bound by both Postgres drivers. A value that is not a positive time span fails start with an error naming the
+  setting. Nothing to change: a service that sets neither keeps the timings it had.
+
+#### Rebuilds
+- **A perspective rebuild reads and records its streams a batch at a time (#2513).** Every rebuild mode (in place,
+  blue-green, named streams, and the blue-green catch-up passes) now reads the events of up to
+  `Whizbang:Perspectives:Rebuild:StreamReadBatchSize` streams (default 100) with one statement, and makes each read
+  beside them once per batch: the rows it re-derives, the purge markers of the missing ones and the commit sequences
+  of their events (through the registered `IPerspectiveStateSource`), and the cursor write of each flush (migration
+  556, `wh_complete_rebuilt_cursors`, used by both drivers' rebuild cursor completers). A blue-green rebuild's
+  statement count therefore grows with its batches, not its streams; a rebuild in place still writes each row with
+  its own statement. Each stream is folded exactly as before: the same per-stream order (stream version, then the
+  origin's order for received events), checkpoints, counts and progress, and a row that moves under its write is read
+  again on its own. A stream with archived data still reads its own events through the archive, and a store that
+  cannot read a batch (for example when an upcaster changes an event's type) falls back to one read per stream. Set
+  the key to 1 to read each stream on its own. `IPerspectiveRunner` gains `ReadRebuildEventsAsync` and
+  `RunRebuildWithEventsAsync`, both with defaults, so a hand-written runner keeps working unchanged.
+- **A rebuild in place writes its rows a batch at a time (#2522).** An in-place rebuild and a rebuild of named streams
+  now write the rows of each batch of streams they read together through the driver's write sink, the set-based write
+  the perspective worker already uses (prepare, one write per table and shape, complete), instead of one statement per
+  row. Its statement count therefore grows with its batches, not its streams, as a blue-green rebuild's already does.
+  Each row ends exactly as before: the same fold, stamp, cursor, counts and progress; a write the ordering guard
+  refuses is still reported already correct or refused and never rewound; a row that moves under the batch's write is
+  read again and written on its own; a purge is recorded before the batch removes the row; events an upcaster re-keyed
+  onto another row are folded with that row after the batch, as before. It follows the service's perspective write
+  mode: a service or perspective that writes per stream (`PerspectiveWorkerOptions.WriteMode`, or
+  `[PerspectiveWriteMode(PerStream)]`), a host whose driver registers no write sink (the Dapper driver), and a stream
+  read on its own (`StreamReadBatchSize` 1, archived data) keep writing each row on its own. No migration.
+- **A rebuild flushes the write-behind models of the perspective it rebuilds before it reads a row (#2533).** A
+  model a write-behind perspective held before a rebuild started is now written first, every model of the
+  perspective for a rebuild of every stream and only the named streams' models for a rebuild of named streams,
+  instead of being written after the rebuild and met by its row-version check. Nothing to change; the flush is
+  counted under the new `rebuild` reason of `whizbang.perspective.write_behind.forced_flushes`.
+- **A rebuild or rewind compiles each collective's expressions once, not once per row (Fixes #3048).** Folding a
+  collective into a row compiled its predicate and setters again for every row, about 657 microseconds per row and
+  collective (about 11 CPU minutes per million rows past one collective) on the JIT, and about 95 on the interpreted
+  path Native AOT takes. The replay now compiles each collective once per apply and model and reuses it for every row
+  after the first: a row outside the collective's cohort costs under a microsecond (about 5 interpreted), and a row in
+  it about 20 (about 35 interpreted, down from 1,160 and 130), most of it the handler building that row's spec from
+  its own copy of the event, so rows never share a value the event carries. The cache belongs to the scope's replay
+  applier and keeps at most `CollectiveReplaySpecCacheCapacity` collectives (default 4096, about 5.5 KB each, least
+  recently used out; zero keeps none); `whizbang.perspective.collective_replay.specs` counts the folds that compiled
+  and the folds that reused.
+- **A rebuild or rewind no longer rebuilds a collective's spec for every row when every value it sets is immutable
+  (Fixes #3055).** Since #3048 a replay compiles each collective once, but a row in the collective's cohort still had
+  the handler build that row's spec from its own copy of the event, so rows never share a value a later apply could
+  change in place. That rebuild was most of the cost of a row in the cohort. When every value a collective's setters
+  write is a string, number, Boolean, `Guid`, enum, date or time, strongly typed id, or a nullable of one, the replay
+  now folds every row with the values of the spec it compiled and does not ask the handler again: a row in the cohort
+  costs about 2 microseconds per collective on the JIT, down from about 20, and about 15 on the interpreted path Native
+  AOT takes, down from 29 to 49. A collective that sets a collection, an array, a record or any other type keeps
+  building each row its own copy, as before. The decision is made once per collective from the static types of the
+  setter arguments in its expression tree (no reflection, AOT-safe), and `whizbang.perspective.collective_replay.specs`
+  counts those folds under a new `result` value, `shared`.
+
+#### Storage
+- **A dictionary member on a perspective model stores, reads back and queries with no attribute or rewrite (#1911).**
+  A `Dictionary<K,V>`, `IDictionary<K,V>` or `IReadOnlyDictionary<K,V>`, at any depth (a member, a member of a
+  nested object or of a collection element, a dictionary's own value), is stored as an array of key/value objects in
+  the dictionary's order, `[{"Key":"a","Value":1}]`, by both Entity Framework's mapping and the atomic upsert. Entity
+  Framework no longer refuses the model. `m.Tags.ContainsKey(k)` is translated to a containment test the document's GIN
+  index can answer, and `m.Tags[k]` (for a scalar value) to a lookup over the pairs; anything else on a dictionary is
+  refused by Entity Framework at query time, never evaluated on the client. Reads accept the JSON object an earlier
+  release wrote, counted on `whizbang.perspective.dictionary_form_fallbacks`, and the stored-form phase rewrites object
+  form rows once per table (migration 544, journaled in `wh_stored_form_migrations` as `dictionary-pairs:<table>:...`).
+  A key that is a date or a structure is left as an object for the reader. WHIZ810 is retired.
+  **Upgrade:** a dictionary stored as one opaque document or promoted to a jsonb column with `[PhysicalField]` changes
+  from a JSON object to an array of pairs; anything outside the framework that reads it with SQL (`data->'Tags'->>'x'`,
+  a view, an index) must read the pairs instead (`data->'Tags' @> '[{"Key":"x"}]'`). A model rewritten by hand to a
+  list of key/value objects, or split out with `[PerspectiveStorage(FieldStorageMode.Split)]` and `[PhysicalField]`, to
+  satisfy WHIZ810 can go back to a plain dictionary; that is a model change of its own and needs a
+  `[StoredForm]` declaration if the stored name changes. A suppression of WHIZ810 can be removed.
+- **An archive location mismatch is handled as configured, and the location pin is stored normalized (#2141).** The
+  database keeps the location each archived record was written to (account endpoint, logical connection name,
+  container) and infrastructure controls where the objects actually are. The new setting
+  `Whizbang:Storage:AzureBlob:Archive:LocationMismatch` (the earlier `Whizbang:Archive:AzureBlob:LocationMismatch` is
+  still read, and the new key wins) decides what a record pinned elsewhere does after a restore, a storage
+  failover or a copy of the database to another environment: `Error` (the default) refuses the read, restore, delete or
+  write before any request reaches storage, so the archive stops until the location is repointed; `Warning` and `Info`
+  go ahead in the configured location and log the mismatch at that level, and the deletion queue deletes every queued
+  object from the configured container; `Ignore` goes ahead without comparing or logging. A location written another
+  way is the same location: surrounding whitespace, letter case, a trailing slash on the endpoint and the scheme's
+  default port (443 for https, 80 for http) are not a mismatch; another scheme, host, port, path, connection name or
+  container is. Migration 553 normalizes the stored locations (merging rows that turn out to be one location, so every
+  existing record keeps naming the location it meant), normalizes what the lookups and the repoint are given, and
+  normalizes every row written to `wh_archive_locations`, a repoint by hand included. A connection name that is only
+  whitespace is refused. **Upgrade:** `Whizbang:Storage:AzureBlob:Archive:VerifyLocation`, the earlier
+  `Whizbang:Archive:AzureBlob:VerifyLocation` and `AzureBlobArchiveOptions.VerifyLocation` are removed, and a
+  configuration that still sets the key fails at startup naming its replacement: remove it, and set `LocationMismatch` to `Ignore` where `VerifyLocation` was `false`.
+- **Stored event metadata no longer repeats the event id and the scope its row already holds (#2323).** A slim row
+  leaves out its message id when it equals the row's `event_id`, and its hop scope when that scope is the row's `scope`
+  column and nothing more; every read path of both stores rebuilds them from the row, so an event reads back exactly as
+  before, and rows written before and after this release coexist. A message id other than the event id, a hop scope
+  carrying roles, claims or principals, and full rows are kept as written. The write paths start trimming only once
+  every live instance of the service reads trimmed rows: each heartbeat records `stored_form_level` in its instance
+  row's metadata, and the new `metadata-trim-gate` maintenance step latches `wh_settings`
+  `metadata_trim_row_values` once every live instance records it. Until then rows keep the form an earlier release
+  reads, so a rolling update never hands an older instance a row it cannot read. History conversion follows the same
+  gate and trims the earlier slim rows once it opens; the trace store's answers put both values back. No digest
+  changes. `EnvelopeMetadata.MessageId` is no longer `required`, `EnvelopeMetadata.MessageIdOf(metadata, eventId)`
+  returns a stored event's message id, and `HeartbeatRequest.MetadataJson()` is the heartbeat's metadata with the
+  marker. Migration 537. **Upgrade:** nothing to do. The gate is one-way: once it has opened, rolling the library back
+  below this release, or starting an instance of an earlier release against the same database, is not supported.
+- **A read of a perspective model's stream id reads the row's id, not the document (#2423).** A `Select`, a sort, a
+  `GroupBy` key or selector, or a `Min` or `Max` over a model's `[StreamId]` property, in the row form
+  (`r.Data.OrderId`) or after `Select(r => r.Data)`, now reads the row's `id` column. A query whose other columns are
+  `[PhysicalField]` columns no longer reads, or de-TOASTs, each row's document just for the id, and a sort on the stream
+  id is served by the primary key. The runner writes a row at its stream id and seeds the model's `[StreamId]` from it,
+  so the value is the same for a model that keeps that contract. Filters are unchanged: they keep their document test
+  beside the primary key (#2303). **Upgrade:** a row whose document was written with a stream id other than its row id
+  now reads back its row id from such a query; nothing to change for a model that keeps the contract, and a second
+  physical column duplicating the primary key is no longer needed.
+- **A table larger than the online-rewrite budget is now rewritten, in a cycle of its own (#2434).**
+  `Whizbang:Workers:Maintenance:OnlineRewriteMaxBytesPerCycle` used to exclude any queued table larger than the whole
+  budget, so the largest tables (typically the event store and event body tables, which hold most of the index bloat)
+  were never rewritten. Now the maintenance cycle that reaches such a table before any other table rewrites it and
+  nothing else; one queued behind a table the cycle already took waits for a cycle of its own. A budget of `0` still
+  rewrites nothing. **Upgrade:** a cycle can now copy one table larger than the budget, so the database needs free disk
+  (and WAL headroom) of about that table's size while pg_squeeze or pg_repack runs. No setting restores the old
+  exclusion; a budget of `0` turns online rewrites off entirely.
+- **A perspective mixing ephemeral and durable events keeps a tip snapshot beside its reap-boundary floor (#2463).**
+  Since #2456 an ephemeral perspective's one snapshot is its floor, moved only by the reap-boundary bootstrap, so once
+  the floor was taken a mixed perspective got no fresh snapshot and a rewind replayed every durable event since the last
+  reap boundary. Such a perspective now keeps two kinds of snapshot. The floor is unchanged: only the reap-boundary
+  bootstrap writes or moves it, and it is folded from the floor below, never from a tip. The tip is written by the live
+  and rewind cadences, one per stream, kept only above the newest floor, and never counts as a floor for the reap, the
+  reap-driven snapshot targets or the destruction batch. A rewind restores the newest snapshot before its late event: the
+  tip when it is there and can be restored, otherwise the floor. A late event removes the tip at or above it, which was
+  taken without it, both when a cursor is flagged for it (a trigger, so every path and every instance version drops it)
+  and in the rewind itself. An eviction keeps the latest floor and the latest tip; a purge, a truncate and the other
+  removers take tips with the floors. Perspectives that apply only ephemeral or only durable events are unchanged.
+  Migration 620 adds `wh_perspective_snapshots.is_tip` (false for every existing snapshot) and redefines
+  `wh_perform_maintenance` and `_wh_evict_perspective_row_companions`. `IPerspectiveSnapshotStore` gains
+  `CreateTipSnapshotAsync`, `GetFloorSnapshotAsync` and `DeleteTipSnapshotFromAsync`, with defaults that keep no tips, and
+  `PerspectiveSnapshotFloor.IsTip`. **Upgrade:** nothing to change. A custom snapshot store keeps working and keeps no
+  tips; to give mixed perspectives a tip, implement the three members as the Postgres stores do.
+- **The database driver owns the archive's transaction; a storage provider only moves objects (#2503).** The archive
+  coordinator moved into `Whizbang.Data.Postgres` (`PostgresObjectArchiveStore`) and writes through the new
+  `IArchiveObjectStore` contract (put, get, delete, list, and the location it reaches). Its SQL, locks, manifest,
+  location rows, object names and locator are unchanged, so archives written before stay readable and a rolling
+  deploy beside the previous release works. A stream lifecycle policy that archives on a driver with no archive
+  coordinator (SQLite), or with an object store no coordinator writes through, now fails the start naming the missing
+  piece, rather than the first archive. A storage failure surfaces as `ArchiveObjectStoreException`, with the Azure
+  error inside.
+  **Upgrade:** `AzureBlobArchiveStore` is gone: code that resolved it (to call `RepointLocationAsync`) resolves
+  `IArchiveStore` and casts it to `IArchiveObjectCoordinator` (`Whizbang.Core.Archival`).
+  `ArchiveObjectCorruptedException` and `ArchiveObjectDeletionStep` moved from `Whizbang.Archive.AzureBlob` to
+  `Whizbang.Core.Archival`; `ArchiveSweepMetrics` moved to `Whizbang.Data.Postgres` (its meter name is unchanged).
+  Code that catches a storage failure from the archive catches `ArchiveObjectStoreException` instead of
+  `Azure.RequestFailedException`.
+- **A strong id inside a perspective document is stored as a UUID string, not `{"Value": ...}` (#2518).** On every
+  context that carries the Whizbang options extension (every generated perspective context), a `[WhizbangId]` is a
+  `uuid` scalar: Entity Framework and the atomic upsert both write it as the UUID string, the same as a `Guid` and as
+  the transport writes it, once every live instance reads that form (below), at any depth (nested objects, collection elements, dictionary keys and values, nullable
+  ids). This holds for the first model a process builds even when no code of the ids' assembly has run yet: the lookup
+  runs that assembly's module initializer. `Contains` over ids now translates, where before it threw. A read-model
+  property can change from `Guid` to a strong id with no change to the stored data.
+  **The switch waits for the whole fleet.** An earlier release's Entity Framework mapping cannot read the UUID string,
+  so each instance announces in its heartbeat that it reads it, under a marker of its own (`strong_id_document_level` 1
+  in `wh_service_instances.metadata`, `HeartbeatRequest.STRONG_ID_DOCUMENT_LEVEL`). The gate reads that marker alone:
+  `stored_form_level` stays 2, frozen with the two features already on it (#2323, #2625), and a later feature that waits
+  for the fleet takes a marker of its own, so two features never collide on one number. The
+  schema's gate, `wh_strong_id_document_gate`, latches
+  `wh_settings` `strong_id_uuid_string_documents` once every live instance does, asked at every start and every
+  maintenance cycle; until then both writers keep writing the object form every release reads. Once it is open each
+  instance switches its writes (`WhizbangIdDocumentForm`) and announces that too (`strong_id_document_form`), and the
+  rewrite starts only once every live instance writes the UUID string, so none writes the object form behind it. What
+  an instance announces decides, not its version: two prereleases of one release are told apart. The latch is one-way,
+  like the metadata trim gate: an earlier release started after it cannot read rows written since, and **rolling back
+  below this release once the switch has flipped is not supported**. Each check after the latch names any live instance
+  without that marker (a Warning when the set changes, and the `whizbang.perspective.strong_id_unreadable_instances` gauge,
+  tagged by instance, service and host), and the rewrite asks the gate before every batch, so such an instance joining
+  mid-run stops it. Operators read where a schema stands with `wh_strong_id_document_status()`, which never latches;
+  `wh_strong_id_document_unreadable_instances()` lists the instances that cannot read the new form. The form is decided
+  per schema: the upsert, collective setters and `ExecuteUpdate` write the UUID string into a schema once its own gate is
+  open, whatever the process's other schemas say, and each schema's heartbeat says what this process writes into it. A
+  schema with no gate (not yet migrated, or migrated by an earlier release) is held, so nothing writes the UUID string
+  into it. A save that writes rows into several schemas writes the UUID string only while every one of their gates is
+  open. A schema is known by the name the server gives its database (`current_database()`, asked once per host and
+  database name), not the connection string's, so a writer behind a pooler alias such as pgbouncer, or a coordinator
+  with a connection string of its own, sees the gate the check opened. Reading the form never takes a lock.
+  `ExecuteUpdate` sets an id in the form the fleet reads, decided each time the statement runs, and sets a null id as
+  JSON `null`, on a context without the extension too: the generated context's new `OnConfiguring` calls the base
+  context's, then `OnConfiguringExtended`, then gives the options the framework's query postprocessor when they lack it.
+  A context it cannot reach fails when its model is built, naming the fix: a pooled context without the extension, whose
+  options are frozen first, or a hand-written one that calls `WhizbangIdConvention.Apply(modelBuilder, this)` but never
+  `WhizbangIdConvention.Configure`. Each rewrite records its statement's content hash (develop's migration 568), so the
+  rollback gate judges it by content. One package, with no ordered pair of releases to deploy.
+  **The Dapper driver writes the UUID string and reads both forms.** Its store has always written the UUID string with
+  Whizbang's options, and the generated id converter read only that, so sharing one perspective table between Entity
+  Framework and Dapper instances was not supported before this release: each failed on the other's rows. The converter
+  now reads `{"Value": ...}` as well as the UUID string, so every reader on either driver reads both. The Dapper store
+  keeps writing whatever its serializer options write, the UUID string with Whizbang's (the gate governs the Entity
+  Framework writer, the only one an earlier reader could not follow), and its heartbeat says which from its first beat,
+  so a store built with an application's own options, which write the object form, holds the rewrite. It also asks the
+  gate at host start and each maintenance cycle.
+  Rows an earlier release stored in the object form are rewritten a batch at a time, each batch committed on its own
+  under the rewrite's own advisory lock (not the schema lock, so a starting instance's schema pass never waits on a
+  slice), with the last primary key it reached recorded in the journal (`strong-id-scalar:<table>:<shape>`
+  in `wh_stored_form_migrations`, new columns `resume_key` and `pass_rows_converted`, migration 562). Startup runs one
+  slice, within four fifths of the command timeout, and a maintenance step carries on from the recorded key until every
+  table settles, so a table of any size finishes and a restart redoes nothing. A table settles on a complete pass that
+  converts nothing, which also converts a row written behind the key meanwhile. Until every row is converted, both forms are read: the readers take either and count the old one on
+  `whizbang.perspective.identifier_form_fallbacks` (`StoredFormFallbacks.ScalarIdentifierRead` is replaced by
+  `ObjectFormIdentifierRead`), and every query that reads an id in SQL (equality, `Contains`, ordering, projection, a
+  collection element, a collection of ids, document containment in either containment mode, and the predicates of
+  `ExecuteUpdate` and `ExecuteDelete`) matches either form. The document index answers an id equality in both forms.
+  **Upgrade:** nothing to change for perspective documents. A strong-id property of your own entity outside a document
+  is a `uuid` column named after the property. An id an earlier release mapped as a complex type without configuring
+  it (inside a table-split complex type, or on a context without the extension) had the column its `Value` had,
+  `Depot_DepotId_Value`, and now has `Depot_DepotId`: run `migrations add`, which scaffolds the move as `RenameColumn`,
+  so the values stay. Whizbang's migrations model differ pairs each `<column>_Value` with `<column>` by name before
+  anything else, where Entity Framework alone pairs ids of one shape in name order: it would swap two ids' values, or
+  give a new id an existing id's values. A change of store type or nullability is an alteration after the rename. A
+  `<column>_Value` with no `<column>` to go to, which Entity Framework would rename to another column, fails
+  `migrations add`, naming both. Only a strong id's column counts: one in the live model by its type, one in the
+  compiled snapshot `dotnet ef` diffs from by its shape (`Value` alone, stored as `uuid`), so an id whose type was renamed
+  or deleted since is still one, and a value object such as `Money { Value, Currency }` is renamed as Entity Framework
+  pairs it. An id you configured (`ComplexProperty`, `HasColumnName`,
+  `HasConversion`) keeps what you configured. The rename is a deploy step, not a rolling one: instances of the earlier
+  release read the old column and this release reads the new one, so stop the earlier release's instances that use the
+  table, apply the migration, then start this release. The generated context now overrides `OnConfiguring`; a partial
+  class of yours that overrode it moves its body to the new `OnConfiguringExtended` (WHIZ711 names it). A hand-written
+  context that called `WhizbangIdConvention.Apply(modelBuilder)` passes the context, `Apply(modelBuilder, this)`, and
+  calls `WhizbangIdConvention.Configure(optionsBuilder)` at the end of its `OnConfiguring`, unless its options call
+  `UseWhizbangFunctions()`. A context whose options replace `IQueryTranslationPostprocessorFactory` with one of its own
+  derives that factory from `ContainmentPostprocessorFactory` (now unsealed, with a virtual `Create`) and its
+  postprocessor from `ContainmentPostprocessor`, calling `base.Process`; the model build names this when it fails. Hand-written SQL or containment queries that matched
+  `{"Value": "..."}` should match the UUID string instead. A LINQ query on an id's `Value` inside a document
+  (`Where(r => r.Data.OrderId.Value == guid)`) no longer translates, because `Value` is not a mapped member of a
+  scalar: compare the id itself (`r.Data.OrderId == orderId`). `WhizbangIdProviderRegistry.RegisterValueMember` and
+  `GetValueMembers`, which only the GraphQL id filter used to reach `Value`, are removed. A collection of ids in a
+  document (`List<TId>`) is stored as an array of UUID strings and `Contains` over it translates on a context with the
+  extension; a context without it cannot build a model that holds one. The atomic upsert leaves a null id out of the
+  document where Entity Framework writes the key as `null`; both read back, and query, as null.
+- **A stream's events are versioned in the order they were emitted or the origin wrote them, never by id (#2551).** An
+  id is time-ordered and never a stream position, and since #2520 and #2543 an id derived inside a handling sorts at its
+  cause, so an effect could sort ahead of the event that caused it. The event store numbered a batch's events per
+  stream by id, so a cause and its effect stored together took their versions the wrong way round. Now a stored batch
+  is versioned in emission order (its position in the batch the producer stores), the outbox strategies flush a stream
+  in the order its messages were appended instead of sorting them by id, "after a terminal event" and "the first event
+  decides the stream's kind" are judged by emission position, and a received stream is versioned in its origin's order
+  (each origin by the commit sequence it carries, dealt into its arrival slots, as a replay folds it), as is the
+  straggler that flags a perspective cursor for rewind. Only a received event that carries no origin position still
+  falls back to its id, placed among its origin's events the way a replay places it. The live paths follow the same
+  rule: the inbox fetch ranks a stream's received events by stored version and its commands by arrival (a new
+  `wh_inbox.arrival_position`), and returns the rank as `InboxBatchRow.StreamPosition`; the perspective read returns
+  each event's version (`StreamEventData.Version`, carried onto the envelope's `LocalStreamVersion`); and no worker or
+  runner re-sorts a stream by message id any more, ordering it through `StreamOrder` instead. Stored perspective work
+  is judged late against its cursor by stream version too (migration 578). The outbox drains in emission order too
+  (migration 579): each row takes its emission position as it is stored, and the claim's run, the fetch, the
+  continuation and the release of a failed row's run follow it, so the drain publishes a stream in the order it was
+  emitted and its continuation cursor is the last position published (`OutboxBatchRow.StreamPosition`,
+  `OutboxStreamCursor.LastPublishedPosition`). **Upgrade:** the public
+  `MessageOrderingExtensions` (`OrderByMessageId`) is removed; order a stream with `StreamOrder.InStreamOrder`, or keep
+  the order the read returned. Streams already stored keep their versions; a stream written after the upgrade by a
+  producer still on the previous version is versioned in the order its batches are listed, and the inbox rows already
+  queued keep the order they were dispatched in until now. Outbox rows already queued take emission positions in the
+  order they were drained in until now. A custom `IWorkCoordinator` that implements `ContinueOutboxStreamsAsync`
+  continues a stream after `OutboxStreamCursor.LastPublishedPosition`, and fills `OutboxBatchRow.StreamPosition` on the
+  rows it fetches; the drain publishes rows without one in the order they are returned.
+- **The pre-perspective stages fire for every event of a batch, once per perspective (#2551).** A perspective's
+  `PrePerspectiveInline` and `PrePerspectiveDetached` receptors fired for the first event of each batch the runner
+  folded, so a receptor of any later event in that batch never ran. Ordering the batch by id had hidden it whenever the
+  event a receptor waited on happened to sort first; in stream order it no longer does. Each event whose type has a
+  receptor at the stage is now announced, in the batch's order, as the documented once-per-event-per-perspective
+  contract says; the detached stage still runs on one dedicated thread per batch.
+- **The framework's rewind and rebuild events are kept for 14 days by default, down from 30 (#2585).** The default of
+  `Whizbang:Ephemeral:SystemEvents:Ttl` is now `14.00:00:00`, both for the TTL stamped on a new event and for the
+  grace the reaper measures from each stored event's creation time, so stored rewind and rebuild events older than
+  14 days are reaped after the upgrade. **Upgrade:** to keep the old retention, set
+  `Whizbang:Ephemeral:SystemEvents:Ttl` to `30.00:00:00`.
+- **A maintenance step is given the context of the pass it runs in, and is added with one call (#2752).**
+  `IMaintenanceStep.RunAsync` now takes a `MaintenanceRunContext`: what started the pass (`Trigger`: `FirstAfterStart`,
+  `Interval`, or `Direct` for a step run outside the cycle), how the idle gate let it through (`Admission`: `Settled`,
+  `Unmeasured`, `ForcedAfterDeferrals`, `Ungated`), when it started (`StartedAt`, on the host's `TimeProvider`), its
+  number in this process (`Pass`), this instance's `Role` (the maintainer duty's holder, or every instance), the
+  number of steps in the pass, the interval, the cycle's scoped `Services` and the shutdown `CancellationToken`. A step
+  with heavy, optional work can leave it for a settled pass, and work owed once per deploy can run on the first pass
+  after the start; a deferred tick is not a pass, so the first pass is the first that ran its steps.
+  `services.AddMaintenanceStep<TStep>()` registers a step scoped and once, however often it is called, and needs
+  nothing besides `AddWhizbang()`. `step.RunAsync(services, cancellationToken)` runs a step directly, with a `Direct`,
+  `Ungated` context. Each pass logs its trigger, admission and role (event 82, Information) and is counted on
+  `whizbang.maintenance.passes` (tags `trigger`, `admission`; every series exists at zero). The framework's own steps
+  take the new signature. **Upgrade:** a step of your own changes `RunAsync(IServiceProvider services,
+  CancellationToken cancellationToken)` to `RunAsync(MaintenanceRunContext context)` and reads `context.Services` and
+  `context.CancellationToken`; replace a hand-written `services.AddScoped<IMaintenanceStep, TStep>()` with
+  `services.AddMaintenanceStep<TStep>()`. A test that called `step.RunAsync(services, token)` keeps compiling through
+  the new extension. Nothing is stored or sent between instances, so a rolling deploy mixes versions safely.
+- **A read model's name is its read contract; how its rows are stored is internal (#2773).** `wh_per_<model>` (or a
+  `[PerspectiveTable]` name) is now a view the framework keeps over `wh_per_<model>__store`, the table that holds the
+  rows. A raw `SELECT` of the read model's name returns the same rows and the same values whatever storage layout the
+  framework chooses: a `[VectorField(Shared = true)]` field reads its vector from the vector table, so a consumer's
+  `embedding IS NOT NULL` keeps finding every row when sharing is turned on, part way through converting, and after it
+  is turned off. Once every live instance runs this release, an `INSERT`, `UPDATE` or `DELETE` against a read model's
+  name fails, naming it. The rolling deploy keeps every write of the previous release: the schema pass renames each
+  table to its store and puts a plain, writable view at its name in one statement, and the `read-contract-window`
+  maintenance step closes the window once the fleet is uniform (heartbeat marker `read_contract_level` 1). Indexes,
+  constraints and vector tables keep their names. Every framework statement addresses the store, and vector search over
+  a shared field still uses the vector table's index. A Dapper store or a collective table registered by the read
+  model's name writes its store.
+- **`<table>__read` is deprecated (#2773).** It stays for at least one release as a read-only alias of the read model's
+  name; move raw SQL to `wh_per_<model>`. An EF Core context maps a shared vector model's row to `<table>__rw`, a view
+  only the framework writes.
+- **Consumer EF Core migrations leave read models alone (#2773).** Every read model's row is mapped
+  `ExcludeFromMigrations()`, and the framework's migrations model differ leaves every `wh_per_` table out of a diff, so
+  `dotnet ef migrations add` scaffolds no create, drop or rename of a read model, from a new context or from a snapshot
+  an earlier release scaffolded with the read model's table in it.
+- **Breaking: tests and scripts that clear or alter a read model by its name (#2773).** `TRUNCATE` of `wh_per_<model>`
+  now fails (`"wh_per_<model>" is not a table`) and `DELETE` is refused as a write to a read-only read contract. Clear
+  read models with `SELECT <schema>.wh_clear_read_models();` (every read model of the schema) or
+  `wh_clear_read_models(ARRAY['wh_per_<model>', ...])`, which resolves each name to its store and refuses any name that
+  is not a read model. A script that alters a store's columns addresses `wh_per_<model>__store`, dropping the view with
+  `wh_drop_read_contract` before and defining it again with `wh_define_read_contract` after.
+- **The origin position fill catches up a large backlog (#2817).** A service that receives far more of an origin's
+  events than the fill places per maintenance cycle (10 requests of 500 by default, shared by every origin it audits)
+  held a backlog that only grew. Once one origin still holds at least
+  `Whizbang:StreamIntegrity:OriginPositionFill:CatchUpBacklog` received events without a position (default 10,000), a
+  cycle sends up to `Whizbang:StreamIntegrity:OriginPositionFill:CatchUpMaxBatchesPerCycle` requests (default 40)
+  instead of `MaxBatchesPerCycle`, and logs that it is catching up, naming the origin with the largest backlog. Each
+  request still names `BatchSize` events, so each answer's fill locks and rewinds no more than before; the step still
+  runs only in the idle-gated maintenance cycle. Set `CatchUpMaxBatchesPerCycle` to `MaxBatchesPerCycle` to turn it
+  off. Nothing to change.
+- **On .NET 11 the EF Core driver uses EF Core 11; on .NET 10 it keeps EF Core 10 (#3167).** The net11.0 build
+  references EF Core 11.0.1, Npgsql 11.0.0 and Npgsql.EntityFrameworkCore.PostgreSQL 11.0.0; the net10.0 build keeps
+  EF Core 10.0.16, Npgsql 10.0.1 and the 10.0.0 provider. The code that differs between the two EF Core lines is
+  compiled per framework, and CI runs the EF Core suite on both.
+  - **Upgrade:** a net11.0 consumer moves to EF Core 11 and its Npgsql provider, and to Microsoft.Extensions 11.0.1.
+- **A schedule more than about 49 days out no longer breaks the hosted schedule timer (#3167).** The timer threw on
+  every drain pass when the next occurrence was beyond its maximum due time; it now waits in steps.
+- **EF Core perspective rows avoid two EF Core precompiled-query defects that stop native AOT builds (#3176).** The
+  generated EF Core configuration now has EF Core use the property of every `PerspectiveRow<TModel>` member and of
+  every collection in a mapped document that has a setter, set member by member, never model-wide. Without it, EF
+  Core's query precompiler names accessors after the generic row type, and that code does not compile
+  (dotnet/efcore#40022). It also declares a field accessor for a `List<T>` that throws `BadImageFormatException` on
+  the first read (dotnet/efcore#40023). Models keep `List<T>`. A JIT build behaves as before.
+  - New warning WHIZ206, only in a native AOT build (`EnableAotAnalyzer`, which `PublishAot` and `IsAotCompatible`
+    turn on) of a project on the EF Core driver: a get-only or init-only collection in a mapped perspective document.
+    Give it a public setter (`{ get; set; }`); a private setter breaks the generated JSON context (CS0272).
+  - **Upgrade:** `PerspectiveRow<TModel>` members are no longer `required` or `init`. They are now `{ get; set; }`
+    (`Id`, `Data`, `Metadata`, `Scope`, `CreatedAt`, `UpdatedAt`, `Version`, `DeletedId`, `DeletedAt`). Object
+    initializers still compile. Code that relied on the compiler requiring a member in an initializer must now set it
+    itself.
+- **The SQLite driver's tables have the names every other driver uses (#3247).** The SQLite schema and stores now
+  create and use `wh_event_store`, `wh_request_response` and `wh_sequences`, and the SQLite initial migration
+  `wh_inbox` and `wh_outbox`, the names the PostgreSQL schema gives the same tables; they were `whizbang_*`. There is
+  no upgrade migration: a SQLite database created before this change keeps its `whizbang_*` tables, and the stores no
+  longer read them. The migration wizard (`whizbang-migrate`) and `whizbang schema generate` default to the same
+  `wh_` and `wh_per_` prefixes.
+- **The custom driver's starter schemas use the `wh_` table names (#3254).** The PostgreSQL and SQL Server starter
+  schemas in `Whizbang.Data.Dapper.Custom` create `wh_inbox`, `wh_outbox`, `wh_request_response`, `wh_event_store`
+  and `wh_sequences`, the names every Whizbang driver uses; they were `whizbang_*`. They are templates a custom
+  driver applies itself: the package does not ship them and Whizbang never runs them, so no database is changed. A
+  driver that copied an earlier template keeps its own table names.
+- **A perspective row's scope is mapped as one converted jsonb value on every build and EF Core line, so a native AOT
+  executable can read it (#3297).** EF Core before 12 cannot read a JSON complex collection in a native AOT executable
+  (dotnet/efcore#40026), and the scope's extensions and allowed principals are two. The scope is stored key for key as
+  before, so no data changes and old and new instances read each other's rows, and the storage is the same whether a
+  service runs native or just-in-time, so a service can move between the two without touching its data. Every query
+  over the scope still translates with the same rows: a filter or projection over its extensions or allowed principals
+  reads two new table functions, `wh_scope_extensions` and `wh_scope_allowed_principals` (migration 1716, new objects
+  only), which the planner inlines, and a tenant filter or an allowed-principal test is still a containment test the
+  scope's GIN index answers. An update still leaves the scope out of its `SET` list. Once every supported EF Core line
+  reads complex collections natively, the scope can be mapped as a complex property again with no data change.
+- **A string member of a converted scope's text, such as `Scope.TenantId.Length`, reads the text (#3297).** It compiles
+  to `length(...)` of the tenant, as on the complex mapping, rather than to a path one level deeper into the scope that
+  matched no row.
+- **A perspective row's soft-delete key is a property native AOT can map (#3319).** The key was a private field, and
+  EF Core's query precompiler cannot name a field accessor of the generic row (dotnet/efcore#40022), so a native
+  publish did not compile. It is now `PerspectiveRow.StorageOnlyLifeKey`, a public settable property hidden from
+  IntelliSense, never serialized, and not mapped by convention: only the generated configuration maps it, as the same
+  `deleted_id` key column, so a hand-configured context's model is unchanged, there is no migration, and old and new
+  instances read each other's rows. `DeletedId`, `DeletedAt` and `IsDeleted` behave exactly as before, and no GraphQL
+  object, filter or sort type offers a field for the key. Do not read or set it from application code.
+- **The end-of-life step has several streams in flight, so a backlog clears sooner (#3379).** The step archived one stream
+  at a time, and each one waited for storage and, on the maintenance lane, for a new database session for every call. Up to `Whizbang:StreamLifecycle:MaxStreamsInFlight` streams (default 8) are now in flight at once. Only sending
+  their objects to storage overlaps; the database work of all of them runs one call at a time on one session the step
+  keeps open for its run, so it needs no more connections than before, whatever the limit. What each stream goes through
+  has not changed: the gates, its final snapshots, the destruction hook, the archive, the record. One stream's failure
+  still defers only that stream, and a step that is stopped leaves each stream archived or as it was. Archives kept in the
+  database, purges and version caps gain from the one session; there is nothing of theirs to overlap. Each stream now gets
+  a service scope of its own, so an `IDestructionHook` registered per scope is a new instance for each stream.
+  **Upgrade:** nothing to change. Set the limit to 1 to dispose of one stream at a time.
+
+#### Audit
+- **An audit record the system event emitter stores locally is stored on its own id, as every other audit
+  record is (#2331).** `EmitEventAuditedAsync`, `EmitCommandAuditedAsync`, and an `EventAudited` or
+  `CommandAudited` given to `EmitAsync` (the path every command audit takes) appended the record to its
+  tenant's audit ledger stream, so an audit perspective folded a tenant's whole trail into one row and every
+  append of the tenant took one stream lock. They now append it on the record's own id, the stream a receiver
+  stores a record on that the outbox path ships. The ledger stays the lane audit records travel and are
+  ordered on, and `SystemEventStreams.StreamFor` now returns the record's id for an audit record. Records
+  already stored stay where they are; a perspective or reader that selects audit records by type finds them
+  all. **Upgrade:** code that read audit records back from `AuditLedger.StreamFor(tenant)` in the event store
+  reads them by type instead (an audit perspective, or a type-filtered read).
+- **Command auditing now emits `CommandAudited` (#2470).** `EnableCommandAudit()` registered a pipeline behavior that
+  nothing ran, so no command was ever audited. Command audit now runs at the gate every receptor invocation passes
+  (local invoke, send, cascade, inbox delivery and every other lifecycle stage), after the receptor interceptors
+  allowed it: one `CommandAudited` per receptor admitted to handle a message that implements `ICommand`, written
+  before the receptor runs, so a command whose receptor fails is still recorded. A denied receptor, an event, an
+  unmarked message and a type with `[AuditEvent(Exclude = true)]` are not audited. The record carries the tenant and
+  user of the scope the receptor sees and the envelope's correlation and causation ids; `ResponseType` is null. A
+  synchronous receptor's record is emitted fire-and-forget (a failure is logged and counted); every other receptor
+  waits for its record. `AddSystemEvents(o => o.EnableCommandAudit())` is enough; a host without command audit pays
+  nothing per message. **Upgrade:** `IPipelineBehavior<TRequest, TResponse>`, `PipelineBehavior<TRequest, TResponse>`
+  (namespace `Whizbang.Core.Pipeline`) and `CommandAuditPipelineBehavior<TCommand, TResponse>` are removed: the
+  dispatcher never ran a pipeline behavior, so an implementation never ran either. Move cross-cutting work that must
+  run before a receptor to an `IReceptorInterceptor`. A command type that should be audited must implement
+  `ICommand`.
+- **A consumer's integrity seal now advances through the longest fully proven prefix of an audit window, not only
+  when the whole window matches (#2865).** One undecided or mismatched bucket used to hold the seal at the window's
+  start, so cuts and archives waiting on the seal waited for every position below it too. When a window starting at
+  the seal does not match, the consumer asks the origin for the first part of it from the seal and keeps halving:
+  a part that matches is sealed, a part that does not is narrowed again, so the seal ends exactly at the first
+  position that is not proven, after at most the binary logarithm of the window's width in asks. "Sealed through N"
+  means every position below N is proven. A part's match is not remembered as a full match and heals no type lane,
+  and it never walks on or asks for a repair: the window it narrows already did. The ask and its answer carry a new
+  optional field, `NarrowingUntil`; an origin that predates it answers the part as a bounded window, which still seals
+  what matched, and an older consumer ignores it. No rule version changes. No action is needed.
+- **A narrowed seal is pinned, so a window stuck at a gap is not narrowed again every audit (#2865).** When narrowing
+  stops at the first unproven position (the seal), the consumer keeps the seal and its own fold of that one position
+  and what its integrity exclusions remove or leave pending there (migration 982, one row per origin). While all of it
+  is unchanged and the pin is younger than `Whizbang:StreamIntegrity:MaxAskSkipMinutes`, the next audit asks nothing
+  more to narrow the window; when any of it moved (a repair landed, a position was filled, an event was excluded, a mark
+  was settled) or the pin aged out, it asks that one position first. An origin forgotten under #2866 loses its pin too.
+- **A cut waits at every lane position a row has (#2865).** A superseding row that inherited its key's place from a
+  deleted copy is counted in the digest windows at that place, which can lie above its own stored sequence when copies
+  are ordered by version. The cut gate and the record of a held cut compared the stored sequence only, so such a row
+  could be truncated or archived while the window it is counted in was not proven. Both now use the higher of the two
+  positions (migration 981); every other row is unaffected.
+- **A superseding key is counted once in each lane that holds a copy of it: integrity rule semantics 4, with the floor
+  raised to 4 (#2865).** A key whose copies came from more than one origin was counted only in the lane of the oldest
+  copy across lanes, so every other lane read one slot short of its origin's answer for good, and a service that held
+  another origin's older copy of a key it writes answered its own lane one slot short. Each lane now counts its own
+  oldest copy at its position; an inherited place passes only within a lane; the reaper removes a copy only for a newer
+  copy of its own lane, so it never moves a digest; and a cut of a lane's last copy carries that lane's count. Migration
+  987 applies the rule, and migration 988 recounts, once, the streams that hold a key in more than one lane, bumping the
+  origin generation when this service's own lane moved so its consumers re-verify. This changes what a digest means
+  across history (a class D step), so rule semantics versions 2 and 3 are dropped, with the owner's approval recorded in
+  `rule-versions.txt`. **Upgrade:** a service on this release pauses its integrity pairs with services on releases that
+  run rule semantics 2 or 3 (logged as the two sharing no rules version); nothing is compared, reported or repaired for
+  such a pair, and it resumes on its own once both run this release.
+- **A superseding key a cut carried is not counted again when a newer copy of the same lane arrives (#2865).** The cut
+  carried the key's count at its first copy's place; the newer copy was then judged its lane's first copy and counted
+  too, so the lane counted the key twice where its origin counts it once. Migration 989 records each key a cut carries
+  per lane (`wh_carried_slots`); the record stands for the lane's oldest copy until that copy is restored, so neither
+  emit chain, recompute nor later cut counts the key again.
+- **A copy counted at a place inherited from another lane before rule semantics 4 moves to the place its origin counts
+  the key at (#2865).** Nothing in a store tells such a place from one inherited within the lane, so the audit found the
+  windows differ and repair could not help. Migration 990 carries the place on the origin-position exchange: an origin
+  answers where it counts a superseding event's key in its own lane (`OriginPosition.SlotPlace`), the maintenance
+  cycle's position fill asks for every copy at an inherited place not yet confirmed (once per
+  `OriginPositionFill:UnknownRecheckAfter`), and a copy at another place moves to the origin's, with the sealed epochs of
+  both places refolded. An origin on an older release answers no place, and nothing moves.
+- **A key a lane counted twice before carried keys were recorded is recognized and counted once (#2865).** Two equal
+  slots cancel in a digest, so such a stream bucket differs from its origin's by exactly that slot's lanes while
+  counting one event more. Migration 991 lets the stream-level compare recognize exactly that shape: when the bucket
+  carries something and a copy it counts is that slot, the key is recorded carried, the stream's digests are healed and
+  the copy's sealed epoch refolded, and the bucket matches its origin's with nothing reported or repaired.
+- **The paced repair drain admits new deficit buckets by its free room, not 25 per comparison (#2931).** With the drain
+  on, one comparison added at most `MaxAutoRepairRequestsPerAudit` (25) new deficit buckets to the drain and deferred the
+  rest to a later audit, even when the drain was idle: a 2,300-bucket backfill took about 92 hourly audits to enter repair
+  while the seal waited. A comparison now admits new buckets up to the drain's free room (the headroom under
+  `MaxRepairDrainBacklog`), at most `Whizbang:StreamIntegrity:MaxRepairDrainAdmissionsPerComparison` (new, default 500,
+  one manifest chunk, at least 1). The drain's own pace still bounds what the origin is asked for.
+  `MaxAutoRepairRequestsPerAudit` keeps bounding the repair requests a comparison sends itself when the drain is off.
+  **Upgrade:** a host that lowered `MaxAutoRepairRequestsPerAudit` to slow the drain's intake sets the new key instead.
+
+#### Startup
+- **An explicitly configured feature whose capability the probe cannot read now stops startup (#2499).** When the
+  `Capabilities` startup step probes and a capability that an explicit setting requires still reads `Unknown` (the
+  probe failed, or the server would not say, for example a role that cannot read `shared_preload_libraries`), the
+  step probes again up to three times, after 1, 2 and 4 seconds, logging a warning before each. Still `Unknown`
+  after the last retry, the verdict line is an error and the instance stops with exit code 4, as it already did for
+  a capability known not to be usable. Before, it only warned. A requirement that is on by default still degrades
+  with a warning and is never retried; with `Whizbang:Capabilities:ProbeOnStartup = false`, or for a capability no
+  registered provider describes, an explicit requirement still warns. `CapabilityVerdict.Evaluate` takes a third
+  argument, `probed`. **Upgrade:** give the identity the library connects as what the probe needs to read the
+  capability (for Postgres, a reachable database and, for an extension that needs preloading, `pg_read_all_settings`
+  so it can read `shared_preload_libraries` and `wal_level`), or remove the setting that turns the feature on. A caller of `CapabilityVerdict.Evaluate` passes `probed: true` when the
+  statuses come from a probe.
+- **The startup rollback gate judges a recorded schema change by what was applied, and makes two decisions: one for
+  the W! migrations and one for the application's schema (#2553).** A change the ledger records counts as applied
+  since this version only when this build does not produce the same name with the same content hash; a change this
+  build defines identically is current, whatever version applied it. A database restored from another environment,
+  whose ledger records a SemVer-higher application version than this build's (for example `1.63.0-rc.3` recorded,
+  against a preview build's `0.0.0-preview.x`), now migrates or serves instead of standing down forever. A change this
+  build does not define is judged by who applied it, as before, and a newer version online still stands the whole
+  instance down. Stored-form and temporal-form conversions now record a content hash too (migration 568), and a
+  conversion recorded before that is identified by its name: current when this build declares a conversion of that
+  name. The W! migrations and
+  the application's schema are then judged apart, each with its own verdict and reason, logged on its own: the W!
+  migrations run first; when they stand down nothing runs, and an application stand-down never blocks them, so the
+  W! migrations apply and the instance then stands down, naming the application's changes. The instance serves only
+  when both sides can. The incompatibility override and the lossy rollback switch can be scoped to one side with
+  `Whizbang:Startup:Platform:OverrideIncompatibility`, `Whizbang:Startup:Application:OverrideIncompatibility`,
+  `Whizbang:Startup:Platform:AllowLossyRollback` and `Whizbang:Startup:Application:AllowLossyRollback`; the shared
+  keys keep meaning both sides. Serving the application's schema as it is no longer skips the W! migrations.
+  `EnsureWhizbangInitializedAsync` throws `SchemaStandDownException` when the application side stood down, after
+  applying the W! migrations, naming the side and its reason.
+  **Upgrade:** nothing to change for a host that uses the drivers' registrations. One behavior to expect: the shared
+  `Whizbang:Startup:OverrideIncompatibility` on an incompatibility that is the application's alone now serves the
+  application's schema as it is and still runs the W! migrations (the verdict is Serve or Migrate, where it was
+  Current with nothing applied); that is the per-side decision, not a regression. Code that builds an
+  `EFCorePostgresStartupAssessor` itself passes a `SchemaGateOverrides` (`UpgradeOrder.ReadOverrides(configuration)`)
+  in place of the two booleans; code that builds a `SchemaRollbackRequest` passes the `RollbackPlan` in place of
+  `AllowLossy`, and what this build defines (`IReadOnlyDictionary<string, string>` of ledger name to content hash);
+  `UpgradeOrder.AppliedSince` takes that dictionary too (null judges by version alone).
+- **The Dapper driver elects one schema migrator, through the same election as the EF Core driver (#2561).** On a
+  rolling start, one Dapper instance applies the bootstrap closure, registers, wins the migrator duty and migrates;
+  every other instance registers, votes, waits on the migrator's duty with its schema-ready gate shut, and then
+  serves without taking the schema lock or running a pass of its own. A waiter whose migrator dies mid-migration
+  votes for the duty and finishes the work. On either driver, every start checks the stored perspective registry
+  against what its build declares (no hash covers it), and reconciles it only when it differs: a hash-clean restart,
+  a schema found current, a waiter, and a restored database included. A Dapper start on a current schema no longer
+  rewrites a registry that already matches. The Dapper start now reports Elect (voting, then the outcome) instead of
+  skipping it, and reports each committed migration file to `ISchemaInitializationObserver.OnSchemaStepCommittedAsync`.
+  The election itself is shared runtime code (`MigratorElection`), which the EF Core driver's generated initializer
+  now calls instead of carrying its own copy. Nothing to change.
+- **A role lapses only when another live instance can take it (#2593).** A sole instance whose holder loop stalls past
+  its progress window keeps its roles and their epochs instead of losing them and winning them back after a cool-down;
+  the cool-down is answered only while a peer that could take the role exists. In a fleet of two or more, a live peer
+  that votes still takes over a stuck holder at the next epoch, and a holder the liveness rule calls dead still lapses
+  at its lease. The `roles` health component reports a stalled sole holder Degraded ("stalled with no peer to take
+  over"), `wh_role_assignment_status()` gains a `stalled_without_successor` column, and the
+  `whizbang.roles.stalled_without_successor` meter counts each read that found one. A healthy sole holder reads
+  Operational: having no peer is not a fault. **Upgrade:** nothing to change; alert on the new health detail or meter
+  if a single-instance service should be restarted when its holder stalls.
+- **Every role is declared once, and an undeclared role is refused (#2594).** The framework's roles (the migrator, the
+  maintainer, the commit-order stamper, the partition assigner and the perspective-rebuild family) are declared in the
+  new `RoleCatalog`; a host declares its own with `services.AddWhizbangRole(name, RoleKind.Standing or Episodic)`, or a
+  family with `AddWhizbangRolePrefix`. A standing role declared this way is also held by the holder loop and reported by
+  the `roles` health component. The Postgres role elector refuses a role nothing declared (`DutyRefusal.Refused`, naming
+  `AddWhizbangRole`) before any statement runs, and a guard test fails any acquire call in the framework that names an
+  undeclared role. **Upgrade:** a startup step whose `RequiredCapability` is a duty of your own, or code that calls
+  `IDutyElector.TryAcquireAsync` with your own role name, declares that role with `AddWhizbangRole`; a role already
+  listed in `RoleAssignmentOptions.Roles` counts as declared.
+  `RoleAssignmentOptions.IsEpisodic` is now an instance member that reads the catalog (`RoleAssignmentOptions.Catalog`,
+  filled from the registered catalog), so a role declared episodic is held only by the work that asks for it; call it
+  on the options value instead of the type. Leases are unchanged: the migrator alone keeps its longer default lease.
+- **Heavy startup work is capped across the fleet, and shared work runs once per schema per build, on both Postgres
+  drivers (#2596).** Each unit of work the Converge stage runs on every start is declared with a scope: the perspective
+  registry check and the perspective storage settings change state the whole schema shares (`PerSchemaPerBuild`), the
+  managed-object reconcile and the analyze of newly indexed tables are per instance (`PerInstance`). The first start of
+  a build runs the shared work and records it in `wh_startup_work` (migration 630); every other start of that build skips
+  it while a live instance runs it and after it finished. A run that fails or leaves something behind releases its
+  claim, so the next start runs it again; a claimer that is no longer live is taken over; another build (a rollback
+  included) runs it again, and so does a start whose own schema pass applied anything. While any of its heavy work
+  runs, an instance holds one of `MaxConcurrentHeavyStarts` heavy-start permits (default 2, per schema; a permit of an
+  instance no longer live is free). Past the cap a start waits in Converge, saying "waiting for a heavy-start permit (N
+  of N held across the fleet)", and after `PermitWaitLimit` (default 5 minutes) runs without a permit at Warning. All
+  three options bind from `Whizbang:Database:StartupWork` (`MaxConcurrentHeavyStarts`, `PermitPollInterval` default 1
+  second, `PermitWaitLimit`). An older release neither takes permits nor reads the record, and runs as before; a newer
+  instance on a schema without the functions runs uncapped. **Upgrade:** nothing to change. A storage setting changed by
+  hand on a perspective table is now brought back in line by the first start of the next build, not at every restart;
+  raise `MaxConcurrentHeavyStarts` if a large fleet should start faster.
+
+#### Messaging & delivery
+- **An inbox row waiting for its stream's head says so (#1630).** A received event that sorts after an earlier event
+  of its stream that is not yet stored (and that this instance does not hold) is held back, unstored and undispatched,
+  so the stream is stored in the producer's order. Such a row used to read as a fresh row, and once its lease ran out
+  and another claim took it, as a dispatch cut off ("ended without a reported outcome ... process terminated
+  mid-dispatch", `LeaseExpired`), although nothing was dispatched. It now records
+  `MessageFailureReason.AwaitingStreamHead` (30) in `wh_inbox_state.failure_reason`, with an error naming the stream
+  and when the wait began; the state is cleared when the row is stored, and the wait is still not charged an attempt.
+  A lapse during the wait is no longer recorded as `LeaseExpired`, and a row that carried that record from an earlier
+  release while waiting shows the wait instead. Operators can list waiting rows with
+  `SELECT stream_id, error FROM wh_inbox_state WHERE failure_reason = 30`. Nothing to change in consumer code; a
+  dashboard or query that groups inbox rows by failure reason gains the new value.
+- **A `[StreamId]` reached through an interface resolves, and an ambiguous one is a build error (#1908).** Stream-id
+  resolution is keyed by a message's concrete type and the property it actually exposes, through one lookup on its
+  type instead of a chain of type checks whose order decided the answer. A type with no `[StreamId]` of its own now
+  takes one declared on an interface it implements, read through the property that implements it; before, an
+  interface's `[StreamId]` was ignored and the message had no stream id. A type that gets `[StreamId]` from two or more
+  sources naming different properties (two interfaces, or an interface and a base class) and declares none of its own
+  is reported by the new error WHIZ036 and gets no stream id. **Upgrade:** for a type WHIZ036 reports, declare
+  `[StreamId]` on the property of that type that is its stream id.
+- **RabbitMQ: a dead-lettered message lands only in its own service's dead-letter queue (#2421).** The dead-letter
+  exchange was a fanout that every subscriber's dead-letter queue on an exchange was bound to, so a poison message from
+  one service's queue was copied into every other service's dead-letter queue and recorded in every other service's
+  dead-letter store. Each exchange now has one direct dead-letter exchange, `{exchange}.dlx.direct`; every queue sets
+  `x-dead-letter-routing-key` to its own dead-letter queue name (`{queue}.dlq`), and each dead-letter queue is bound
+  only on that key. **Upgrade:** RabbitMQ cannot change a queue's arguments in place, so a queue declared by an earlier
+  version is deleted and declared again at startup, but only when it is empty and has no consumers. A queue that holds
+  messages or still has a consumer (an instance of the earlier version) is not touched: startup fails with an error
+  naming the queue. To upgrade such a queue, stop every instance still consuming from it, move or drain its messages,
+  delete it, then start the new version. Plan the upgrade as a stop-then-start deploy of each service, not a rolling
+  one. The earlier fanout `{exchange}.dlx` keeps working for services not yet upgraded and is deleted automatically
+  once no dead-letter queue is bound to it.
+- **An event a receptor publishes explicitly, and the stream a `[GenerateStreamId]` message starts, now take ids
+  derived from what caused them (#2520).** Inside a receptor's handling, `IDispatcher.PublishAsync` (both overloads)
+  derives the event's id from the handling exactly as an event the receptor returns has since emission identity: from
+  the handled message, the service, the handler, the event type and the ordinal of the emission within the handling,
+  which returned and published events now share. A `[GenerateStreamId]` message, returned or published, starts a
+  stream whose id derives from the message's own id (`GeneratedStreamIdentity`): it sorts with that message and stays a
+  version 7 id. A retry of the handling (a lapsed lease, a completion that never committed, a repair that re-runs a
+  receptor) therefore re-derives every id, the stored copies of the first run absorb the second run's, and no second
+  stream is started. Before, each run published again to every subscriber and started a new stream. A publish outside
+  any receptor (an API endpoint, a background service) still mints a fresh id. **Upgrade:** nothing to change. An event
+  published inside a handling now carries the handled message's time in its id, as a returned event always has, so
+  ordering such events by id orders them by their cause; order a stream by its version. A handling whose first run
+  happened before the upgrade and is retried after it publishes once more, as before.
+- **Two services on different integrity rule versions keep comparing, under the highest version both support
+  (#2615).** Before, a pair whose services ran different rule versions stopped integrity until both upgraded, for as
+  long as the two deployed apart. Now every integrity message advertises the range of rule versions its sender
+  supports (rule semantics 2 to 3 and eligibility SQL 1 to 2 on this release) with its type hashes in each supported
+  form, and the pair compares under the highest version both support, from either end. A service on a release before
+  this one, which advertises a single version, is understood: messages to it are stamped under its version once it is
+  known, and checkpoints are stamped under the oldest version a consumer was seen on within
+  `Whizbang:StreamIntegrity:PairGuard:BroadcastVersionLookback` (default 1 day), or the floor before any. After a
+  restart of a service on this release, its first ask to a service on an older release is stamped at its newest
+  version, and the older service stops the pair once, until the next ask, which is stamped under the version learned
+  from its reply: a release from #2588 on logs a Warning pause, v0.4521.0 and earlier log an Error halt (and the halt
+  alert if it lasts past `PairGuard:HaltedAlertAfter`). A pair pauses only when the two share no version (one is older
+  than the other's floor, or newer than the other's newest), and the pause names both ranges and which side must
+  upgrade; a release that sends no rule fingerprint is halted as before. New metrics:
+  `whizbang.stream_integrity.pair_rules_version` (the version each pair compares under) and
+  `whizbang.stream_integrity.pair_rules_version_changes`. Older rule versions are kept on purpose: dropping one needs
+  the maintainer's approval, recorded in `src/Whizbang.Rules/rule-versions.txt`. Migration 906 adds the peer's
+  version range to the kept pair halts. **Upgrade:** a custom `IRuleFingerprintSource` implements `Supported` and
+  `RulesFor(eventTypes, semanticsVersion)` (the one-argument `RulesFor` is now an extension), and
+  `IntegrityPairGuard.Stamp` is replaced by `StampFor(peer, side, eventTypes)` and `StampBroadcast(eventTypes)`.
+
+#### Work coordination, perspectives & sagas
+- **An event listed only by a custom perspective interface is a build error even when that interface declares its own
+  `Apply` (#2493).** A custom interface that extends `IPerspectiveBase` and declares, for example,
+  `TModel Apply(TModel, TEvent)` silenced WHIZ117, yet the generated runner calls `Apply` only through
+  `IPerspectiveFor`, `IPerspectiveWithActionsFor` and `IGlobalPerspectiveFor`, so that `Apply` never ran and the
+  event was silently not applied (a class implementing only the custom interface got no runner at all). WHIZ117 now
+  reports such an event at the perspective. **Upgrade:** list the event under one of the three built-in interfaces as
+  well (or instead); the existing method satisfies `IPerspectiveFor` when it returns the model and
+  `IPerspectiveWithActionsFor` when it returns `ApplyResult<TModel>`. Support for custom perspective interfaces with
+  their own `Apply` contract is still planned.
+- **A flush reads each message's payload once for its five Distribute stages (#2496).** PreDistribute (detached and
+  inline), Distribute (detached) and PostDistribute (detached and inline) each parsed the stored payload again, five
+  parses of the same bytes for every outbox and inbox message of every flush, whether or not a receptor existed for the
+  stage. The stages of one flush now share one parse, and each still receives an envelope of its own, so hops and stamps
+  one stage adds are not seen by another. Nothing is kept after the flush, and a payload that could not be read is read
+  again by the next stage. One flush of 64 messages with a 1 KB payload allocates about a third of what it did and takes
+  about half the time. **Upgrade:** the stages of a flush now receive the same payload object, so a Distribute-stage
+  receptor that modifies the payload in place changes what the
+  later stages of that flush see. Treat message payloads as immutable (records or init-only properties); a receptor
+  that needs a changed copy makes one.
+- **The published partition map now owns every stream by default, and a rebalance hands a moved partition over instead
+  of moving it under a running owner (#2557).** `PartitionAssigner.OwnershipByMap` defaults on and binds from
+  `Whizbang:Database:PartitionAssigner:OwnershipByMap`. The assigner still turns a service's switch on only once every
+  live instance of that service supports the mode, so a rolling deploy of mixed releases keeps the stored-owner rules
+  until the last old instance is gone. In map mode, a publish that moves a partition away from a live owner sets it
+  handing over, with the next owner and a deadline (`Whizbang:Database:PartitionAssigner:HandoverDeadline`, default 30
+  seconds, judged on the database's clock); nobody claims it meanwhile. The old owner's handover worker waits until no
+  stream of the partition is being worked, saves its write-behind models there (flush reason `handover`), lets its queued
+  writes land, and acknowledges, which releases its unstarted rows and moves the partition to the next owner at a raised
+  epoch. Past the deadline the assigner completes the move itself and releases what the old owner held; the old owner's
+  late writes are then fenced (#2556) and its held models dropped, not written. A stopping instance hands its partitions
+  over before it deregisters (graceful leave), and a lease renewal no longer keeps a row of a partition the instance no
+  longer owns. Every flip takes its ownership rows in partition order, as every write that holds several partitions
+  does, so a flip waits for a write and never deadlocks against it. Migrations 571 and 581. **Upgrade:** nothing to configure; set `Whizbang:Database:PartitionAssigner:OwnershipByMap`
+  to `false` to keep the stored-owner rules. An implementation of `IPartitionAssignmentStore` takes the handover deadline
+  in `PublishAsync` and implements `CompleteExpiredHandoversAsync`; `IWorkCoordinator` gains
+  `GetPartitionsHandingOverAsync`, `AcknowledgeHandoverAsync` and `GetLeaveStatusAsync`, whose defaults hand nothing over.
+- **A join or leave moves about 1/N of the partitions, once membership settles (#2558).** The published partition
+  assignment now carries an explicit map of the 10,000 partitions to its members, and every claim reads it. The
+  elected assigner changes the map incrementally: a joining instance takes about 1/(N+1) of the partitions, evenly
+  from the others; a leaving instance's partitions are spread evenly over the rest; nothing else moves. Before, every
+  join or leave moved nearly all partitions. Membership changes are collected for a settle window
+  (`Whizbang:Database:PartitionAssigner:SettleWindow`, default 5 seconds) before one map is published, so a rolling
+  deploy moves a little per instance instead of reshuffling on every heartbeat. A new assigner continues from the
+  published map, and an instance is given partitions only once its startup reports ready. The assigner's other
+  options `AssignmentLease` and `RepublishInterval` now bind from the same section. Migrations 564 and 566.
+  **Upgrade:** an implementation of `IPartitionAssignmentStore` takes a `PartitionMap` in `PublishAsync` where it took
+  the member list (`map.Members` is that list), and `PartitionAssigner.Evaluate` takes how long the membership has
+  been unsettled. During a rolling deploy, instances of the previous release publish without a map and the claims
+  then rank by modulo exactly as before.
+- **The Dapper driver elects its exclusive duties and runs the partition assigner, as the EF Core driver does
+  (#2559).** Both Postgres drivers now register role assignment and the elected partition assigner through one shared
+  registration, and a test fails if either stops doing so. On Dapper, the claim presents the published partition map
+  instead of every instance ranking its peers itself, so the published assignment is the one source of stream ownership
+  on both drivers. These duties now run on one elected instance instead of on every instance: the maintainer (the
+  maintenance sweep and its steps such as partition maintenance, saga claim and claimed emission pruning, the
+  integrity audit, checkpoint and delivery work, subscription backfill, origin reattribution, the repair drain, and
+  the table rewrite at startup), the blue-green
+  rebuild guard of each perspective table (a second rebuild of a table on another instance is refused as in flight), and
+  the partition assigner. When the holder dies, a surviving instance takes the duty over once the holder's lease lapses.
+  Schema migration on Dapper now elects one migrator too (#2561). The coordination connects with the
+  driver's connection string unless `Whizbang:Database` names another, and a `roles` health component is reported.
+  **Upgrade:** nothing to change in code. A Dapper service that watched the maintainer's work on every instance now
+  sees it on the one instance holding the `maintainer` role (the `roles` health component names it).
+- **`PartitionAssignerOptions.Enabled` is removed (#2559).** The assigner always runs, in every driver. A configured
+  `Whizbang:Database:PartitionAssigner:Enabled` is reported once at startup as a removed key and changes nothing; it
+  never stops the start unless unknown keys are set to throw. **Upgrade:** delete any
+  `options.Enabled = ...` line from a `Configure<PartitionAssignerOptions>` call, and the
+  `Whizbang:Database:PartitionAssigner:Enabled` key from configuration.
+- **A caller can write streams in any order inside its own transaction and never deadlocks with a partition flip
+  (#2577).** Writers now hold a partition's epoch so that only a change of the epoch waits for them: handing a
+  partition over, canceling or redirecting a handover no longer waits on a write. A flip that raises the epoch (the
+  old owner's acknowledgement, the deadline sweep) never waits while it holds a partition: it flips what no write
+  holds and leaves the rest handing over, and the old owner asks again each second until the rest move. With
+  ownership by map, a publish never raises an epoch itself: a partition leaving an owner that is no longer live
+  becomes a handover with an immediate deadline, completed by the assigner's sweep on the same tick.
+  **Upgrade:** nothing to change; the database functions keep their signatures. Until every instance runs this
+  release, an older instance's perspective writes still block a handover while they run, so a caller writing out of
+  partition order through an older instance can still meet a deadlock that PostgreSQL resolves by failing one side.
+  A direct call of the acknowledgement may now return fewer partitions than it named; ask again for the rest.
+- **The claim's re-offer walk can start at a fixed point for a measurement (#2580).** Each walk still starts at a
+  stream drawn at random, so a lane larger than the batch is not re-offered from the same streams on every poll. A
+  session that sets `whizbang.claim_walk_seed` to a stream id starts every walk there instead, so two measurements of
+  one workload read the same pages. Nothing in the framework sets it, and a pooled connection's reset clears it.
+- **Every long-running loop waits on its wake sources through one primitive that leaves nothing behind (#2617).**
+  A loop that raced fresh waits in `Task.WhenAny` left each losing wait registered where it waited until its token
+  was canceled, which on a worker's stopping token is the life of the process (#728, #2613). The new public
+  `WakeSet` (`Whizbang.Core.Async`, with `WakeSignal`) waits on channels, wake signals, one-shot tasks and semaphore
+  permits together: one pending wait per source across passes, one timer on the injected `TimeProvider` stopped
+  whenever another source wins, every wait released when it is disposed, and a permit acquired and not taken handed
+  back exactly once. The perspective, dead-letter, duty-holder, heartbeat and startup loops, the batching windows,
+  the perspective sync wait, the lease dispatch race and the work coordinator gate's interactive acquire all wait
+  through it, with their behavior unchanged. Nothing to change.
+- **The Azure Service Bus send timeout no longer leaves a timer running after each message (#2617).** The timeout was
+  a separate delay raced against the send, which stayed armed for the full `SendTimeout` (30 s by default) after every
+  publish. It is now the send's own deadline on the transport's `TimeProvider`, gone the moment the send completes; a
+  send still pending at the deadline throws the same `TimeoutException`, now with the deadline's `TimeoutException` as
+  its inner exception. **Breaking:** a publish whose `CancellationToken` is canceled while the send is in flight now
+  throws `OperationCanceledException`. The raced delay ended on the same token and was reported as a send
+  `TimeoutException`. **Upgrade:** code around `PublishAsync` (or the outbox's publish path) that treated a
+  `TimeoutException` as "the caller canceled" catches `OperationCanceledException` for cancellation instead, and keeps
+  `TimeoutException` for a send that outlived `SendTimeout`.
+- **Repository check WHIZ611 is retired and replaced by WHIZ612 (#2617).** WHIZ611 reported a channel wait raced in
+  `Task.WhenAny`; WHIZ612 reports any wait raced by hand (a delay, a channel wait, a semaphore wait, a completion
+  source's task, a wake signal or a readiness gate) and accepts no hand-written shape. Both are repository-only
+  analyzers that never ship in a package, so an application sees neither. **Upgrade:** a contributor removes any
+  `WHIZ611` suppression or `.editorconfig`/`.globalconfig` entry (the ID is never reused) and moves a hand-written race
+  in `src/` onto `WakeSet`; there is no suppression for WHIZ612. `PendingChannelWait<T>`, which the WHIZ611 fix added,
+  is removed; it was internal, so nothing outside the library used it.
+- **`IStreamModel<T>.GetAsync` applies the caller's scope, as a lens's default scope does (#2674).** The read is
+  judged on the scope the stream's row has after the folded events (the stored row's scope, the scope of the
+  committed and pending events that create it, the model's `[InheritScope]` and any scope event), against
+  `WhizbangCoreOptions.DefaultQueryScope` (Tenant unless configured) over the ambient scope context: a stream another
+  tenant wrote, a row another tenant owns and a row with no stored tenant all read as `null`, exactly as
+  `ILensQuery<T>.DefaultScope.GetByIdAsync` reads them. The new `GetUnscopedAsync` is the explicit read across scopes
+  for system work. WHIZ902's message now says the stream model read is scoped.
+  **Upgrade:** a `GetAsync` call with no scope context established now throws `InvalidOperationException`, as a lens
+  read does; establish the caller's scope, set `DefaultQueryScope` to `Global`, or call `GetUnscopedAsync` where the
+  read is meant to cross tenants. A hand-written `IStreamModel<T>` or `IPerspectiveStreamFold<T>` adds the new members.
+- **A final or closed saga run refuses new work, and a closed run is started over as a new, linked run (#2691).**
+  Once a run's ending is decided, `InitiateSagaAsync` for its id, `UpdateItemAsync` (Running or Completed),
+  `FailItemAsync`, `ResetItemAsync`, `ItemsDispatchedAsync` and `ReDriveAbandonedSagaAsync` throw
+  `SagaRunClosedException`, a `CommandRefusedException` with code `saga-run-closed` that names the saga and run and
+  says whether its books are closed (`IsClosed`). Inside a receptor that is a refusal of the item's command: it
+  completes with no retry and no dead letter, what the receptor queued before it is dropped, and the sender receives
+  `CommandRefused` with the code. The gate costs one read of the run's finality and closed claims, remembered for
+  good once the run is final and for `Whizbang:Sagas:RunStateCacheTtl` (default 2 seconds) while it is open, so a
+  busy run costs each instance about one read per interval rather than one per item; no write is added. The new
+  `StartOverAsync` starts a closed run over with a new id, the same entity and the items the caller chooses; the
+  initiation event's new `ISagaInitiatedEvent.PredecessorSagaId` (generated `[Saga]` events carry it) names the closed
+  run. A run that is not closed is refused with `SagaRunOpenException` (code `saga-run-open`). **Upgrade:** an item
+  handler or test that expected a late item update, a reset of a finished run or a re-drive of a final run to succeed
+  or to retry now sees `SagaRunClosedException`. A hand-written saga service whose initiation event should record the
+  link overrides the new `BuildInitiatedEvent` overload that takes `predecessorSagaId`.
+- **Cancel is a first-class saga operation (#2692).** `CancelSagaAsync(ctx, reason, ct)` decides the run's ending as
+  the new `SagaStatus.Canceled` under the run's one finality claim (the completion claim, so a completion in flight,
+  on this release or the previous one, publishes neither its completion event nor a commit), publishes
+  `SagaCanceledEvent`, requests continuations whose trigger names the new `SagaContinuationTriggers.Canceled`, and
+  signals `SagaRolledBackEvent` with `FinalStatus = Canceled` for every saga, whether or not it declared
+  `[SignalsOutcome]`. From then on the run refuses new work (#2691). It closes with `SagaClosedEvent`
+  (`FinalStatus = Canceled`, `Outcome = Rollback`) once no item has moved for `Whizbang:Sagas:CanceledRunQuietPeriod`
+  (default 30 seconds); a watchdog tick finishes a cancel whose process died after deciding. The caller gets
+  `SagaCancelResult` (`Canceled`, `AlreadyCanceled` or `AlreadyFinal` with the ending that won, and whether the run is
+  closed). `SagaOutcomePolicy` maps `Canceled` to rollback, `SagaApplyHelper.TrackCanceled` records the cancel on a
+  saga projection, and an item that reports after its run is final is logged at Warning and counted on
+  `whizbang.sagas.items_after_final` (tagged `saga_name`). **Upgrade:** `RollbackSagaAsync` is obsolete as an error;
+  replace each call with `CancelSagaAsync`, and drop any dispatch-stopping code written around it, since item starts
+  are refused. Apply `SagaCanceledEvent` in saga projections with `TrackCanceled`.
+- **Every saga declares an abandon timeframe, and a stalled run is distinct from an abandoned one (#2693).**
+  `[Saga]` and `[Saga<TEventBase>]` take a required `AbandonAfter` (an invariant `TimeSpan` string, `d.hh:mm:ss`):
+  how long a run may go without an outcome. The generator parses it at build time and registers it, so nothing is
+  parsed at run time; a saga without it, or with a value that is not a positive duration, fails the build with the new
+  error WHIZ038, whose code fix inserts the placeholder `AbandonAfter = "d.hh:mm:ss"` (not itself a duration, so the
+  build stays red until a real value is written). Initiating a run arms its deadline once (a scheduled
+  `SagaAbandonDeadlineEvent` under a `saga-deadline:` claim, fixed from the initiation); a run open before this
+  release is given its deadline by its first watchdog tick, or by the stranded-saga sweep when it is already stalled.
+  When the deadline arrives on a run that is still not final, the run is abandoned under its finality claim
+  (`SagaAbandonedEvent`), rolled back for every saga whether or not it declared `[SignalsOutcome]`, refused new work,
+  and closed as `Abandoned` once its items are quiet; it starts no continuation unless one names the new
+  `SagaContinuationTriggers.Abandoned`, and it is counted on `whizbang.sagas.runs_abandoned` (tagged `saga_name`). The
+  watchdog's stall limit now only stalls: the run becomes the new `SagaStatus.Stalled`, is not rolled back, and may be
+  re-driven until its deadline. `Whizbang:Sagas:Types:<SagaName>:AbandonAfter` overrides the declared value per
+  environment. `SagaClosedEvent` records the declared timeframe as `AbandonAfter`.
+  **Upgrade:** add `AbandonAfter = "..."` to every `[Saga]`, sized from real run durations, since a run open past it
+  at deploy is abandoned and rolled back shortly after the deploy; pass the timeframe to
+  `AddSagaService<TService>(sagaName, abandonAfter)` for each hand-written saga service (the host refuses to start
+  naming any registered saga service without one); a custom `ISagaWatchdogParticipant` implements
+  `AbandonAtDeadlineAsync`. Rename the stall surface: `ReDriveAbandonedSagaAsync` to `ReDriveStalledSagaAsync`,
+  `SagaCompletionAbandonedEvent` / `ISagaCompletionAbandonedEvent` to `SagaCompletionStalledEvent` /
+  `ISagaCompletionStalledEvent` (stored rows under the former name still load), `SagaAbandonGuard` to
+  `SagaStallGuard`, `WatchdogTickOutcome.Abandoned` to `WatchdogTickOutcome.Stalled`,
+  `SagaApplyHelper.TrackAbandoned(saga, timestamp)` to `TrackStalled`, and read `SagaStatus.Stalled` where code read
+  `SagaStatus.Abandoned` as "the watchdog gave up". Apply `SagaAbandonedEvent` in saga projections with the new
+  `SagaApplyHelper.TrackAbandoned(saga, abandoned)`; a receptor that must react to a run ending at its deadline
+  handles `SagaAbandonedEvent`.
+- **A hand-written saga service must now be built from the host's saga options (#2737).** `BaseSagaService` had two
+  constructors that took no `SagaOptions`, and its full constructor accepted null; each built default settings for the
+  one instance, so no `Whizbang:Sagas:*` setting reached that service, its late items were not counted on
+  `whizbang.sagas.items_after_final`, and its refusal gate kept a run-state memory of its own. Those two constructors
+  are removed, and the remaining one requires the options and throws `ArgumentNullException` on null.
+  **Upgrade:** a `BaseSagaService` subclass takes `SagaOptions` in its own constructor (the container injects the ones
+  `AddWhizbangSagas` registered) and calls `base(sagaName, emitter, itemRepository, terminalReader, options, logger)`,
+  passing `null` for a repository or terminal reader it does not have. A subclass that called
+  `base(sagaName, emitter, logger)` or `base(sagaName, emitter, itemRepository, terminalReader, logger)` no longer
+  compiles; one that passed `options: null` now throws when it is built.
+- **A lens read inside a receptor handling reports what is committed, so an existence check works (#2783).** A row
+  whose creating write the receptor handling still holds reads as missing (`GetByIdAsync` returns null), so "does it
+  exist yet? if not, create it" behaves as before. An earlier alpha made that read throw, which broke such checks; that
+  is reverted. A perspective sync wait (`WaitForStreamAsync`, `WaitAsync`, `[AwaitPerspectiveSync]`) for an event the
+  receptor is still holding still fails at once, since it can never succeed.
+- **A collective apply stamps every record it reaches, and records the options it ran with (#3028).** The batch
+  statement that updates a batch of records now inserts, in the same statement, one stamp per record: the record, its
+  life, the apply, and the record's last folded event, so a replay can fold the collective where live applied it. The
+  cohort predicate is repeated in the update's own `WHERE`, so a batch that waited on a record decides on the version
+  its setters land on. Each apply records its resolved options (canonical JSON and a SHA-256 fingerprint) and the
+  fingerprints of the predicate and `SET` list it ran. A perspective record's metadata now carries `LifeId`, the id of
+  the event that started its life. Migration 1352 adds the stamp tables and columns. Stamping starts on a database once
+  every live instance stamps: the new `collective-stamping-gate` maintenance step opens the `collective_stamping` gate
+  when no instance of an earlier release is live (a new database starts with it open), and an apply created before the
+  gate opened stays unstamped. Once the gate is open, a release before it stands down at startup, as one before lives
+  does, naming the release to deploy; started once with `Whizbang:Startup:Platform:AllowLossyRollback=true` it rolls
+  1352 back.
+  Every replay folds the stamps: a rewind, a rebuild and a blue-green rebuild apply each stamped handler's setters right
+  after the stamp's anchor, in stamp order, and evaluate no predicate, so live, a rewind from any snapshot and a rebuild
+  agree. A stamped apply never folds by the earlier commit-order rule, and a row with no stamp of a stamped apply was not
+  reached. A snapshot records the highest stamp it holds (`stamp_mark`), and a replay from it folds only the stamps above
+  it; a snapshot an earlier release wrote, with no stamp mark, folds the stamps anchored at its event or after it. The
+  collective snapshot fence no longer defers a snapshot for a collective the sink stamps. A replay reads the collective a
+  stamp names by its id, wherever it is now, and every rebuild reads the collective streams archived whole, whatever it
+  chose for archived data (#3028 D12). A replay that needs a collective it cannot read (its stream purged, or its archive
+  deleted) fails and names it instead of rebuilding the row without it (#3031). A collective applied before stamping whose
+  payload is gone (its stream archived and the archive deleted, or purged) does not fail the replay: the first replay that
+  meets it records the loss on its apply (`payload_lost_at`), raises one error naming the collective, its apply, tenant and
+  model, and counts it in `whizbang.perspective.collective_replay.collectives_lost`; every replay leaves it out, and a
+  rebuild that met one reports `RebuildOutcome.CompletedWithRecordedLosses` with the losses in
+  `RebuildResult.RecordedLosses`, never a plain success.
+  A history change decides again (#3028 I3). Each path that changes a stream's history records where on the rewind flag it
+  sets (`history_changed_at`): a received or local event stored behind its cursor, a straggler found at completion, and the
+  received-stream re-sequence (at the lowest slot it moved). The rewind then decides again every apply whose cut is at or
+  after that point: a stamp at its anchor (or, when its anchor no longer folds, after the last event committed before it),
+  and an apply that did not reach the row at its commit-order cut, read in pages of 1,000. The predicate is evaluated on the
+  row as the rewind folded it there; a match folds the setters and writes the stamp at the new anchor, no match folds
+  nothing and deletes the stamp. The decisions are written in the statement that writes the row, guarded by the row's
+  version, which also deletes the row's snapshots after the rewind's start, and that rewind takes no snapshot of its own. A
+  rewind with no change point (an operator rewind, a fan-out's late apply, a carried flag) folds stamps only. A rebuild
+  folds the recorded decisions and decides none again, so its cursor write keeps a rewind flag that carries a change
+  point, whether it was set before the rebuild or while it ran: the rewind still runs after the rebuild and decides.
+  Stamps are kept to their record's replay floor and a collective's stream keeps its history while they need it (#3028
+  D4, D8, #3031). The new `collective-stamp-prune` maintenance step deletes the stamps a record's floor has passed: once
+  the stream's archive is deleted, no replay starts below the lowest stamp mark of the snapshots a replay can still
+  start from, so the stamps at or below it go, and never one above it. Each batch is one transaction of at most
+  `Whizbang:Collectives:StampPruneBatchSize` stamps (default 1,000), at most `StampPruneMaxBatchesPerCycle` batches a
+  cycle (default 50), resuming at its cursor over the stream lifecycle ledger; the same step prunes, within
+  the batch, the closed and caught-up absence records of a stream whose floor has passed their return. It reports `whizbang.collective.stamps.total`, `.prunable`, `.pruned` and
+  `.oldest_above_floor_age`; an age that keeps growing means floors do not advance. A collective's stream is never purged
+  automatically. Deleting its archive is refused (nothing is deleted, the call returns 0, and a warning names the applies)
+  while an apply of a collective on it still needs the payload: it holds a stamp (asked of the stamps by an index on
+  their apply, never of the apply record's count), it is stamped and unfinished, or an absence awaits it: a record
+  away from the covered set whose return will catch the apply up (an apply that defers that state, in the record's tenant,
+  whose collective committed after the record left or was in flight then), until its catch-up has passed the apply. An operator stream purge of such a stream throws
+  `CollectiveStreamRetainedException` naming the applies, before any batch runs, and counts
+  `whizbang.collective.stream_purge_refused`; with `StreamPurgeRequest.ForceCollectiveLoss` it goes ahead and records a
+  loss report (`wh_collective_retention_losses`, and `payload_lost_at` on each apply), counted in
+  `whizbang.collective.stream_purge_forced`. A purge removes the stamps of the records it removes: an operator purge
+  (reported as `wh_collective_stamps`) and a `ModelAction.Purge`, every life. The apply-record sweep keeps a record a stamp
+  still names. Stamps are archived with their data: archiving a stream's prefix, or the whole stream, moves the stamps
+  anchored in the archived history into `wh_collective_stamps_archive` in the archive's own call (`wh_archive_stream`, so
+  every caller and either archive store moves them, once), so the hot table
+  holds only the stamps of hot history; every replay, rewind and rebuild reads a record's stamps from both tables, and
+  deleting the archive takes the archived stamps its new floor has passed, once the gates let the deletion through. An
+  eviction keeps a record's stamps: its history is still stored. A replay that meets a stamped collective an operator
+  forced away handles it as a lost legacy collective: it leaves it out, records the loss naming it, raises one alert per
+  collective, counts it in `whizbang.perspective.collective_replay.collectives_lost`, and a rebuild reports
+  `RebuildOutcome.CompletedWithRecordedLosses`. Every check of whether an apply still holds a stamp reads an apply index on
+  each table (`ix_collective_stamps_apply`, `ix_collective_stamps_archive_apply`), never the apply record's count: this
+  reverses the design's decision not to index stamps by apply (D13), at about 5% more WAL on the stamping batch and about
+  22 MB per million stamps. A record's return catches up only the applies that left no stamp on it, hot or archived,
+  and never one whose collective an operator forced away; a rewind decides a stamp kept beside the archive where it is
+  kept. Migrations 1360 to 1364 (with 1390 for the restore) add the indexes, the apply record's `collective_stream_id` (filled when the record is
+  created), the archived stamps, the loss report, the archive's own stamp move, and the absence probes and prune.
+  A recorded apply is compared with today's code and defaults (#3028 addendum A.5). The first time a process's replay folds a
+  stamped apply, it resolves the apply's options with today's defaults and renders its predicate and `SET` list through the
+  driver, and compares them with the fingerprints the apply recorded, once per apply per process
+  (`CollectiveDefaults.FingerprintCheckCapacity`, default 65536). A difference is counted in
+  `whizbang.collective.apply.fingerprint_mismatch{kind}` and logged once: changed options at Information (the recorded
+  coverage is used), a changed predicate at Warning (recorded decisions stand; a re-decision uses today's predicate), changed
+  setters at Warning with the model reported rebuild advised. Each generated `CollectiveApplyEntry` carries `HandlerHash`, the
+  fingerprint of the handler method's code with trivia removed, and the new `collective-drift-report` maintenance step
+  compares each handler's and the defaults' fingerprints with the ones it stored last (`wh_collective_handler_fingerprints`),
+  logging each change once with the number of recorded applies under it, counted up to `DriftReportCountCap` (default
+  10000) and reported as "at least" at the cap. Nothing changes a recorded decision except a recapture:
+  `ICollectiveRecapture.RunAsync(model, applies, dryRun)` re-decides the stamped applies of a model (or the ones named) under
+  today's options and code. Its delta replays each record in memory from its stream's start, in pages of
+  `RecaptureBatchSize` (default 1000) records and at most `MaxBatchesPerCycle` (default 50) pages a cycle, and counts each
+  decision added, dropped, unchanged or frozen (`whizbang.collective.recapture.rows{result}`); a dry run counts and writes
+  nothing. Otherwise each page flags a rewind of each changed record from its lowest changed cut, adds its counts and moves
+  the pass's stored cursor in one transaction (`wh_collective_recaptures`, migration 1370), so an interrupted pass resumes
+  where it stopped and counts each record once. The flagged rewind decides the pass's applies again under the target: a
+  record added folds the collective at its commit-order cut and gains a stamp, a record dropped is replayed without it, so
+  no setter leaves a residue. When the delta passes the last record the applies take the target options and fingerprints,
+  and the pass closes once its rewinds have run. One model has one open pass at a time. The `collective-open-passes`
+  maintenance step carries every open recapture and settling pass forward by one bounded cycle each, and closes a recapture
+  whose rewinds have run, so a started or interrupted pass completes without being asked again. A recapture refuses an
+  apply whose predicate reads a sibling model through `ICollectiveQuery.Of<>()` (the sibling's state when it ran cannot be
+  reconstructed): its recorded decisions stand, it is logged, and `CollectiveRecaptureResult.Refused` names it with the
+  reason. A record whose changed cut is on an event archived with the stream's prefix is flagged from the stream's first hot
+  event, after its snapshots at or above the archived event are deleted, so the rewind reads below the cut through the
+  archive. A soft-deleted record is reached
+  by a re-decision only under `SoftDeletedRows = Apply`, a history change's re-decision included.
+  Collective applies recorded before stamping are settled once (#3028 D5): `ICollectiveLegacySettling.SettleAsync(model,
+  dryRun)`. Run the dry run first: it replays each record of the model in memory with the model's completed legacy applies
+  decided at their commit-order cut, the rule a replay folds them by today, and counts the records whose stored value
+  differs from the settled one, writing nothing. The pass captures those applies when it starts, then rewinds each record
+  from its stream's start with them decided again, writing the row and a stamp for each apply that reaches it in one
+  statement, `RecaptureBatchSize` records a page and `MaxBatchesPerCycle` pages a cycle, and stores its cursor after each
+  page (`wh_collective_legacy_settles`, migration 1371), so it resumes where it stopped. The replay writes each record's real
+  life id (the id of the event that started its life) into its metadata, and the record's earlier stamps, filed under the
+  placeholder life of a record written before life ids, move to it. When the pass passes the last record its applies are
+  recorded stamped, so no replay evaluates their predicate again. An apply recorded before the model key and tenant were
+  is given them from its entry key and its collective's scope, read through the archive for a collective archived whole. `whizbang.collective.legacy.settled_rows` counts the records
+  settled and `whizbang.collective.legacy.unsettled_applies` the applies recorded before stamping that remain.
+  **Upgrade:** `CollectiveApplyOptions` is now the per-apply options type a handler sets on its spec
+  (`new CollectiveSpec<TModel>(...) { Options = new() { ... } }`, or `ICollectiveSpec<TModel>.Options`); the global
+  policy it used to be is `CollectiveDefaults`, with the same knobs (`BatchSize`, `StatementTimeoutSeconds`,
+  `SerializeApplies`, `LockWaitSeconds`, `LockWaitRenewals`, `ReplaySpecCacheCapacity`) plus the coverage defaults
+  (`SoftDeletedRows`, `ArchivedRows`, `EvictedRows`) and `MaxCatchUpAppliesPerRewind`. Rename a registration of your own
+  `CollectiveApplyOptions` singleton to `CollectiveDefaults`, or configure it with
+  `services.Configure<CollectiveDefaults>(...)`. The defaults bind from `Whizbang:Collectives`: move
+  `Whizbang:Postgres:CollectiveApplyBatchSize`, `CollectiveApplyStatementTimeoutSeconds` and
+  `CollectiveReplaySpecCacheCapacity` to `Whizbang:Collectives:BatchSize`, `StatementTimeoutSeconds` and
+  `ReplaySpecCacheCapacity` (they are process-wide now, no longer per database); `PostgresOptions` no longer has them.
+  The collective appliers and executors of both drivers, and `CollectiveApplyContention.WaitingForTheLockAsync`, take
+  `CollectiveDefaults` where they took `CollectiveApplyOptions`; generated registrations follow on a rebuild. Handlers
+  may return Whizbang's `CollectiveSpec<TModel>` instead of a spec record of their own. `[CollectiveApplyFor]` takes
+  `SoftDeletedRows`, `ArchivedRows` and `EvictedRows`.
+  A custom `ICollectiveInMemoryExecutor` implements `ApplySettersToRow` (the default refuses) so a replay can fold a stamp,
+  and a custom `IPerspectiveSnapshotStore` implements the `CreateSnapshotAsync` and `CreateTipSnapshotAsync` overloads that
+  take `CollectiveSnapshotMarks` and reads `PerspectiveSnapshotFloor.StampMark` back, or its snapshots record no stamp mark.
+  A rebuild that relied on leaving collective streams archived whole out now folds them. A custom
+  `ICollectiveInMemoryExecutor` implements `Matches` (the default refuses) so a rewind can decide an apply again. A caller
+  that treats `RebuildResult.Success` as "nothing left out" reads `RebuildResult.Outcome` instead.
+  A record away from the covered set catches up when it comes back (#3028 addendum A.7). A record soft deleted under an
+  apply that defers deleted records, or a stream archived whole whose table drops or archives its record, records an
+  absence (`wh_collective_absences`, migration 1353): the commit-order position of collective events when it left and
+  the collectives in flight then. An apply that skips or defers deleted records leaves them out of its batch. When the
+  record comes back (an undelete), its cursor is flagged, and the rewind that passes the return point decides each apply
+  that passed the record while it was away right after it, at most `MaxCatchUpAppliesPerRewind` per rewind, the rest in
+  the next. Deleting a stream's archive closes the absences of its records. A rewind that decides an apply again at a cut
+  where the record is deleted follows the apply's recorded soft-deleted treatment: under `Defer` or `Skip` the apply does not
+  reach the record (no setters, its stamp deleted), and under `Defer` it joins the record's open absence, so the undelete
+  catches it up. A rewind that leaves the record deleted writes the decisions made on it with that record, and records its
+  departure when it newly deleted it. An evicted record records its absence when it is reaped (every eviction path) when a collective handler names its
+  model: each such model is registered when its host starts (the blocking `CollectiveModels` startup step, from the
+  generated collective registry, migration 1354), so a model no collective covers records none and absence rows stay
+  bounded. A model whose handlers are all removed is retired by the next start of a host that folds it: its absences stay
+  until pruned and its evictions record no new one; a handler declared again brings it back with its key. The
+  replay that wakes a missing record of a model with collectives checks for its return: a record made again where it had
+  been evicted or dropped returns at the event it left on, so the applies that passed it while away fold before
+  the events that woke it. A stream that starts a new generation returns the records its archive moved out once they are
+  back, its parked cursor brought back live and flagged, so the pending applies fold before the new generation's first
+  event. A restore of a stream archived whole returns its records the same way (migration 1390): an archived record at the
+  event it left on, and a dropped one too, its cursor made again (the Drop policy deletes it) and flagged, so the rewind
+  that makes the record again catches it up; a record moved out before absence records existed returns as having left at
+  the stamping floor, so every stamped apply is pending. A restore or a new generation brings the stamps kept beside the
+  archive back to the hot table. A recapture decides an apply that passed a record while it was archived, dropped or
+  evicted at the record's return, under the target's treatment of that state: `Defer` decides it there and `Skip` leaves it
+  out (`RedecidedCollectiveEvent.LeftOut`), read from the record's absence rows. A purge takes the record's collective
+  stamps and absences with it. `Whizbang:Collectives` is validated when the
+  host starts, and the three `Whizbang:Postgres` collective keys are reported at startup as removed, naming their
+  `Whizbang:Collectives` replacements. The deleted-lives archive step counts its cycles on
+  `whizbang.perspective.deleted_lives.archive_cycles` by whether each spent its budget (`outcome` `draining` or `done`).
+  WHIZ049 also reports a model whose own `[SoftDeleteMarker]` hides one it inherits.
+  An `IArchiveStore.DeleteAsync` of a collective's stream an apply still needs returns 0 instead of deleting; purge the
+  stream with `ForceCollectiveLoss` to remove it regardless.
+- **Soft delete is the framework's: a perspective record has lives (#3063).** An Apply that returns `ModelAction.Delete`
+  now moves the stream's live record aside as a deleted record, keyed by the id of the deleting event and dated at that
+  event's business time, holding the model returned (or the current one). Later events on a deleted stream are skipped,
+  logged and counted (`whizbang.perspective.deleted_events_skipped`) unless an Apply returns the new
+  `ModelAction.Undelete` (`ApplyResult<T>.Undelete()`), which makes the most recent deleted record live again and keeps
+  folding from it (a reported conflict that changes nothing on a live stream, `whizbang.perspective.undelete_conflicts`),
+  or `ModelAction.Resurrect`, which now also starts a new life beside the deleted records. A purge still removes every
+  life. Live application, rewind and rebuild produce the same records. Perspective tables are keyed by
+  `(id, deleted_id)`, the live record holding the all-zero id, with `deleted_at` beside it and two checks keeping them in
+  agreement. Lens reads return live records by default; `IScopedLensAccess<T>.IncludeDeleted()`, `.OnlyDeleted()` and
+  `.GetByIdAsync(id, deletedId)` read the deleted ones, and `PerspectiveRow<T>` shows `DeletedId`, `DeletedAt` and
+  `IsDeleted`. A table an earlier release created gains the columns at startup, and the new `perspective-life-keys`
+  maintenance step builds the unique index concurrently, validates the checks and swaps the primary key once the
+  `perspective-lives` gate opens (every live instance keeps lives); a delete is held until the gate opens and a new life
+  beside a deleted record until the swap. Migration 1350 adds the progress table, the gate, and the archive of every
+  life of a stream archived whole. A read model's contract view shows the live record of each stream, and the new
+  read-only `<contract>__lives` view reads every record, live and deleted, for SQL that needs them; an earlier release
+  writing through the contract or its write-through read view during the read-contract window writes the live record
+  only. A row cap counts streams by their live record and evicts every life of a stream it evicts, and the rebuild row
+  digest tells records apart by their life. Once lives are in force, a release before them stands down at startup,
+  as one before stream order rule 2 does, naming the release to deploy; started once with
+  `Whizbang:Startup:Platform:AllowLossyRollback=true` it rolls 1350 back, which deletes every deleted record and keys
+  each perspective table by `id` again. WHIZ049 is an error on a second `[SoftDeleteMarker]` in one model. A `[PhysicalField(Unique = true)]` value is unique
+  among live records: the Dapper schema builds the index as `ix_<table>_<column>_live` with `WHERE deleted_id` the live
+  key and drops the full one, and the EF Core model declares the same filter; a keyed model keeps no lives: its rows are the
+  items of a collection the stream holds, and `RowsChange.Delete` removes an item from that collection, which is not
+  deleting the record. The lossy rollback also flattens each stream archived as an array of lives to its live record,
+  the form a release before lives restores. `[DeletedLives]` and `Whizbang:Perspectives:SoftDelete` say where deleted records are
+  kept (until the stream is archived, by default); under `DeletedLivesRetention.ArchiveSeparately` the new
+  `perspective-deleted-lives-archive` maintenance step moves each deleted record, once deleted longer than its window, out
+  of the table into `wh_perspective_archived_lives` (migration 1351), a bounded budget per cycle that reports `draining`.
+  An archived record is no longer read by `IncludeDeleted()` or `OnlyDeleted()`; `IPerspectiveStore<T>.ReadArchivedLivesAsync`
+  reads it, an undelete puts it back, a replay, rewind or rebuild leaves it archived, and a purge removes it. An undelete
+  puts an archived record back from the archive rather than starting it anew, so the live result and a rebuild's agree. `[SoftDeleteMarker]` maps a model's own pre-upgrade deletion
+  marker to framework state once. **Upgrade:** a model that marked itself deleted (a `DeletedAt`, an `IsDeleted`) and
+  filtered by hand should declare `[SoftDeleteMarker]` on that member and return `ModelAction.Delete`; a deleted record
+  is no longer read by default, so a read that must see one uses `IncludeDeleted()`, `OnlyDeleted()` or
+  `GetByIdAsync(id, deletedId)`. An event after a delete is skipped instead of applied: return `ModelAction.Undelete`
+  or `ModelAction.Resurrect` from the event that brings the record back. `IScopedLensAccess<T>`, `IPerspectiveStore<T>` and
+  `IPerspectiveBatchState` gained members with defaults for a store that keeps no deleted records (on `IPerspectiveStore<T>`
+  also `ReadArchivedLivesAsync`, `ArchivedLivesAmongAsync` and `RemoveArchivedLivesAsync`, which archive nothing by default), and `ConcurrentIndexDefinition` takes a
+  `Unique` argument (its constructor and `Deconstruct` changed); a custom
+  implementation that keeps them implements the new members. Hand-written SQL that upserts into a perspective
+  table (scripts, seeders, test fixtures) and names `ON CONFLICT (id)` fails with 42P10 once the table's key is swapped,
+  whether or not the perspective ever deletes: write `ON CONFLICT (id, deleted_id)`, which updates the live record (an
+  insert that leaves `deleted_id` out takes the all-zero default) and works as soon as the `perspective-life-keys` step
+  has built the table's unique index, or drop the target from an `ON CONFLICT DO NOTHING`. A copy made with
+  `CREATE TABLE ... (LIKE ... INCLUDING ALL)` takes the new key with it. Hand-written SQL that reads, updates or
+  mirrors a perspective table by `id` (a query, a trigger) sees every record of the stream once the perspective
+  deletes: add `deleted_id = '00000000-0000-0000-0000-000000000000'` to keep to the live record, and note that a delete
+  is now an `UPDATE` of `deleted_id`, not a `DELETE`. Replace an instance of an earlier release before its perspective tables can take a new
+  life: an earlier release started after a table's key is swapped fails its writes to that table.
+- **Sagas registers its messages from generated code (#3248).** `Whizbang.Sagas` is now built with the same message
+  generators a consumer's assembly uses, so every message it declares is registered by its generated module
+  initializer (wire name, envelope, former names and polymorphic routes) with no list kept by hand. `SagasJsonContext`
+  is removed; code that named it uses the combined JSON options instead. The former name of
+  `SagaCompletionStalledEvent` is kept in the package's pinned-type ledger, and renaming a pinned Sagas type without
+  recording its former name fails the build. A type's first recorded definition no longer restarts a history walk
+  already under way.
+- **The jsonb containment rewrite builds its `@>` tests through the Npgsql provider's public API (#3317).** Every
+  containment test a perspective filter compiles to is now built by `NpgsqlSqlExpressionFactory.Contains`, the call the
+  provider's own `EF.Functions.JsonContains` translation makes, on both EF Core lines, instead of the provider's internal
+  arbitrary-operator expression. The SQL is the same statement on both lines with the same plan; the only textual change
+  is that a containment test inside `AND` or `OR` is no longer wrapped in its own parentheses. **Upgrade:** code that
+  calls `JsonbContainmentSql.TryBuild` directly passes the provider's expression factory first,
+  `TryBuild((NpgsqlSqlExpressionFactory)sqlExpressionFactory, member, value)`.
+- **A lens filter on a list member of a perspective document is answered by the document's GIN index (#3318).**
+  `r.Data.Tags.Contains(tag)` compiled to `(data -> 'Tags') @> to_jsonb(tag)`, a test of the extracted list that no
+  index on the column can answer, so the database read every row. It now compiles to containment of the root document,
+  `data @> {"Tags": [tag]}`, on both EF Core lines and under either containment mode, for a list at any depth of nested
+  objects, so the GIN index on `data` answers it. The rows returned are the same, including for a list holding a null, a
+  document without the list and a negated filter (which keeps the provider's form); a null value keeps the provider's
+  form too, which the database refuses as before. A list inside an element of a collection, a projection and the
+  containment switch set to `Off` are unchanged. Nothing to change.
+
+#### Context, identity & serialization
+- **Event and message ids that are not UUIDv7 are refused where they enter the framework (#2528).** Version
+  assignment, apply order, replay and lifecycle partitioning read the time in these ids, and the check meant to guard
+  them had no caller. Every outbox and inbox write (EF Core and Dapper, each work coordinator strategy), every event
+  store append (EF Core, Dapper, SQLite, in memory) and the dispatcher's caller-supplied ids (a cascade's source, a
+  composite's carried child ids) now throw `GuidOrderingException` for a non-v7 id, naming the id, the message type,
+  the entry point and the version, before any SQL runs, so nothing of a refused batch is written. The empty id is
+  always refused. `WhizbangOptions.GuidOrderingViolationSeverity` now defaults to `Error`; at `Warning` or `Info` each
+  such id is logged once and counted in `whizbang.guid_ordering.non_v7_message_ids` (meter `Whizbang.GuidOrdering`).
+  **Upgrade:** mint ids with `TrackedGuid.New()` or a `[WhizbangId]` type. To find offenders without refusing them,
+  set `Whizbang:GuidOrderingViolationSeverity` to `Warning` and drive the counter to zero.
+- **A stream id that is not UUIDv7 is reported, not refused (#2528).** A stream id is hashed and sorted, never read for
+  its time, so a non-v7 one costs only index locality: it is logged once per stream and counted in
+  `whizbang.guid_ordering.non_v7_stream_ids`. `WhizbangOptions.StreamIdOrderingViolationSeverity` (default `Warning`)
+  raises it to `Error` for strict stream ids. A strong id declared with `[WhizbangId(AcceptAnyVersion = true)]` is never
+  reported.
+- **Guid interception is on by default and replaces the call (#2528).** An intercepted `Guid.NewGuid()` or
+  `Guid.CreateVersion7()` now returns `TrackedGuid.New()`, a UUIDv7 with counter precision; before, the interceptor
+  wrapped the original call and its generated code did not compile. A project that does not set
+  `WhizbangGuidInterceptionEnabled` gets interception; `false` turns it off, which is strongly advised against.
+  `[SuppressGuidInterception]` keeps a deliberate v4. Third-party generators (Marten, UUIDNext, Medo) are no longer
+  intercepted: they already return time-ordered ids. **Upgrade:** nothing for a NuGet consumer (the package allows the
+  interceptors namespace); a project that references the generator as a project adds
+  `<InterceptorsNamespaces>$(InterceptorsNamespaces);Whizbang.Generators.Generated</InterceptorsNamespaces>`.
+- **WHIZ037 warns when a constructed or parsed Guid flows into an id (#2528).** `new Guid(bytes)`, `new Guid("...")`,
+  `Guid.Parse` and `Guid.TryParse` written to a `MessageId` or `EventId` member, a `[StreamId]` member or the unchecked
+  `MessageId`/`EventId` constructor (directly or through a local) carry whatever version their source had, and
+  interception cannot reach them. A literal that is itself a UUIDv7 is not reported, and `From` is not either, since it
+  already refuses a non-v7 Guid at run time.
+- **A `[GenerateStreamId]` command sent inside a receptor's handling now starts a stream derived from that handling
+  (#2537).** `SendAsync` and the local-invoke paths, called from a receptor body, give a `[GenerateStreamId]` command
+  (any message that is not an event) a stream id derived from the handled message, the service, the handler, the
+  command type and the command's position among the streams the handling starts this way
+  (`GeneratedStreamIdentity.DeriveInHandling`). It sorts with the handled message and stays a version 7 id. A
+  redelivered handling (a lapsed lease, a completion that never committed) therefore sends its commands on the streams
+  its first run started instead of starting new ones that nothing else refers to. One send keeps one stream however
+  often the send path generates it, so a stored copy and its local run name the same stream. These ordinals are the
+  handling's own: sending a command does not change the ids of the events the handling returns or publishes. The
+  command's own message id is still minted, and a send outside any receptor (an API endpoint, a background service)
+  still mints a fresh stream. **Upgrade:** nothing to change. A handling whose first run happened before the upgrade
+  and is redelivered after it starts one more stream, as before.
+- **Every dispatch path inside a receptor's handling now derives its message ids from the handling (#2543).** Before,
+  only explicit publishes (#2520) and returned events did; `SendAsync`, the `LocalInvokeAsync` and
+  `LocalInvokeWithReceiptAsync` overloads, `SendManyAsync`, `LocalSendManyAsync`, `PublishManyAsync`,
+  `LocalInvokeManyAsync`, a publish routed to local receptors only, and `CascadeMessageAsync` with no source envelope
+  minted a fresh id even when called from a receptor body, and so did the generated cascade code when it was given no
+  id. A redelivered handling (a lapsed lease, a completion that
+  never committed) therefore sent its commands again under new ids, which every receiver took for new messages. Now an
+  event takes the handling's emission ordinals (`EmissionIdentity`), and any other message, such as a command, takes
+  ordinals of its own (`SentMessageIdentity`, prefix `whizbang.sent-message.in-handling.v1`), so sending a command does
+  not change the ids of the events the handling returns or publishes. A batch derives one id per item, by the item's
+  position in the handling, so the same batch on a redelivery gets the same ids. Outside a receptor (an API endpoint, a
+  background service) every id is still a fresh UUIDv7. **Upgrade:** nothing to change in code. A handling whose first
+  run happened before the upgrade and is redelivered after it sends once more under new ids, as before. A handling
+  that publishes an event to its local receptors only, or cascades with no source envelope, now takes an emission
+  ordinal for it, so the events it emits after that derive different ids than on the previous version for a handling
+  redelivered across the deploy.
+- **A `[GenerateStreamId]` event invoked locally inside a receptor's handling now starts a stream derived from the
+  handling (#2552).** Before, `LocalInvokeAsync` minted a fresh stream for it even inside a handling, so a redelivered
+  handling started a second stream that nothing else referred to, while sent commands (#2537) and published events
+  (#2274) already derived theirs. The void local invoke builds no envelope, so the event has no id to derive from;
+  its stream derives from the handling instead, as a sent command's does, on ordinals of the handling's own for
+  invoked events. Invoking such an event therefore does not change the streams of the commands the handling sends,
+  nor the ids of the events and commands it emits. The same instance invoked twice keeps its stream, and outside a
+  receptor (an API endpoint, a background service) each event still mints a fresh stream, with no added allocation on
+  the void path. Also fixed: a published `[GenerateStreamId]` event with a local receptor, in a host with the
+  envelope registry (any host built with `AddWhizbang`), handed its local receptors a second, freshly minted stream
+  instead of the one derived from the event's id that the stored copy and the delivery receipt carry; one publish now
+  gives the event one stream everywhere it goes. **Upgrade:** nothing to change in code. A handling whose first run
+  happened before the upgrade and is redelivered after it starts the invoked event's stream once more, as before.
+
+#### Observability & tooling
+- **The perspective runner generator processes its large template once per build, not once per perspective (#1689).**
+  It copied and edited about 190 KB of template text for every perspective, which took about 32 seconds on the
+  build-cost benchmark's 1,000-perspective consumer. The shared runner logic is now emitted once per assembly (#2401),
+  the per-runner template and header are read once per run, and the generator's time on the same consumer drops to a
+  fraction of a second. Nothing to change; a large consumer builds faster.
+- **The receptor generator finds the concrete subtypes of every polymorphic message type in one pass (#1690).** A
+  receptor declared on an interface or base type is widened to the concrete messages that implement it, and every
+  non-sealed message class counts as polymorphic, so a large consumer asks for hundreds of them. Each was found by its
+  own walk of every type in the compilation and its references, which made the generator's cost grow with the number
+  of message types times the number of types. One walk now answers them all, with the same subtypes in the same
+  order. Nothing to change; a large consumer builds faster.
+- **The EF Core test fixtures tear down once (#1954).** Contributor-facing only: every EF Core Postgres test fixture
+  creates its scratch database through `PerTestDatabaseFactory`, and a fixture with an `[After(Test)]` hook is no longer
+  also disposable, so its teardown runs exactly once. A guard test fails a fixture that is both. Nothing to change for
+  consumers of the library.
+- **The repair gauge is named for what it measures: `whizbang.stream_integrity.repair_close_ratio_percent` (#2317).**
+  The gauge reports `100 * closed / opened` over the rolling window, a ratio of two rates that says whether the
+  integrity backlog shrinks (above 100) or grows (below 100), not how much of the repair is done. It was named
+  `repair_progress_percent`, which read as "nearly done" at 87% and as a bug at 560%. The formula, unit and "no
+  measurement when nothing opened" rule are unchanged. How much is left, and when it will be done, are
+  `ledger_open_buckets` and `backlog_eta_seconds`. Its setting is now `Whizbang:StreamIntegrity:RepairCloseRatioGaugeEnabled`,
+  and the window it shares with the ETA is `Whizbang:StreamIntegrity:CompletionWindowMinutes`. For one release the
+  gauge is also reported under its old name with the same value, and the old keys `RepairProgressGaugeEnabled` and
+  `RepairProgressWindowMinutes` still bind (a new key wins when both are set); the C# properties of those names are
+  `[Obsolete]`. In code, `RepairProgressReading` is now `RepairRatesReading` (its `ProgressPercent` is
+  `CloseRatioPercent`), `StreamIntegrityMetrics.UpdateRepairProgress` is `UpdateRepairRates`, and
+  `IntegrityCompletion.RepairProgressPercent` is `RepairCloseRatioPercent`. **Upgrade:** point dashboards and alerts at
+  `repair_close_ratio_percent` and read it as a direction signal, rename the two configuration keys, and rename any of
+  the C# members above you call; the old metric name and keys are removed in the next release.
+- **The EF Core registration block is emitted from templates (#2382).** The code the EF Core generator writes for each
+  DbContext (promoted and indexed fields, the hydrators, Split document projections, stream ids, the data coalescer,
+  multi-model lens queries and the managed-object manifest) now comes from one snippet per registration kind, as the
+  perspective and infrastructure registrations already did, instead of string concatenation. The generated code is the
+  same apart from four comments, which no longer contain a dash character. Nothing to change.
+- **A generated perspective runner holds only what its perspective varies; the shared runner logic is generated once
+  per assembly (#2401).** Each runner repeated about 190 KB of near-constant runner logic, so a consumer's generated
+  source, compile time and compiler memory grew by that much per perspective. The logic every perspective shares is now
+  emitted once per assembly that has a perspective, as an internal generic base class (`PerspectiveRunnerBase.g.cs`),
+  and each runner derives from it and emits only its event list, its traits, its Apply dispatch, its empty model, its
+  optional overrides and its registrations: about 4 KB for a simple perspective. Runner behavior is unchanged, AOT-safe
+  and reflection-free. The issue asked for the base class to live in Whizbang.Core; this ships the size win with the
+  shared logic generated once per assembly instead, and moving it into Whizbang.Core, with full test coverage, is a
+  follow-up. Nothing to change.
+- **Every test fixture tears down once, and the build keeps it that way (#2468).** Contributor-facing only: the Dapper,
+  SQLite and RabbitMQ integration fixtures (41 classes, `PostgresTestBase` and `DapperTestBase` among them) were both
+  disposable and had an `[After(Test)]` hook, so TUnit ran their teardown twice. Each keeps the hook as its one teardown
+  and drops the interface. A new repository-internal analyzer rule, **WHIZ609**, reports a class that is both as a build
+  error in every test project, in place of a guard test per project. Nothing to change for consumers of the library.
+- **The shared perspective runner logic is library code in Whizbang.Core, no longer generated into each assembly
+  (#2469).** Every generated perspective runner now derives from
+  `Whizbang.Core.Perspectives.PerspectiveRunnerBase<TPerspective, TModel>`, a public abstract class shipped in
+  Whizbang.Core, instead of an internal copy (`PerspectiveRunnerBase.g.cs`) the generator emitted into every assembly
+  with a perspective. One copy serves every consumer, and the runner logic (reads, folds, writes, rewinds, rebuilds,
+  snapshots and collectives) is now under the library's test coverage and analysis. Runner behavior is unchanged,
+  AOT-safe and reflection-free; a runner still emits only what its perspective varies. The class is public only so the
+  generated runners can derive from it; it is not an extension point for hand-written runners. Nothing to change: the
+  generator and Whizbang.Core ship together, and a rebuild regenerates the runners against the new base.
+- **Two builds of the same commit now produce byte-identical packages (#2484).** Anyone with a release's commit and the
+  SDK in `global.json` can rebuild its packages and get the published bytes. Package entries carry one fixed timestamp,
+  generators sort names in ordinal order instead of the build machine's culture order, the message registry maps the
+  source paths it embeds through the build's path map (a CI build reads `/_/src/...`), and each generator embeds its
+  symbols, so its merged assembly records no temporary path; the one assembly the tests load is the one its package
+  ships. Every release branch and a weekly run on develop build the commit twice and fail on any difference. With no
+  path map, a local build's registry keeps full paths for the editor. Nothing to change.
+- **CI fails on a `<docs>` tag whose docs-site page or anchor does not exist (#2495).** Contributor-facing only: the
+  "Test · Pipeline scripts" job clones the docs site's `develop` branch and checks every `<docs>` tag under `src/`,
+  `tests/`, `samples/` and `tools/` against it, resolving pages and heading anchors the way the site does. The 308
+  targets that already dangled are listed in `.github/scripts/docs-tag-target-baseline.txt`; a new dangling target
+  fails the job, and so does a listed target that has since been fixed, so the list only shrinks. A docs repository
+  that cannot be fetched fails the job rather than passing it. Nothing to change for consumers of the packages.
+- **The build reports the two Sonar rules the merge queue gates library code on (#2515).** Contributor-facing only:
+  cognitive complexity above 15 (S3776) and more than 7 parameters (S107) in `src/` are now build errors, locally, in
+  the editor and in pull request CI, at the thresholds SonarCloud uses for this project, instead of first surfacing as
+  a failed quality gate in the merge queue. SonarAnalyzer.CSharp ships both rules turned off, which is why a clean
+  build said nothing before. `src/` had no violation when the rules were turned on, so there is no baseline; tests,
+  samples, benchmarks and tools stay out of scope because the quality gate does not check them with these rules. A
+  reviewed exception keeps using `[SuppressMessage]` with its reason. Nothing to change for consumers of the packages.
+- **The sample Service Bus lifecycle tests assert that each perspective stage fires once per event per perspective
+  (#2581).** The RabbitMQ and Service Bus sample suites now share one lifecycle stage helper, which waits for a
+  perspective stage once for each perspective that folds the event, and the Service Bus hosts register the firing
+  observer it waits on. Nothing to change.
+- **The analyzers and source generators ship a build per supported compiler (#2989).** They are built against
+  Roslyn 5.12, the compiler of the .NET 11 SDK, and every generator package also carries a build against Roslyn 5.0,
+  the compiler of the .NET 10.0.100 SDK, in `analyzers/dotnet/roslyn5.12/cs` and `analyzers/dotnet/roslyn5.0/cs`. The
+  SDK loads the newest one its compiler can, so a project on any .NET 10 or .NET 11 SDK gets a build it can load.
+  Nothing to change in consumer code; an analyzer copied by hand out of `analyzers/dotnet/cs` now lives in one of the
+  two versioned folders.
+
+### Removed
+
+#### Context, identity & serialization
+- **`WhizbangIdProviderRegistry.RegisterValueMember<TId>` is removed (#2518).** The generated code of each id called it
+  to register the member that reached the id's `Value`, which only the GraphQL id filter read. A document now stores
+  the id itself as a UUID string, with no `Value` to reach. **Upgrade:** rebuild; code generated by an earlier release
+  that still calls it must be regenerated.
+- **`WhizbangIdProviderRegistry.GetValueMembers()` is removed (#2518).** It returned the members `RegisterValueMember`
+  registered, so it goes with it. **Upgrade:** Whizbang's GraphQL id filter was its only reader; a query of your own
+  compares the id itself.
+- **`StoredFormFallbacks.ScalarIdentifierRead(string)` is removed (#2518).** It counted reads of an id in the scalar
+  form, which is now the form ids are stored in. `StoredFormFallbacks.ObjectFormIdentifierRead(string)` counts reads of
+  the old object form, `{"Value": ...}`, on the same `whizbang.perspective.identifier_form_fallbacks` instrument.
+  **Upgrade:** call `ObjectFormIdentifierRead` instead, if you recorded fallbacks yourself.
+- **`WhizbangIdProviderRegistry.AcceptsAnyVersion(Type?)` is gone (#2777).** Nothing called it once #2565 had
+  `AcceptsStreamId` read the any-version ids itself, and it shipped only in alphas. **Upgrade:** to ask whether a
+  stream id of a type is accepted, call `WhizbangIdProviderRegistry.AcceptsStreamId(idType, value, out _)`, which
+  answers true for an id type declared with `AcceptAnyVersion = true`.
+
+### Fixed
+
+- **`AddWhizbangLensQueries()` no longer needs a query type registered first (#3178).** The generated lens fields extend
+  the GraphQL `Query` type; when the schema has none, the registration adds it, and a query type the application
+  registers is used as it is.
+- **Every host in a process logs unobserved task exceptions through its own logger (#3202).** The diagnostic
+  that logs a faulted task nobody observed subscribed once per process, for the host that registered it first.
+  Another host's log never showed one, and once the first host was disposed no host logged them at all. Now each
+  live host logs every exception the runtime reports while it is alive, and disposing one host ends only its own
+  logging. The first-chance logging option is likewise each host's own setting.
+- **On .NET 10, the lists in the integrity operator answers read as empty when the JSON leaves them out (#3332).**
+  `IntegrityExclusionResult.Outcomes`, `IntegrityExclusionSummary.Origins`, `LegacyCompositeChildReport.Counts`,
+  `LegacyCompositeChildReport.TruncatedOrigins` and `LegacyDuplicateCleanupResult.Outcomes` read as null there, where
+  the type promises an empty list. .NET 11 was not affected.
+- **A host logs an unobserved task exception once (#3337).** A host with the worker pipeline logged each one twice at
+  Error, through `UnobservedExceptionDiagnostics` and through the exit path. It now logs one entry, through
+  `UnobservedExceptionDiagnostics`; a host without the worker pipeline still logs it through the exit path. The entry has
+  the event id `UnobservedTaskException` (2) from either, so a log filter on the event id keeps working. A filter on the
+  exit path's category (`Whizbang.Core.RunControl.WhizbangInstanceExit`) for this entry should match the event id, or
+  the category `Whizbang.Core.Observability.UnobservedExceptionDiagnostics`.
+
+#### Security
+- **`MessageSecurityOptions.ValidateCredentials` is documented as reserved, because it has no effect (#2790).** It was
+  documented as making extractors validate signatures and expiry, but nothing read it, and the default hop extractor
+  trusts the scope on a message as written. The option stays, defaulting to `true`: it becomes the switch for
+  verifying signed scope when that ships. Until then transport and database write access is the trust boundary for
+  message scope, which the security docs now say plainly. A custom extractor that validates its own credentials may
+  still read the option.
+- **A synchronous read of a subject key that is not cached is always counted as a blocking fetch (#3262).** When the key
+  store answered quickly, a synchronous query or write could treat a key it had to fetch as already cached, so
+  `ProtectedPayloadLeases.BlockingFetches` and the key-fetch wait metric under-counted on a busy host. The cache gains
+  `ISubjectKeyCache.TryAcquireResident`, which takes keys only when every one is already cached and within `MaxAge`;
+  a synchronous read asks it first and counts anything else as a fetch. A custom cache needs no change: the default
+  reports nothing resident, so every synchronous read through it is counted.
+- **On .NET 10, a message body sealed by an older release opens again (#3277).** A cipher descriptor written before the
+  descriptor format was recorded carries no format and means format 1. On .NET 10 it was read as format 0, and opening
+  the body failed with "sealed in descriptor format 0; this release reads formats 1 and 2". Eight other values the
+  library reads from JSON had the same defect: left out of the JSON, they read as null, zero or empty on .NET 10 instead
+  of their documented default. .NET 11 was never affected, and nothing stored needs repair.
+- **The central service signs tokens through a signing-key rotation (#3361).** A token request that had its signing key
+  when the key rotated could fail with `ObjectDisposedException`, and could in principle name one key and be signed with
+  another. Every request now gets a token signed with the key it names. Nothing to change.
+
+#### Rebuilds
+- **A rebuild folds each collective after every event it was committed after, even when a late event replays at its
+  origin (#2449).** A late-arriving event replays at its origin position, so a stream's replay order does not always
+  rise with its commit sequence. The rebuild put a collective before the first stream event committed after it, so a
+  late event pulled every collective committed before its arrival ahead of the older events replaying after it, which
+  overwrote the collective's change while the rebuild reported success. A collective now goes after every stream event
+  it was committed after, wherever the replay places that event. Nothing to change; rebuild a perspective that has
+  collective applies and late-arriving events to correct rows written by an earlier rebuild.
+- **A rebuild command reaching a service with no perspectives reports nothing to rebuild instead of throwing (#2718).**
+  The rebuild receptor is registered on every service and an operator's rebuild command is broadcast to all of them,
+  but a service with no perspectives has no perspective registry, so the command failed there with "No service for
+  type IPerspectiveRunnerRegistry". It now takes the same "nothing to rebuild on this service" path as a service that
+  does not host the named perspective, and the rebuilder answers a rebuild on such a service with a "no runner" result.
+  No action is needed.
+- **The integrity audit no longer rebuilds the same purged or unfixable streams every cycle, and reaches every
+  coverage gap (#2719).** A stream purged for a perspective (its purge marker, or an operator purge of every
+  perspective) owes that perspective no row, so the local coverage check no longer reports it; before, its rebuild
+  ended "purged, nothing to write" and was asked for again on every audit. The gap query now resumes after the last
+  page it returned, so gaps past `MaxCoverageGapReportsPerAudit` are reached on later audits instead of the same leading
+  gaps filling the cap forever. A gap an auto-rebuild left unchanged is backed off (skipped on its next 1, 2, 4 ...
+  appearances, at most 32) and untried gaps go first, so a few gaps no rebuild can fix no longer take the
+  `MaxAutoRebuildsPerAudit` budget from the rest. Backed-off gaps are logged once per perspective with their count and
+  counted in `whizbang.stream_integrity.coverage_gaps_needing_operator` (`reason=unchanged_after_rebuild`). The back-off
+  is kept in memory, never stored: a restart costs one more rebuild of each such gap. Nothing to change.
+- **The integrity audit no longer asks for rebuilds of state-based streams, which the rebuilder always refuses
+  (#2720).** Before it requested a rebuild of a coverage gap, the audit now asks the same rule the rebuilder applies
+  (ephemeral or compacted streams, less the mixed-stream pairs a read model may pass over). A gap on such a stream is
+  still reported, spends no auto-rebuild budget, and is logged once per perspective with its count and the reason, and
+  counted in `whizbang.stream_integrity.coverage_gaps_needing_operator` (`reason=state_based`); the budget goes to the
+  next gap. Nothing to change; such a gap needs an operator, since no rebuild from events can repair it.
+- **A row that retention evicted is no longer reported as a coverage gap, and the eviction journal no longer grows
+  without bound (#2726).** An eviction (row TTL, row cap, stamped expiry or stream-group cascade) removes the row's
+  cursor, so the integrity audit read every evicted row as a perspective that never folded its stream, and auto-repair
+  would have rebuilt it, undoing retention. Each eviction now records how far the evicted row had folded
+  (`wh_perspective_evictions`, migration 854); the audit treats the pair as covered until an event past that point is
+  owed to the perspective, and the runner still rebuilds the row from such an event as before (#1483). The eviction
+  journal, which only the stream-group cascade drained, is now drained every maintenance cycle even when no stream group
+  is registered (at most 20 batches of `RowCascadeDrainLimit` per cycle), and each drained eviction is recorded the same
+  way, so evictions made before this release stop being reported once maintenance drains their journal rows. Nothing to
+  change.
+- **A canceled rewind, bootstrap snapshot or replay merge stops reading the event store (#2869).** A rewind's replay
+  pass, the reap-boundary bootstrap snapshot, and the replay applier's merge of a row's collectives and fan-outs read
+  their streams without giving the operation's cancellation token to the enumerator. An event store whose read observes
+  only that token, as a query's async enumerable does, kept reading a stream to its end after the operation was
+  canceled. Each read is now enumerated with the operation's token, so it stops at the next event. Nothing to change.
+- **A rebuild of a stream whose fold yields no model now succeeds as "no row owed" (#3081).** A perspective that
+  produces no model for a stream it is fed owes that stream no row, so the rebuild the integrity coverage audit asks
+  for is reported as succeeded and already correct, not as a failed `perspective-rebuild` operation. The stream is
+  still counted in `RebuildResult.StreamsWithoutModel`, and also in `StreamsProcessed` and `StreamsAlreadyCorrect`. A
+  stream whose fold yields no model over a stored row has that stale row removed by the rebuild, which folds the whole
+  stream and is the truth, and is counted as rebuilt (a repair); no purge marker is written, so a later event that
+  produces a model writes the row again.
+- **A rebuild no longer loses the row of a stream it failed to replay, and retries a transient database failure (#3103).**
+  A blue-green rebuild swapped its shadow table in even when streams had failed to replay; a failed stream had no row
+  in the shadow, so the swap removed its live row, while the outcome said the rebuilt streams "are kept". And one
+  transient database failure (a pooler's query wait timeout, a lost connection, a deadlock) was enough to fail a stream.
+  A stream's replay now retries a transient database failure with bounded backoff, as the outbox and inbox batchers do,
+  after forgetting what the failed attempt queued. Before the swap, with the live table closed to writers, each stream
+  that still failed has its live row copied into the shadow (`IPerspectiveTableSwapper.CopyRowsAsync`; a swapper that
+  cannot copy refuses, and the rebuild fails before its swap), and after it a rebuild of those streams alone is
+  requested, at most 1,000. The outcome is a failure that says exactly what happened: "Their live rows were kept
+  unchanged in the rebuilt table, and a rebuild of them was requested", or why none could be. A rebuild in place, or of
+  named streams, writes a row only once its fold succeeds, so a failed stream keeps its row there too, and tests now
+  hold that.
+- **Rebuilds and rewinds no longer hold a copy of every collective for every row (#3324).** A replay read every
+  collective its tenant had applied to the model, payload and hops, and kept them until its row was written, so a
+  rebuild batch or many rewinds at once held the same collectives once per row and could exhaust an instance's memory.
+  The replays of a process now hold one copy of each collective between them, a replay reads only the collectives it
+  can fold, and at most four replays read collectives at a time
+  (`Whizbang:Collectives:MaxConcurrentReplayCollectiveReads`), 1000 streams a read
+  (`Whizbang:Collectives:ReplayCollectiveReadBatchSize`). The order and the result of a replay are unchanged. The rows
+  of a rebuild batch fold their tenant's collectives from one read and compile each once, up to 25,000
+  (`Whizbang:Collectives:MaxReplayCollectivesKept`); past 4,096 collectives every fold used to compile again. A
+  rebuild also writes the rows it has folded once they hold 20,000 events
+  (`Whizbang:Perspectives:Rebuild:MaxFoldedEventsHeld`) instead of holding a whole batch's.
+  `whizbang.perspective.collective_replay.events` counts what is shared. **Upgrade:** nothing to change.
+- **The table a blue-green rebuild replaced is kept for a limited time (#3358).** It was kept (`_bg_old`) until the next
+  rebuild of the same perspective, however long that took. Maintenance now drops it once
+  `Whizbang:Workers:Maintenance:KeptPerspectiveTableRetention` (default 14 days) has passed since its swap, waiting at most
+  `KeptPerspectiveTableDropLockTimeout` (default 2 seconds) for its lock. `wh_kept_perspective_tables` lists each kept
+  table, since when and until when. A table kept before this release gets the whole retention from the first cycle that
+  finds it. Only a table the swap made is ever dropped: any other with the suffix is reported once and left. Migration
+  1780. **Upgrade:** to keep a replaced table longer, raise the retention, or rename the table.
+
+#### Storage
+- **A reap-driven snapshot is now a rewind floor for a late event below the cursor (#2296).** Before a maintenance cycle
+  reaps a stream's consumed ephemeral bodies, the reap-driven pass bootstraps a snapshot for each (stream, perspective)
+  it would otherwise hold back. It used to snapshot the row at the cursor, the stream's tip, which is a floor only for a
+  late event placed after it: once the bodies below were reaped, a late event below the tip found no floor and an
+  ephemeral perspective dropped it. The pass now names the reap boundary (the last body it is about to reap) and folds
+  the model as of that boundary from the snapshot below it and the bodies still stored, so a late event below the
+  cursor but above the boundary rewinds from it. One snapshot slot per stream as before; the coverage gate is unchanged.
+  A model with collectives is still snapshotted at the cursor. A boundary that cannot be folded from what is stored is
+  reported as `SnapshotBootstrapOutcome.Refused` and its bodies wait. Nothing to change.
+- **Rows purged before purge markers existed now get their marker, where the purge is proven (#2314).** The companion
+  cleanup removes a purged row's cursor and snapshots only for a pair with a purge marker, so rows purged before markers
+  were written kept them forever. A new maintenance step writes the missing marker, naming the cursor's last event,
+  when the row is missing, no work is pending, and that last event is a type whose `Apply` on the perspective can only
+  purge (`PerspectiveRegistrationInfo.UnconditionalPurgeEventTypes`, from the generator's terminal-purge rule); the next
+  cycle then removes the cursor and snapshots. At most 5,000 markers per cycle. A missing row can also be a row never
+  created, an older eviction, or a conditional purge, and a wrong marker would make the runner skip the stream's later
+  events, so **conditional purges from before markers existed are not backfilled**: those rows keep their cursor and
+  snapshots, and the step logs once how many it left (counted up to 10,000). Migration 533. Nothing to change.
+- **A grouping or an aggregate over a projected Split model reads the promoted column (#2424).** Filters, sorts and
+  member projections written after `Select(r => r.Data)` already reached a `[PhysicalField]` column, but a `GroupBy` key,
+  its element and result selectors, an aggregate over a group's members, and `Sum`, `Min`, `Max`, `Average`, `Count`,
+  `LongCount`, `Any` or `All` over the projected model read the document. Under `FieldStorageMode.Split` the document
+  holds the field's default, so every row fell in one group and sums came back zero while the query succeeded. These
+  now read the column, as the row form (`r.Data.Status`) always did. A use of the group itself as a value, or an
+  operator over the members whose result is a model (an ordering, `First`), still reads the document for that part.
+  Nothing to change; the workaround of projecting the key first is no longer needed.
+- **A cursor naming an older copy of a superseded key no longer holds that copy forever (#2433).** When the cursor's
+  perspective has applied the key's newest copy and has no work pending up to it, the superseding reaper moves the
+  cursor on (to the newest copy, or to the event before a restored older copy stored above the newest) and reaps the
+  older copy, as it already hands the key's digest slot on. A cursor flagged for a rewind is left to the rewind.
+  Cursors already parked this way are released by the next maintenance cycle. Migration 532. Nothing to change.
+- **Every ephemeral perspective keeps a rewind floor at the reap boundary (#2456).** Following #2296, two shapes still
+  left a late event inside the grace window with no snapshot below it. A model with collectives was snapshotted at the
+  cursor: the reap-boundary fold now folds the row's collectives too, those placed before the boundary's last event,
+  each after every stream event it was committed after, and the snapshot records the boundary's commit sequence as its
+  collectives mark; a collective still in flight defers it. And a snapshot taken at the tip during normal processing
+  replaced the boundary snapshot in the single slot and still satisfied the reap's coverage gate: an ephemeral
+  perspective's live and rewind cadences now fill an empty slot but never replace the snapshot there, the reap-boundary
+  bootstrap takes the slot (older snapshots are pruned), and the reap counts a snapshot as covering only once its own
+  event is past the grace window (migration 534). Until then the bodies below a tip snapshot stay and the pair is a
+  reap-driven target. One snapshot slot per stream, as before. Nothing to change.
+- **Archive and prefix truncate no longer wait forever on received history with no origin position (#2529).** With
+  `Sealing:Enabled` on, a stream holding a received event whose origin commit sequence was never recorded answered
+  `awaiting_seal` on every pass and could never be archived or truncated. Such an event is counted only in its origin's
+  open window and no seal ever covers it, so it no longer holds a cut (migration 557); a cut carries it, and the
+  origin's answer is unchanged. A received event with a position above the seal, and a local event not yet stamped,
+  still hold the cut. Streams held this way are archived on the next end-of-life cycle. Nothing to change.
+- **A whole-stream archive the seal holds is counted in `eligible_not_yet_deleted` (#2529).** Only a prefix truncate
+  recorded `awaiting_seal`, so an end-of-life archive held by the seal was invisible. It is now counted under task
+  `archive`, and forgotten once the archive answers otherwise. Nothing to change.
+- **Archiving and prefix truncation no longer wait forever on an origin whose integrity seal cannot advance (#2544).**
+  With `integrity_cut_waits_for_seal` on, a cut waited while a stream held a received event at or above this service's
+  verified seal for the event's origin. Two things kept such a seal at 0 for good, and every stream holding a positioned
+  event from that origin was refused on every sweep:
+  - **Received events stored without their origin's position.** An origin's outbox can publish an event before its
+    commit-order stamper reaches it, and the receiver stores the event with no origin position. Those events sit in no
+    audit window, so the windowed audit against the origin leaves its windows undecided and the seal never moves. Each
+    service now asks the origin for the positions it lacks, in bounded batches per maintenance cycle, through the
+    integrity request and answer exchange (`RequestOriginPositions`, `OriginPositionsAnswer`). The origin answers from
+    its store or its archive table; the answer fills only missing positions, never overwrites one, refolds each sealed
+    epoch the filled events fall in, records the events the origin cannot place so they are not asked again, and
+    rewinds the perspectives of a stream whose order the fill changed. On by default; configure it under
+    `Whizbang:StreamIntegrity:OriginPositionFill` (`Enabled`, `BatchSize` 500, `MaxBatchesPerCycle` 10, `LapPause` 30
+    minutes). Watch `whizbang.stream_integrity.origin_positions_unfilled` fall and `origin_positions_filled` rise.
+  - **A seal for an origin this service never audits.** The audit asks only the origins whose checkpoints reached this
+    service with a request address, so a seal row for any other origin had no path to advance. The cut gate now counts a
+    seal only for an origin this service audits; for any other the cut still waits for the origin lane's sealed
+    frontier. Each such origin is named in a Warning every maintenance cycle and counted on
+    `whizbang.stream_integrity.unaudited_seals`, so the missing checkpoint route is visible. Nothing to change.
+- **A sealed digest epoch now stays equal to the events it covers when an event lands in it, or moves in or out of it,
+  after it was sealed (#2572).** A backfill or redelivery answer stored by the receive path at its origin's position
+  could fall in an epoch sealed long before it arrived, and nothing refolded that epoch. Its fold then counted fewer
+  events than the store held, the windowed audit against the origin mismatched on every pass, the stream drill-down
+  found the live rows equal and opened nothing, and the seal never advanced past the first such epoch (so, with
+  `integrity_cut_waits_for_seal` on, archiving waited forever). The event store now records every sealed epoch a write
+  changes, by insert or by a change of an event's origin or origin position, whichever path made it, and refolds each
+  one once at commit, only when its fold no longer matches, under a per-epoch lock. A rewrite of this service's own
+  sealed history also moves its origin generation, as the explicit rewrite paths already did. Epochs that drifted
+  before this fix are healed once, with nothing to turn on: on upgrade every sealed epoch of each received lane is
+  queued, and each maintenance closure pass re-checks the lowest 8 of them (`integrity_epoch_heal_per_cycle` in
+  `wh_settings`) and refolds those that drifted; `integrity_epoch_heal_refolded` counts the refolds and the queue
+  (`wh_digest_epoch_heal_queue`) is empty when the heal is done. The heal runs where sealing runs
+  (`Whizbang:StreamIntegrity:Sealing:Enabled`, on by default).
+- **The ephemeral pointer prune no longer fails on a pointer a cursor rests on, and the reap's scans no longer read
+  every ephemeral pointer each cycle (#2574).** A perspective cursor names the last event its own perspective applied,
+  which is often below the newest pointer of its stream. The opt-in pointer prune kept only the newest, so one such
+  pointer in a batch failed the whole call on the cursor's foreign key, rolled back its claim, and failed again on
+  every maintenance cycle without removing anything. It now leaves out any pointer a cursor or a snapshot rests on
+  (migration 596). Separately, the snapshot-pairs and about-to-reap scans walked every ephemeral pointer the store had
+  kept, almost all of them pointers whose bodies were already reaped, which on a long-running store cost minutes of
+  database time a cycle. Both now start at a floor below which no ephemeral event has a body, advanced each cycle
+  from where it last stopped (migration 597, `wh_ephemeral_reap_scan_floor`). Nothing to change; the floor's margin
+  and full-rescan interval are `wh_settings` keys (`ephemeral_reap_scan_floor_margin_seconds`, default 3600, and
+  `ephemeral_reap_scan_floor_rescan_seconds`, default 86400).
+- **A schema reset that truncates the event store together with the tables kept beside it succeeds (#2606).** A
+  single statement such as `TRUNCATE wh_event_store, ..., wh_origin_position_unknown, ... CASCADE` failed with 55006
+  ("being used by active queries in this session"), because the event store's truncate triggers emptied
+  `wh_unsequenced_digest_totals`, `wh_unsequenced_digest_changes` and `wh_origin_position_unknown` with a nested
+  `TRUNCATE` while the outer statement still held them open. The triggers now empty those tables with `DELETE`
+  (migration 880), with the same result, and a test fails the build if any truncate trigger function truncates
+  again, so a test harness or host no longer has to leave trigger-emptied tables out of its reset. Nothing to change.
+- **Streams the "cut waits for seal" gate holds no longer starve the archivable streams behind them (#2666).** The
+  end-of-life step picks idle streams oldest first, a batch per run. A stream the gate held was retried on the base
+  backoff and picked first again on every retry, so once held streams filled a batch nothing behind them was ever
+  archived. Each held stream now backs off by its own refusals in a row (the base backoff,
+  `MaintenanceWorkerOptions.DestructionRetryBackoffSeconds`, doubled per refusal, up to a day), for a whole-stream
+  archive and a version-cap prefix alike, and a seal that advances past a held stream makes it due on the next run.
+  A held refusal is logged at Debug rather than as a Warning per stream per run (#2667 reports it per origin).
+  Migration 795 adds the refusal count and the holding origin to `wh_integrity_cuts_awaiting_seal`.
+  **Upgrade:** `IWorkCoordinator.RecordCutAwaitingSealAsync` takes the cut's last version (`null` for a whole stream)
+  and returns the refusals in a row; a custom coordinator updates its override.
+- **`migrations add` no longer moves a strongly-typed id's values to another id when you named its column yourself
+  (#2717).** The check that keeps each id's values recognized an id's earlier column only by its `_Value` suffix. With a
+  column named by `HasColumnName`, removing that id while adding another of its type scaffolded a rename from one to the
+  other. An id's column is now known by what it is mapped to, whatever its name: it goes to the column of the same
+  member, and any other rename of it is refused. The refusal no longer calls a value object that holds one `Guid Value`
+  a strongly-typed id, and says how to proceed. **Upgrade:** nothing to change.
+- **The notes on hash-derived perspective row ids agree, and every persisted hash-derived id is listed in one place
+  (#2797).** The Dapper store, the EF Core store and the id registry described the MD5 a perspective row id is derived
+  from in three contradicting ways. All three now say the same thing: a Guid partition key is the row id as-is, any
+  other key is the MD5 of its text, the result is persisted row identity (so changing the algorithm is a versioned
+  migration that re-keys existing rows), and MD5 has no security role there. The identity docs list the other
+  persisted MD5 and SHA-1 derived ids (name-based stream ids, schedule occurrence ids, generated object names) so a
+  future change knows what it would have to migrate. No algorithm changed and no stored id changes.
+- **A stream restored for the appends waiting on it is no longer archived again before they are replayed (#2802).** A
+  background append to a stream archived under `AppendToArchived = AutoRestore` waits for the stream's restore. The
+  restore made the stream eligible again at once, so the end-of-life step of the same maintenance pass could archive it
+  before the dead-letter recovery replayed the append; the replay was refused, a new restore was queued, and the loop
+  never closed. A stream now stays in the hot store while its restore request is open or an append waiting on it is due
+  or being replayed, and its policy applies again once they have landed. One rule decides it for every path that
+  archives, cuts or ends a stream: the whole-stream and prefix archive, the version-cap cut, the scheduled and
+  policy-driven disposition (readiness `AwaitingReplay`), and the reclaim of a closed saga run (status
+  `AwaitingReplay`); the archive and the cut answer `awaiting_replay`. An append refused again for its restore now
+  updates the dead letter it already has (`failure_count`, `last_failed_at`) instead of adding one, so a loop no longer
+  grows the dead-letter table, and a restore replays only the newest dead letter of each waiting append, so copies an
+  earlier version left are not replayed twice. A stream restored `Whizbang:StreamLifecycle:MaxRestoresForWaitingAppends`
+  times (default 3) whose waiting appends were refused again each time is held for review with a message saying why,
+  instead of being restored again. A database update (migration 900) applies on startup.
+- **A write waiting for its stream's restore now lands after the restore, even when earlier refusals spent its
+  recovery budget (#2860).** The retry budget belongs to the message, so the newest dead letter of a write that a
+  restore-and-archive loop had refused again and again carried every earlier attempt, far above the AfterRestore
+  budget, and the recovery worker held it for review the moment the restore made it due, before ever trying it against
+  the restored stream. A restore now starts the budget of each dead letter it makes due again. A dead letter an
+  earlier version already held that way (its stream restored and open, its budget spent before the restore, not tried
+  since) is made due again with a fresh budget by the restore step, once per restore, with no operator step; the
+  stream ledger now keeps each restore's time, so this does not depend on the restore request outliving its retention.
+  A dead letter an operator held through the hold endpoint is recorded as the operator's and is never made due again
+  automatically, by the revival or by its stream's restore: the operator retries it. The loop guard is unchanged: a
+  stream restored `MaxRestoresForWaitingAppends` times for the same writes is still held for review. No action is
+  needed.
+- **An origin no longer answers "unknown" for an archived event while its object, held in a replica, is still to be
+  read back (#2893).** With archive replicas (`Whizbang:Storage:AzureBlob:Archive:Replicas`), the origin's position
+  answer checked only the primary location for objects whose positions were still being read back, so an event in an
+  object homed in a replica was answered "unknown" until the read-back reached it: the asker recorded it as one the
+  origin cannot place, counted it toward resolving it and asked again only after `UnknownRecheckAfter`. An object
+  held only as a copy, because its old home was dropped from the configuration after a replica took it over, was
+  never read back at all, though a read finds it. The read-back now reads, awaits and counts exactly the objects a
+  read finds: homed in any configured location, or held in one as a copy. Each location's objects still to read are
+  read through their own index range, so a batch of the read-back and the origin's check cost about as much as the
+  objects they return, not the size of the archive (migration 993 adds the index the check reads). Nothing to change.
+- **An archive location whose container was emptied is refilled (#2899).** A restore that brings the database to a
+  point in time and empties a replica's container left the restored records saying the replica still held every
+  object, so the replica was never refilled and failed when the primary was lost. Every claim of a location, and
+  every run of the `archive-replica-repair` step, now reads the location's owner marker first. A location with no
+  marker while the database records verified copies there has its copies marked unverified. A replica goes back to
+  backfilling until it holds every object again. A primary is refilled from a replica, and reads use the replica
+  meanwhile. Each reset logs a warning and is counted by `whizbang.archive.location.copies_reset`. A storage
+  provider reports a missing object with the new `ArchiveObjectStoreException.NotFound`; the Azure Blob store sets
+  it on a 404. Migration 994 adds `wh_reset_emptied_archive_location`. A restore may now empty a replica instead of
+  bringing it to the same point in time.
+- **A restart or an upgrade no longer sends every database into its catch-up work at once (#2914).** Vacuum-on-acquisition
+  read the last vacuum only from `pg_stat_user_tables`, which crash recovery resets, so after a crash every database
+  vacuumed all its work tables again; the framework now records its own vacuums (`wh_work_table_vacuums`, migration
+  1007) and reads the later of the two. Heavy maintenance steps (a table rewrite, the misattributed-origin correction
+  that a migration sends back to the start of the store) are put off a drawn number of passes after a start
+  (`Whizbang:HeavyWork:StartupDeferralPasses`, default 3: they first run on pass 2, 3 or 4; 0 runs them from the first
+  pass), and then run only under the server-wide admission of heavy work (#2913).
+- **The ephemeral reap's scans read a bounded batch (#2916).** The scan for the bodies about to be reaped and the scan
+  for the pairs owed a snapshot first were bounded only by the scan floor, which its daily full rescan sends back to
+  the beginning, so a scan then read every ephemeral pointer (minutes of reading and hundreds of megabytes of
+  temporary files). Each now reads at most `wh_settings.ephemeral_reap_scan_batch_size` pointers a call (default
+  10000; `Whizbang:Ephemeral:ReapScanBatchSize` publishes it), in the reap index's order, from a cursor of its own
+  (`wh_ephemeral_reap_scan_cursors`, migration 1008) that starts over once a lap reaches the end. The reap still
+  deletes only the bodies a cycle read for its hooks, so a backlog drains a batch a cycle.
+- **A redelivery answer that left something out no longer gives up on a type (#2977).** An answer cut by the origin's
+  archive read budget or event cap, or that skipped an archive object it could not read, could mark the whole type as
+  one repair cannot change when everything it did carry was already present. The type stayed reported and pinned the
+  origin's seal until its given-up back-off passed. The answer's last bundle now says that something was left behind,
+  and such an answer never marks a type (migration 1680).
+- **A stream archived in part is no longer given up on from its archived part (#2977).** For a stream whose prefix is
+  archived and whose tail is live, the bundle that carries the archived part now names the stream as carried in part,
+  as the live bundle already did.
+- **A backfill window's head counts archived history (#2977).** The estimate of what remains read only the live event
+  store, so it was too low, or missing, when the origin's newest events of a type were archived.
+- **A pooled server session another client left read-only no longer fails every write until the pooler recycles it
+  (#3019).** Behind a transaction-mode pooler a session setting belongs to the server connection: a session-level
+  `SET default_transaction_read_only = on` issued through the pooler by any client with the same login made every later
+  write on that server connection fail with SQLSTATE 25006. On a connection that keeps its session across borrowers (one
+  marked `Whizbang:Postgres:<name>:TransactionPooler`), every framework statement now heals it, whichever way it runs:
+  a statement outside a transaction that meets 25006 runs once more in one transaction that sets itself read-write and
+  resets the session's default, only when the default came from a session; a statement inside a transaction, which
+  cannot run again, fails once with the session healed while its transaction still holds it, for the caller's retry. A
+  database-, role- or server-level default, and a standby, surface unchanged. Each heal is counted
+  (`whizbang.db.read_only_session_heals`) and the first heal of each server backend is logged once with its process id.
+  25006 classifies as the transient reason `read_only_session`, and the generated Entity Framework Core retry strategy
+  retries it. Nothing is added to a statement that succeeds.
+- **Every statement the Postgres drivers send is a `WhizbangNpgsqlCommand` (#3019).** The new public command attributes
+  its statement and heals a read-only session as a reader, scalar or non-query, synchronously or not, and through
+  whatever type the caller holds it as (Npgsql's own reader methods are not virtual, so the command hides them with ones
+  that reach the heal). `CreateWhizbangCommand` and `CreateCoordinatorCommand` now return it, a data source has
+  `CreateWhizbangCommand(sql)`, Entity Framework Core contexts configured with `UseWhizbangFunctions()` create their
+  commands as it (`WhizbangCommandCreationInterceptor`), and the Dapper driver's `PostgresConnectionFactory` hands out a
+  connection whose commands are. The drivers compile against `BannedSymbols.Npgsql.txt`, which refuses Npgsql's
+  command constructor, a connection's or data source's `CreateCommand`, batches, copies and Npgsql's reader methods, and
+  a test reads the compiled drivers and the generated schema extensions for any call around it. **Breaking:**
+  `CreateWhizbangCommand(NpgsqlConnection)` and `CreateCoordinatorCommand` return `WhizbangNpgsqlCommand` (an
+  `NpgsqlCommand`), and the connection `PostgresConnectionFactory` returns is no longer an `NpgsqlConnection`: cast it to
+  `DbConnection`.
+- **A table of few rows that holds a large relation is measured for rewrite (#3085).** The rewrite scan measured only
+  tables of at least `TableRewriteMinRows` rows, so a dead-letter store whose purged envelopes left their out-of-line
+  (TOAST) space under a few hundred rows was never a candidate and kept that space. A table whose heap, TOAST and
+  indexes together reach the new `Whizbang:Workers:Maintenance:TableRewriteMinBytes` (default 64 MiB, published to
+  `wh_settings.table_rewrite_min_bytes` on every start) is now measured whatever its row count; the estimate, the
+  threshold and the regrowth floor are unchanged (migration 1331).
+- **Polymorphic perspective models read, rewrite, and collectively update strongly-typed ids in either stored form
+  (#3096).** Queries against a perspective model mapped as a scalar `jsonb` column (the mapping generated for models
+  with polymorphic properties) now rewrite `PgJsonTraversalExpression` strong-id reads (predicates, nullable ids,
+  nested members, indexed collection elements, projections, and ordering) to accept both the UUID string and the
+  `{"Value": ...}` object form instead of failing with `22P02`. The startup stored-form rewrite (`StrongIdScalarRewrite`)
+  also walks polymorphic derived types and deduplicates inherited paths by value, and collective apply handles strongly-typed ids in polymorphic tables and escapes braces in `SqlQueryRaw` statements for strong-id `Where` predicates (`LIKE '{%'`).
+  Nothing to change.
+- **A strongly-typed stream id is answered by the primary key, as a `Guid` one is (#3097).** A filter on a perspective
+  model's `[StreamId]` property whose type is a `[WhizbangId]` (or its nullable), in the row form or after
+  `Select(r => r.Data)` as a GraphQL filter writes it, now adds the row's `id` beside the document test for an equality
+  or a `Contains` over a set, and a `Select`, sort, grouping, `Min` or `Max` of it reads the row's `id`. Before, only a
+  `Guid` stream id was recognized, so typing a model's stream id turned each by-id read into a scan of every row the
+  scope allowed and a sort of the documents. The document test is kept beside the key, so ids stored in either form
+  (the UUID string, or the `{"Value": ...}` object an earlier release wrote) return the same rows, and an id the type's
+  version rule refuses is still read through the stored form's unchecked load. As for a `Guid` stream id, a row whose
+  document holds an id other than its row's is no longer found by that id, and reads back its row's id. Nothing to
+  change for a model that keeps the `[StreamId]` contract.
+- **A strong id tested against another document's collection of ids reads either stored form (#3100).** A query such as
+  `r.Data.RelatedIds.Contains(o.Data.OrderId)`, where the id tested for is read from another row's document, now reads
+  that id as every other strong-id read does: the UUID string, or the `{"Value": ...}` object an earlier release wrote.
+  Before, the id was read with a plain cast, so a row still holding it in the object form failed the whole query with
+  `22P02: invalid input syntax for type uuid`. A collection tested for a parameter was not affected. Nothing to change.
+- **A generated EF Core context can be turned into a compiled model (#3105).** `dotnet ef dbcontext optimize`
+  refused every Whizbang context with "The function 'Matches' has a custom translation", and native AOT cannot
+  build a model at run time, so a service published with `PublishAot` had no model to start with. The jsonb
+  containment translation is now a translator plugin that `UseWhizbangFunctions()` and `UseWhizbangPhysicalFields()`
+  add; the model carries only the opt-in, so the compiled model keeps it. The SQL is unchanged.
+- **The generated registration no longer calls `NpgsqlDataSourceBuilder.EnableDynamicJson()` (#3105).** It raised
+  IL2026 and IL3050 in every consumer that published trimmed or with native AOT, and its reflection-based serializer
+  cannot run under native AOT. The framework's own jsonb columns (envelope metadata, inbox and outbox message data
+  and scope, the event store's scope, service instance metadata) are now written and read through value converters
+  over the same source-generated options, so what is stored does not change and a row the Dapper driver or an earlier
+  release wrote reads exactly as before; an optional document stored as JSON `null` still reads as none.
+  **Upgrade:** a consumer that maps its own entity property to `jsonb` as a plain
+  object, without a converter or `ComplexProperty(...).ToJson()`, relied on dynamic JSON and now has to add one, or
+  call `EnableDynamicJson()` on its own data source and stay off native AOT.
+- **A `[WhizbangDbContext]` with perspectives compiles in any namespace (#3105).** One declared outside the
+  assembly-name namespace failed to build with CS1061 on `RegisterPerspectiveAssociationsAsync`, because the
+  generated schema extension called the generated associations without naming their namespace. It now calls them by
+  their full name.
+- **A model whose `[StreamId]` is a `[WhizbangId]` is registered for the primary-key rewrite by the generated code
+  (#3107).** The EF Core generator registered a model's stream id only when it was a `Guid` or `Guid?`, so the
+  strong-id handling of #3097 never ran in an application: a by-id read on a strong-id model still scanned every row
+  the scope allowed and sorted the documents. The generated registration now names a `[WhizbangId]` stream id and its
+  nullable as well, so those reads are planned on the row's primary key, as a `Guid` stream id's are. A type shaped like
+  an id but without `[WhizbangId]`, and a `string` stream id, are still left to the document. Rebuild to pick up the new
+  registration.
+- **The EF Core stores start in a trimmed publish (#3115).** A service published with `PublishTrimmed` or
+  `PublishAot` failed at startup because the trimmer removed the constructors of the query and migration services
+  Whizbang swaps into EF Core (`A suitable constructor for type 'ContainmentPostprocessorFactory' could not be
+  located`). Those constructors are now kept. Native AOT for the EF Core stores is a separate question (#3105).
+- **The Dapper PostgreSQL driver runs under native AOT (#3136).** `Whizbang.Data.Dapper.Postgres` declared itself
+  AOT-compatible, but a native AOT service using it aborted before `Main`, and its queries needed Dapper's runtime
+  mapper, which builds code at run time. The driver's Dapper calls are now generated at build time by Dapper.AOT
+  (Apache-2.0), a new dependency of the package; the few Dapper.AOT cannot generate run as plain Npgsql commands. The
+  driver's stores no longer route their statements through `IDbExecutor`, whose generic, reflection-mapped calls
+  native AOT cannot run: the event store, sequence provider and request/response store override new protected members
+  of their `Whizbang.Data.Dapper.Custom` base classes (`QueryEventsBetweenAsync`, `ExecuteUpdateSequenceAsync`,
+  `QueryRequestAsync` and the others), whose defaults still use `IDbExecutor`, so a custom driver built on those base
+  classes keeps working unchanged. `TrackedGuidHandler` is still registered with Dapper's runtime mapper under the JIT,
+  and only there.
+- **A renamed nested object in a perspective document reads back and is found by queries, whatever EF Core patch a
+  service resolves (#3139).** `Whizbang.Data.EFCore.Postgres` resolved `Microsoft.EntityFrameworkCore.Relational`
+  through the Npgsql provider's floor, 10.0.0, unless something else in the service lifted it. On 10.0.0 a complex
+  property nested inside a JSON-mapped document and renamed with `HasJsonPropertyName` was written under its declared
+  name but read and queried under its C# name, so it read back empty (a collection as null) and a containment query
+  for it matched nothing. The framework's own scope document is one: its extensions are stored as `ex` and read back
+  as null on 10.0.0, and a tracked save of such a row threw "null value when saving changes". 10.0.16 reads and queries
+  the name it writes. The package now references Relational directly at 10.0.16, so every consumer resolves the fixed
+  release. Rows written on 10.0.0 already hold the declared names, so nothing stored is rewritten. **Upgrade:** a
+  service that pinned `Microsoft.EntityFrameworkCore.Relational` below 10.0.16 must lift the pin.
+- **A perspective document's two writers now store every member under one key (#3139).** Entity Framework reads,
+  queries and writes a document under its model's names (`HasJsonPropertyName`, and `[JsonPropertyName]` on a scalar);
+  the atomic upsert serializes the model, which honors `[JsonPropertyName]` everywhere and never sees a fluent rename.
+  Two changes close the gap:
+  - The Whizbang options extension, which every generated context carries, adds a convention that gives a nested object
+    or collection in a perspective document its `[JsonPropertyName]`, so Entity Framework stores, reads and queries it
+    under the key the serializer writes. A `HasJsonPropertyName` the context configures still wins. The framework scope's
+    extensions are one: a hand-configured context that maps `PerspectiveScope` with `ToJson("scope")` and the options
+    extension reads them under `ex` without mapping the key itself.
+  - A member the two writers still name differently (a fluent rename) is aligned by default: the atomic upsert writes
+    Entity Framework's keys, with no change to its SQL or per-write work. A model that wants the old refusal opts out
+    with `modelBuilder.UseWhizbangDocumentKeyAlignment(DocumentKeyAlignment.Refuse)`; such a model fails when it is
+    built (`DocumentKeyMismatchException`, naming the type, the member path and both keys) and the atomic upsert refuses
+    to write it. What alignment cannot express, one member the model names two ways or two members landing on one key,
+    is refused either way, with the same exception.
+
+  **Upgrade:** on its first start, a service moves the keys its stored documents hold to the keys its model now reads,
+  in two cases: a member the model renames fluently (with `HasJsonPropertyName`) that the atomic upsert stored under the
+  serializer's key, and a nested object or collection renamed only by `[JsonPropertyName]` that Entity Framework itself
+  stored under its C# name on a tracked save (the model now reads the attribute's key, where the atomic upsert has always
+  written it). A member the context names with `HasJsonPropertyName` itself, such as the scope's extensions in the
+  generated contexts, is not scanned. The move is a journaled stored-form rewrite (migration 1396) that runs in batches
+  under its own lock at startup and in the maintenance cycle, never overwrites a value (a row holding both keys keeps
+  both), does nothing the second time, and waits while an instance of an earlier release is still running, so nothing
+  writes an old key behind it. Until a table is settled, Entity Framework reads a document the rewrite has not reached yet
+  without the moved member.
+- **The return of other services' events to their writers no longer JIT-compiles every call (#3148).** Each page of
+  the walk spent hundreds of milliseconds compiling a read of a few dozen buffers. No action is needed.
+- **The Dapper SQLite driver and the Dapper base stores run under native AOT (#3150).** `Whizbang.Data.Dapper.Sqlite`
+  and the base classes in `Whizbang.Data.Dapper.Custom` (`DapperEventStoreBase`, `DapperSequenceProviderBase`,
+  `DapperRequestResponseStoreBase`) ran their statements through `IDbExecutor`, which maps with Dapper's runtime
+  mapper, which builds code at run time and cannot run in a native AOT executable. Every statement now runs as a
+  `DbStatement` (new in `Whizbang.Data.Dapper.Custom`): a plain ADO.NET command, values bound by name with the type
+  Dapper gave them, rows read by column name. SQLite rows are written in exactly the form they were before. Each base
+  class gains `protected virtual CreateStatement`, the one place a driver says which command its statements run as;
+  the PostgreSQL driver overrides it with the framework's attributed command and no longer overrides each statement
+  member. The native AOT test host now runs the SQLite stores.
+  **Breaking:** `IDbExecutor` (`Whizbang.Core.Data`) and `DapperDbExecutor` (`Whizbang.Data.Dapper.Custom`) are
+  removed, with the `IDbExecutor` parameter of every Dapper store and base class constructor, the base classes'
+  `Executor` property, and the `IDbExecutor` registration `AddWhizbangPostgres` made.
+  **Upgrade:** construct a store without the executor argument, e.g.
+  `new DapperSqliteEventStore(connectionFactory, jsonOptions, policyEngine)`,
+  `new DapperPostgresSequenceProvider(connectionFactory)`; a custom driver's base constructor call drops it the same
+  way (`base(connectionFactory, jsonOptions)`). To change how a custom driver's statements run (its own command, a
+  wrapper, a retry), override `CreateStatement`, or a single statement member (`QueryEventsBetweenAsync`,
+  `ExecuteUpdateSequenceAsync`, `QueryRequestAsync` and the others). Code that resolved `IDbExecutor` from the
+  container, or called it, runs its SQL as a `DbStatement` or through Dapper directly.
+- **The SQLite driver applies its own schema (#3181).** The schema file embedded in `Whizbang.Data.Dapper.Sqlite`
+  created `wh_*` tables that its stores never used (they read and write `whizbang_event_store`,
+  `whizbang_request_response` and `whizbang_sequences`), and nothing applied it, so every host wrote its own DDL. The
+  file now creates exactly the tables and indexes the stores use, and the new `SqliteSchemaInitializer` applies it:
+  `await new SqliteSchemaInitializer(connectionFactory).InitializeSchemaAsync()` before the stores are used. Every
+  statement in it is idempotent. Existing SQLite databases keep their tables and data.
+- **A deferred refold of a sealed digest epoch drains on every host, is reported, and is never lost (#3219).** A commit
+  that writes into a sealed epoch while another transaction holds its lock queues the refold instead of waiting (#3205),
+  but the queue drained only inside the epoch closure, which runs with sealing on and once the idle gate lets the
+  maintenance cycle through: a host with sealing off never drained it, and a busy host deferred it. Every running
+  instance now drains the queue on every maintenance tick, oldest first, whatever is configured
+  (`Whizbang:Workers:Maintenance:SealedEpochRefoldsPerTick`, default 64). Each drain is counted
+  (`whizbang.stream_integrity.sealed_epoch_refolds_drained`, `..._rewritten`), what still waits is gauged
+  (`sealed_epoch_refolds_waiting`, `sealed_epoch_refold_oldest_age_seconds`), and an epoch left waiting longer than two
+  maintenance intervals makes the integrity health report unhealthy (`sealed_epoch_refolds_undrained`). A cut that
+  reaches an epoch whose refold waits now waits for it, as it waits for an epoch not yet sealed. Rolling the schema back
+  past the queue refolds every queued epoch before the queue is dropped. No action is needed.
+- **An update of any column a sealed digest epoch folds refolds that epoch (#3236).** The store recorded a touch of a
+  sealed epoch only when an event's origin or origin position changed, so an update of its slot place, key, group, slot
+  type, flags, type, tenant or local commit sequence (the operator exclusion, the origin place apply, the refile, the
+  resequence, the superseding history apply, the type rename tool) left the epoch's stored fold disagreeing with its
+  rows, and a consumer comparing against it saw a deficit or a surplus its seal never got past. The update trigger now
+  fires on every column the fold reads, and a change to a keyed copy also refolds the epoch its key's count moves to. A
+  test fails when the fold reads a column the trigger does not fire on. The commit-sequence stamp never runs the touch.
+  No action is needed.
+- **The removed-row audit reaches every group in bounded time and reports its progress (#3237).** The walk that checks
+  every group once for a removed count with no event behind it took four groups of any digest bucket per maintenance
+  pass, so on a large store it spent days among groups with nothing removed and its findings arrived weeks late. It now
+  visits only the groups a removed row or a recorded event names, and each pass checks them until their rows reach
+  `Whizbang:StreamIntegrity:DoubledDigestBucketRepair:RemovedRowCheckRowsPerCycle` (default 10,000). Each pass logs its
+  progress, and `whizbang.stream_integrity.removed_row_check_groups_left` gauges the groups left. `GroupsPerCycle` now
+  bounds only the give-back and the rebuild. No action is needed.
+- **The JSON metadata built for a set of serializer options is released with the options (#3253).** The registry kept
+  it in process-wide dictionaries keyed by the options' hash code. A process that makes options repeatedly held every
+  one of them, close to a megabyte each, and two with the same hash code would have shared metadata bound to one of
+  them. `JsonContextRegistry.QuarantinedDerivedTypes` now names each type once per base rather than once per set of
+  options.
+- **A long run of the EF Core Postgres tests no longer runs out of memory (#3253).** The process kept Npgsql's pools,
+  with their type catalogs, for the databases of every finished test, beside the JSON metadata above. The class that
+  runs last, the cleanup and integrity matrix, timed out on ordinary statements and then lost its process to the
+  out-of-memory killer. A test database now takes its pools with it when it is dropped.
+- **A lens read abandoned by its caller ends as a cancellation, and disposing the lens while it still reads no longer
+  throws (#3271).** Npgsql reports a read cut short by a cancellation as a transient failure, so the retry strategy of
+  every generated `DbContext` registration announced a retry for a caller that had left, and the failed read was recorded
+  as a query error. The registration now uses `WhizbangRetryingExecutionStrategy`: the same retries as before (three, at
+  most five seconds apart, SQL state 25006 included), and an `OperationCanceledException` for an operation whose token is
+  canceled. A lens disposed with its request scope while its read is still going on (`EFCoreLensQueryFactory`, and the
+  multi-model `EFCorePostgresLensQuery`) logs one warning naming the lens, its `DbContext` and the failure, instead of an
+  unhandled exception at the end of the request. A lens built by hand reports it only when its new `LoggerFactory` is set,
+  and otherwise throws as before.
+- **The removed-row audit keeps its progress and finishes on a large store (#3312).** One statement checked every
+  group the row budget allowed and saved its place at the end, so on a store with few removed rows and costly groups
+  it ran into the command timeout, lost everything, and did the same in every cycle; its failure also skipped the
+  give-back and the rebuild behind it. Each group is now checked and saved on its own, a pass stops after
+  `Whizbang:StreamIntegrity:DoubledDigestBucketRepair:RemovedRowCheckMaxDuration` (default 10 seconds), a group that
+  reaches the command timeout with a pass to itself is set aside, reported once and tried again on every later lap,
+  and a failed audit no longer skips the repairs. The check itself reads only the group's own streams instead of the
+  whole event store, helped by a new index built in the background after the upgrade (`idx_stream_digests_carried`).
+  No action is needed.
+- **A compiled model of a Whizbang context compiles (#3320).** `dotnet ef dbcontext optimize` generated code that did
+  not compile (CS1729) for every perspective row, because Entity Framework writes a JSON reader/writer it cannot name
+  as a public top-level type as `new Type()`, and the canonical temporal reader/writers were nested types with private
+  constructors. They are now top-level types, which the compiled model reuses through their `Instance`, on EF Core 10
+  and 11 alike; the stored form of every date, time and duration is unchanged.
+  **Upgrade:** only code that named a reader/writer directly changes:
+  `CanonicalTemporalJsonReaderWriters.Instant`, `.OffsetInstant`, `.Day`, `.TimeOfDay` and `.Duration` are now
+  `CanonicalInstantJsonReaderWriter`, `CanonicalOffsetInstantJsonReaderWriter`, `CanonicalDayJsonReaderWriter`,
+  `CanonicalTimeOfDayJsonReaderWriter` and `CanonicalDurationJsonReaderWriter` in the same namespace.
+  `CanonicalTemporalJsonReaderWriters.TypeFor` is unchanged. Regenerate a compiled model made before this version.
+- **Excluding an event its origin still counts no longer stops the seal (#3321).** An origin answers unknown for an
+  event it purged before it kept per-event positions, though its sealed epoch still counts it. Excluding such an event
+  left the epoch short on the consumer for good. The audit now finds, by digest, which excluded events a short epoch
+  still counts at the origin, records the epoch on their marks and compares the origin's answer without them. Existing
+  marks are corrected the same way with no operator step, and an event the origin never counted is excluded as before.
+  The exclusion summary counts the two kinds apart (`CountedWithoutPosition`), and a seal that still stops at such an
+  epoch says so (`excluded_events`).
+- **A compiled model of a Whizbang context loads (#3327).** The model `dotnet ef dbcontext optimize` generated
+  compiled (#3320) but threw `JsonReaderException` while it initialized, on a thread of its own, which ended the
+  process. The Npgsql provider writes the sentinel of a required `JsonElement` property as
+  `JsonDocument.Parse(element.ToString())`, and for the default element that is `JsonDocument.Parse("")`. The event
+  body's `EventData` now has a sentinel the provider renders as valid JSON, on EF Core 10 and 11 alike; what is stored
+  and read is unchanged. Regenerate a compiled model made before this version.
+- **The framework's own ephemeral streams leave the event store whole (#3354).** The ephemeral pointer prune always kept the
+  newest pointer of a stream. The framework writes each rewind, rebuild, run request, coverage-gap report, integrity checkpoint and integrity
+  manifest event to a stream of its own, so one pointer per occurrence stayed for good, up to a third of the rows of a busy
+  store. With the prune on, such a stream is now removed whole once it is past the retention and nothing rests on it: no
+  cursor, snapshot, perspective work, queued message or body. An application's ephemeral stream still keeps its newest
+  pointer, because its next version is numbered from it.
+  The prune was also one statement of up to 50,000 pointers a cycle, long enough to hold one of the few server connections a
+  service has behind a pooler. It is now many short calls: each is one transaction that reads
+  `Whizbang:Ephemeral:PointerPrune:BatchSize` pointers (database default 1000, was 50000) and holds nothing once it ends, and
+  a cycle repeats them for `Whizbang:Ephemeral:PointerPrune:CycleBudget` (default one minute). A drain always moves on,
+  whatever stays, and an instance that finds another at work leaves at once instead of waiting. **Upgrade:** nothing to
+  change; where the prune is on, a backlog of millions drains within a few days. A stored
+  `ephemeral_pointer_prune_batch_size` still applies: remove a large one.
+- **The report of a perspective's coverage gap is no longer kept for good (#3356).** `PerspectiveCoverageGapDetected` is
+  an operational report in a stream of its own, and was a durable event nothing removed. It is ephemeral now, kept for
+  `Whizbang:Ephemeral:SystemEvents:Ttl` (default 14 days) like the rewind and rebuild events, and like them no longer
+  audited. **Upgrade:** reports already stored are reclassified and age out on the same rule once
+  `Whizbang:Ephemeral:ReconcileHistoricalOnStartup` is on; it is off by default. A service that consumes the report from
+  another service stops comparing history with it until both run this release, and then goes on by itself.
+- **A version cap trims a stream whose newest snapshot lies below the cut (#3357).** An archiving cut refuses a prefix
+  that holds a perspective's newest snapshot (`snapshot_in_range`), and a stream nobody writes to never got a newer one,
+  so its cut was refused on every maintenance cycle for good; a purging cut went ahead and removed the snapshot. The
+  step now takes the snapshots the cut needs first, and only those. A perspective that is behind the stream still defers
+  the cut, on a purging action too. Migration 1770. **Upgrade:** nothing to change.
+- **A table that has never been analyzed is no longer rewritten for bloat it does not have (#3363).** The bloat estimate
+  compares a table's size with the size its rows should need, which it reads from the column statistics `ANALYZE` writes.
+  A table that `VACUUM` had counted before its first `ANALYZE` was compared with 28 bytes per row, so a healthy table
+  could read several times bloated and be rewritten for nothing. It is now measured once its statistics exist. A
+  requested rewrite waits until then, and the table's TOAST storage is still measured. The table bloat and reclaimable
+  heap gauges report nothing for such a table instead of a false figure.
+- **A table rewrite that brings no gain runs once, not on every maintenance cycle (#3368).** Some tables measure no
+  better after a rewrite, such as a small one whose new file PostgreSQL extends in blocks of pages. The rewrite kept its
+  request, so the same table was copied, and the same warning logged, on every maintenance cycle or every boot. A rewrite
+  that ran now ends its request whether or not it helped, and records the ratio it reached in
+  `wh_table_rewrite_history`. That ratio sets the table's post-rewrite floor, so the table is offered again only once it
+  has grown past it (`TableRewriteRegrowthFactor`, default 1.5 times). A rewrite that failed or did not run keeps its
+  request, as before. The boot-time `Rewrite` step follows the same rule and reports the two cases apart.
+- **A `VACUUM FULL` that an older transaction held back is tried again on the next boot (#3368).** `VACUUM FULL` copies the
+  dead rows a transaction still open might see, so during a rolling deploy a bloated table can come out as large as it
+  went in. The boot-time `Rewrite` step now reads from the server how many dead rows the rewrite had to keep. When there
+  are some and the table still measures at or over the threshold, the request stays, no post-rewrite floor is set, a
+  warning names the count, and `whizbang.table.rewrites` counts the attempt as `outcome="dead_rows_kept"`. A rewriter of
+  your own that copies dead rows can report them by overriding `ITableRewriter.RewriteWithResultAsync`.
+- **Marking stored history as ephemeral finishes on a large event store (#3377).** On a store of millions of events
+  each batch of the walk (`Whizbang:Ephemeral:ReconcileHistoricalOnStartup`) read and sorted the whole event store to
+  find the events of its own streams, ran past the command timeout, rolled back, and was asked for again in the next
+  maintenance cycle, so that type and every type after it stayed where they were and their events were never reclaimed.
+  A batch now looks up its own streams, whatever the size of the store (migration 1810). A batch of any history walk
+  (ephemeral, superseding, audit bodies, stored vectors) that still times out is retried with half the events, down to
+  one, and grows back once batches are well inside the connection's command timeout. An event that times out alone
+  leaves its type for the next cycle, no longer holds the other types back, and still fails the step so it is reported.
+  **Upgrade:** nothing to change.
+- **Picking the streams an end-of-life policy ends no longer reads the whole lifecycle ledger (#3383).** Each run of the
+  step read the ledger twice to choose its streams, and the count of waiting streams read it again. On a ledger of two
+  million streams that passed the command timeout under load, and the step then ended nothing in that cycle. The choice now
+  reads about the streams it returns, through a new index (`idx_stream_lifecycle_open_type`) of the open streams by type
+  and first append. A type with `KeepTailVersions` or `TenantByteCap` is still read whole, because only each stream can say
+  whether it is over. The same streams are picked, in the same order, and a run is still never ended by another type's
+  policy. An append costs what it did: it changes nothing the index names. **Upgrade:** migration 1835 applies on start.
+  The index is built on the first maintenance cycle without blocking writes (about 4 seconds and 220 MB for 1.8 million
+  streams in our measurement); until it is there the step reads as before. The Dapper driver does not build the framework's
+  indexes, so a Dapper service keeps reading as before unless you create it.
+- **Finding saga runs that ended reads only those runs' events (#3405).** An end-of-life policy looks at the events of a
+  run that finished before closed claims existed, to see whether it ended. When the event store's statistics were missing
+  or out of date, that lookup could read every ending event in the store once for each run. It now always reads by run.
+
+#### Audit
+- **A type-level audit window whose answer spans more than one chunk now seals (#2813).** A window seals only from an
+  answer that arrives whole, in one chunk, because chunks carry no assembly protocol and a partial set must never seal.
+  An origin with many event types answered its windows in several chunks, so a consumer whose seal had fallen to 0 (for
+  example after the origin refolded its history) never sealed again and never walked past its first window. The
+  origin now halves a type-level window from its start until the answer fits one chunk (`MaxDigestsPerManifest`) and
+  marks it capped, so the consumer seals it and walks on from its end. The window after a shortened one hints twice its
+  width, so the origin folds about what one chunk holds instead of its whole cap each time, and the walk's budget
+  counts positions covered (`MaxAuditWindowsPerAudit` times `MaxAuditWindowSequences`) rather than windows, so a
+  type-rich origin's short windows do not slow its consumers' catch-up; an origin that predates this counts windows. Both sides of a pair need this release; until the
+  origin has it, a smaller `Whizbang:StreamIntegrity:MaxAuditWindowSequences` on the origin works around it.
+- **A quiet audit answer now seals a window that holds only types the origin does not report (#2814).** An origin reports
+  only the types it owns, and a quiet answer (nothing to report in the window) sealed the window only when this service
+  held nothing there at all. A window whose local events were all of types another service owns, or outside every
+  domain the origin announced on its checkpoint, therefore never sealed, and the seal stopped there. The local side is
+  now read by the same ownership rule as the answer.
+- **An idle re-check now closes a repaired deficit that lies past the origin's audit window cap (#2815).** The re-check
+  asks over a ledger row's whole window, and the origin answers at most `MaxAuditWindowSequences` positions of it, so a
+  row wider than that was only ever compared over its first slice and a deficit repaired further on stayed open. A
+  re-check answer now proves only the slice it covered: a row proven there whose window runs past the slice has its
+  window start moved to the slice's end, so the next re-check asks for the rest, and a row proven over its whole window
+  is closed. A matched bucket in a slice no longer closes a row whose window reaches past it. Rows already open heal
+  this way on their own, with no data repair. A windowed re-check now names its rows' streams and the origin answers
+  those streams alone, in one page, so every row is compared however many streams its type has in the window (before,
+  a re-check followed at most `MaxManifestPagesPerAudit` pages of a window per audit interval). Database updates
+  (migrations 907 and 924) apply on startup; the origin needs this release to answer by stream and for streams a page
+  did not name to count.
+- **An origin now records only the seal a consumer holds on it (#2816).** A type-level audit ask carries the consumer's
+  seal (`ConsumerSealedThrough`), and the origin records that. Before, it recorded the start of every ask, including the
+  later windows of a walk past a window that did not verify, so a consumer at seal 0 could be recorded as sealed
+  millions of positions further; with `Sealing:CutWaitsForConsumers` on, a cut could then remove history the consumer
+  never verified. An ask from an older consumer, which carries no seal, is recorded only from an audit's first window.
+- **An event its origin keeps answering unknown is now resolved instead of holding its window undecided forever
+  (#2818).** A received event held without its origin's position whose origin holds no event with that id (one stored
+  here under another id than the origin's, whose real copy later arrived through repair) was asked again once a day and
+  never resolved, so its window stayed undecided and held the seal below it. At
+  `Whizbang:StreamIntegrity:OriginPositionFill:UnknownAnswersBeforeResolution` unknown answers (default 3) it is excluded
+  from integrity, through the same mark an operator makes, when its stream holds the origin's copy of it (a positioned
+  event of the same origin and type with the same body); otherwise a warning reports it for an operator's exclusion
+  (selection `Unresolved = UnknownAnswers`). A database update (migration 910) applies on startup; an unknown answer
+  recorded before it counts as one.
+- **A bucket short in several audit windows is no longer marked unhealable, or forgotten, while a gap in one of them is
+  still open (#2861).** A ledger row is one per bucket, and with windowed audits the same bucket can diverge in several
+  windows; each later window replaced the row's window, so a redelivery of an already-stored slice marked the bucket as
+  one repair cannot change, a re-check or an audit window in which the bucket matched removed the row, and the origin's
+  seal stopped behind gaps that were still repairable. A row's window now covers every window it diverged in; a mark
+  needs an answer that covers all of it; a re-check or audit window heals or narrows a row only by what it proved,
+  judged on the row as it stands when reached; a windowed row whose gap has since closed is folded again over its window
+  and healed instead of marked; the one event a single comparison found missing no longer marks a joined window; a
+  window that cannot decide a bucket forgets only a row recorded inside it; an archived stream's stored digest heals a
+  row only against the digest of its whole window; a row's deficit counts every window it joins; and a row a
+  whole-history comparison recorded keeps its whole history when a windowed comparison stamps it. Each window a row
+  joins keeps its own digests and its own given-up mark: comparisons of different windows taking turns no longer reset
+  the repair ladder or report the bucket again, a window whose gap closed leaves the row, and the row is given up on
+  only when every window it holds is.
+  Rows an earlier release marked unhealable on one window's evidence are asked again once after the upgrade, and rows it
+  removed are found again by the next audit. No action is needed.
+- **The origin position fill asks only about events an integrity comparison reads, and drains a large backlog in hours
+  (#2862).** It asked origins about every received event held without a position, including exempt types (the audit
+  records), ephemeral events and events delivered at most once, which no digest counts; their unknown answers were
+  recorded and asked again daily. A batch was also a fixed number of held rows, so a run of rows answered unknown sent
+  nothing and still spent a request of the cycle's budget, and a large backlog filled a few thousand positions per cycle.
+  The fill now asks only about events the integrity eligibility rule counts, and a batch reads past the rows it does not
+  ask about, up to `Whizbang:StreamIntegrity:OriginPositionFill:MaxRowsReadPerBatch` (default 2,000), so each request
+  carries its full `BatchSize`. A catching-up cycle sends the requests that drain the whole backlog within
+  `Whizbang:StreamIntegrity:OriginPositionFill:CatchUpTarget` (default 2 hours) at the maintenance interval, between
+  `MaxBatchesPerCycle` and `CatchUpMaxBatchesPerCycle` (default now 400, was 40); each request is still `BatchSize`
+  events and its answer is filled on the idle-gated integrity drain. Each cycle logs what it asked and what it passed
+  (already answered unknown, or read by no comparison), apart from a cycle with nothing to fill, and the answer's log
+  line counts the events answered unknown again apart from the new ones. A database update (migration 976) applies on
+  startup and forgets the recorded unknown answers for events no digest counts. Nothing to change.
+- **An origin no longer answers "unknown" for an event it archived while it is still reading back its archive's
+  positions (#2863).** An origin whose object archive holds objects written before the archive kept positions reads
+  those objects back in the maintenance cycle to record their events' positions. Until it had read them, it answered
+  "unknown" for every event they held: the asker recorded the answer, counted it toward resolving the event, and asked
+  again only after `Whizbang:StreamIntegrity:OriginPositionFill:UnknownRecheckAfter`, so a backlog of such events stayed
+  unplaced for days after the read-back finished. While objects of its configured location are still awaiting the
+  read-back, the origin now answers an event it finds nowhere as not placed yet, and the asker asks again on its next
+  lap. Nothing to change.
+- **Integrity state for an origin a service no longer audits is forgotten instead of kept, and warned about, forever
+  (#2866).** A seal for an origin whose checkpoints no longer reach a service, or reach it without a request address,
+  cannot advance; the maintenance cycle warned about it on every pass and the seal gauges counted it. Once nothing has
+  been heard from such an origin for `Whizbang:StreamIntegrity:UnauditedOriginRetentionDays` (default 30; its last
+  checkpoint, or its seal's last move when no checkpoint was recorded), the maintenance cycle removes its seal, drill
+  cursors, pending checkpoint gaps and known-origin row, and logs each origin it forgot. An origin the service audits is
+  never forgotten, and an origin that returns starts fresh. Set the option to 0 to keep the old behavior. Migration 977.
+- **A received event whose first hop names a known origin keeps that origin (#2867).** The misattributed-origin
+  correction (#2116) gave every stored event of a type another service owns to that owner, and cleared its origin
+  position, even when the event's stored first hop named the service that wrote it. That service had positioned every
+  one of them, but the position fill then asked the owner, which answered unknown, and the walk did the same to each new
+  event. The first hop's known origin now wins, and the owner of the type's namespace is only the fallback, both in the
+  correction walk and on the redelivery receive path (a child already held under such a first hop keeps its origin and
+  is reconciled under the bundle that names it). A child stored from a redelivery bundle carries the bundle's lineage
+  hop, which names the answering service. Every answer now says when its service wrote every event it ships
+  (`RedeliveryComposite.AnsweredByWriter`, always so since #2032), and the receiver keeps that service as the children's
+  origin and stores each child marked `EventFlags.AnsweredByWriter`, which the correction counts. A row stored from an
+  older answer cannot say whether its answerer was its writer or a relay; when the type's owner answers it unknown (a
+  relay's rows are always placed by their owner, who wrote them), it goes to the service that answered it, marked the
+  same way. **Upgrade:** the correction walks the store again from the start (twice in this release's migrations, each
+  once), in its usual idle-gated batches, and returns every event the earlier rule moved to the origin its first hop
+  names; leaving the owner forgets the owner's unknown answer, so the writer is asked for the position.
+  `MisattributedOrigin.ForBundle` now returns a lookup by child id and wire type and takes the held children's first-hop
+  origins, and `CompositeInboxFanout.TryExpand`'s `ownerOf` takes the child id too.
+- **An origin places a composite child a receiver derived its id for before #2266 (#2868).** Before #2266 a receiver
+  derived a composite child's id from its own versioned assembly-qualified type name, while the origin stored the child
+  under another id, so the origin answered every position request for such a child unknown. The origin now also answers
+  for the pre-#2266 id: it reads the events it wrote under the asked id's composite (one primary-key range per
+  composite, limited to events written before this release first ran), recomputes each one's pre-#2266 id from the
+  composite its first hop names, its ordinal and the old type-name form, and answers with the matching child's position.
+  No operator step is needed. The asker sends its own rendering of the asked events' types with each request
+  (`RequestOriginPositions.TypeRenderings`, ignored by an older origin), so a child it derived under another build of the
+  contract assembly is recomputed with the version it hashed. A child that followed a null inner event in a composite its
+  origin stored before #2235 cannot be placed: the origin numbered its copies without the null, the receiver's ordinal
+  counts it, and nothing either side stores says where the null was.
+- **A repair answer that finds its events stored by another answer to the same deficit heals the bucket instead of
+  marking it as one repair cannot change (#2897).** When two answers carried the same missing events (a deficit asked
+  for twice, or a commit retried while another answer landed), the first stored them and the second found every event
+  present, judged that it changed nothing, marked the bucket unhealable so it was no longer requested, and logged
+  `Repair cannot change ...` at Warning, although the bucket had just been repaired. An answer now heals a bucket it
+  carried whole when one of its events was first received by this service after the comparison recorded the deficit:
+  the row is removed and reported once at Information (`... already complete here ...`), and the reconcile's mark
+  leaves it alone too. A bucket whose events were all received before the deficit was recorded is still marked and
+  still logged, as a true "cannot change" (migration 995). Nothing to change; a bucket marked this way before the
+  upgrade is healed by the next answer that carries it, or re-checked on its back-off as before.
+- **An answered ledger row whose re-check answer is never compared is asked again after ten minutes, not after two
+  hours (#2903).** The idle re-check marks a row asked when it sends the ask, which took a repaired row out of the
+  answered lane. When that answer was never compared (the compare gate declined it, the pair guard refused it during a
+  rolling deploy, the generation guard dropped it, the origin stayed silent, or a pod restarted in between), the row
+  waited `LedgerRecheckAfterMinutes` (120) and was counted an open deficit the whole time, although the repair had
+  healed it, and every lost answer repeated the wait. Such a row is now asked again once its last ask is older than the
+  new `Whizbang:StreamIntegrity:LedgerRecheckAnswerWaitMinutes` (default 10, at least 1) while its answer is younger
+  than `LedgerRecheckAfterMinutes`; an older one is re-checked by the threshold as before (migration 996, which also
+  replaces the answered lane's index). A release still running during a rolling deploy claims as it did. Nothing to
+  change.
+- **A whole-type ledger row that a checkpoint gap's repair answered is compared again and closes (#2905).** A
+  confirmed checkpoint gap opens the type lane (the ledger row per origin, tenant and type) with a repair grant and a
+  pending answer, and reports no deficit. Once the repair's answer brought the events, no path compared the row: the
+  per-stream re-check skips type lanes, the type-lane re-check took only rows repair gave up on, and the drain needs a
+  reported deficit. The row stayed open for good, kept the unhealed and oldest-unhealed gauges raised, and passed the
+  attempts it had spent to the next gap of the same tenant and type, whose repair was refused once the budget ran out.
+  The idle re-check now also claims an answered type lane that awaits no other answer: at once after a new answer,
+  otherwise once per `LedgerRecheckAfterMinutes`. It asks the origin for the type's whole-history roll-up, and a match
+  removes the row (migration 997). Rows left open by earlier releases close on the first re-check tick after the
+  upgrade. Nothing to change.
+- **A checkpoint gap whose repair request is never answered is asked for again (#2907).** A confirmed checkpoint gap
+  opens the whole-type ledger row with a repair grant and a pending answer, and reports no deficit. When that answer
+  never came (the origin was silent, the request was lost, or either side restarted), the pending answer lapsed and no
+  path asked again: the paced drain's whole-type retry took only rows a comparison had reported as a deficit, and the
+  checkpoint never counts that window again, so the gap stayed open. The drain now also asks again for such a row once
+  its wait has lapsed, on the same attempt budget and back-off as every other whole-type ask, until it is answered
+  (and then compared by the idle re-check, #2905) or its budget is spent and it is given up (migration 998). Nothing
+  to change.
+- **A ledger row on a stream archived here heals when its windows prove it, and overlapping windows count a deficit once
+  (#2926).** A windowed audit compares overlapping windows, so a bucket short of the same events was reported in two
+  windows and its deficit counted twice (10 for a five-event stream). Once a row joined several windows its window digest
+  was unknown, so on a stream archived here, where every redelivery is refused, its stored whole-stream digest could never
+  prove it: the row spent its attempts, was given up on, re-armed and repeated, and a given-up row starting at position 0
+  held the seal at 0. A window that overlaps one the row holds with the same digests on both sides now replaces it (the
+  same events, one deficit), and a row whose windows do not overlap is proven when this service's stored digest of the
+  whole stream equals the XOR of the origin's digests of those windows, on the re-check and when a repair is refused
+  because the stream is archived here (migration 1030). A row an earlier release stamped with overlapping windows that
+  carry identical digests (the same events seen through a shifted window) is proven the same way, each distinct set of
+  events counted once, without waiting for a later audit to stamp its windows again (migration 1034). Nothing to change.
+- **History an origin cut no longer reads as a surplus at a consumer that kept it, nor holds that consumer's seal
+  (#2927).** An origin's sealed epochs keep the digest of everything they held, including what a cut later removed, but
+  the events it still stores do not. An audit window starts at the consumer's seal, which is rarely on the origin's epoch
+  grid, so the origin folded the partial epochs at the window's edges from its stored events alone: the window read
+  short of the cut history the consumer still held, the audit drilled down, every cut stream read as a surplus, and the
+  seal stayed where it was. A type-level window over the origin's sealed history now starts on the epoch boundary at or
+  below the seal and ends on a boundary (`RequestIntegrityManifest.AlignsToEpochs`, answered with
+  `IntegrityManifest.EpochWidth` and `EpochSealedEnd`), so both sides fold whole epochs; narrowing toward a gap stops at
+  one epoch. A stream's whole-history answer now also counts what a cut removed once the cut's per-stream detail rolled
+  off (the bucket's digest is then the only record of it), so a surplus row an earlier audit recorded heals on the
+  re-check. A cut made before cuts carried their digest (migration 460) is recorded once and announced in integrity
+  answers with the version it reached and the lowest position the origin still holds (migrations 1033 and 1035); a
+  consumer leaves out what it holds below that position, never comparing its own stream versions with the origin's. A
+  real gap is still found and repaired. Nothing to change; a consumer or origin on an earlier release asks and answers
+  over the exact window, as before.
+- **A checkpoint gap on an ephemeral type no longer leaves a type lane open forever (#2928).** A checkpoint counts
+  ephemeral events and a digest leaves them out, so the idle re-check asked the origin for the type's whole-history
+  roll-up, the origin held no digest of it and stayed silent, and the lane was asked about again for good. An origin now
+  answers a type-level re-check whatever it finds, naming the types it was asked about, and a consumer closes the rows of
+  a type that answer names no digest of when it holds nothing digest-eligible of the type either (migration 1032). Both
+  sides then judge the lane by the rule they both fold by. The checkpoint still counts ephemeral events and still asks
+  for the repair of a missed one; the lane closes once the repair has answered and nothing a digest counts differs.
+  Nothing to change; an origin on an earlier release stays silent and the lane stays open, as before.
+- **A gap in a stream whose other events are held without the origin's position is found without waiting for the
+  position fill (#2929).** A windowed audit leaves a bucket undecided when this service holds some of the stream's events
+  without the origin's commit sequence: each such event counts in every window, so no window can tell a genuine gap from
+  them. Nothing was recorded or repaired, the full-history comparison that was meant to decide is off by default, and a
+  stream genuinely short of an event held the seal until the position fill placed its other events. The consumer now asks
+  the origin for the whole history of each such stream (once per stream per audit interval); the origin answers named
+  streams over their whole history in one answer, which its window cap does not shorten, and a stream short of the
+  origin's is a deficit, recorded and repaired as any other. Nothing to change; an origin on an earlier release answers
+  the capped window, and the bucket waits for the position fill, as before.
+- **A seal advance heals the per-stream ledger rows below it (#2930).** The seal moves only past history a comparison
+  found equal in every bucket, but its advance healed type lanes only, and only on a window that reached the origin's
+  head. A per-stream row whose window lay wholly below the seal, answered or given up on, stayed open for good although
+  both sides agreed on its window. Every seal advance now removes the origin's per-stream rows whose window ends at or
+  below it (migration 1031); a row with no window, recorded over the whole history, is kept. Nothing to change.
+- **A repaired event is stored with its origin stream version, as a live one is (#2932).** An event an origin
+  redelivered for an integrity repair arrived without the version it was appended at in its stream, so the receiver
+  stored it with none and placed it by its commit sequence or its id, while the same event delivered live carried
+  its version (#2800). The redelivery bundle now carries each event's stream version. A receiver that predates the
+  field ignores it, and a bundle from an origin that predates it places its events as before. Nothing to change.
+- **Events a consumer wrote, which its origin holds under the consumer's lane in a stream it archived, go back to the
+  consumer's own lane, and the surplus they caused heals (#2943).** A release before #2032 answered a repair with every
+  event it held of a stream, including events it had received from the asker, all named as its own; the asker filed
+  them under the origin while the origin kept them under the asker's lane, so the asker read them as a surplus no repair
+  resolves. The proof that returns such events (#2657) read the origin's live store only, and named nothing once the
+  origin had archived the stream. An origin now also names what its database archive holds from the asker, and answers a
+  re-check with the digest buckets it keeps under the asker's lane for the re-checked streams
+  (`IntegrityManifest.RequesterLaneDigests`, asked for with `RequestIntegrityManifest.WrittenHereStreams`), with the ids
+  of its own events in them, stored or archived (`IntegrityManifest.OriginOwnEventIds`). The asker returns to its own
+  lane the events it holds under the origin that are not the origin's own, only when they fold to such a bucket exactly;
+  a real surplus the origin never held under either lane is never moved (migration 1036). Repairs since #2032
+  carry only events the answering service wrote, so no new split arises. Nothing to change; either side on an earlier
+  release asks for or answers no bucket, as before.
+- **A whole-history comparison no longer records a short-lived surplus on a busy stream (#2946).** Both sides of a
+  whole-history stream comparison leave out events younger than the settle window, but each measured that window from
+  its own clock at its own moment: the origin when it folded its answer, the consumer when it compared, often minutes
+  later. The consumer then counted a busy stream's newest events, which the origin had left out, and recorded a surplus
+  row the next re-check healed. The origin's whole-history answer now carries the cutoff it folded against
+  (`IntegrityManifest.SettledBefore`), and the consumer leaves out the events it received at or after the same instant.
+  Nothing to change; either side on an earlier release compares as before.
+- **A stream archived here is no longer recorded as a deficit by every windowed audit (#2978).** A consumer that archived
+  a stream whose received events had no origin position keeps them only as carried events, which the position fill
+  places at the origin's positions. Its windowed stream-level fold read the store and the archive table only, so a
+  drill-down or re-check over a window holding such events recorded a deficit equal to the origin's count; the stored
+  digest proof (#2969) healed it, and the next audit over the same window recorded it again, paying a ledger write, a
+  repair ask, a refused redelivery and a proof each time. The windowed fold now counts the carried events placed inside
+  the window, by the id each one's digest counts, so the window compares equal and nothing is recorded. The proof stays
+  as the heal for rows recorded before. No migration, nothing to configure.
+- **History an integrity re-answer redelivers that a consumer already stores is no longer queued as work (#3007).** A
+  seal's re-answer for an early range, or a bulk backfill of a whole window, redelivers history far older than the
+  deduplication window (`dedup_retention_days`, 30 days by default). Its deduplication rows were purged, so each event
+  arrived as a first observation and was stored as a pending, dispatchable inbox row although the event store held it:
+  thousands of rows in one re-answer, each claimed and dispatched to find the event stored. A redelivered event the
+  event store holds is now dropped as the duplicate it is, whatever deduplication remembers; the arrival is still
+  counted. Nothing to do.
+- **A set of inbox rows whose handler outruns its lease no longer starves other work, and is not starved by it
+  (#3007).** The inbox claim ordered its rows by lane alone, so while interactive commands kept arriving they took every
+  row of every claim and rows whose lease had lapsed were re-taken only when no command was waiting; and dispatch ran one
+  first-in, first-out queue per consumer, chosen by stream, so a command queued behind a re-taken event whose handler
+  outran its lease waited for that handler; and the renewal of an instance's own lapsed leases re-leased up to eight
+  bounds a poll, so the outstanding budget filled and every later claim took one row. Fresh work and re-taken work (rows
+  under a lease that lapsed) now each get a guaranteed share of every claim's row bound while both have rows, the rest
+  going in lane order, and the renewal stays inside the bound; in
+  dispatch the consumers take from one queue shared by the two classes, each guaranteed its share of the consumers, and
+  re-taken work never takes the consumers reserved for fresh work. A stream's rows still run one at a time, in order.
+  The share is `Whizbang:Workers:Claim:MinimumWorkShare` (above 0, at most 0.5; default 0.25), checked at host start.
+  Nothing to do; an older instance claiming beside a newer one is shared the same way.
+- **A seal never passes an event nobody positioned, placed or excluded (#3014).** An audit window that matched only
+  with the events a consumer holds without their origin's position counted in sealed, and nothing recorded where those
+  events stood, so the seal passed events nobody had settled. Such a window now seals only once they are placed in it:
+  when the window is one epoch and every one of them was answered unknown by the origin
+  `UnknownAnswersBeforeResolution` times, the match itself is the proof, and the placement is recorded beside the
+  verified placements (migration 1220). Otherwise the seal stops before the window, which narrows toward the epoch they
+  complete, until they are positioned, placed or excluded. Nothing to configure.
+- **An event its origin keeps answering unknown is now asked on an exponential backoff and escalated to an operator once
+  (#3015).** Past `Whizbang:StreamIntegrity:OriginPositionFill:UnknownAnswersBeforeResolution` unknown answers (default
+  3), an event with no origin copy in its stream was asked of its origin again every `UnknownRecheckAfter` (a day) without
+  end, and every answer logged the operator warning again. Now the wait before the next ask is `UnknownRecheckAfter` times
+  the new `Whizbang:StreamIntegrity:OriginPositionFill:UnknownRecheckBackoffFactor` (default 2, a finite number above 1)
+  to the power of the answers past the bound plus one, so with the defaults it is asked on days 1, 2, 3, 5, 9, 17 and so
+  on; and the answer that first leaves it for an operator escalates it once: one warning, one count on the new
+  `whizbang.stream_integrity.origin_positions_escalated` counter, and a place on the new
+  `whizbang.stream_integrity.origin_positions_awaiting_operator` gauge until it is positioned, placed or excluded. Both
+  are kept in the store, so a restart or an audit does not reset them, and a position or an exclusion clears them. A
+  database update (migration 1210) applies on startup and counts an event answered unknown more than three times before
+  it as answered three times, so it enters the backoff at its start and is escalated once more. An instance of the
+  previous release keeps its daily ask until it is upgraded; origins need no change.
+- **A maintenance cycle sends a position ask for given events of an origin at most once (#3016).** When the walk started
+  a new lap inside a cycle (a `Whizbang:StreamIntegrity:OriginPositionFill:LapPause` shorter than the cycle takes) before
+  the origin had answered its first ask, the next batch asked about the same events again. That repeat is now dropped
+  before it is sent and counted on the new `whizbang.stream_integrity.duplicate_requests_dropped` counter (tag `kind`).
+  The integrity convergence harness also counts each request in the cycle that sent it: it had reported one request a
+  cycle as sent two to seven times, counting earlier cycles' requests again as each cycle's new manifest asks shifted its
+  boundary.
+- **The audit that learns of an origin's history rewrite re-verifies in the same cycle (#3024).** The first audit after
+  a rewrite only lowered the consumer's seal and compared nothing, so re-verifying a history that needs N audits took
+  N + 1. The audit's walk now goes on from the lowered seal at once, counting the skipped window against its usual
+  budget (`MaxAuditWindowsPerAudit` windows of `MaxAuditWindowSequences` positions). Consumer side only; an origin on
+  any release answers the ask as before. Nothing to configure.
+- **A rewrite of a type the origin does not own no longer lowers a consumer's seal (#3024).** A consumer compares an
+  origin only for the types the origin is authoritative for (#2032), but its generation guard lowered the seal for a
+  rewrite of any type it consumes. An origin that held a few of another service's events in its own lane and rewrote
+  them, one type at a time inside sealed epochs, dropped its consumers' seals by millions of positions each time, though
+  nothing they verified against it had changed. The guard now counts a rewrite only of a type the comparison reads.
+  Consumer side only. Nothing to configure.
+- **A consumer re-verifies only the history an origin's rewrite reached (#3024).** A rewrite recorded only how low it
+  reached, so a consumer lowered its seal there and re-verified everything above it, at most `MaxAuditWindowsPerAudit`
+  x `MaxAuditWindowSequences` positions per audit: an origin that rewrote one epoch near its start once per audit
+  interval kept its consumers' seals from ever reaching the head. Each rewrite now records the ranges of the origin's
+  own lane it reached, per type (a refolded sealed epoch: the epoch, for the types whose fold changed; a range rewrite:
+  its own range above the lane's sealed end), and the answer carries them (`IntegrityRewriteScope.Ranges`). The
+  consumer's seal still means that everything below it was verified against the origin's current history: it falls to
+  the first position a rewrite reached, and the verified history the rewrite did not reach is kept beside it and taken
+  back as soon as the seal reaches it, so the audit re-verifies the rewritten ranges and nothing else. An origin or a
+  consumer on an older release keeps today's behavior: the seal falls to the rewrite's lowest position and nothing above
+  it is kept. Nothing to configure.
+- **The origin-position walk parks when a lap has nothing to ask, instead of starting another lap every 30 minutes
+  (#3029).** When an origin had nothing left held without a position, or every row the walk read was excluded from
+  integrity, placed by verification or waiting on its unknown answer's backoff (#3015), the walk still read those rows and
+  rewrote its cursor on every lap without end. Now the lap that asks nothing parks the walk, which is then neither read nor
+  written until the origin's held set changes (an event newly held without a position is asked at the next maintenance
+  cycle) or the earliest backoff of an event it passed comes due. A database update (migration 1211) applies on startup;
+  the ask's signature is unchanged, so an instance of the previous release parks its walks too.
+- **A consumer missing an event of a stream its origin archived is repaired (#3034).** An origin archives a whole stream
+  without waiting for its consumers by default. A consumer that lacked one event of it mismatched the audit window at
+  type level, where sealed epochs keep what a cut removed, but the stream-level drill-down compared live history only,
+  found no stream to repair, and the seal stayed below the epoch for good. A stream-level window now counts each side's
+  archived history at its positions: the origin's archive table, and an object store's position index where it accounts
+  for every event the cut carried (migration 1221), and the consumer's archive table. The consumer asks for it only
+  when it counts its own the same way, and folds it only when the origin's answer says it counted the origin's, so a
+  pair with either side on an earlier release compares live history only, as before. A stream either side cannot fold
+  by window (a superseding event in its archive, or received history archived to an object store) is compared by
+  neither. The default `Sealing:CutWaitsForConsumers` (false) is unchanged. Nothing to configure.
+- **A stream holding composite children placed by correspondence is no longer reported by the table-level manifest or
+  kept open by the stored-digest heal (#3035).** Such a child keeps the legacy id it is held under, and the stored
+  per-stream digest still folds that id, while the origin folds its own copy's id. The comparison of a table-level
+  manifest (the one an older peer asks for) and the stored-digest heal now name a stream whose stored digest differs
+  only by those children as a known difference, explained by the recorded placements: it is not reported, nothing asks
+  repair for it, and its ledger rows close. The explanation is exact, so a stream that differs by anything more is
+  still reported. A child archived after its placement still folds under the origin's id in every epoch refolded after
+  the cut, and a child excluded after its placement is removed from the origin's answer under the origin's id. The new
+  `whizbang.stream_integrity.placement_explained_buckets` counter counts the buckets named known. Nothing to do.
+- **A restore after the carried detail rolled off no longer counts the stream's events twice (#3037).** A cut keeps
+  the digest of what it removes: the stream's bucket still counts the events and the epochs they sat in record them as
+  removed. After the resting period the bucket's carried detail is cleared. A restore read such a bucket as one that
+  carried nothing (a stream archived before cuts carried their digest): it folded the events into the bucket again,
+  left them in their epochs' removed part, refolded those epochs and bumped the origin generation. A consumer that
+  restored such a stream to take a repair then held every event, yet its type-level fold of the sealed epoch mismatched
+  the origin's while every stream matched, so nothing more was asked and its seal stayed below the epoch for good. A
+  bucket whose detail rolled off is now restored as a carried one: its digest stays, its epochs give the events back,
+  nothing is refolded or bumped (migration 1255). A stream archived before cuts carried still folds back in, as before.
+  Nothing to configure.
+- **A stream the origin archived to its object store is still counted at stream level after its carried detail rolled
+  off (#3034, #3037).** The origin's stream-level window counts an object-archived stream by the store's position index
+  when the indexed positions account for every event the cut carried. After the resting period the carried count is
+  cleared, so the stream was counted live only, and a consumer missing one of its events could never have it named or
+  repaired. A bucket whose detail rolled off now carries its stored count without its live events, the rule every
+  recomputed answer already follows (migration 1256). Nothing to configure.
+- **A complete window is no longer confirmed as an integrity gap for ephemeral events held without their origin
+  position (#3045).** An origin can publish an event before it stamps its position, so the consumer holds it without
+  one. The continuity checkpoint counts ephemeral events on both sides, but the consumer's recount added back the
+  events it holds without a position through the held fold, a digest, which leaves ephemeral events out: each such
+  event read short, and a complete window was CONFIRMED as a gap and repaired. Once repair's attempts were spent nothing
+  positioned the event, because the position fill asked only about events a digest counts, so every new window warned
+  again. The recount now also counts the held events the checkpoint counts and no digest folds (reading at most the
+  bucket's deficit), and the fill asks the position of every event the checkpoint counts. Migration 1260. Nothing to
+  change; nothing changes on the wire. A position walk parked with nothing to ask (#3029) wakes for
+  such an event too: at the backoff of one it passed, and when the checkpoint's recount finds one held while the walk is
+  parked, with one primary-key write to the walk's row (migrations 1300 and 1301). The held set the walk parks on stays
+  the digests' maintained totals, so the receive path writes nothing more; the trade-off is that an ephemeral event held
+  while the walk is parked is asked up to one checkpoint interval later than a durable one, which wakes it at once.
+- **A rewrite of an origin's history records only the event types it changed (#3046).** Ephemeral reclassification and
+  the retired-type purge recorded a rewrite of every type, although each knows which types it touched, so every consumer
+  of the origin lowered its seal and re-verified history that had not changed. Every rewrite of sealed history is now
+  recorded by the refold of each epoch it reached, for exactly the types whose fold changed, and the part of a rewrite
+  above the origin's sealed epochs is recorded for the types its caller changed: reclassification the types it
+  reclassified, the retired-type purge the retired types (and the types sharing a superseding key with them). A consumer
+  of other types keeps its seal. Nothing to configure.
+- **The restore of a stream archived before cuts carried their digest records only the types it restored (#3046).** It
+  folds the stream's events back in, and recorded the part of that rewrite above the origin's sealed epochs for every
+  type, so a consumer of other types lowered its seal (and re-verified) for history that had not changed. It now names
+  the types it restored (and those sharing a superseding key with them). No other writer of an origin's own history
+  records a rewrite of unknown types: the redelivery reconciles and the integrity exclusions change other origins' lanes
+  only, and the two one-time upgrade passes ran when their migrations applied. A guard fails a new writer that names no
+  types. Nothing to configure.
+- **A change of an origin's own history above its sealed epochs is recorded, by position and type (#3046).** A window
+  above the sealed epochs is answered from the events, and the writers that refold only the sealed epochs they touch
+  recorded nothing for the rest: the redelivery reconciles (an origin adopting events stored here without one),
+  re-attribution, the return of events written here to this service's lane and the superseding history walk. A consumer
+  sealed above such a change kept its seal over history that had changed. Each now records the positions it changed, one
+  each, for their types (and those of a superseding key's other copies), so a consumer re-verifies exactly those positions
+  and keeps everything else. A guard fails a new writer of stored events that records nothing without saying why it need
+  not. Nothing to configure.
+- **A service no longer takes another service's events for its own, and stops rewriting its history over them
+  (#3047).** The integrity lane return (#2657, #2943) moved into a service's own lane events another service wrote,
+  whenever that service held copies of them under the first service's lane (copies an earlier release's repair had
+  shipped back, under ids the writer never stored as its own, such as a composite's children under their legacy ids).
+  Each move landed inside epochs the service had already sealed and recorded a rewrite of its history, one event type
+  at a time, so its own consumers re-verified from far below the head. The return now leaves an event whose first hop
+  names another known service where it is (migration 1275), and the `misattributed-origin-correction` maintenance step
+  returns what earlier releases moved, once per ownership map, to the service each event's first hop names, all in one
+  transaction, so the service records one rewrite for them, scoped to their types (migration 1276). It logs each return at
+  Warning. Nothing to do.
+- **A seal stopped at an event that cannot be repaired no longer hides the gaps above it (#3051).** The audit asks
+  from the seal and walks at most `MaxAuditWindowsPerAudit` windows, and a window that does not verify is never sealed,
+  so while one event could not be repaired (its origin purged it before the consumer received it), every audit walked
+  the same windows above it, and a gap further up, in any tenant, was never compared or repaired. A window that verifies
+  on its own above the seal is now kept beside it, against the origin generation it was verified under, and the seal
+  takes it as soon as it reaches it; a walk past a window that did not seal goes on from where the last audit's walk
+  stopped, past everything kept, so each audit asks the window at the seal and spends the rest of its budget on history
+  the last one did not reach. The seal keeps its meaning: everything below it verified, and the per-stream repair rows below where an advance
+  leaves it, kept history included, heal in that same advance. A consumer on an older release
+  keeps today's behavior. Nothing to configure.
+- **An event the origin purged before a consumer received it is recorded once as a loss, and asked for no more
+  (#3052).** The origin wrote the event, kept its position and purged its stream before the consumer received it.
+  Every audit, the consumer's type-level fold of the window mismatched, the stream-level drill-down named no stream,
+  nothing was recorded, and the same drill-down and warning repeated forever. Now:
+  - the origin's stream-level window counts the positions a purge kept (migration 1257), so the drill-down names the
+    purged stream and the consumer records the deficit in its repair ledger;
+  - the origin's answer to the repair names the requested streams it purged (an optional field on the redelivery bundle,
+    ignored by an older consumer; an older origin sends none), and the consumer marks its deficit rows of them as losses
+    repair cannot change, with one warning per row naming the stream (migration 1258);
+  - such a row is neither re-checked nor re-armed while it stays marked, and a window whose type-level difference those
+    recorded losses account for exactly is not drilled down again; any other difference beside them still is;
+  - a ledger re-check of named streams counts their archived and purged history, as the drill-down that recorded them
+    did (migration 1259), instead of reading such a stream as holding nothing.
+
+  The consumer's seal still stops before the lost event: it is never sealed over. Nothing to configure.
+- **A prefix truncate with archive keeps each event's origin, position and flags, as the whole-stream archive does
+  (#3054).** `wh_truncate_stream_prefix` with archive (taken by `TruncateStreamPrefixAsync` with archive, by an archiving
+  truncator with no archive store registered, and by a closed saga run's reclaim in its Archive mode) copied each event's
+  identity, body and version and nothing of its place. A received event's archive row then read as one this service
+  wrote, with no position on any lane, so the windows that count archived history, repair read-through and a restore
+  could not place it: a consumer's seal passed events it held nowhere an audit could count them, and an origin's window
+  left its truncated prefix out, so the consumer's copies read as unknown to it. The truncate now writes the flags,
+  commit sequence, origin, origin position, insert order, origin stream version and derivation fingerprint the
+  whole-stream archive writes (migration 1277).
+- **Archive rows an earlier truncate wrote without their place.** The one record that still holds a truncated event's
+  place is its cut's record of a received event carried without its origin position; migration 1277 fills such rows from
+  it once (the origin, and the position once placed). Every other such row stays without its place, which lived only on
+  the store row the truncate removed, and the count is recorded in the setting `prefix_archive_places_unplaceable`. A
+  consumer's stream-level fold names a stream holding one as one it cannot fold, so neither side compares that stream
+  instead of reading a deficit no repair can fill. Nothing to configure.
+- **A stream the origin cannot compare is recorded once, and not drilled into every audit.** An origin whose own archive
+  holds such a row names the stream on its stream-level answer (`IntegrityManifest.UncomparableStreamIds`, an optional
+  field: an older consumer ignores it, an older origin sends none). The consumer compares none of them and records each
+  once in its repair ledger as a loss no repair changes (`lost_reason` `uncomparable`), with one warning per stream; once
+  the window's drill-down is done, a window whose type-level difference is the one the stream leaves is not drilled down
+  again, and any other difference is drilled as before (migration 1278). The window stays unsealed: the stream is never
+  sealed over. Before, the consumer warned and drilled the window down again every audit.
+- **A stream that holds as many events as its origin's under other identities, seen the same way by two audits, is
+  recorded once too (#3010).** A windowed stream-level compare reported such a stream (equal count, different fold) as a
+  divergence every audit, drilling its window down, warning and narrowing toward it, though no redelivery changes it:
+  for example a composite child placed under its legacy id while either side ran a release that kept no origin id for
+  it. When an earlier audit reported the same stream with exactly the same digests, it is now recorded as #3054 records a
+  stream the origin cannot compare, with one warning, and its window is not drilled into again; the window stays
+  unsealed. A difference seen once, or one whose digests moved since, is one the engine may still be resolving and is
+  reported as before (`lost_reason` `identity`). Migration 1304. Nothing to configure.
+- **Once both services run this release, such a composite child is asked for its origin's id again (#3010).** The
+  position fill asks the origin about each child held under a legacy id, with no origin id recorded, in a stream recorded
+  that way, sending what it holds under the child's own composite prefix; the origin places it by correspondence and
+  names its id, the fill records it, and the stream's record is released so the next audit compares it again and finds
+  it equal. Only an origin that has answered as this release does (a positions answer with stream versions) is asked, so
+  an origin still on an earlier release, which names no id, is never asked; each child is asked at most three times, the
+  wait doubling from `OriginPositionFill.UnknownRecheckAfter`. A recorded stream seen the same way again is left out of
+  the report again without a second warning. Migration 1305. Nothing to configure.
+- **The placed-child re-ask no longer times out on a consumer holding a large lane of its origin, and it finds the
+  children of a consumer that holds one child type per composite (#3067).** Migration 1305's re-ask found a candidate by
+  probing the store for another event held from the origin under the same composite prefix. On a store much larger than
+  the origin's lane the planner probed the whole lane once per held event of every recorded stream, so the call ran past
+  the command timeout every maintenance cycle; and a consumer that consumes one child type of a composite holds no
+  sibling under a prefix, so none of its children was ever asked. A candidate is now a held composite child, known by
+  the flag composite fan-out stamps on every child it expands (`EventFlags.NoRebroadcast`). Each ask reads at most
+  `Whizbang:StreamIntegrity:OriginPositionFill:PlacedChildReaskMaxRowsRead` (default 2,000) held events of the recorded
+  streams, through the stream index only, and the next ask goes on where it stopped (migration 1308).
+- **An origin announces that it names its composite children's ids, so its consumers ask for them under either stream
+  order rule (#3067).** The re-ask asked only an origin that had answered a position ask with stream versions, and under
+  stream order rule 1 a consumer whose held events are all positioned asks its origin nothing, so it never asked. The
+  addressed-delivery hello (sent on startup and on maintainer assignment) and each reply to one now carry the service's
+  integrity capability (`IntegrityLevel`, an additive field; the Postgres driver registers level 1). The consumer
+  records the latest level heard per service in its database (migration 1309), so a restart keeps it, and asks an origin
+  that announced it. An older release announces nothing and is never asked; while a new copy announces and an old copy
+  answers without ids, each child is still asked at most three times.
+- **One failing ask source no longer stops the origin-position fill (#3068).** The fill asks its sources in turn (exclusions,
+  places, placed children, the position walk) and then asks for stream versions. An exception from one source ended the
+  cycle, so the position walk and the stream-version asks stopped for as long as that source kept failing. Each source
+  now fails on its own: the failure is logged with its exception, counted
+  (`whizbang.stream_integrity.origin_position_fill_source_failures`, tagged by `source`), and the other sources and the
+  version asks still run. The step then reports the failure to the maintenance cycle.
+- **A maintenance task or step that keeps failing is reported (#3068).** Each failure was a warning and nothing more. Failures
+  are now counted by name (`whizbang.maintenance.task_failures`), the current run of failures is a gauge
+  (`whizbang.maintenance.consecutive_failures`), and the failure that makes
+  `Whizbang:Workers:Maintenance:FailedCyclesBeforeError` in a row (default 3) is logged once as an error. The next run
+  after it logs that the task recovered. Nothing to configure.
+- **The return of other services' events from the local lane no longer times out on a large store (#3069).** It read
+  every local row of the returned types on each call and evaluated each one's first hop before taking a batch, so its cost
+  grew with the lane; on a store of about 17 M events it passed the command timeout on every maintenance pass and never
+  finished. It now reads one page of the local commit order per pass (ten times the batch size), from a cursor kept with
+  the ownership map's fingerprint, moves at most a batch of what it finds, and records the return as done only once the
+  lane is read through (migration 1318).
+- **Composite children placed under their legacy ids are recorded as identity unresolved, not as losses (#3070).** An
+  equal-count stream difference seen the same way by two audits was recorded as a loss (`lost_reason` `identity`),
+  although the origin can still name each child's id. It is now `identity_unresolved`, held exactly as a loss is: the
+  window is never sealed over and repair never runs. The placed-child re-ask resolves it; once each of its children was
+  asked the bounded number of times and the last answer had its wait without an id, it becomes a recorded loss with its
+  reason. Rows recorded as identity losses before this release become unresolved once, so they are asked again
+  (migration 1341). The unhealable-bucket gauge leaves them out, and `whizbang.stream_integrity.identity_unresolved_buckets`
+  counts them per origin, tagged `announced`.
+- **An origin that never announced that it names ids is named to an operator.** Such an origin (an earlier release) is
+  never asked, so its unresolved rows hold its seal; nothing times them out. Once the oldest is older than
+  `Whizbang:StreamIntegrity:OriginPositionFill:UnannouncedOriginWarnAfter` (default 7 days), the position fill logs one
+  warning naming the origin and its row count. Upgrade that origin.
+- **Events held without positions settle by the subset of them an epoch's digest names (#3071, #3075).** A one-epoch
+  audit window was proven with held events counted in only when every held event of the (tenant, type) bucket belonged
+  there. Two shapes never settled: a stream the origin purged whole before it kept positions, held without positions
+  beside another such event in a later epoch (#3071), and held stream starts whose true epochs differ (#3075), each
+  holding the seal at the first. The audit now searches such a bucket for the one subset of its held events whose size is
+  the deficit and whose digest is the difference, and places it by verification: the epoch's fold here with it placed
+  equals the origin's (migration 1311). Only events the origin answered unknown to the bound are candidates. Nothing is
+  placed past a cap (`Whizbang:StreamIntegrity:OriginPositionFill:HeldSubsetMaxCandidates`, default 24 a bucket;
+  `HeldSubsetMaxCombinations`, default 4,096; subsets of three or fewer events, or of all but three or fewer), without a
+  match, or when more than one subset matches. Each outcome is recorded (`wh_verified_placement_subset_outcomes`) and
+  counted (`whizbang.stream_integrity.held_subset_searches`, tagged `outcome`).
+- **A digest bucket that a restore on an older release counted twice is found and repaired on upgrade (#3072).** Before
+  migration 1255, a restore of a stream whose carried detail had rolled off folded its events into the bucket a second
+  time and left them in their epochs' removed part, so they counted twice in the bucket and in the sealed epoch, and the
+  consumer's seal never passed it. The upgrade now walks the store, bounded, and marks each bucket whose carried detail
+  rolled off, on a stream wholly live, whose stored digest is not its events' fold (migration 1312). A new maintenance
+  step (`doubled-digest-bucket-repair`) carries the walk on from where the upgrade stopped and recomputes each marked
+  bucket from the stream's events, at most `Whizbang:StreamIntegrity:DoubledDigestBucketRepair:MaxRepairsPerCycle`
+  (default 100) a cycle, walking `ScanStreamsPerCycle` (default 2,000) streams. It writes a bucket only when the
+  difference is exactly the stream's oldest events counted twice, and records the events it folds out; their removal is
+  given back by their group, where their cut put it (#3074). Any other difference is never written: the bucket stays
+  marked, with the reason. Each bucket is logged and counted
+  (`whizbang.stream_integrity.doubled_digest_bucket_repairs`, tagged `outcome`), and what is left is gauged
+  (`whizbang.stream_integrity.doubled_digest_buckets`, tagged `state`). No operator step is needed.
+- **A large archived-history deficit closes in a few backfill windows instead of a day and more (#3073).** A window of an
+  archived-history backfill read one archive read budget (32 objects), about one event per object for a consumer's
+  received history, and the next window was asked only after the paced drain's backoff: a deficit of a few thousand
+  events took about thirty hours, and every window spent an attempt of the row's budget. A window answer now reads
+  `Whizbang:Redelivery:ArchiveBudgetsPerBackfillAnswer` budgets (default 8), within
+  `Whizbang:Redelivery:MaxArchiveBytesPerBackfillAnswer` stored bytes in all (default 256 MiB), and an answer that moved
+  the walk and says more remains is asked on at once, within the drain's own pacing, its attempt given back
+  (migration 1323). An ordinary answer reads one budget, as before.
+- **Events an older restore left counted as removed while the store held them are given back where their cut put them,
+  and a removed count with no event behind it is reported (#3074).** Before migration 1255, a restore of a stream whose
+  carried detail had rolled off left its events counted as removed: at epoch -1 for an event cut without its origin
+  position, or at the epoch a placement had moved it to, whatever position the fill gave it since. The epochs read long
+  by those events and the seal stayed stuck with no finding. The doubled-bucket repair no longer takes them out of the
+  epoch their current position names (on such a store that drained epochs of their own archived events); it records them,
+  and per (lane, tenant, type) group the maintenance step decides by digest where each one's removal sits, verifies every
+  epoch it touches against the placement records and the total against the group's carried parts, and only then gives
+  them back and refolds the sealed epochs (migration 1319). A group the database cannot decide has its removed rows
+  rebuilt from its archive, read back only and verified the same way; objects in an object store are read by the
+  archived-position read-back (migration 1320). The audit names both shapes of a removed count with no event behind it,
+  a carried part on a wholly live stream and removed rows that do not sum to the carried parts, with the candidate epochs
+  (`whizbang.stream_integrity.removed_row_findings`, tagged `shape`, and a Warning once per group); each group's outcome
+  is counted (`whizbang.stream_integrity.removed_row_give_backs`, tagged `outcome`), at most
+  `Whizbang:StreamIntegrity:DoubledDigestBucketRepair:GroupsPerCycle` (default 4) groups a cycle. A restore now decides
+  per bucket: a bucket that carried its events gives them back, and only one that carried nothing folds its events back
+  in (migration 1321). And the read-back records the events of an archived object whose bucket's carried detail rolled
+  off, so they are placed into their epochs instead of staying at epoch -1 (migration 1322, #3073).
+- **An unknown answer about a composite child from an origin release that could not place it no longer counts (#3076).**
+  The unknown-answer backoff (#3015) counted every unknown answer, so three answers from an origin release before stream
+  versions (which could not place composite children) spent the bound, and after the origin's upgrade the first useful
+  ask waited out the backoff, about two days. Such answers are now kept apart (`wh_origin_position_unknown.unable_answers`)
+  and do not count toward the bound, the backoff or the escalation; the child is asked again at the recheck interval, and
+  at once, with its position walk woken, the first time the origin answers as a release that can (migration 1314).
+  Unknowns the new release gives itself count and back off as before. Rows recorded before the upgrade for composite
+  children count their answers as the earlier release's, once.
+- **The integrity ledger never deletes an open divergence to stay under its cap (#3083).** The ledger's trim removed every
+  row past `integrity_ledger_max_entries` (100,000 by default) whatever its state, so under a flood open divergences were
+  dropped with their repair state, found again, reopened and dropped again, and the ledger read a flat cap that hid the
+  real backlog. The ledger is now a bounded work queue whose work is re-derived: the trim removes only settled rows (lost or
+  unhealable) past the cap, least recently touched first; and once an origin's open stream rows reach the cap, its audit
+  opens no new stream row (the difference is not recorded now, and is found again by the first audit after rows close)
+  while the rows it holds are worked as before (migration 1315). The backpressure is visible: the gauge
+  `whizbang.stream_integrity.ledger_backpressure_open_rows` (per origin) and one Warning per activation naming the origin,
+  the lane and how long it has been active, with an Information when it lifts.
+- **The origin-version walk no longer ends a pass early or counts asks it never sent (#3084).** A batch that read only
+  events already given their origin stream version returned nothing, which the fill read as "nothing left", so a lane
+  mixing versioned and unversioned events was walked at about half speed; such a batch now asks nothing and the pass goes
+  on within its budget. And the walk counted an origin as asked before the fill knew whether it could send: an origin with
+  no request address was picked every pass, counted, and never asked. The walk now takes only the origins the fill can
+  send to (migration 1317), and an origin it cannot reach is named once in a Warning instead.
+- **An origin that answers unknown for nearly everything is not caught up with, and is named once (#3086).** The
+  origin-position catch-up throttled only on the rewinds its fills flagged, and unknown answers flag none, so against an
+  origin that rewrote its event ids in bulk it asked the whole backlog at full rate, every answer unknown, and the third
+  answer resolved the whole backlog in one wave. Each positions answer now joins its origin's recent sample (migration
+  1316): once at least `Whizbang:StreamIntegrity:OriginPositionFill:UnknownHeavyMinAnswers` (default 1,000) recent answers
+  are at least `UnknownHeavyRatio` (default 0.9) unknown, that origin's backlog no longer sizes the catch-up and its asks
+  keep to the ordinary per-cycle budget, so its resolutions are bounded the same way. One Warning names the origin, and
+  its events are not escalated one by one (they are still counted and gauged). The throttle clears on its own once the
+  share falls below the threshold.
+- **The perspective coverage audit no longer reads the whole event store in one statement (#3087).** On a store with no
+  coverage gap, the walk visited every stream in a single query, reading each stream's events and probing its work items
+  and cursors per event: on a store of 200,000 events, one call read about a hundred passes over the event table, and a
+  larger store ran it into the command timeout. The walk now visits
+  `Whizbang:StreamIntegrity:MaxCoverageWalkStreamsPerQuery` streams per query (default 50), and the audit runs the
+  next page from the first stream the previous one did not visit, until it fills
+  `MaxCoverageGapReportsPerAudit` or reaches the end of the store. One audit still covers the whole store, so a gap is
+  reported as soon as before, while no single query's work grows with the store. Every exclusion (the collective sink,
+  purged and evicted streams) and the resume after the last reported gap are unchanged.
+- **The misattributed-origin correction and the written-here restoration cost their batch, not the store, on a large
+  consumer (#3087).** Each batch of either walk looked up its rows one at a time (a row's body, its staged form, the
+  known service names and, for the restoration, the "unknown" answers of every row), so one call of a 5,000-row batch
+  touched more buffers than a pass over the whole event table, and the return of other services' events from the local
+  lane read the lane's types from every local row above the closed epochs on each call. A batch now reads its rows once,
+  a commit-sequence range, with what it needs for them in one read each (migrations 1325 and 1326), and the lane's types
+  come from the type index, one probe per type. The return now considers every type the store holds, a superset of the
+  local lane's own, so a local row of another service's type that the epoch and tail reading missed (one that is not
+  digested) is returned as well. Nothing to change.
+- **The received-stream re-sequence reads one window of streams per call, not the store (#3087).** Each window of the
+  walk joined its streams to the event table, and under the generic plan a prepared caller settles into, or on a store
+  whose statistics trail a bulk load, that join was a scan of the whole table: at production volume every window of a
+  hundred streams read the store about twice. The window now finds its streams one index descent at a time and reads each
+  stream's events by the stream's own index probe, whatever the statistics say (migration 1328). What it marks, its skip
+  reasons and its order are unchanged.
+- **A legacy composite child with no composite-child flag is asked for its origin's id in an identity-unresolved stream
+  (#3087).** In a rolling deploy, composite children the origin placed by correspondence while both sides still ran the
+  earlier release carry no composite-child flag and no origin id. Once both sides upgraded, their stream was recorded
+  identity unresolved, but the placed-child re-ask chose its candidates by that flag, found nothing to ask, and recorded
+  the stream lost at once, so the pair never sealed. In a stream recorded identity unresolved for its origin, the re-ask
+  now also asks every event of that origin held at a position with no origin id recorded that was received without an
+  origin stream version, whatever its flag (migration 1344): the earlier release kept no versions, so every legacy child
+  lacks one, while an event delivered live after the upgrade carries its version and is never asked by position. A
+  flagged child is asked as before; an event excluded from integrity is still never asked, and no event outside such a
+  stream is asked. This reverses the #3067 rule that only a flagged event is a composite child, for legacy rows in
+  identity-unresolved streams. The read is unchanged: the same page through the stream index, at most its read bound a
+  call, with the same three asks, doubling wait and request recorded on each ask.
+- **Closing a digest epoch reads the epoch's events once (#3087).** The maintenance closure asked whether an unsettled
+  event (one inside the settle window, such as a redelivered event with an old origin position) sat in an epoch by
+  reading every event in the epoch, then folded the epoch by reading them all again, so at production volume the
+  question cost as much as the fold. The fold now answers it from the same read (migration 1329): each epoch closed
+  costs one read of its events instead of two. What is checked is unchanged: every event in the epoch, counted by the
+  digest or not, against the settle window, and a stalled lane's escape still closes its blocked epoch.
+
+  **Upgrade:** nothing to change.
+
+- **The maintenance cycle closes one digest epoch per statement (#3087).** The cycle closed every epoch due, up to
+  `Sealing:MaxClosuresPerCycle`, in one statement, so a store that had fallen behind folded several epochs in one call.
+  It now calls the closure once per epoch, up to the same cap, and stops at the first call that closes nothing; a call
+  whose epoch is spent visits no further lane (migration 1337). The drifted-epoch heal (migration 593) runs once per
+  cycle in its own statement after the closures, with its budget unchanged, instead of inside every closure call. The
+  option keeps its meaning: epochs closed per cycle.
+
+  **Upgrade:** nothing to change. A harness or tool that drove a cycle by calling `CloseDigestEpochsAsync` with the cap
+  can call `CloseDigestEpochCycleAsync` on the coordinator for the cycle's behavior.
+
+- **A lane blocked by an unsettled event is read once per maintenance cycle (#3087).** A lane whose next epoch holds an
+  event that arrived inside the settle window has waited longest, so it sorts first, and each one-epoch closure statement
+  of a cycle read that epoch again before closing another lane's. A closure statement now counts an epoch it finds
+  blocked as the epoch it read, and reports the lane; the cycle's later statements skip it, and the next cycle reads it
+  once again. Nothing is stored: the list lives for one cycle. The closure's body moved to `wh_close_digest_epochs`
+  (migration 1337), which takes the lanes to skip and answers the lanes it found blocked; `close_digest_epochs` keeps its
+  signature and answer.
+
+  **Upgrade:** nothing to change.
+- **The return of other services' events from the local lane walks the lane once, a bounded page per call (#3087).**
+  Each call read ten batches of the store's commit order and looked up each local row's first hop on its own, so on a
+  consumer whose local lane holds a type another service owns one call touched over a hundred passes over the event
+  table, and the return ran into the command timeout. The return is a repair of history written before the
+  misattribution fix, so it is now a resumable walk: each call reads one page of
+  `Whizbang:StreamIntegrity:ReattributionBatchSize` rows from a key kept in the database, reads the page's bodies once
+  and evaluates their first hops together, and a cycle reads at most `MaxReattributionBatchesPerPass` pages. At the
+  lane's end the walk parks at the high-water and later cycles read only the rows written since, where before it stopped
+  looking until the ownership map changed. It starts again from the lane's start only when the ownership map changes or a
+  migration that changes the attribution rule resets it. No index is added and nothing changes on the write path.
+- **An integrity answer counts only for the questions its instance can answer, and settles only the request it answers
+  (#3087).** In a rolling deploy, legacy composite children placed while the consumer still ran the earlier release were
+  later asked by the stream-version walk under the ids they are held under; an up-to-date origin instance answered them
+  unknown there, and that answer ended their placed-child re-ask before it was sent, so the pair never sealed. Every
+  origin positions answer now carries the answering instance's integrity level (`IntegrityLevel`, the same value its
+  hello carries), and a placed-child re-ask records the request it is asked under (migration 1343). A composite child's
+  unknown and a placed child's origin id count only from an instance at the level that names composite children; an
+  answer below it is not evidence: it counts toward no bound, backoff, loss or disown, its re-ask is given back, the
+  question stays open, and it is counted in `whizbang.stream_integrity.incompatible_answers{kind}`. A plain position
+  counts whatever the level. The earlier-release rules of #3076 and #2867 are now this one check.
+- **A legacy composite child beside the origin's copy of the same child is a duplicate whatever its body (#3242).** A
+  receiver's copy of a child it derived before #2266 is the body it rendered from the composite as published, which can
+  differ from the origin's stored body in fields the origin stamps at store time. The #2818 rule, the operator's cleanup
+  and the identification recognized a duplicate only by an equal body, so such a duplicate was escalated to an operator
+  and never excluded, and while it stayed held the origin could not place its siblings by correspondence: the epoch they
+  sit in never matched and the seal stayed inside it. A duplicate is now also recognized by structure: its stream holds
+  the origin's positioned copy of the same child (same composite prefix, ordinal and type), and the rest of its composite
+  is settled. The origin's correspondence sets such a duplicate aside, guarded so that it must take the rank of the copy it
+  duplicates, and places its siblings; the rule then excludes it through the exclusion path, with its audit log and
+  reversal.
+- **A composite's other children are asked again at once when its settlement changes (#3242).** After an exclusion (by
+  the rule, the cleanup or an operator) or a placement under a composite, its other children waiting on an unknown answer
+  are due on the next fill cycle instead of after their backoff, and their origin's walk wakes. On upgrade, every legacy
+  child already answered unknown beside its twin, and its composite's waiting children, are asked again once, so a
+  deployment that had given up on them recovers with no operator action.
+- **A sealed epoch short by a few of many events held without the origin's position is now placed by verification
+  (#3243).** A consumer can hold many events of one type without the origin's position, one per stream, spread over many
+  epochs (streams the origin purged before it kept positions), while each sealed epoch lacks only the few of them that
+  belong there. The held-subset search skipped a bucket holding more candidates than
+  `OriginPositionFill:HeldSubsetMaxCandidates`, and its fallbacks take the held set whole, by stream or by arrival, so the
+  seal stood at the first such epoch. Past its caps the search now looks through the bucket's whole held set by digest for
+  the one subset of the deficit's size whose digest is the epoch's difference: one pass for one missing event, a hash join
+  for two, and a hash join of pairs (meet in the middle) for three or four, or the same for the events left out when they
+  are fewer. Only a unique match is placed, through the same 128-bit proof as before, and the seal resolves the epochs in
+  order, each placement leaving the held set the next epoch searches. Measured at under 4 ms per bucket for 48 held events,
+  and at most about 0.2 s at the default bound.
+- **New setting `Whizbang:StreamIntegrity:OriginPositionFill:HeldSubsetMaxPairs` (default 100,000, #3243)** bounds the pairs
+  one search by digest reads, about 450 held events in a bucket. A search past it places nothing, records
+  `search-over-bound` in `wh_verified_placement_subset_outcomes` with the epoch's deficit and candidates (a new `deficit`
+  column), logs a warning naming the bucket, the epoch and the setting, and is stated in the integrity health report as the
+  `held_subset_search_over_bound` health fact until a wider bound, a position or an exclusion settles it. The existing
+  `HeldSubsetMaxCandidates` and `HeldSubsetMaxCombinations` keep their defaults and now bound only the search by
+  combinations. Migration 1560; an earlier release's call reaches the new search with the default bound.
+- **The legacy composite children report says which children await an operator, and counts only what integrity counts
+  (#3244).** A child the origin answered unknown to the bound and that was escalated read as `Waiting`, though no answer
+  from the origin will change it; it is now `AwaitingOperator`. A `Waiting` group says when the origin is next asked about
+  one of its children (`NextAskAt`), by the position fill's own backoff. The report reads only what the epoch fold counts,
+  so audit events and other events no integrity digest compares are neither reported nor fill the read's bound. The integrity health report now carries, per origin, the children awaiting an operator
+  (`legacy_child_awaiting_operator`) and, service-wide, whether the report's read stopped at its bound
+  (`legacy_child_report_truncated`), so a truncated read is not an operator's only view.
+- **The integrity health report no longer says no events are held right after the maintainer duty moves (#3245).** The
+  report took the held and awaiting-operator counts from the origin-position fill's gauges, which only the fill updates, at
+  the start of its own cycle. On the instance that had just taken the maintainer duty, before its first fill, "never read"
+  was reported as "0 held, 0 awaiting", and a pair with events awaiting an operator read as healthy. The health reading now
+  reads both counts itself on its own tick, from the same functions the gauges and the SQL report use, and publishes them
+  to the same gauges. A count an instance has not read is stated as not read (null), never as 0.
+- **A consumer upgraded before its origin no longer counts the old origin's "unknown" for a legacy twin's siblings
+  (#3264).** When a consumer holds a composite's legacy children beside the origin's own copy of one of them (a twin),
+  only an origin that sets the twin aside (#3242) can place the others. In a rolling deploy where the consumer was
+  upgraded first, its immediate re-ask was answered by the origin's earlier release, which answered unknown for every
+  child of the composite; that answer counted toward the unknown-answer bound, the children went into a backoff of days,
+  and nothing asked them again when the origin was upgraded, so the sealed epoch holding them could not match. The
+  Postgres drivers now announce integrity level 2 (`IntegrityCapability.SETS_ASIDE_LEGACY_TWINS`). An unknown answer
+  below that level about a twin's sibling is recorded as unable (not counted, asked again at the recheck interval); the
+  twin's own legacy copy still counts. The first time an origin answers at level 2, every child of such a composite is
+  asked again at once. Migration 1571 gives back, once, the answers already counted for such siblings and asks them at
+  once, so a deployment already in this state recovers on deploy. Deploy order no longer matters. Nothing to change.
+- **Events a consumer cut before it knew their origin positions no longer stop its seal when the origin purged them
+  without keeping positions (#3265).** Such events are carried, unplaced, with their removal parked outside every epoch,
+  and no position answer ever moves them, so the consumer's epoch stayed short by exactly those events and the seal stood
+  there for good. The held-subset search now considers them beside the events the store holds, under the same proof (the
+  subset's size is the deficit and its 128-bit digest is the difference) and the same uniqueness rule, and places the ones
+  it proves in their epoch, marked placed by verification (`wh_unplaced_carried_events.placed_verified`). A windowed audit
+  sends a short bucket to the search when its carried events could complete it. Nothing to configure; the search stays
+  inside `OriginPositionFill:HeldSubsetMaxPairs`. Migration 1574.
+- **Events an origin lost after delivering them are asked about and reported, instead of stopping the seal silently
+  (#3266).** When this service holds more of a bucket in a sealed epoch than the origin folded (positioned events the
+  origin no longer has, lost with no purge or position record), the audit now records the bucket's events in that epoch
+  and the position fill asks the origin about them by id, although they are positioned, up to
+  `Whizbang:StreamIntegrity:OriginPositionFill:SurplusAskMaxEventsPerBucket` events a bucket (default 5,000). Each event the
+  origin answers it does not hold, from a release that can say so, is recorded in `wh_origin_surplus_checks` with its
+  epoch and counted per origin as the new health fact `origin_lost_positioned_events`; the health log line names the loss
+  and the remedy. Nothing is excluded on its own: an operator who accepts the loss excludes those events through the
+  reversible exclusion path, and the fact falls back to zero once they are excluded, the origin holds them again, or the
+  seal passes their epoch.
+- **The legacy composite children report reads every origin to its own bound and names a child by its structure (#3267).**
+  `ILegacyCompositeChildren.IdentifyAsync` (and `wh_legacy_composite_children`) read one bound across every origin, so the
+  first origin's rows used it up and every later origin read none: an origin with escalated children reported none
+  awaiting an operator. Each origin is now read to `Whizbang:StreamIntegrity:LegacyCompositeChildren:MaxRowsRead` of its
+  own, each row says whether its origin's read stopped there, the report lists those origins in `TruncatedOrigins`, and
+  `legacy_child_report_truncated` is a health fact per origin. An event is named a legacy child only when it carries a
+  composite's structure as well as an id older than the boundary: another event held or archived under its composite
+  prefix, or a first hop naming its composite. An older event with none (a stream the origin purged before it kept
+  positions, a lone event) is no legacy child; once its origin answered it unknown it is reported in the new state
+  `UnknownToOrigin`, and it is no longer counted in `legacy_child_awaiting_operator`.
+- **An origin's first answer at integrity level 2 is applied however many unknowns the consumer holds for it (#3281).**
+  That answer asked every child of a twinned composite again (#3264) inside its own transaction, one probe per unknown
+  row the consumer held for the origin. With thousands of them it ran past its command timeout and rolled back, the
+  recorded level with it, so the origin stayed at level 1 and every later answer from it paid the same scan, timed out
+  and was dropped after its retries. The answer now records the level and that the re-ask is due, and the position
+  fill's cycle asks the children again in bounded batches (at most `MaxBatchesPerCycle` of `MaxRowsReadPerBatch` rows,
+  each its own statement), resuming from where the last batch stopped. Migration 1600. A deployment in this state
+  recovers on deploy: the next answer from the origin is applied. Nothing to change.
+- **A held event is placed as soon as its digest proves where it belongs (#3343).** When a sealed epoch lacked exactly the
+  events a consumer held without a position, the placement still waited for the origin to answer each one unknown three
+  times, a day apart, so the seal stood at the epoch for days. One unknown answer is now enough:
+  `Whizbang:StreamIntegrity:OriginPositionFill:UnknownAnswersBeforePlacement` (default 1). Excluding an event, or
+  escalating it to an operator, still waits for `UnknownAnswersBeforeResolution` (default 3).
+- **An integrity check run on demand no longer waits for the maintenance slot its own request holds (#3344).**
+  `RunIntegrityNowCommand("deep-audit")` always failed after ten minutes at the default
+  `Whizbang:ConnectionLanes:MaintenanceSize`: the maintenance worker ran the request inside the one heavy slot, and the
+  audit then asked for a heavy slot of its own. The other heavy checks and `subscription-backfill` failed the same way,
+  and every heavy integrity worker of the service waited meanwhile. Requests are now claimed and run with no slot held,
+  before the tick borrows one; each check borrows the slot its worker takes, and a maintenance request that passes over
+  the idle gate borrows a heavy one for its own tasks. **Upgrade:** nothing to change. An action an application adds
+  with `AddRunNowAction` no longer runs on the tick's slot; one that needs a slot opens it with `MaintenanceLaneScope`.
+- **Events of a stream its origin purged on purpose no longer hold the seal until an operator excludes them (#3345).** A
+  consumer can hold, with their positions, events of a stream the origin purged before purges kept a count of what they
+  removed. The origin's sealed epoch no longer counts them, so the consumer's never matched and the seal stopped there. The
+  consumer now says where it holds the events it asks about, and the origin answers which of them a purge of their whole
+  stream covered, from its own records: the stream's purge marker, the events it holds on either
+  side of the position, stored at least `Whizbang:StreamIntegrity:OriginPositionFill:PurgeEvidenceMargin` (default 1 hour)
+  before the purge, and nothing that says it still counts them. The consumer excludes exactly those by rule, through the reversible exclusion path, marked
+  `integrity (by rule)`, logged and counted (`whizbang.stream_integrity.purged_surplus_excluded`). Nothing is deleted, and an
+  event an operator unexcludes is never excluded by the rule again. An event that vanished with no such proof, one written
+  after the purge, and one of an archived stream wait for an operator as before.
+  `Whizbang:StreamIntegrity:OriginPositionFill:ExcludePurgedSurplus` (default `true`) turns the rule off.
+- **A surplus in a sealed epoch of which the origin counts nothing is asked about too (#3345).** The origin's answer for such
+  an epoch names no type, so nothing disagreed with it, the surplus was never asked about, and the seal stopped with no
+  reason given.
+- **The perspective coverage walk no longer reads a very large stream in one statement, and no longer takes every pooled
+  connection of a service (#3349).** A query of the walk was bounded by streams, not events, so one that reached a stream
+  of 114,016 ephemeral events read all of them for 28 seconds. Two instances catching up two perspectives ran it together
+  and held both server connections the service had behind its pooler, so messages could not be stored until it ended. A
+  query now reads at most `Whizbang:StreamIntegrity:MaxCoverageWalkEventsPerQuery` events (default 2000) and goes on
+  inside a large stream in the next query; a gap in such a stream is still reported once, with all its events counted. A
+  service runs `MaxConcurrentCoverageWalks` queries of the walk at a time (default 1) across all its instances, the audit
+  and every bulk catch-up together. A walk that waits for its turn holds no connection, and an admitted catch-up walk
+  uses one connection instead of two. A walk rests for `CoverageWalkTurnWait` (default 250 ms) after every
+  `CoverageWalkQueriesPerTurn` queries (default 20), so another can take its turn. **Upgrade:** nothing to change, and no
+  schema change. Behind a transaction pooler, keep `MaxConcurrentCoverageWalks` below the server connections the pooler
+  gives the service. During a rolling deploy, instances of the earlier version do not take turns until they are replaced.
+- **On a large store, an integrity audit no longer spends hours in the perspective coverage walk, so the comparison with
+  the origins runs and the seals move (#3382).** A healthy service has few coverage gaps, so the walk read the whole
+  store on every audit, before the comparison, and kept the heavy maintenance slot all along. An audit now walks for at
+  most `Whizbang:StreamIntegrity:CoverageWalkBudgetPerAudit` (default 5 minutes), reports what it found, and the next
+  audit goes on from there, so a lap of a large store takes several audits. The comparison comes first in each audit, so a
+  walk that is slow or fails holds no seal back. A walk also takes fewer queries:
+  `MaxCoverageWalkStreamsPerQuery` is 500 by default (it was 50, which left a query at a fraction of the 2,000 events it
+  may read) and `CoverageWalkQueriesPerTurn` is 50 (it was 20). A query still reads no more than
+  `MaxCoverageWalkEventsPerQuery` events, and a walk still takes one connection. Each audit logs how far the lap is, and
+  the metrics `whizbang.stream_integrity.coverage_walk_queries`, `coverage_laps_completed` and `coverage_lap_duration`
+  follow it. A service with no coverage gap is no longer reported unhealthy while its first lap is under way.
+  **Upgrade:** nothing to change. A gap is found within one lap instead of one audit; raise the budget for shorter laps,
+  above all where audits are a day apart. The place in the lap is kept in memory, so a restart starts the lap over.
+- **Recording a composite child's place no longer reads every event the service has received (#3400).** When a composite's
+  child is placed or excluded, its other children waiting on an unknown answer are asked about again at once. Finding them
+  read every received event without a position and every unknown answer, so on a service with hundreds of thousands of
+  unknown answers each origin's answer ran past the command timeout, was rolled back and asked for again, without end, and
+  kept the database's CPU busy. They are now found by the composite's id prefix, so the work follows the composites in the
+  answer (in our measurement, 11 seconds became 20 milliseconds). The same children are asked about. **Upgrade:** migration
+  1836 applies on start; a service stuck in those retries starts recording its answers by itself.
+
+#### Startup
+- **A restart no longer waits on unrelated transactions when its stored-form rewrite converts nothing (#2419).** The
+  rewrite phase records a ledger row for a table it has not yet seen settled, such as one created on the previous
+  start. That write alone made the phase wait, after its commit, for every older transaction that had written anywhere
+  on the database server, other databases included, for up to the schema command timeout, logging only at Information.
+  On a busy shared server a restart stalled in its schema pass. The phase now waits only when a rewrite changed a
+  table's rows, and a stored-form migration that converted rows now marks its table like the other rewrites, so its
+  table is also analyzed afterward. Nothing to change.
+- **The Dapper driver reports the Converge startup stage, as the EF Core driver does (#2563).** A start on the Dapper
+  driver now enters Converge just before it reconciles the managed schema objects, on a fresh or a current schema, so a
+  host or an `IStartupStageReporter` watching the stages sees the same sequence on either driver. Nothing to change.
+- **An EF Core host that registers no separate connection checks the perspective registry on every start (#2578).**
+  A context configured over a connection of its own gave the initializer no way to open a second one, so its stored
+  perspective registry was reconciled only inside the schema pass, and a start that skipped the pass (every hash clean,
+  or a restored database) kept whatever registry it found. The check now runs on the context's own connection when no
+  separate one can be opened, opening it only if it was closed and closing it again afterwards. Nothing to change.
+- **The Dapper driver reports the Migrate startup stage and a progress line for every migration step, as the EF Core
+  driver does (#2579).** A Dapper start that migrates now enters Migrate with how many steps the pass owes, logs
+  `Migration X of Y - Started`, then `Succeeded`, `Skipped` or `Failed`, for each migration file and perspective table,
+  and ends with `Migration complete` or `Migration stopped at`. Both drivers write these lines through one shared
+  reporter, so they read the same on either. Nothing to change.
+- **A host with an `-init` connection initializes only the DbContexts it registers (#2833).** Every DbContext compiled into a
+  loaded assembly registers a schema initializer, and with an `-init` connection string each was built straight from
+  it, so a host whose assemblies define several contexts migrated all of them into its own database, the ones it never
+  registered included. A context the host does not register is now skipped on that path too, as it already was without
+  an `-init` connection.
+- **Connection refusals are backed off with jitter, and heavy startup work no longer runs uncapped when the database
+  refuses the permit query (#2915).** The worker loops, the LISTEN reconnect, the startup connection retry and the
+  schema-initialization retry now draw each wait with full jitter, so instances that failed together do not retry
+  together; a refused connection (SQLSTATE 53300 or 57P03) waits at least five seconds. An instance keeps one shared
+  database-unavailable state (`IDatabaseAvailability`, bound from `Whizbang:DatabaseAvailability`) that the wake probes,
+  the startup permits and any worker loop given it report to and wait on, so its components back off together. A
+  heavy-start permit, claim or availability read that fails with a transient database failure is now asked again after
+  a backoff instead of running the work without a permit. With `NonBlockingSchemaInit = false`, a start that finds the
+  database unavailable now waits and retries instead of exiting with code 4; any other failure still exits as before.
+  New settings: `Whizbang:DatabaseAvailability:InitialBackoff` (1 s), `MaxBackoff` (1 min), `RefusalFloor` (5 s), and
+  `Whizbang:SchemaInitialization:InitRetryMaxDelay` (5 min).
+- **Every framework database connection resolves its connection string in one order (#2917).** The pooled data source,
+  the signal (LISTEN) connection, the coordination stores, the wake probes, schema initialization, the pinned pool and
+  maintenance each took their string their own way. They now go through one resolver, `WhizbangConnectionStrings`,
+  with the same order for every role: the role's explicit option (such as
+  `Whizbang:Workers:PinnedPool:ConnectionStringName`, which still wins), the role's own suffix
+  (`ConnectionStrings:<key>-signal`, `<key>-maintenance`, `<key>-init` or `<key>-readonly`), `<key>-direct` for a role
+  that must bypass a transaction pooler, `<key>`, then the DbContext's own string. Configuration that works today
+  resolves as before, except that the coordination stores and the wake probes now take the pooled `<key>` (#2910): schema initialization still takes a connection of its own only from `<key>-init`, and
+  the pinned pool still runs only on what it is given. A role that needs a session (signal, maintenance,
+  schema initialization, pinned) and resolves to an entry marked
+  `Whizbang:Postgres:<name>:TransactionPooler=true` now logs one startup warning naming the key to configure.
+- **A service in the `public` schema starts again behind Azure Database for PostgreSQL's built-in PgBouncer (#2947).**
+  The pooled coordination and probe connections sent `search_path=public` as a connection startup parameter, which a
+  transaction-mode PgBouncer that neither ignores nor tracks `search_path` refuses with
+  `08P01: unsupported startup parameter: search_path`, so every new instance stopped at startup. `public` is the
+  server's default, so no connection sends a `search_path` for it now; a service in a named schema still does. When a
+  pooler refuses a startup parameter, the error now names the remedy (add `search_path` to the pooler's
+  `track_extra_parameters`, or to `ignore_startup_parameters` with the role's default `search_path` set on the server)
+  and still counts as the database being unreachable, so workers back off as before. **Upgrade:** nothing to change.
+- **Applications are protected from the .NET 11.0.0 and 11.0.1 JIT fault that loses a local across an await (#3391).** On
+  those runtimes the JIT's quick first compile can leave a local out of what a runtime-async method saves when it suspends,
+  so it is null or zero after the await and nothing throws (dotnet/runtime#137356). A `net11.0` application built with an
+  SDK that bundles a runtime older than 11.0.2 now gets `TieredCompilationQuickJit=false`, and a process that runs exposed
+  anyway logs one warning at startup (WHIZ713) with the fix. The cost is a slower start, and no profile-guided
+  optimization while it applies; both end with a fixed SDK. **Upgrade:** nothing to change. An application's own
+  `TieredCompilationQuickJit` wins, and `WhizbangDisableQuickJitOnAffectedRuntimes=false` leaves the setting alone.
+
+#### Messaging & delivery
+- **Children of a coalesced composite carry their own origin commit sequence (#1628).** A coalesce fold bundles
+  singles that were already stored as events, but every child the receiver fanned out copied the composite's own
+  sequence, which is zero because a composite is never stored as an event. Origin-order replay then fell back to stored
+  order for any stream holding such a child, and integrity accounting never counted one. The fold now reads each
+  single's position in the producer's commit lane and `CoalescedEventsComposite` carries it per child
+  (`InnerCommitSequences`), so each child carries the sequence a direct delivery of its single would have carried. A
+  single with no position (not stored as an event, not yet stamped, or forwarded from another service) carries the
+  composite's sequence as before, and so does every child of a composite from an older producer. The field is
+  additive on the wire: an older receiver ignores it. Audit-record composites are unchanged, since audit records are
+  not stored as events on the producer. Nothing to change.
+- **Stream-id resolution and `[GenerateStreamId]` are exact across assemblies (#1905).** Each assembly now registers
+  one stream-id entry per message type it compiles, and a message resolves by its exact runtime type, falling back to
+  its nearest registered base type. A derived type compiled in another assembly than its base now uses its own
+  `[StreamId]` property for extraction and for setting, and its own `[GenerateStreamId]` policy, including the opt-out
+  of #1893 (a type that declares its own stream id does not inherit its base's generation). Before, the base
+  assembly's extractor could answer first, so the derived type's property or opt-out was ignored. WHIZ017, which
+  warned about that limit, is retired. Hand-written `IStreamIdExtractor` registrations keep working: one registered
+  below priority 100 is still asked first; one at or above it is asked for types no generated entry covers. Nothing to
+  change; rebuild to pick up the new registrations.
+- **A PreDistributeInline failure on an interval or batch flush no longer loses the other callers' messages (#2313).**
+  Those flushes carry the queued messages of many callers and clear the queue before they run. A `PreDistributeInline`
+  receptor that threw for one message stopped the flush before the store, so every message in it was lost. Now only
+  the message a receptor failed for is refused: it is not stored and its failure is logged against it, every other
+  message is stored and distributed, and the flush throws to no caller, since it belongs to none. The immediate and
+  scoped strategies are unchanged: their flush carries only the caller's own messages, and a failure still stops it
+  and is thrown to that caller. Nothing to change.
+- **A pair guard halt survives a restart, and its history is kept (#2377).** When two services apply different
+  integrity rules to an event type they share, the pair guard halts integrity for the pair and alerts once it stays
+  halted past `Whizbang:StreamIntegrity:PairGuard:HaltedAlertAfter`. The halt and the time it began were held in memory,
+  so a restart reset the alert clock (a service that restarted more often than the alert window never alerted) and lost
+  the record of halts and resumptions. Each halt is now kept in `wh_integrity_pair_halts` (migration 535): the peer and
+  which end this service is, the reason, the types whose rules differ, both sides' rule versions and fingerprints, and
+  when it began, was alerted and resumed. A restarted service loads the open halts before its first verdict, so the
+  alert fires on schedule and is not raised twice; several instances of one service share one halt per pair. Resumed
+  halts roll off under `Whizbang:OperationalRetention:PairHistory`. The store keeps history only: a store that cannot
+  be read or written is logged and the guard carries on in memory. `IntegrityPairGuard.Admit` is replaced by
+  `AdmitAsync`, which takes the service's `IWorkCoordinator`. **Upgrade:** code that called
+  `IntegrityPairGuard.Admit(peer, side, fingerprint)` calls `await AdmitAsync(coordinator, peer, side, fingerprint)`
+  (pass null to keep the state in memory only).
+- **An event a service wrote keeps no origin, even when its type lives in another service's domain (#2573).** The
+  slim stored form records no service on the event's first hop, so the stream-integrity passes that give history
+  received before origins were recorded its origin read a service's own events as received ones: a receptor's
+  reaction of a type owned by the service that sent the trigger was re-attributed to that service with no origin
+  position (which then answered "unknown" when asked for it), and a service's own event carried back in another
+  service's redelivery bundle adopted that bundle's origin. The first hop's service is now read from the stored row,
+  the event's route or its staged full form, and an event written after origins were recorded whose first hop names
+  no service anywhere stays local. Migration 594. **Upgrade:** nothing to change.
+- **Events a service wrote that were already stored under another origin return to the local lane (#2573).** A
+  one-off maintenance step (`written-here-origin-restoration`) walks the event store once, in bounded idle-gated
+  batches, and returns every row recorded under another origin whose first hop names this service: a reaction moved
+  to the trigger's owner with no position, and an own event that adopted another service's redelivery origin. Its
+  digest moves back to the local lane, the sealed epochs it left and joined are refolded, its origin's "unknown"
+  answer and held count go, and the repair-ledger buckets it touched start afresh. A row nothing proves was written
+  here is left and counted (`whizbang.stream_integrity.written_here_restoration_ambiguous`): a slim row whose first
+  hop names no service anywhere cannot be told from a received one. It needs the service's name, so it runs as a
+  maintenance step rather than in the migration; it is off with `Whizbang:StreamIntegrity:ReattributionEnabled`.
+  Migration 599. **Upgrade:** nothing to change.
+- **An integrity check that is turned off, or left on with an empty `Schedule`, no longer keeps a stored schedule
+  firing (#2586).** The scheduler only ever registered schedules, so one stored while the full-history compare or
+  the sealed-history re-check was on a cron kept firing afterwards: a no-op occurrence for a check that was off, and
+  for a check left on with no cron a second run besides the every-Nth-audit counter. At every start the schedule
+  under the check's key (`wh-integrity-sweep`, `wh-seal-recheck`) is now canceled when the check wants none, with an
+  Information line when one was canceled; a key with no active schedule is a quiet no-op, a host without the
+  temporal engine is unaffected, and a failed cancel is logged and does not stop the start.
+  `IScheduleManager` gains `CancelByKeyAsync(key)`, which cancels a schedule by the key it was created under.
+  **Upgrade:** a class that implements `IScheduleManager` itself must add `CancelByKeyAsync`.
+- **Every schedule occurrence is published: its id is now a UUIDv7 (#2599).** An occurrence's id is its outbox message
+  id, and the outbox refuses one that is not a UUIDv7. A scheduled fire's id was an md5 hash, a v7 about one time in
+  sixteen, so most fires were refused, and `TriggerNowAsync` minted a v4, so every manual trigger was. A scheduled
+  fire's id is now a UUIDv7 stamped with the occurrence's scheduled fire time, the rest hashed from the schedule and
+  occurrence number, so competing claimers still agree on it; a manual trigger takes a fresh UUIDv7 on the database
+  clock. Ids already stored are not rewritten.
+- **Azure Service Bus session processors no longer keep every receiver the acceptor governor shrinks away
+  (#2654).** Each concurrency decrease left the dropped session receivers held by the processor until it closed, so a
+  processor whose pool grew and shrank kept growing in memory. Session events now only grow the pool; the periodic
+  sweep shrinks it after a quiet hold (`AcceptorShrinkHoldTime`, default 5 minutes), a quarter at a time. A processor
+  whose orphaned receivers pass `AcceptorOrphanBudget` (default 500) is replaced in place at a quiet moment, which
+  releases them. The new `Whizbang.Transports.AzureServiceBus` meter reports
+  `whizbang.transport.asb.orphaned_receivers` and `whizbang.transport.asb.processor_recycles`. **Upgrade:** nothing
+  to change; set `AcceptorOrphanBudget` to 0 to turn recycling off.
+- **A service's own events stored under another service's origin are returned on that origin's proof (#2657).** An
+  event a service wrote that came back to it under another service's origin, and whose own store keeps no proof it wrote
+  it (a slim row, or one whose route aged out), stayed under that origin after the written-here restoration (migration
+  599). The origin reports only what it wrote, so every bucket the event landed in read as a permanent surplus. The idle
+  ledger re-check now names, for its surplus buckets, the events it holds under that origin; the origin answers which of
+  them it holds as received from the asking service; and the asker returns exactly those to its own lane, with the same
+  bookkeeping the restoration uses, before the answer is compared, so the bucket heals. Nothing moves without that
+  answer, and during a rolling deploy an origin on an older release names nothing, so nothing moves (migration 792).
+- **A whole-type stream-integrity repair whose answer never came is asked for again (#2658).** A bulk backfill or a
+  confirmed checkpoint gap is recorded on the ledger's type lane, which only a later type-level comparison of the same
+  window could ask for again; once that comparison stopped recurring, the bucket stayed open for good without being
+  marked exhausted or unhealable, and `whizbang.stream_integrity.unhealed_buckets` could not fall to zero. The paced
+  repair drain now asks again for such a bucket after its answer timeout or backoff, over the window it was asked for,
+  or over the whole history when no window was recorded (one such ask per origin at a time), on the same attempt
+  budget, so every deficit ends healed, exhausted or unhealable. A whole-type ask is now granted only once the origin's
+  request address is known, and is recorded as awaiting its answer before it is sent, so a skipped or failed send no
+  longer spends an attempt without leaving anything to retry. Rows already stuck are picked up by the first drain pass
+  after the upgrade (migration 791); no action is needed.
+- **A detached lifecycle stage is no longer dropped when the dispatch that started it ends first (#2661).** A detached
+  stage outlives its dispatch, but it ran on that dispatch's token: the inbox worker read a default stopping token as
+  "none given" and used the dispatch's lease, and the lifecycle coordinator's detached stages ran on the caller's token,
+  including the outbox publish lease and the `DispatchOptions.CancellationToken` of a local call. A stage that went on
+  after that token was canceled was ended as if the host were stopping: the receptor never ran, and nothing was
+  recorded or logged. Every detached stage (local dispatch, inbox, outbox publish and drain, perspectives, transport
+  receipt) now runs until the host stops, and one the host's stop ends is logged at Information level. A detached stage
+  whose own receptor throws `OperationCanceledException` was also taken for a shutdown and swallowed; it is now logged
+  at Warning with the stage and the message id, and a canceled tag handler is logged at Information with the message
+  type and stage. No action is needed.
+- **A whole-history stream-integrity repair walks the origin's history instead of repeating its head (#2664).** A
+  type-level deficit recorded with no window is asked over the type's whole history, and the origin answers at most
+  its per-request event cap (`RedeliveryPumpOptions.MaxEventsPerRequest`) of it. Each attempt asked from the start, so
+  a gap larger than the cap re-shipped the same first events every time and ended exhausted with the rest still
+  missing. The paced repair drain now asks such a deficit as one window of a walk: the origin selects in commit order
+  from where the last answer stopped and says where this one stopped, the ledger row keeps that position, and the next
+  attempt continues from it. A walk that reaches the origin's head starts again from the beginning on the same attempt
+  budget, so a deficit whose events the origin no longer holds still ends exhausted (migration 793).
+- **An origin's proof that events were written by the asker is sent even when it has nothing else to answer, and an
+  exhausted whole-history repair still holds back the next one (#2665).** An origin asked by an idle ledger re-check
+  about the asker's surplus candidates stayed silent when it had no digest of its own for the window, and the proof
+  that it holds those events as received from the asker went with the silence, so the misattributed events stayed
+  until a later answer happened to carry it. It now sends the proof alone, which the asker applies and compares
+  nothing against; a bucket whose proof never came is re-checked on the normal schedule. The paced repair drain's rule
+  of one whole-history repair per origin at a time now also counts a repair that spent its last attempt and is still
+  being answered, so the origin is not asked for a second whole type beside it (migration 793).
+- **With no audit settle window, a bucket is compared even when the database clock runs ahead (#2676).** A digest's
+  update time is stamped by the database's clock, while the settle window's floor was read from the comparing service's
+  clock. With `AuditSettleWindowMinutes` set to 0, a database clock running even milliseconds ahead of the service's
+  (common for a database in a container VM) made a bucket refolded just before the answer read as still settling, so the
+  audit skipped it and recorded no divergence. A window of zero (or less) now holds nothing back. A positive window is
+  unchanged: the clock difference only moves its edge by that difference.
+- **A stopping host lets detached lifecycle stages in flight finish before it cancels them (#2683).** The detached
+  stages lifecycle tracking starts (a `PostLifecycle` or `PostAllPerspectives` detached receptor, on every path that
+  uses the lifecycle coordinator) were not waited for when the host stopped, and every detached stage was canceled the
+  moment the stop began, so a rolling deploy could cut one short partway through. The stop now starts a grace period,
+  `Whizbang:DetachedStages:ShutdownGracePeriod` (`DetachedStageOptions.ShutdownGracePeriod`, 10 seconds by default),
+  during which the host and each worker wait for the stages still running; one still running when it ends is canceled
+  and logged at Information with its stage and message. Tag handlers run on the same token instead of the token of the
+  stage that started them. Every host gets this through `TryAddWhizbangDefaults`; keep the grace period below
+  `HostOptions.ShutdownTimeout`, which still bounds the whole stop.
+- **The Dapper driver's outbox drain publishes each event at its real origin position (#2705).** Its fetch never mapped
+  the event store's commit sequence or origin columns, so every event it drained went out with origin position 0, even
+  one held until stamped: a receiver could order such events only approximately, and stream integrity could not
+  attribute them. The drain now carries the stamped position, as the EF Core driver's always has. No action is needed.
+- **Integrity seals keep advancing on a long-running deployment (#2668, #2699, #2700, #2701, #2702, #2703,
+  #2704).** A seal stuck behind a discrepancy that repair gave up on held archiving of every stream holding that
+  origin's events. Now a seal advances up to just below such a gap; an answer heals a gap that has already closed;
+  a bucket absent on both sides is healed; an origin answers every request, naming the types it does not serve;
+  events archived to an object store keep their position, and an unknown position is asked again after
+  `OriginPositionFill:UnknownRecheckAfter` (1 day); a repair answer is split to fit the transport's size limit
+  (headroom `Whizbang:Redelivery:TransportHeadroomBytes`), and an event too large to send is offloaded or refused
+  (metric `redelivery_events_refused`); and a stream holding a received event with no origin position is not cut
+  until the position arrives. No consumer action is needed; migrations 797 to 801 apply at startup.
+- **Every event archived to an object store before its position was kept gets one, promptly and even past an
+  unreadable object (#2708).** The maintenance step that reads such objects back to record their events' positions read
+  one batch of 20 objects per maintenance cycle, always starting from the same first objects. An archive with many such
+  objects took weeks to catch up (more than 100,000 objects at 20 per 10-minute cycle is about 48 days), and one object
+  it could not read (lost or altered in storage) failed the step on every cycle and held back every object after it.
+  Their events stayed unknown to a receiver's position request, and the receiver's streams holding them stayed uncut.
+  The step now reads batch after batch within a cycle, each read still bounded by
+  `Whizbang:StreamIntegrity:ArchivedPositionIndex:BatchSize` (default 20), until nothing is left, the walk has read every
+  remaining object once this cycle, or `Whizbang:StreamIntegrity:ArchivedPositionIndex:MaxCycleDuration` (default 10
+  seconds) is spent; the next cycle continues where it stopped. An object it cannot read is logged, counted on
+  `whizbang.archive.position_index.unreadable` (meter `Whizbang.Archive.AzureBlob`), never marked indexed, and read
+  again on the next pass. Nothing to change; a deployment with objects that stay unreadable sees the counter rise each
+  cycle.
+- **A repair of a stream this service archived is answered instead of dead-lettered, and the repair record heals once
+  the stored digest proves nothing is missing (#2722).** A receiver keeps the digest of a stream it archives but not its
+  events. A received event archived without its origin's position (before #2700) counted only in the open window, so a
+  closed window read the stream short for good, and the stream's repair record asked the origin again and again although
+  the receiver's whole-stream digest matched. The archived stream refused every redelivered event (AppendToArchived
+  `Refuse`), each refusal was dead-lettered with `StreamArchived` for review, and the record spent its attempts and ended
+  exhausted, holding the origin's seal. A redelivered event that repair asked for, on a stream archived here under a type
+  that refuses an append, is now settled on receipt with the reason `repair refused: stream archived`: no dead letter,
+  nothing to review. Its answer removes the stream's repair record when the service's stored digest of the whole stream
+  equals the origin's digest the record holds, whatever window the record carries, and the idle ledger re-check heals a
+  record the same way. A type whose policy restores on append (`AutoRestore`) keeps its path. Nothing to change; the
+  dead letters such repairs already wrote can be dismissed.
+- **A type's repair record asks for a gap in another window, and one whose gap has closed heals instead of holding the
+  seal (#2723).** A type's repair record (one per origin, tenant and event type) holds one window. Once repair gave up on
+  it (marked as one repair cannot change, or out of attempts), a later comparison that found the type short in a
+  different window never asked for it: the record re-armed only when the missing count grew, and a real, smaller gap
+  elsewhere in the type's history is not larger. And a record whose gap had since closed stayed given up, because its
+  heal needed a proof from a window at or below the origin's seal, which those same records held in place. A comparison
+  that finds a type short by at least `Whizbang:StreamIntegrity:BulkBackfillThresholdEvents` in a window other than the
+  one a given-up record holds now re-arms the record for that window, with a fresh attempt budget, before the repair is
+  granted. The idle ledger re-check (`Whizbang:StreamIntegrity:LedgerRecheckEnabled`) now also claims given-up type
+  records, once per `LedgerRecheckAfterMinutes`, and asks the origin for each type's roll-up over its whole history; a
+  (tenant, type) whose roll-up matches heals its record, whatever the seal and the other types, and the seal advances.
+  Nothing to change.
+- **Received events archived to an object store without their origin position are placed into their windows (#2727).**
+  A received event a cut removed without its origin position, archived to an object store before cuts recorded what they
+  carry, counted only in its origin lane's open window, so every closed window it belonged to read short by it for good
+  and the seal could not advance past it; repairs re-sent such events, and the archived stream refused each one as a
+  dead letter. The one-time backfill of migration 801 read only the database archive. The maintenance step that reads
+  archived objects back for their events' positions now also records these events (migration 908): each object is read
+  once for whatever it still owes, a stream is decided once all its objects are read by the same rule as 801's backfill,
+  and the position fill then asks the origin and places each event into its window. A new gauge,
+  `whizbang.archive.position_index.remaining` (meter `Whizbang.Archive.AzureBlob`), reports the objects still to read
+  after each cycle. Nothing to change; objects listed from this release on owe nothing and are never read back for this.
+- **A stream-integrity repair given up on is asked again on a back-off, and no longer blocks archiving for good
+  (#2742).** A ledger row that repair gave up on (marked unhealable or exhausted) stayed given up even after a release
+  fixed the reason: the idle re-check reached it but left it as it was, so nothing asked the origin again, and a row on a
+  stream archived here that exhausted before #2722 never reached its stored-digest heal, so a row holding the seal kept
+  archiving blocked. The idle re-check now gives such a row a fresh, capped repair ladder once
+  `Whizbang:StreamIntegrity:GivenUpRearmAfterMinutes` (default 60) has passed since it gave up, the wait doubling with
+  each re-arm up to `Whizbang:StreamIntegrity:GivenUpRearmMaxMinutes` (default 1440); heals a given-up row on a stream
+  archived here whose stored whole-stream digest equals the origin's, window or not; and leaves a row still being
+  repaired, or still in its back-off, alone. Upgrading (migration 881) gives every row given up before this fix one fresh
+  attempt, once. **Upgrade:** nothing to change for a host. Code that calls `IWorkCoordinator.IntegrityClaimLedgerRecheckAsync`
+  or `IntegrityClaimTypeLaneRecheckAsync` directly passes an `IntegrityGivenUpRearm` (`IntegrityGivenUpRearm.From(options)`);
+  the type-lane claim takes it in place of its attempt budget.
+- **A batch flusher no longer leaves out an item that arrived inside its coalesce window (#2753).** When the window
+  closed before the flusher looked at its queue again, the batch flushed without an item that was already waiting, and
+  that item went out alone in the next batch. Nothing was lost, but batches were smaller than the window promises. An
+  item already waiting when the window closes now joins the batch. Nothing to change for a host.
+- **A message scheduled for later no longer holds back the messages emitted after it on its stream (#2786).** The
+  outbox published a stream's rows in emission order and stopped at the first row it could not take, which included a
+  row scheduled ahead, so a timer days ahead (a saga's abandon deadline or reclaim timer on its run stream) held every
+  later message of that stream, a run's own completion and closing events among them, until it came due. A row that
+  is not yet due is now skipped by its stream's order and takes its place when it comes due; ordering among due rows
+  is unchanged, and a retry deferred after a failure still holds the rows after it. The due rows that used to wait
+  behind such a timer no longer keep the service reading as busy, so housekeeping is no longer deferred until its
+  forced pass. A database update (migration 897) applies on startup.
+- **Every event carries the version its origin appended it at, so an event published before its commit-order stamp
+  is still placed in its origin's order (#2800).** A receiver placed an origin's events by the origin's commit
+  sequence, which is stamped after the commit; an event the drain published before the stamp reached it (under load,
+  the default bounded hold running out first is the common case, and every `SequenceIntegrity.None` event) arrived
+  with no position and was placed by its id, and ids derived inside one cascade sort by a hash. The drain now puts the
+  event's stream version at its origin on the wire (`sver`, omitted for a message that is not an event) whatever its
+  sequence integrity; the inbox stores it (`wh_inbox.source_stream_version`), the receive chain versions a received
+  stream by it and stores it with the event (`wh_event_store.origin_stream_version`, also forwarded with a re-published
+  event), the replay (`ReplayEventOrder`, `LastInReplayOrder`), the straggler check (the cursor keeps each origin's
+  highest applied version beside its origin marks), the received-stream re-sequence and the origin-position fill all
+  read it. The order within one origin is the commit sequence, then the origin stream version, then the id, which
+  decides only where neither side carries a version: history from before this release and an older producer order as
+  before, and a producer and a receiver can be upgraded in either order. Every event-store read carries the version on
+  `MessageEnvelope.SourceStreamVersion`. A coalesced composite carries each single's version to its child
+  (`InnerStreamVersions`, additive on the wire), and an archived event keeps its version through a read of the archive,
+  an object archive and a restore. Migrations 912 to 915 and 921. No action is needed.
+- **The perspective claim takes a stream's work in the stream's order, never by event id (#2800).**
+  `claim_orphaned_perspective_events` walked a stream's queued perspective work by event id, held an event behind any
+  leased or scheduled event of its perspective with a smaller id, and cut its row bound by id, so the events of a nested
+  cascade (whose derived ids sort by a hash) could be claimed and applied out of order. Every queued work row now carries
+  its event's stream version (`wh_perspective_events.stream_version`), written by the statement that queues it (the
+  outbox and inbox chains, `store_perspective_events`, the rewind's re-queue and the received-stream re-sequence) and
+  kept current by everything that renumbers a stream (the re-sequence and the fan-out refile). The claim orders and
+  blocks by it, the id only between rows of one version, and its row bound takes a prefix of each stream; an applied
+  row (kept in debug mode) no longer holds later work back. A row an older instance queued carries no version and is
+  claimed first in its stream, among such rows by id, as every row was before, so instances can be upgraded in any
+  order. Three indexes on `wh_perspective_events` are rebuilt concurrently after the migrations, each replacing the one
+  it supersedes, so the queue keeps its index count: `idx_perspective_stream_order` (the walk) replaces
+  `idx_perspective_stream_pending`, `idx_perspective_stream_probe` (the ordering probe) replaces
+  `idx_perspective_event_order`, which duplicated the unique key, and `idx_perspective_event_urgency_versioned` (which
+  covers the version) replaces `idx_perspective_event_urgency`. Until the walk's and the probe's indexes are valid the
+  claim keeps its earlier query (their validity is read once per session, then kept), since the new one without them would read every stream it
+  selects whole. Migrations 922 and 923. No action is needed.
+- **Closing a stream's books waits while the stream waits for the replay of appends it was restored for (#2808).** A
+  stream restored from its archive for appends that were refused while it was archived stays in the hot store until
+  those appends are replayed (#2802), and every archive, cut and end-of-life path reads that rule. Closing the books
+  did not: it seals the stream rather than removing its events, and a seal landing before the waiting appends were
+  replayed refused them as sealed, so they did not fold into the dead letter they came from and the restore never
+  settled cleanly. Closing the books (migration 911) now answers `BookCloseStatus.AwaitingReplay` and changes nothing
+  while the rule holds, and the end-of-life policy's seal before a purge or compaction reads the same rule under the
+  stream's lock. The end-of-life step reads the same rule in the readiness query it already makes, does not ask the
+  application's book-closing handler while the stream waits, and offers the stream again after the backoff. The
+  migration guard that finds every path the rule must cover now finds sealing paths too. An application's explicit
+  `IStreamFinalizer` call is unchanged. Nothing to change.
+- **An event published without its commit sequence is no longer recorded as published with it (#2825).** The
+  commit-order stamper marks an event `published_with_sequence` when its outbox row is still waiting, but the outbox
+  drain reads the sequence when it fetches the row. A stamp that landed between that fetch and the completion left the
+  mark on an event no consumer received a position for, and the stamp of the stream's next event continued the
+  published chain from it. The drain now says, with each completion, whether the message left without its sequence,
+  and the completion records it in the statement that already completes the rows: no new statement or round trip, and
+  a write only on an event the stamp marked in that window. Custom `IOutboxCompletionChannel` and `IWorkCoordinator`
+  implementations keep working: the new overloads (`EnqueueAsync(id, sentWithoutPosition)`,
+  `CompleteOutboxPublishedAsync(ids, epochs, sentWithoutPosition, debugMode)`) default to the existing ones. A
+  database update (migration 909) applies on startup; an instance of the previous release keeps calling the forms it
+  knows.
+- **A throttled Azure Service Bus namespace is no longer kept throttled by the consumer's own recovery (#2826).** A
+  `ServiceBusy` (50009) processor error was treated as a lost connection, so every throttled receive or session accept
+  closed and re-subscribed every subscription, and each re-subscribe made management-plane calls (topic and
+  subscription existence checks, rule reads and writes) that counted against the same throttle; with no single-flight
+  or cooldown the throttle fed itself, and the new HTTPS connections could exhaust outbound ports on the host.
+  `ServiceBusy` is now handled only by the throttle pause and counted
+  (`whizbang.transport.asb.receive_throttled`). Connection recovery runs one at a time, and a request while one runs
+  or within `SubscriptionResilience:ConnectionRecoveryCooldown` (default 30 seconds) after the last one is skipped,
+  logged and counted (`whizbang.transport.connection_recoveries_suppressed`, by `reason`). Recovery replaces only the
+  subscriptions that are live and keeps each subscription's retry attempts, so a destination already retrying keeps
+  its own backoff. A re-subscribe skips provisioning for a subscription this instance already provisioned with the
+  same filters; an entity reported missing, or a rule convergence that failed, is provisioned again on its next
+  subscribe.
+- **An excluded-event-types list too long for one Azure Service Bus filter no longer does nothing silently (#2835).**
+  A list whose filter is over the broker's 1,024-character limit was skipped when the subscription was created, so
+  every event kept arriving with nothing but a log line to say so, and an exclusion rule an earlier, shorter list left
+  kept excluding that old list. The transport consumer now decides at startup: a subscription whose exclusions cannot
+  be applied at the broker (a filter over the limit, or a topic in an absorbed namespace) receives every event
+  explicitly, the receive boundary discards what nothing here consumes, and the fallback shows in the new
+  `whizbang_broker_filtering` health check (Degraded, naming the topic, subscription and reason), the
+  `whizbang.transport.exclusion_not_applied` counter and a warning. Set
+  `Whizbang:Transports:<transport>:BrokerFiltering:FailStartupWhenExclusionCannotApply` to `true` to fail startup
+  instead. `Whizbang:Transports:<transport>:BrokerFiltering:Mode` chooses `Exclude` (the default, as before) or
+  `ReceiveEverything`, which filters nothing at the broker. RabbitMQ has no broker-side exclusion and now says so: its
+  exclusions are listed in the health check's data and logged at Information. A type carrying a tag this host has a
+  hook for can no longer be excluded: startup fails, as it does for any type the service consumes.
+  **Upgrade:** an exclusion on a topic in an absorbed namespace is no longer applied at the broker; the type is
+  delivered and stored like every other event on that namespace.
+- **The receive boundary keeps an event this host acts on only through a tag hook (#2854).** The default message
+  discard policy was registered without the host's core options, so it never saw the host's tag hooks: an event
+  whose only consumer here is a tag hook, with the tag declared in a shared contracts assembly, was discarded on
+  arrival and the hook never ran. The default registration now passes the host's tag hooks, and the receive gate
+  and the excluded-event-types startup check read them from the same place, so they always agree.
+  **Upgrade:** a service with a tag hook may start keeping (storing and dispatching) events it was discarding at the
+  receive boundary. Nothing needs to change; expect the `whizbang.message.skipped` count for those types to drop.
+- **A transport batch whose flush keeps failing is now logged with what failed, and its retry backs off instead of
+  running every sliding window (#2871).** The batch collector kept a failed batch and retried it every
+  `TransportBatchOptions.SlideMs` (20 ms by default), catching and dropping the exception, so an in-process
+  subscription whose handler failed on one message retried about 40 times a second and nothing said why. Each distinct
+  failure is now logged at Warning with its root exception type, SQLSTATE, message and the batch size, at most once per
+  `TransportBatchOptions.FailureLogIntervalMs` (default 60 s) with the number of identical failures not logged, and
+  counted on `whizbang.transport.inbox.batch.flush_failures` (tagged `error_type`). The kept batch is retried after the
+  sliding window, then after twice the previous delay, up to `TransportBatchOptions.MaxRetryDelayMs` (default 30 s); a
+  successful flush resets the delay, and messages that arrive meanwhile wait behind the retry. `InProcessTransport` takes
+  a logger and `TransportMetrics` through a new constructor; pass them to see the report, since a transport constructed
+  without a logger still backs off but reports nothing.
+- **A message the inbox store refuses no longer sends its whole delivery back to the transport (#2871).** The store
+  is one statement per delivery, so one message it could not store (a type name longer than its 500-character column,
+  an empty stream id) failed every message delivered with it, and the broker redelivered all of them. The delivery is still stored in one call; only when that call fails because of what
+  a message holds (a SQLSTATE of the data exception or integrity constraint class) is it split to find the refused
+  message(s). The rest is stored in the delivery's order, and each refused message is given dead-letter custody in
+  `wh_dead_letters` with its body and reason `InboxStoreFailed`, where dead-letter recovery stores it again once the
+  cause is fixed. A failure that is not about a message (a deadlock, a lost connection, a missing function) still fails
+  the delivery so the transport retries it. A Warning names what the store refused, and
+  `whizbang.transport.inbox.messages_failed` counts the refused messages tagged `reason=InboxStoreFailed`.
+- **A RabbitMQ batch that keeps failing is dead-lettered after `MaxDeliveryAttempts` instead of requeued forever
+  (#2871).** The batch path requeued every message of a failed batch with no limit; it now counts each message's
+  deliveries (`x-delivery-count`) as the single-message path does.
+- **Two inbox stores that share a message on a stream no longer deadlock (#2896).** Two repair answers carrying the
+  same missing event commit as two composites, and the inbox store pinned each stream (`wh_active_streams`) at the
+  first new message it stored on it. When one answer also carried an earlier event of that stream the other did not,
+  one commit held the stream's pin while waiting on the shared message's rows and the other held those rows while
+  waiting on the pin, and Postgres aborted one with `40P01: deadlock detected`. The composite was retried with
+  backoff, so nothing was lost. `store_inbox_messages` now writes every message row first and then pins its streams in
+  one statement sorted by stream id, as the outbox store already did, so two stores take their locks in one order
+  (migration 994). It runs one pin statement per call instead of one per stored message. Nothing to change.
+- **A write from work a receptor started that outlives it is stored, no longer silently lost (#2944).** Since every
+  receptor body holds its outbox writes until it returns (#2653), work the body started and that kept running (a
+  `Task.Run`, a timer, a `CancellationToken.Register`, a singleton first built in the body) still carried the body's
+  released held-writes collector, and every send or publish it made after the body returned reported success and was
+  dropped. A released collector is now never a write target: such a write joins the unit of work still open around the
+  receptor, or goes through the outbox exactly as a write outside any receptor does. What a body held is released as a
+  snapshot, perspective-sync waits and stream-model reads no longer count a released collector's writes as pending, and
+  the framework's own detached lifecycle stages start outside the unit of work of the step that started them. Each such
+  write is counted on `whizbang.dispatcher.writes_after_release` (tagged by `holder`), and the first from each handling
+  is logged at Debug naming the receptor and the message it handled. Long work is still best shaped as one handling per
+  item, chained by events, so each item commits with its own unit of work.
+- **A dead-lettered schedule occurrence from before #2599 is no longer recovered into the same failure again and again
+  (#2949).** An occurrence claimed before every occurrence id became a UUIDv7 carries an id that dispatch refuses, so the
+  outbox dead-lettered it on its first attempt, and each recovery re-entered it under the same id and failed the same
+  way. Recovery now settles such a dead letter PermanentlyFailed, with the reason in its operator notes and one warning
+  in the log, instead of re-entering it; the schedule's next fire carries its own UUIDv7 and is delivered as usual. Every
+  other dead letter is recovered as before. Nothing to change.
+- **History that lives only in an archive still settles the window it sits in, so a consumer's seal passes it (#2961).**
+  A windowed integrity answer was capped at the newest settled event the origin still held, and counted what a cut
+  removed only through sealed epochs. An origin that had archived or truncated its newest history answered "nothing
+  settled above" for it, so a consumer's seal for that origin never passed history the origin had announced, and the
+  consumer could not reclaim its own copy, since its cuts wait for that seal. A consumer that archived its copy of a
+  stream before its seal reached it read the origin's stream as missing and asked for it again. A cut now records where
+  the history it removes sat, and the window counts it at those positions, never past an event that has not settled. A
+  consumer also no longer takes an empty answer as a full match while the origin announced history in that window. Cuts
+  made before this release recorded no positions and are counted as before. Nothing to change.
+- **An origin places a composite child whose id was derived before #2266 (#2962).** Placing such a child needed the
+  composite in the origin's own first hop, which a real origin's copy never records, and a hash of a type rendering no
+  current build produces, so every such ask was answered "unknown" and the consumer's seal stopped at the first one. On a
+  re-ask, the asker now sends every event it holds from the origin under each composite prefix, and the origin places a
+  prefix's children only when they correspond exactly to its own copies (same count, same types in order), by rank.
+  Anything else stays unknown and is never placed wrongly. A composite stored with a null inner event before #2235 is
+  now placed correctly. Migration 1160. **Upgrade:** nothing to change; an older asker or origin answers as before.
+- **Integrity seals no longer stall on five shapes a census of stuck service pairs found (#2964, #2965, #2966, #2967,
+  #2969).** A rewrite of one event type in an origin's sealed history lowers only the seals of consumers of that type,
+  not every consumer's (#2964). A given-up repair row that the audit keeps re-reporting is re-checked anyway, so it can
+  heal or re-arm (#2965). A type lane re-armed after giving up is asked again, and the stream drill-down keeps its resume
+  point per event type, so a walk for one set of types no longer skips streams another set needed (#2966). A policy purge
+  keeps each purged event's position, so the origin can still place it for a consumer that holds it (#2967; events
+  purged before this release are tracked in #2979). An archived stream whose comparison window covers only part of it
+  can now be proven (#2969). Migrations 1170 to 1175. **Upgrade:** nothing to change; every new answer field is
+  optional, so services on an earlier release compare and repair as before.
+- **Repair reads an origin's archive through, so a consumer that never received history the origin has since archived
+  is healed (#2970).** A redelivery answer selected from the origin's live event store only. Once the origin archived a
+  stream, a consumer missing part of it was answered with nothing, its deficit was marked as one repair cannot change, and
+  its seal against that origin stayed below the window for good. The answer now also reads the events the origin wrote
+  and archived, from the archive table and from the archive's objects (found through the positions the archive records,
+  read through the archive coordinator with its replicas and checksum), and ships them with the commit positions and
+  stream versions recorded at archive time, exactly as a live redelivery would. Reads are bounded: one index range per
+  named event, stream or type, and at most `Whizbang:Redelivery:MaxArchiveObjectsPerAnswer` objects (default 32) and
+  `Whizbang:Redelivery:MaxArchiveBytesPerAnswer` stored bytes (default 64 MiB) per answer; an answer that reaches its
+  budget says what it left and the next ask reads on. An archive object that is missing or unreadable is never shipped or
+  sealed over: its events stay a deficit, counted on `redelivery_events_refused` (`archive_unreadable`). Set
+  `MaxArchiveObjectsPerAnswer` to 0 to answer from the live store only, as before. Nothing to change.
+- **Events an origin purged before it kept their positions no longer hold a consumer's seal for good (#2979).** A
+  consumer that received such events without the origin's position was answered "unknown" forever while the origin's
+  carried digest still counted them, so their audit windows stayed undecided and no exclusion could settle them. The
+  consumer now places each such event in an epoch on its own side, only when its stream's events fold exactly to the
+  origin's stored stream bucket, its positioned neighbours by stream version sit in that one epoch, and the origin's
+  digest of that epoch, asked in a single-epoch answer, equals the consumer's fold with it placed. A placement is kept
+  in a record of its own (`wh_verified_placements`), never in the origin-position column, is counted on
+  `whizbang.stream_integrity.events_placed` and logged; an epoch that does not verify places nothing and stays reported.
+  On by default (`Whizbang:StreamIntegrity:OriginPositionFill:PlaceVerified`, at most `MaxPlacementAsksPerCycle` asks per
+  maintenance cycle, default 10). Migration 1176. **Upgrade:** nothing to change; the origin and the wire are unchanged,
+  so services on an earlier release answer and compare as before.
+- **A composite child excluded from integrity no longer blocks placing the composite's other children (#2991).** When an
+  origin could not place a receiver's composite children derived before #2266, the receiver sent every event it held from
+  that origin under the composite's prefix, and the origin placed them only when its own copies corresponded exactly,
+  count included. The set also carried events the receiver had excluded from integrity, such as a duplicate child excluded
+  by rule because the stream already held the origin's positioned copy. One such event made the receiver hold one child
+  more than the origin's copies, so every child of the composite stayed unknown. Excluded events are now left out of the
+  set (they still count towards its bound). Migration 1191. Nothing to change; nothing changes on the wire.
+
+- **A composite child placed by correspondence now folds under its origin's id, so the seal passes it (#2991).** A
+  receiver holds such a child under the id it derived before #2266, while the origin folds its own copy's id at that
+  position, so the receiver's windowed digests never equaled the origin's and its seal stopped at the first placed child.
+  The origin now answers each child it placed with its copy's id (`OriginPosition.OriginEventId`, optional on the wire),
+  and the receiver records it beside the position in the fill's transaction, never re-keying the event. The windowed type
+  and stream folds and the epoch fold read the record through one helper, so the receiver's windows equal the origin's.
+  An excluded, purged, archived or moved child simply stops being corrected. Known limit: the stored per-stream digest
+  still holds the legacy ids, so the table-level manifest an older peer asks for, and the stored-digest heal of a stream
+  archived here, still report such a stream and never seal over it. Migration 1192. Nothing to change; an origin on an
+  earlier release answers no id, and its children are placed and reported as before.
+- **The stream drill-down follows each page of its walk once, however many chunks the page arrives in (#2992).** Every
+  chunk of a stream-level answer carries the same resume cursor, and the consumer asked for the next page from each
+  chunk, so a page sent in 6 chunks asked for the same next page 6 times. `Whizbang:StreamIntegrity:MaxManifestPagesPerAudit`
+  was spent on those duplicates, and an audit reached about 2 distinct pages instead of 8; the walk also logged that it
+  stopped at the page cap once per chunk. The consumer now follows an answer's cursor, or stops at the cap, from the
+  first chunk it handles and not again for that answer, so the budget counts distinct pages. An answer is told apart by
+  its request id and cursor; from an origin on an earlier release, which echoes no request id, by its cursor. A later
+  walk that reaches the same cursor follows it again. Nothing to change: no message changed, and services on an earlier
+  release page as before.
+- **A repair into a stream this service archived restores the stream and is stored in it, whatever the stream type's
+  policy (#2993).** A consumer can archive a stream while still missing earlier events from an origin. Under the default
+  `AppendToArchived` policy (`Refuse`) the repair was settled as refused, the row stayed answered, and the next audit
+  found the same gap at every audit, so the consumer's seal against that origin could never pass it; under
+  `NewGeneration` the repair could be appended as a new generation at the stream's last version. A repaired event that
+  neither the event store nor the database archive holds now waits for the stream's restore, as an `AutoRestore` append
+  does: it is dead-lettered `AwaitingRestore` with the stream's restore request queued, the maintenance step restores the
+  stream (at most 20 requests a cycle, one per stream), the recovery worker redrives the event into it, and the stream's
+  end of life archives it again. Until it lands the row stays answered, never healed. A repair of an event the database
+  archive already holds is settled as before and healed by the stored digest, without a restore. The redrive of any append
+  an archived stream refused on the inbox (a repair or an `AutoRestore` append) now replaces the refused row it left
+  behind: it used to find that row, leave its dead letter due and spend a recovery attempt each try until the completed
+  purge ran (deferred while busy, never under debug mode), so it could be held for review without ever landing.
+  Migration 1190. Nothing to change; nothing changes on the wire.
+- **A claim no longer leases a stream's later outbox row while an earlier one is in another session's or another
+  instance's hands (#2995).** What a claim leases of a stream is a prefix of its pending rows. Before, a row among the
+  oldest claimable ones was leased whatever stood before it, so two instances could publish a stream out of order.
+  Streams waiting on a row a vanished instance still leases no longer take the place of streams that can move.
+  Migration 1690. On a deep backlog of few streams a claim is also several times faster, because it is no longer
+  JIT-compiled.
+- **After a publish failure, the drain no longer publishes a stream's later rows ahead of the failed row's retry
+  (#3001).** The fetch returns a stream only up to its first pending row the instance does not hold. Migration 1691. A
+  message that can never be sent, such as one to a topic that does not exist, now holds the rest of its own stream
+  until its attempts run out and it is dead-lettered (`OutboxDrainWorkerOptions.MaxOutboxAttempts`, 10 by default,
+  after roughly 40 minutes of retries). **Upgrade:** nothing to change, but check that every topic your services send
+  to exists.
+- **A failed at-most-once occurrence no longer holds its stream forever (#3001).** It is parked and never retried, but
+  the rows behind it on its stream waited for the retry. The claim, the fetch and the continuation now move past it.
+  Migrations 1690, 1691 and 1692.
+- **Untagged void `LocalInvokeAsync` calls stay on the zero-allocation fast path with default options (#3006).** Calling
+  `LocalInvokeAsync` on a void message with no tracing, sync attributes, or post-lifecycle receptors now skips the
+  traced envelope path unless the message type actually has entries in `MessageTagRegistry` (or a custom
+  `IMessageTagProcessor` is registered), and avoids hoisting closure display classes onto the single-receptor and
+  no-outbox fast paths. Before, registering `IMessageTagProcessor` by default pushed every untagged void call into the
+  traced path, allocating an envelope, hop metadata, and async state machine on every invoke. Tagged messages and
+  custom tag processors keep their behavior; nothing to change.
+- **A fired schedule occurrence reaches its receptor (#3018).** The temporal engine wrote each occurrence's envelope
+  under keys the workers do not read, and the outbox drain passed over every row with no destination, so a schedule
+  fired, was logged as run, and nothing it was for happened: a scheduled prefix truncate truncated nothing and a
+  scheduled integrity check checked nothing. Migration 1307 writes the occurrence in the stored envelope form, and the
+  outbox drain hands a destination-less occurrence to the receptors at `PreOutboxInline`. That hand-off is the
+  occurrence's only delivery, so a receptor that fails leaves the row uncompleted and reported failed, to be tried again
+  up to `Whizbang:Workers:OutboxDrain:MaxOutboxAttempts`, after which it is dead-lettered; a row that is also sent keeps
+  its earlier behavior. Occurrences an earlier release fired and has not drained are drained as before.
+- **The pre-fire hook runs, and an occurrence runs as its principal (#3018).** `IScheduleFireHook` was consulted only by
+  a publish worker that receives no work on PostgreSQL; the outbox drain now asks it before anything of an occurrence
+  runs (skip and cancel complete the occurrence without delivering it, defer leaves it for its new time). A proceeding
+  occurrence is delivered under a security context whose user is the schedule's `AuthorityPrincipalId`, in the tenant of
+  the schedule's scope; before, it reached its receptor as a message from no one. A schedule stored with no principal
+  no longer makes the occurrence metadata reader throw.
+- **The erasure follower's first poll waits for its key store (#3018).** A starting service asked the key database for
+  the erasure feed before the startup step that creates its tables had run, logged a failed poll and reported the
+  `subject-erasure` health component degraded until the next poll. The follower now awaits the provider's
+  `SubjectErasureFollowerPrerequisite` (the key database registers one) before its first hosted poll.
+- **A message the maintenance purge removes from the inbox unprocessed is accepted when it is delivered again, and a
+  repair of an event this service holds is never stored a second time (#3044).** A message's deduplication row is
+  written with its inbox row. An inbox row no claim took for `stuck_inbox_retention_days` (7 by default) is purged
+  unprocessed, and its deduplication row stayed for `dedup_retention_days` (30): every redelivery and repair of an event
+  that was never stored was a duplicate, and the consumer's seal against its origin stopped there. The purge now removes
+  the deduplication rows of the rows it purges, so a redelivery is stored as new work and runs once (migration 1262).
+  A repair of an event the event store already holds is dropped as a duplicate even when its deduplication row has aged
+  out (the fix of #3007, carried by migration 1261 so it survives either landing order), and a repair of an event a cut
+  moved into this service's archive is refused as truncated instead of being stored live again beside its archived copy
+  (migration 1261). Nothing to change; nothing changes on the wire.
+- **A repair of an event a consumer lost is no longer refused because its stream is held from above version 1
+  (#3044).** The store read every stream whose lowest stored version is above 1 as one truncated here, so a lost first
+  event was refused for good. Since migration 1264 a repair is refused only when the stream's recorded cut floor
+  explains its missing start, or while its start is still open. A cut before 460 recorded no floor: the upgrade
+  (migration 1263) settles each such stream once from local evidence (a cut's archive, manifest, carried digest or
+  uncarried cut record), leaves the rest open, and the next audit asks the stream's origin
+  (`RequestIntegrityManifest.StreamStartQuestions`, answered in `IntegrityManifest.StreamStarts`): an origin that still
+  holds the first versions settles the stream not truncated and repair resends them; one that cut them too settles it
+  at its floor. What neither side can settle, and every start an older origin cannot answer, stays open, is reported
+  once with a Warning, and is settled by an operator with `whizbang streams settle-start` (listed by
+  `whizbang streams unsettled-starts`, or `PostgresStreamStartSettler` from code). Mixed-version deploys stay correct
+  in both directions: an older origin ignores the question, an older consumer never asks. Unchanged by decision:
+  ordinary transport redeliveries are still dropped on deduplication alone, and the digest and checkpoint eligibility
+  rules stay separate, with every comparison reading one rule on both sides.
+- **Dead-letter canary campaigns conclude, so a held cohort is retried after a fix (#3080).** A probe now gets one
+  recovery attempt whatever its reason's rule allows: a reason with no attempts (an archived or sealed stream, a mixed
+  stream, a poison redelivery loop, a receptor denial) re-held every probe before it ran, and its campaign never
+  concluded. The recovery worker now evaluates every unresolved campaign the store lists, each by the generation that
+  started it, so a deploy no longer orphans one: a campaign whose probes recovered releases its cohort, and one still
+  pending from a generation no longer running is closed as the new `CanaryVerdictKind.Abandoned`, which spends no
+  generation budget, so retention can remove it (migration 1332).
+- **A held dead letter is settled once its message is stored (#3082).** When a dead letter recovers, the older
+  unrecovered copies of the same message (Pending or held for review, not held by an operator) are settled as
+  Recovered, with a note naming the copy whose recovery superseded them. An append refused for its restore while its
+  first dead letter was held wrote a second row; the restore made only the newest due, and the older one stayed held
+  forever, counted as held work and re-driven by any release of its cohort. The archive restore step also settles,
+  each cycle and bounded, the copies an earlier version left behind and any held append refused for its archive whose
+  event is already in the event store (migration 1330).
+- **Tag payloads build under native AOT (#3101).** A tagged message's payload was serialized from an object bag by
+  reflection, which native AOT cannot do, so every tagged message failed there. The generated builders now write each
+  value through the registered `JsonSerializerContext`s, and a property whose type no context describes throws naming
+  the type. A tag whose `ExtraJson` contains quotes no longer throws at runtime. The payload's keys and values are
+  unchanged, except one: a strong id (a `[WhizbangId]` property, at the top level or nested) is now its UUID string,
+  as the transport writes it, where it was `{"Value": "..."}`. **Upgrade:** a hook or client that reads a strong id
+  from a tag payload reads a string instead of an object's `Value`.
+- **A missing or disabled Azure Service Bus topic or subscription no longer floods the log (#3118).** The receiver
+  used to retry with no delay and log an Error on every attempt, thousands a second, for the life of the host. It now
+  writes one Error naming the topic, subscription and reason, stops the receiver and restarts it after a backoff (2s,
+  doubling up to 60s), and writes one Information line when the entity delivers again. Nothing to change.
+- **Registering a tag hook no longer draws a trim warning under native AOT (#3121).** `TagHookRegistration` declared
+  the hook type's constructor requirement on its property only, so publishing with `PublishAot` reported IL2069 in any
+  service that registers a tag hook (`options.Tags.UseHook<,>()`), and failed the publish where warnings are errors.
+  The requirement is now on the constructor parameter too. Nothing to change. Whizbang's main paths (dispatch,
+  receptors, tag payloads, message JSON) now also run as a native AOT executable in CI, so a defect that appears only
+  under native AOT fails Whizbang's build rather than a published service.
+- **An Azure Service Bus receiver that loses its rights no longer logs an Error on every attempt (#3147).** When the
+  host's identity may no longer receive from a topic or subscription, the transport now writes one Error naming the
+  topic, the subscription and the reason (`Unauthorized`), stops the receiver and restarts it after a backoff (2s,
+  doubling up to 60s), as it already did for a missing or disabled entity (#3118). Once the rights are back the next
+  restart receives again, and one Information line says so. Nothing to change.
+- **Filling missing origin positions is no longer starved by re-asks (#3217).** The position walk, the only part of
+  the fill that gives a received event without an origin position its place, shared one per-cycle budget with the
+  re-asks for pending exclusions, place checks and placed composite children, and the re-asks were asked first. On a
+  consumer with many placed children waiting for a re-ask they took every batch, and the walk asked about none. The
+  re-asks and the walk now each have their own budget of `MaxBatchesPerCycle` batches (the walk's rises to the
+  catch-up budget when the rewind throttle allows), so a large unpositioned history fills at up to 5,000 events per
+  maintenance pass. Each request still names at most 500 events. No action is needed.
+- **The position walk asks on every maintenance tick, not only in an admitted pass (#3217).** The origin-position fill
+  ran only in a maintenance pass, which the housekeeping idle gate defers while the service is busy; on a consumer that
+  is never idle a pass was forced about once an hour (`Whizbang:Housekeeping:MaxDeferral`), so the walk topped out near
+  5,000 events an hour and a history of 3.5 million unpositioned events needed about a month. The walk's asks now run
+  on every tick (every 10 minutes by default), on the maintainer, ahead of the idle gate: up to
+  `Whizbang:StreamIntegrity:OriginPositionFill:WalkBatchesPerTick` requests (default 10) of at most `BatchSize` (500)
+  events each. Applying the answers, and flagging the rewinds a fill causes, stays on the idle-gated integrity drain, so
+  the rewind-load throttle still holds. A tick asks nothing while `MaxOutstandingWalkAsks` walk requests (default 200,
+  that is 100,000 events) still wait for their answers to be filled, so answers never pile up faster than the drain
+  applies them; a request whose answer never comes stops counting after `OutstandingWalkAskExpiry` (default 4 hours).
+  With the defaults a busy consumer asks about up to 30,000 events an hour on the ticks, plus what its hourly pass
+  asks, so 3.5 million events are asked about in about five days (sooner when the service is idle at times; slower only
+  when a round trip of ask and filled answer takes longer than about three hours, the time the ticks take to send 200 requests). The fill's log line now says
+  what the walk asked apart from the re-asks, the tick logs its own line (and one when the bound holds it), and
+  `whizbang.stream_integrity.origin_positions_requested` carries a `source` tag (`walk` or `reask`). A package can add
+  its own light, bounded work to every tick with `AddMaintenanceTickStep<T>()`. No action is needed.
+- **An ask of the position walk is no longer JIT-compiled on a large unpositioned history (#3217).** The walk picks its
+  next origin with a filter that, for a parked walk only, checks whether the origin's held set changed. That check was
+  a SQL function the planner inlined into the scan and costed once per walk row it guessed, so on a large held set the
+  statement was costed in the millions, far over `jit_above_cost`, and with JIT on (PostgreSQL's default) every ask spent
+  about 400 ms compiling a statement that ran in well under a millisecond, beside about 6 ms of real reads: about five
+  seconds of database time for a tick of ten asks, and minutes for a catching-up pass. The check is now a PL/pgSQL
+  function the planner costs as one call (migration 1545), so an ask compiles nothing and costs its reads. No action is
+  needed.
+- **A consumer whose restored streams were counted twice is repaired in hours, not weeks, and its seal moves again
+  (#3223).** A stream a consumer archived, whose cut's carried detail then rolled off, and which a release before 1255
+  restored, was counted twice: in its digest bucket and as removed in the epochs its cut put it in. The consumer then
+  read a window as holding more events than its origin, the type-level comparison never matched, and its seal stopped,
+  while the repair ladder gave up on a deficit of the type recorded before the restore and the seal was reported pinned
+  by it. The engine's repair of exactly that shape walked every stream of the store, 2,000 per maintenance pass, and on
+  a store of a million and a half streams had not reached them after days. The walk now visits only the streams
+  holding a rolled-off bucket, through a new index the framework's index step builds after the migrations
+  (`idx_stream_digests_rolled_off`, migration 1520), so a pass is set by how many buckets rolled off, not by the size of
+  the store; until the index is built it walks every stream as before. Each pass reports how far it has got, and the
+  `whizbang.stream_integrity.doubled_digest_buckets` gauge has a new `unwalked` state: the rolled-off buckets left to
+  visit. A type-lane ledger row recorded as a deficit is also decided again when a comparison of its own window finds
+  the type no longer short (migration 1521): it records the window's difference and its spent repair ladder no longer
+  pins the seal. The origin's count of archived history was not the cause: an origin that archived to its object store
+  history its consumer holds answers the window exactly. No action is needed; once the repaired buckets' removals are
+  given back and the epochs refolded, the windows agree, the stale row heals and the seal advances.
+- **On net10.0, scheduled occurrences reach their receptors again (#3276).** An envelope stored without a dispatch
+  context (an occurrence the temporal engine fires, or an envelope written before dispatch contexts existed) is read
+  with the default context, Outbox from Local, on every target framework. On net10.0 the envelope was read with no
+  dispatch context at all, so the outbox drain's PreOutbox stage threw and the built-in schedule receptors never ran:
+  a scheduled prefix truncate truncated nothing and a scheduled integrity check checked nothing. net11.0 was not
+  affected. Nothing to change; upgrade to pick up the fix.
+- **An owned event that comes back over the transport is recognized as an owned echo, on every consumer (#3295).** The
+  check compared the envelope type itself with payload type names, so it matched only a bare name and never a real
+  delivery, and `ServiceBusConsumerWorker` applied no echo rules at all. Both consumer workers now share one gate: an
+  owned event is recognized by its payload's type and stored settled, and an owned command is a self echo only when
+  its last hop is this service.
+  - **Upgrade:** `ServiceBusConsumerWorker` takes the host's `IOptions<RoutingOptions>` as a new required constructor
+    parameter, `routingOptions`, after `ephemeralModeResolver`. A host that registers the worker through dependency
+    injection (`AddHostedService`) needs no change: the container always has the routing options. Code that constructs
+    the worker by hand passes them (`Options.Create(routing)`), so the echo rules can never be left out unseen.
+- **RabbitMQ batch subscriptions run the receive-time poison check, as single-message subscriptions and Azure Service
+  Bus do (#3316).** Hosts subscribe in batches, and that path skipped the check, so a custom poison detector's
+  quarantine verdict was ignored and the missing-timestamp degraded-surface report and the aged-on-receive report never
+  fired. Now a quarantined message is nacked without requeue onto the queue's dead-letter exchange and never reaches the
+  batch handler, the rest of its batch is still delivered, and both reports fire. A detector that throws for one
+  message fails only that message, which is requeued (or dead-lettered at its delivery limit) as on the single-message
+  path. No configuration change is needed.
+- **An inbox or perspective claim leases a stream only from its first pending row (#3325).** A claim skipped a row another
+  session or instance held and still leased the rows behind it. For the inbox, a later command, or a later event already
+  stored, was then dispatched ahead of the earlier one, on another instance; for a perspective, two instances applied one
+  stream at once and the cursor had to rewind. What a claim leases of a stream is now a prefix of its pending commands, and
+  of its pending events, as the outbox claim's has been since #2995. **Upgrade:** an inbox message that failed and waits for
+  its retry now holds the later messages of its kind on its stream until it succeeds or is dead-lettered, as an outbox row
+  does; before, the claim passed over it. A stream that cannot move takes no place in a claim's batch. The claim no longer
+  leases the rows that wait, so it no longer marks them with `failure_reason` 30; a query on that column misses them. Read
+  `SELECT * FROM wh_report_inbox_rows_awaiting_head()` instead: each waiting row, with the message it waits for and what
+  holds that message (an instance and until when, or a retry, when it is due and its last error). Migrations 1711, 1712 and
+  1715.
+- **On Azure Service Bus, a message reaching a quiet subscription no longer restarts every subscription (#3331).** The
+  receive-liveness watchdog acted on a single reading, so a message that had just arrived, or that another instance was
+  handling, looked like a stalled receiver, and every subscription of the instance was disposed and established again.
+  It now suspects the subscription first, and recovers it only when the same message is still the oldest one waiting
+  after longer than any receiver can hold it. Only that subscription is replaced; the others keep the messages they are
+  handling. The new `ReceiveLivenessStallConfirmation` sets that time, and by default it follows the lock settings
+  (`MaxAutoLockRenewalDuration` plus `SubscriptionLockDuration`, 10 minutes). With the defaults a receiver that is really
+  stalled is replaced 15 to 17 minutes after its last message, where it was 5 to 6 before. **Upgrade:** set a shorter
+  time, no less than your longest message handling time, to detect a stall sooner, and set one if
+  `MaxAutoLockRenewalDuration` is unlimited, since a stall is then only logged.
+- **A canceled coordinator call says it was canceled (#3342).** Opening its database connection read the connect clock before
+  the cancellation token, so on a busy machine a call canceled by a shutdown could be reported as a connection timeout.
+- **Inbox messages leased behind one that then fails wait for its retry (#3346).** When one claim leased several
+  messages of a stream and the first failed, the ones behind it could still be dispatched before it was tried again. The
+  inbox drain now returns each kind (commands, events) of a stream only up to the first pending message the instance
+  does not hold, as the outbox's already did. A message that waits is charged no attempt, and is released when the retry
+  is claimed or the failed message is completed or dead-lettered. The claim passes over a stream whose messages all wait,
+  so it does not keep other streams from being dispatched, and `wh_report_inbox_rows_awaiting_head()` lists those
+  messages too. Messages already handed to the dispatcher when an earlier one fails still run.
+  Each pooled database connection keeps about 0.4 MB more in the server's memory.
+- **A service keeps the message fields its build does not know (#3389).** A service on an older build stored its own
+  reading of a received message, so every field a newer sender had added was removed from its copy for good, and stayed
+  missing after the service was upgraded. It now stores the payload exactly as its sender wrote it. The same holds for a
+  body restored from offload storage, the children of a composite, and the body kept with a dead letter. A payload type
+  with protected members is still written by this build before it is stored, because that is what encrypts a member an
+  older sender sent unencrypted. Fields already removed from stored messages are not recovered. **Upgrade:** nothing for
+  the Azure Service Bus and RabbitMQ transports. A custom transport that reads typed envelopes should read them with
+  `ReceivedEnvelopeReader.TryReadTyped` and set `TransportMessage.ReceivedPayload`; without it, messages are stored as before.
+- **A deferred or failed schedule occurrence holds the rows behind it on its stream when the outbox publishes in bulk
+  (#3394).** With a transport that publishes in batches, an occurrence the pre-fire hook deferred, or one whose receptor
+  failed, was left out of the batch while later rows of the same stream were published and completed ahead of it. Both
+  now stop their stream for the rest of the drain cycle, on the bulk and the single-row path alike; a skipped or
+  canceled occurrence holds nothing. **Upgrade:** nothing to change.
+
+#### Work coordination, perspectives & sagas
+- **The perspective work-queue calls no longer slow down as the backlog and the applied history grow (#2286).**
+  Planned for a batch of 1,000 streams, the claim's re-acquisition of orphaned rows, its ledger write, the drain's
+  fetch, the completion flush and the stream eviction each read a whole table on every call (the stream ledger, the
+  pending work rows, the event store or every cursor), so a fan-out to 100,000 new streams applied about five times
+  slower per stream than one to 10,000. Each now reaches the other table one key at a time, so a call reads in
+  proportion to its batch: for the same batch over 40,000 pending and 40,000 applied streams, the acquisition reads
+  22,001 rows instead of 212,011, the fetch 8,000 instead of 87,022, the completion 10,013 instead of 89,017 and
+  the eviction 2,001 instead of 39,004. Nothing to change; the next startup's migration applies the new SQL.
+- **A perspective cursor no longer stays behind an event its own run applied (#2432).** The batched completion path
+  could store a run's cursor in an earlier flush than the retirement of that run's work rows. The cursor was then held
+  before the run's own still-pending rows, and the later flush that retired them carried no cursor, so a stream that
+  received no further event kept a cursor naming an event its perspective had already passed (and the superseding
+  reaper kept that event). The rows of the events a completion reports applied no longer hold its cursor; a pending
+  event the run did not report still does. Migration 531. Nothing to change.
+- **A claim re-offering the streams an instance holds no longer reads every live lease once per stream (#2474).**
+  When the statistics were taken while every lease had lapsed (a fan-out that outlasted its leases leaves them so),
+  the claim that re-acquired the work read the lease index once per held stream: 1,001,001 index entries for 1,000
+  held perspective streams, a cost that grew with the square of the batch. The re-offer now reads one entry per held
+  stream on any statistics, for perspective and inbox work alike. Results are unchanged; nothing to change.
+- **Documentation links on the perspective drain and rewind APIs open real pages (#2483).** The `<docs>` links on
+  the perspective drain channel, the drain-mode work coordinator calls, the drain batcher options, the affinity hold
+  record and the rewind catch-up loop named two pages that were never published. They now point at the perspective
+  worker and perspective rewind pages, at the section that covers each one. No behavior changes.
+- **A replay on the Dapper driver now folds a received stream in its origin's order (#2509).** The Dapper event store's
+  reads left every event's origin (`origin_service_id`, `origin_commit_sequence`) off its envelope, so a rewind or a
+  rebuild treated every received event as local and folded the stream in arrival order, where the EF Core driver dealt
+  it into the order the origin committed it in. An update the origin committed before a delete could replay after it,
+  and the row end holding the older value. Every Dapper read that materializes events (both `ReadAsync` overloads,
+  `ReadPolymorphicAsync`, `GetEventsBetweenAsync` and `GetEventsBetweenPolymorphicAsync`) now carries the origin, and
+  `JsonbPersistenceModel` gains `OriginServiceId` and `OriginCommitSequence` for the envelope rebuilt from a row.
+- **A rewind from a snapshot at the stream's highest id now writes its row for a versioned-apply perspective
+  (#2519).** When a stream held a newer event with the stream's highest id and a snapshot there, and events stored
+  after it carried lower ids (events a retried handling returns derive their ids from that older handling), a rewind for
+  them restored the snapshot, folded them and moved the cursor, but the row of an `IVersionedApplyTarget` model kept the
+  snapshot's state: the replay stamped its write with the highest id it had read after the snapshot, below the id the
+  row was stamped at, and the versioned-apply guard refused it. The replay now stamps the row at the higher of the snapshot's
+  event and the events it replayed, so the write lands and the row is the fold in stream order. Nothing to change; a row left behind this way is corrected
+  by the next rewind of its stream, or by a rebuild of the perspective.
+- **A claim of perspective work costs the same at every stream depth (#2523).** Each stream the claim selects is walked
+  in event order up to the claim's row bound, with a check per event that no earlier event of the stream is still
+  leased or scheduled. The planner expected that check to reject nearly every row, so for streams it judged short it read
+  the stream's whole pending tail, sorted it, and ran the check on every row, each check reading every earlier event. A
+  claim over streams 25, 50 and 100 events deep read 2,998, 8,561 and 3,541 blocks, against about 1,400 at 12 and at 200.
+  The check is now written so the planner expects it to pass, the walk stops at the row bound at every depth, and the
+  same claims read 1,347, 1,397 and 1,111 blocks. The events a claim takes, and their order, are unchanged. Nothing to
+  change.
+- **A set-based perspective batch whose lease runs out now ends every pair that had already ended with its own
+  outcome (#2536).** A pair that had produced its result is reported with it, and a pair that had failed is reported with
+  its own failure, as the per-pair path ends an apply that returned. Before, such a pair was neither reported nor failed,
+  and its rows replayed once the lease lapsed. Pairs still in flight when the lease runs out are failed on the lease, as
+  before.
+- **Stream cleanup no longer reads the whole outbox for each stream it evicts (#2538).** After perspective work
+  completes, the streams left with nothing to do are removed from the stream ledger, and each is first checked for
+  pending outbox work. No outbox index answered that check, so every candidate stream read the whole outbox: with
+  12,500 pending outbox rows, a batch of 1,000 streams read about 381,000 blocks. The check now asks for the outbox rows
+  the claim can still take, which an existing index answers, and the same batch reads about 5,000 to 6,000 blocks. No
+  index is added, so writing to the outbox costs the same. The streams evicted are unchanged for every row the
+  framework writes. Nothing to change.
+- **A released perspective stream goes to the live instance its partition is assigned to, not back to the one that
+  released it regardless (#2545).** Releasing unstarted work (a stuck claim loop's release, the held-work release when
+  an instance pauses, stands down or stops, and the perspective worker's release of a failed batch) ended only the
+  lease on the stream's ownership, and perspective acquisition lets a live owner keep its streams whatever that lease
+  says. So a released perspective stream went straight back to the instance that released it, and a pausing or stopping
+  instance's perspective streams waited instead of moving to a peer. The release now clears the stream's stored owner,
+  as deregistering does, so the instance its partition is assigned to claims it at its next poll. A released stream
+  whose partition is assigned to the releaser still comes back to it, with its attempt refunded. Migration 563.
+- **A strong id in a perspective document can be indexed, and its queries use the index (#2560).** A `[WhizbangId]`
+  member had no index expression at all: `[Indexed]` on one was refused at build time (WHIZ303),
+  `[IndexAllFields]` skipped it, and a `[PerspectiveIndex]` naming one was dropped, so every filter on a strong id
+  scanned the table. It is now indexed over the expression queries compare it with, a uuid read out of either stored
+  form (the UUID string, or the `{"Value": ...}` object an earlier release wrote), so equality, `Contains`
+  (`= ANY`) and a nullable id's null test are answered by the index whatever state the stored-form rewrite is in.
+  Collective predicates, on both drivers, read a strong id the same way: a comparison now also finds a row still in
+  the object form, and the index answers it. Asking for substring matching, search or case folding on a strong id
+  is reported by WHIZ305 and dropped, as for a `Guid`. Nothing to change; declare `[Indexed]` on a strong id that
+  filters use.
+- **An autovacuum worker no longer holds back the commit-order stamp (#2562).** The stamper waited for every
+  transaction in flight in the database, and an autovacuum worker holds one while it vacuums or analyzes, the shared
+  catalogs included, so events committed meanwhile stayed unstamped: perspectives could not read them and the outbox
+  held them for their stamp until the worker finished. The stamper now waits only for transactions that could still
+  write the event store. Nothing to change.
+- **Filling a received event's missing origin position rewinds only the perspectives whose own replay order changed,
+  from the first version that changed (#2571).** The fill used to decide once per stream and then rewind every
+  perspective of the stream from its first event, deleting all of its snapshots. Because each perspective replays
+  only the event types it handles, that rewound perspectives whose order had not changed (the main cost of the fill:
+  their replays read the whole stream again) and missed a perspective whose own order had changed while the stream's
+  had not, leaving its row folded in the old order. Each perspective is now compared over its own events (all of the
+  origin's events when it has no association rows), rewound from the first changed version, and keeps its snapshots
+  below that version; a rewind already due from a lower version keeps its trigger, and the rewind count names only
+  cursors that were not already flagged. No action is needed.
+- **A due schedule whose stream no live instance holds now fires, and one that stays unfired is reported (#2575).**
+  The temporal engine claimed a due schedule only when its stream was already pinned to the claiming instance. A
+  stream is pinned by its first write, and a schedule's first occurrence is that write, so a schedule created on a
+  fresh stream (the framework's own integrity schedules among them) never fired on any instance, and neither did one
+  whose stream's owner had died; nothing was logged. With ownership by map off, a schedule is now claimed by any instance
+  when no live instance holds its stream; a stream held by another live instance stays that instance's, and each fire
+  is still exactly-once. In map mode the claim already followed the partition's owner; the precise wake and the due
+  poll now follow it too instead of the stream's pin, so such a schedule fires on time rather than on the backstop.
+  Every drain pass also reads the Active schedules overdue by more than `Whizbang:Temporal:OverdueWarningMilliseconds`
+  (default 60000, zero turns it off), publishes `whizbang.temporal.schedules.overdue` and
+  `whizbang.temporal.schedules.overdue.oldest_age_seconds` on the `Whizbang.Temporal` meter, and logs a warning naming
+  the oldest one when the overdue set appears or changes. **Upgrade:** a schedule that was stuck this way fires once on
+  the first pass after the upgrade (its missed window coalesces under the default misfire policy). A custom
+  `IScheduleClaimer` implements the new `GetOverdueSchedulesAsync`.
+- **A stream whose ephemeral bodies were reaped no longer fails every perspective batch it lands in (#2591).** Filling a
+  received event's missing origin position could reorder an ephemeral stream written long enough ago that the reap had
+  deleted its bodies, and the rewind it then queued was a replay of events nothing could read. The perspective drain's
+  read threw `InvalidCastException` on the missing body, and the worker lost the whole batch (up to
+  `MaxStreamsPerBatch` streams) to that one row, over and over, without ever counting a failure against it. Three
+  changes: a rewind now starts no earlier than the first event at or after its trigger that still has a body and that
+  the perspective reads, and one with no such event is skipped, so the cursor and its snapshots stay as they are
+  (migration 600, `wh_rewind_reap_floor`; counted on `whizbang.stream_integrity.origin_position_rewinds_skipped` and
+  logged once per answer); and the same rule repairs what a database already holds, once: a cursor flagged to rewind
+  from a trigger with no floor is unflagged, so a startup in Blocking mode is no longer held behind it, one with a floor
+  above its trigger is moved there, and their queued rows without a body are deleted (`_wh_repair_unreplayable_rewinds`,
+  which raises a NOTICE with the counts). A clamped rewind replays from the snapshot below the floor: the best state
+  available, not a full refold of the reaped history. The drain's read returns a row whose body is gone as unreadable,
+  naming an ephemeral event's reaped body apart from a Sourced event's missing one (`StreamEventData.UnreadableReason`,
+  `BODY_REAPED` or `BODY_MISSING`), instead of throwing, on both the Entity Framework and the Dapper drivers. The worker
+  takes such a row out of the batch alone, with the new reason `MessageFailureReason.EventBodyMissing`, and applies the
+  rest: a reaped body is dead-lettered on first sight (EventId 84, Warning), since it never comes back, and a Sourced
+  body's absence is retried with backoff and dead-lettered past `MaxPerspectiveEventAttempts` (EventId 85, Error). A lost
+  drain batch's report now names and counts each stream once. Nothing to change.
+- **A rewind flagged from an event its perspective does not read now runs, and no longer holds startup or leases its
+  row forever (#2601).** The origin-position fill could flag a cursor to rewind from an event of a type its perspective
+  does not read (the stream's first event, under the fill's first, stream-wide rule). The drain forms a pair, and so
+  runs a flagged rewind, only for an event the perspective applies, so that rewind never ran: its queued row was leased
+  on every pass with `failures` 0 and no error, the dead-letter bound (which reads failures) never applied, and a worker
+  in Blocking startup mode waited the full cap on every start. Five changes. A rewind and its floor now count only
+  events of a type the perspective's association rows name: the trigger only when the perspective reads it, and a
+  perspective with no association rows reads nothing, so the fill neither rewinds it nor, when only events a
+  perspective does not read moved, rewinds that one (migration 660, `wh_rewind_reap_floor`; a one-off repair,
+  `_wh_repair_rewinds_from_unread_events`, moves an already flagged trigger to the first event its perspective reads,
+  or clears the flag when there is none, and deletes the queued rows nothing would apply). The worker runs the flagged
+  rewind from the stored trigger when a flagged cursor's queued rows hold no event it applies, and completes the rows
+  (EventId 93). A new maintenance step removes the cursors, queued rows and snapshots of a perspective this service does
+  not register and no service's association rows name (`Whizbang:Workers:Perspective:UnregisteredPerspectiveCleanup`,
+  on by default; counted on `whizbang.perspective.unregistered_cursors_removed`). A queued row leased
+  `Whizbang:Workers:Perspective:LeasedWithoutFailureWarningAttempts` times (default 25) with no failure is warned about
+  once (EventId 94) and counted on `whizbang.perspective.rows_leased_without_failure`, and the startup cap's Warning
+  names how often the queued row of each cursor still rewinding was leased. Nothing to change.
+- **A claim no longer waits on the planner-statistics refresh, and the maintenance index rebuild no longer waits on an
+  old transaction for hours (#2611).** A concurrent rebuild of a queue index waits for every transaction older than it
+  while holding a lock that blocks `ANALYZE`; behind an application transaction left idle, it held that lock for hours,
+  the queue table's statistics stayed stale, and every claim queued on the refresh's lock and its five second lock
+  timeout, so claims took seconds each. The refresh `claim_work` runs now takes each table's turn with
+  `pg_try_advisory_xact_lock` (a claimant that finds it taken moves on), analyzes with `ANALYZE (SKIP_LOCKED)`, and after
+  an analyze, a skip or a failure leaves the table alone for 60 seconds (`wh_queue_statistics_backoff`, migration 661),
+  so a small queue table that churns hard, and reads as stale again right after every analyze, is analyzed at most once
+  a minute instead of on nearly every claim; it still
+  waits, for at most `deadlock_timeout` plus one second, when only an autovacuum holds the table, so PostgreSQL cancels
+  a stuck worker as before. Each back-off is warned once, naming the table and the reason, and counted on
+  `whizbang.work_coordinator.queue_statistics.refresh_skipped` (tags `table`, `reason`). The queue-index rebuild and the
+  drop of a leftover now wait at most `Whizbang:Workers:Maintenance:ReindexLockTimeout` (default one minute) for each
+  lock; a rebuild that gives up warns naming the index, each session it was waiting on and how long its transaction has
+  been open, is counted on `whizbang.maintenance.queue_index_rebuild.gave_up` (tags `index`, `table`), drops the invalid
+  copy it left at once, and is tried again on a later cycle. An invalid `_ccnew` or `_ccold` copy left by an earlier
+  canceled rebuild is dropped by the next maintenance cycle. `IWorkCoordinator` gains `RebuildQueueIndexAsync` and a
+  `DropInvalidQueueIndexAsync` overload that take the lock timeout; both have default implementations. Nothing to
+  change.
+- **An idle perspective worker no longer grows its memory without bound (#2613).** Every pass of the perspective
+  consumer loop raced a fresh wait on the work channel and the drain channel against its idle timeout and the wake
+  signal. A pass that the timeout or the signal ended left both waits behind, and the channels keep a waiting reader
+  until an item is written or the host stops, so an instance with no perspective work queued two more waiters each
+  pass: hundreds of thousands a day, several megabytes an hour per idle service, until the next restart. The loop now
+  keeps one pending wait per channel across passes and asks for a new one only once it has completed, so it holds at
+  most one waiter per channel (one per consumer when `MaxConcurrentDrainConsumers` is above one). The two batching
+  windows that race a channel wait against a deadline already canceled their wait when the deadline won; tests now
+  hold them to it, and a repository analyzer (WHIZ611) fails the build on a channel wait raced in `Task.WhenAny` that
+  nothing releases. Nothing to change.
+- **A sync wait on a perspective covers the rows a foreign event fans out to (#2637).** A wait such as
+  `[AwaitPerspectiveSync(typeof(OrderSummaryProjection), EventTypes = [typeof(CustomerRenamed)])]` timed out, because
+  the collective sink applied the rename to the order rows but reported it only under its own name. Once a fan-out's
+  set-based apply commits, the sink now marks the event applied and processed under each perspective that fans it
+  out, once per perspective however many keys it targets by, so the wait completes whether the apply changed one row,
+  many or none. A fan-out still fires no lifecycle stage per row.
+- **A settled rewind flag no longer leaves its trigger behind (#2644).** When a perspective cursor's RewindRequired
+  flag was settled (its work completed, its last pending row retired, or the stale-flag sweep), only the status bit was
+  cleared; the cursor kept the flag's trigger event and its flagged times. The next late event on that stream merged
+  with the dead trigger, so its rewind replayed from an event the cursor had already settled, the tip snapshot taken
+  without the late event was not dropped, and the first-flagged time dated from the old flag. A cursor without the flag
+  now holds no trigger and no flag times, whichever path settles it (migration 664, a trigger on
+  `wh_perspective_cursors` that calls no function on an ordinary write), and the cursors an older build left with a
+  dead trigger are cleared once on startup. **Upgrade:** nothing to change; the migration runs on startup.
+- **A fan-out received out of its producer's order leaves the live row equal to its replay (#2651).** When a
+  service received a producer's events in a different order than the producer wrote them, the live row applied them
+  in arrival order and could differ from what a rebuild produced. The row is now rewound and reapplied in the
+  producer's order after a late event lands.
+- **A projected-document read of a Split model with a promoted jsonb column compiles again (#2663).** A query whose
+  result is `Select(r => r.Data)` on a Split model reads its promoted columns beside the document (#2304). It read them
+  as one array of values, which EF Core's PostgreSQL provider builds as a database array, and that array cannot be
+  typed over a jsonb column: a model whose `[PhysicalField]` holds an object, a record, a list or a dictionary failed
+  while the query compiled ("When building an array mapping over 'Object' ..."), before any row was read. The columns
+  are now read as the typed members of one object, each as its own projection column under its own mapping, so every
+  kind of promoted column (jsonb objects, lists and dictionaries at any depth, primitive collections, enumerations,
+  strong ids, nullable and temporal values) reads back through a list, paging or an element operator. Rows an earlier
+  release stored with dictionaries as JSON objects read the same, before and after the startup rewrite. The same
+  projection now also covers an Extracted model with a promoted jsonb field: the mapped document leaves such a field
+  out in either mode, so a projected read of an Extracted model returned it empty. The generated
+  registration changes shape (`SplitDocumentRegistry.Register<TModel, TColumns>`); rebuilding regenerates it, and no
+  data or schema changes.
+- **A promoted field whose column name is a reserved word no longer breaks perspective schema creation (#2670).** A
+  `[PhysicalField]` or `[VectorField]` property named `Order`, `User`, `Only`, `Table`, `Group`, `Limit` and the like
+  became a column the generated DDL wrote bare, so the schema pass failed at startup with a syntax error. Both drivers
+  now quote every promoted column wherever their schemas name it: the column definition, the additive `ADD COLUMN` on
+  an existing table, the plain, unique, composite, vector, trigram, search and containment indexes, the length and size
+  checks, the storage options, the backfill, a shared vector's reference column and its index, and the stored
+  enumeration rewrite. The statements the Dapper store and a blue-green rebuild's redirected read run against those
+  columns quote them too. A name is quoted as PostgreSQL stored it written bare (letters folded to lower case), so
+  every column keeps its name and nothing in an existing database changes; the first start after the upgrade re-applies
+  each perspective table's (idempotent) schema once, because its script changed.
+- **Two perspective models that would share a DbSet name get distinct names (#2671).** The generated DbContext partial
+  named a nested model's DbSet after its containing type, so two models nested in one type (and two models of one name
+  in different namespaces, or `Order.Model` beside a top-level `OrderModel`) produced two properties with the same name
+  and the build failed with CS0102. A model keeps the name it has always had when no other model of the context claims
+  it; models that collide are named by their nesting path (`Outer_Firsts`), then by their namespace as well
+  (`App_Sales_Orders`), and models nothing tells apart (one generic container closed two ways) are numbered in the
+  order of their types. Only names that never compiled change. Two models resolving to one table are still refused
+  with WHIZ825.
+- **WHIZ902 no longer reports a receptor that runs after the perspectives have applied its event (#2673).** A lens
+  read of the receptor's own stream was reported at every stage, so an event receptor fired at
+  `PostAllPerspectivesDetached` had to suppress a read that is current by design. A receptor whose every `[FireAt]`
+  stage is `PostPerspective*`, `PostAllPerspectives*` or `PostLifecycle*` is no longer reported; one without
+  `[FireAt]`, or with any earlier stage among its stages, still is. A `#pragma warning disable WHIZ902` added for such
+  a receptor can be removed.
+- **A promoted field whose `ColumnName` has upper-case letters now reads, writes and queries on Entity Framework
+  (#2686).** `[PhysicalField(ColumnName = "OrderTotal")]` created the column `ordertotal`, because the schema writes
+  the name bare and PostgreSQL folds it, while the Entity Framework model mapped and quoted `"OrderTotal"`, so the
+  first read, write or query failed with "column does not exist". The length check's guard also looked its constraint
+  up by the declared case, so the next schema pass on either driver failed with "constraint already exists". A
+  declared `ColumnName` is now folded to lower case (ASCII letters, as PostgreSQL folds a bare name) everywhere
+  Whizbang names the column: both schemas, the Entity Framework model and its indexes, query routing, the runner's
+  physical-field registration, the fan-out key column, the stored-form rename and the collective statements. The
+  declared case no longer matters. No column is renamed: every column was already created under the folded name.
+- **A saga run's outcome claim is no longer pruned a day after it is taken (#2688).** The claim that lets a run be
+  committed or rolled back once and never both was outside the prefixes the saga framework owns, so the general claim
+  prune deleted it about a day after it was taken, and re-driving a rolled-back run could then publish a commit. The
+  outcome claim is now kept out of the general prune and pruned with the saga's other spent claims after
+  `Whizbang:Sagas:ClaimRetention` (7 days by default). Nothing to change.
+- **A saga service generated from `[Saga]` is now built from the host's saga options (#2736).** It took only the event
+  emitter and a logger, so each instance ran on default settings of its own: no `Whizbang:Sagas:*` setting reached it
+  (including `RunStateCacheTtl` and `CanceledRunQuietPeriod`), late items were not counted on
+  `whizbang.sagas.items_after_final`, and the refusal gate's memory of which runs are open, final or closed was not
+  shared, so every scope read the run's claims again. The container now gives it the `SagaOptions` that
+  `AddWhizbangSagas` registered, the same ones a hand-written service is given, and the constructor refuses a null
+  rather than falling back to defaults. **Upgrade:** a host that registers a generated saga service must also call
+  `AddWhizbangSagas` (or register `SagaOptions` itself); code that constructs a generated `Service` directly passes
+  the options as the new second argument: `new MySaga.Service(emitter, options, logger)`.
+- **Registering a saga brings its defaults (#2739).** `AddSagaService<TService>(...)` and the `Add{Saga}()` a `[Saga]`
+  generates now register the saga infrastructure when the container does not have it (the host's `SagaOptions` bound
+  from `Whizbang:Sagas`, the saga metrics when the host has metrics, the per-item stream id deriver, the default
+  `ISagaEventEmitter`, the routers and the maintenance steps), through the new `TryAddWhizbangSagas()`. A container
+  with only a saga's registration resolves the saga's service; before, it failed with "Unable to resolve service for
+  type 'Whizbang.Sagas.SagaOptions'". `AddWhizbangSagas(configure)` is the way to customize: idempotent, and
+  order-independent with the saga registrations, every call applying to the container's one options instance. The
+  per-item stream namespace keeps its rules: a customization applies it process-wide when it is made, the first
+  registration in the process is kept, and a host that never customizes applies its namespace when its options first
+  resolve. **Upgrade:** a hand-built container that added `new SagaOptions()` by hand can drop it.
+- **A closed saga run whose reclaim trigger was never armed is now given one by the stranded-saga sweep (#2744).**
+  A run closed before closed-run reclaiming existed, or one whose `SagaReclaimDueEvent` failed to publish, was never
+  reclaimed. The trigger is now armed once per run under a retained `saga-reclaim:` claim, by the instance that closes
+  the books and, for a closed run the sweep is given (its projection records the closure, or its closed claim is held)
+  with no claim and no trigger still waiting in the outbox or an inbox, by the sweep, in the run's tenant. A run that
+  already has its trigger is left alone, and a saga whose disposition is `Keep` is given none. A hand-written saga
+  service whose `LoadIncompleteSagasAsync` returns its closed runs gets this with no change; one that returns only open
+  runs does not see them, as before. A custom `ISagaWakeLookup` answers the new `WithPendingReclaimAsync`; its default
+  cannot tell, and the sweep then arms no trigger.
+- **A perspective over a saga's generated events now builds in the same project as the `[Saga]` declaration
+  (#2745).** The build reported WHIZ030 for each generated event, because it could not see them yet, so the saga
+  and the perspective over its events had to live in separate projects. They can now share one; nothing to change.
+- **Every closed saga run whose reclaim trigger was never armed is now found from the claim table and given one
+  (#2762).** The stranded-saga sweep reached only the closed runs a saga service's `LoadIncompleteSagasAsync` returned,
+  so a `[Saga]`-declared saga's runs, and the closed runs of a hand-written service whose listing returns only open
+  runs, kept their progress for good. Each maintenance pass now reads one window of 500 retained `saga-closed:` claims
+  in key order, resuming where the last pass ended, and gives each run with no `saga-reclaim:` claim, and no trigger
+  still waiting in the outbox or an inbox, its `SagaReclaimDueEvent` once, in its closing event's tenant, scheduled for
+  the close plus the saga's grace. A saga that keeps its progress, and a saga this host does not declare, are given
+  none. The scan is a new read-only function on both Postgres drivers (migration 904) over a partial index holding only
+  closed claims; no claim, inbox or outbox write changes. A custom `IClosedRunReclaimer` or `ISagaEventEmitter` answers
+  the new `ScanClosedRunsAsync`; its default cannot tell, and the sweep then arms nothing from the claims.
+- **A saga's generated events have the same stream id, and a perspective over them the same generated runner,
+  whether the `[Saga]` and the perspective share a project or not (#2763).** With a `[Saga<TBase>]` whose event base
+  declares a `[StreamId]` of its own, a perspective in another project failed with WHIZ031 while one in the saga's
+  project was accepted. The generated `SagaId` now declares `[StreamId(Override = true)]` where the base has a stream id,
+  so both layouts read `SagaId`, the stream every saga event is stored on, and a perspective over these events builds
+  in either. In one project the perspective runner now also generates the events' stream-id extractors, as a
+  separate-project build always did. Nothing to change.
+- **A saga run whose stream was archived while open can complete again, and an open run is no longer archived for
+  being idle (#2765).** Every `[Saga]` now registers its run stream (the stream its initiated event opens) from a
+  generated module initializer. With nothing configured, an archived run stream restores itself for the run's own
+  events (`AppendToArchived` `AutoRestore`), so a completion, closing or abandonment published to it waits for the
+  restore and is redriven into the stream instead of being dead-lettered with `StreamArchived` and held for review
+  while its once-only claim stays taken. An explicit `Whizbang:StreamLifecycle:Types:<StreamType>:AppendToArchived` still
+  wins. The end-of-life policy no longer picks an open run (one without its retained closed claim) for `IdleTtl`,
+  `MaxAge` or `TenantByteCap`, which end the whole stream: a quiet open run is the stall its watchdog and abandon deadline
+  resolve. A closed run is ended as before, and `KeepTailVersions` still cuts a prefix, which leaves the stream
+  appendable. Runs an earlier version left stuck recover on their own after the upgrade: each cycle, the restore step
+  moves up to 100 held `StreamArchived` dead letters whose stream's type now restores onto the restore path (an
+  operator's hold, a sealed stream and a type that still refuses are left alone), restores the stream, and the dead-letter
+  recovery worker redrives them. Migration 895 adds the run-aware candidate query and the requeue; the previous candidate
+  function is kept, so a rolling deploy mixes versions safely. No upgrade step.
+- **The saga framework's own messages are in the message-type catalog (#2766).** `SagaClosedEvent` and every other
+  message `Whizbang.Sagas` publishes (the watchdog tick, stall, continuation, commit, rollback, cancel, abandonment,
+  deadline and reclaim events, `CancelSagaCommand` and `SagaCancelAccepted`) are now in the catalog of any service that
+  runs sagas, with no application step. The audit resolves their types (so the audit mode decides them, rather than
+  an unresolvable type being skipped under `OptIn`), their flags are derived on the receive path, and the "is not in the
+  message-type catalog" and "Receive-path flag derivation MISS" warnings for them stop. A guard test fails when a
+  message type the package declares is missing from the catalog.
+- **A hand-written saga's run stream is a run stream too, and a stream type shared by several sagas recognizes each
+  saga's closed runs (#2772).** The run stream registration of #2765 was emitted only for `[Saga]` declarations, so a
+  saga registered with `AddSagaService` kept `AppendToArchived` `Refuse`: after upgrading, its held `StreamArchived` dead
+  letters never moved, its archived open runs stayed stuck, and a quiet open run could still be archived by the
+  end-of-life policy. `AddSagaService<TService>(sagaName, abandonAfter)` now registers the stream every run opens, with no
+  extra call: a `BaseSagaService` names its own initiated event (`TInit`) through the new `ISagaRunStreamOwner`, so the
+  registration cannot name another saga's event. On the first start after the upgrade the type's policy becomes
+  `AutoRestore` and the restore step moves the held writes onto the restore path, restores the streams and redrives them,
+  with no operator step. Several sagas can share one initiated event, so one run stream type: the type now keeps every
+  saga's closed claim prefix (`StreamTypeLifecycleOptions.ClosedClaimKeyPrefixes` and
+  `StreamEndOfLifePolicy.ClosedClaimKeyPrefixes` replace the single `ClosedClaimKeyPrefix`), and a run is closed once any
+  of them exists for it. Migration 896 redefines the candidate query to take the prefixes as (type, prefix) pairs; an
+  instance of the previous version still calls it as before, so a rolling deploy mixes versions safely.
+  **Upgrade:** `AddSagaService<TService>` now requires `TService : ISagaRunStreamOwner`. A service deriving from
+  `BaseSagaService` already implements it and needs no change. A service whose `BuildInitiatedEvent` returns a type
+  derived from its `TInit` re-implements the interface to name that type
+  (`static void ISagaRunStreamOwner.RegisterRunStream(string sagaName) => SagaRunStreams.Register<TDerived>(sagaName);`).
+  A participant that implements `ISagaWatchdogParticipant` directly implements it the same way, naming its initiated
+  event, or with an empty body when it opens no runs. Code that read `ClosedClaimKeyPrefix` reads `ClosedClaimKeyPrefixes`.
+- **A late event received without its origin position declares the rewind its replay needs (#2788).** An event
+  published with `SequenceIntegrity.None` (or a `Bounded` hold that ran out) can arrive after later events of its stream
+  from the same origin. The receive chain judged it a straggler by comparing its id with the cursor's last applied event
+  of that origin only, while the replay places it among all of the origin's events by id. Events an origin stores in the
+  same millisecond carry ids in no order, so the replay could fold the late event first while the chain declared no
+  rewind: the perspective kept its arrival-order fold, and the later position fill, which rewinds only when the replay
+  order changes, left it in place for good. A perspective that keeps no row for a stream it has not seen created lost
+  every update that arrived before the stream's creating event. The chain now compares a late event with every applied
+  event of its origin whenever either side has no position, and declares the rewind whenever the replay folds it before
+  any of them. Ordering among positioned events, and every case that declared no rewind (another origin's event, an event
+  after the cursor, a stream with no cursor, an unpositioned event that arrives in order), are unchanged. Migration 901
+  redefines the inbox store chain with the same signature, so a rolling deploy mixes versions safely. A row already
+  folded in the wrong order is repaired by rebuilding its perspective.
+- **A rewind asked for while a worker holds a stream's cursor is no longer lost (#2788).** A perspective worker keeps a
+  stream's cursor in memory once it has read it, and did not read it again while the stream stayed busy: a rewind the
+  receive chain, the position fill or a repair asked for afterwards was set in the table, the worker applied the stream
+  live, and its completion cleared the flag. The cursor now carries a generation, raised (by a trigger) whenever a writer
+  asks for a rewind and never by an ordinary or settling write. The drain fetch returns each row's cursor generation, a
+  worker holding an older one reads the cursor again before it applies anything (counted on
+  `whizbang.perspective.cursor_generation_mismatches`), and a completion naming a stale generation leaves the cursor, its
+  flag and its position as they are. Migration 902 adds the column, the triggers and a new fetch function; an older
+  instance in a rolling deploy keeps its old fetch and its completions are written as before.
+- **Judging a late event no longer reads the stream (#2788).** The cursor keeps, per origin, high-water marks of the events
+  its perspective applied (the highest position, the highest id, and the highest id with and without a position), written
+  in the completion's existing statement and recomputed by a rewind. The receive chain decides a straggler from them by
+  the replay's own rule, so its cost no longer grows with the stream: the same at 100 and at 100,000 applied events.
+  Migration 903 adds the marks; a cursor that existed before it keeps the earlier check until its next rewind.
+- **A perspective can promise never to show a stale order (#2788).** `[PerspectiveOrderGuarantee(PerspectiveOrderGuarantee.NeverShowsStaleOrder)]`
+  on a perspective, or `Whizbang:Workers:Perspective:OrderGuarantee` for the service, fences each of its row writes by the
+  cursor generation the worker read: a write made stale by a rewind asked for meanwhile lands nowhere, and the worker
+  redoes the stream through the rewind. The default, `RepairsAfter`, keeps today's behavior and cost (a row can show
+  arrival order until the rewind repairs it). Strict rows cost one read of the cursor's key per row write and a row lock
+  on the cursor until the write commits. Migration 906 adds the hold functions.
+- **A strict perspective holds under a rebuild, on every worker path (#2788).** A rebuild in place of a perspective that
+  never shows a stale order (every stream, named streams, or the integrity audit's rebuild of one) now holds each batch of
+  streams before it writes them: taking the hold raises the cursor generation, so a worker's older write is refused; a
+  worker's write is refused while the hold is live; and the rebuild writes its cursors through the hold, which releases
+  it. A worker leaves a held stream on the drain, the claimed path and a flagged rewind, and reads it again once the hold
+  is released or lapses (`Whizbang:Perspectives:Rebuild:StrictHoldTimeout`, default 2 minutes); nothing is counted toward
+  the dead-letter bound. The claimed path now fences a strict perspective's writes as the drain does, and a write the fence
+  stopped is never saved as partial progress (#2805). A host with no rebuild holds registered refuses to rebuild a strict
+  perspective in place; both storage drivers register them. A blue-green rebuild writes a shadow table and is unchanged.
+  Migration 906 adds the rebuild hold functions.
+- **Every write of a strict perspective's rows carries the fence (#2788).** A guard test finds every path that writes
+  perspective rows by machine (the SQL functions that write a table named at run time, and the storage classes that
+  implement a row-writing contract) and fails unless each carries the cursor fence or is exempt with a reason. It found
+  two that did not: the Dapper per-stream store's writes and purge, and the Entity Framework store's per-stream purge;
+  both are fenced now. A strict perspective whose model a collective event is applied to is refused at build (WHIZ301) and,
+  when strictness comes from the service-wide option, at startup, naming the perspective and the event.
+- **A read model with a name over 56 bytes keeps its indexes, side tables and schema key named after its read model
+  (#2799).** Its store's name (`<name>__store`) does not fit in PostgreSQL's 63-byte identifiers, so it is shortened
+  with a digest, and the read model's name could not be derived back from it. The `updated_at` index row retention
+  builds was then named after the store instead of the index the generators declare, the managed-object reconcile took
+  the store's own indexes and constraints for someone else's and never retired them, a shared vector field's raw reads
+  named a vector table that does not exist, and the EF Core driver forgot the wrong schema key for such a table
+  missing a declared object, so the object was not built again. The generated code now records each table's read-model
+  and store names at load (`PerspectiveStoreNames.Register`), and every name is resolved from that record. A store
+  shortened this way is also recognized as a store when a name is resolved to its store. Nothing to change.
+- **An id is identity, never a stream position (#2801).** Ids derived inside a cascade keep the root's prefix and
+  sort by a hash below the first level, so no ordering decision may read them as positions. The derived-id
+  documentation no longer promises that derived ids sort in the order of the handlings they came from. Reading a stream
+  after an event (`IEventStore.ReadAsync<T>(streamId, fromEventId)` on the EF Core, Dapper and SQLite stores, which
+  read in id order) now reads in the order the stream was written and after that event's version, as the in-memory
+  store and the other reads already did; an event the stream does not hold is still compared by id. The history probes
+  (`HasStreamEventsBeforeAsync`, `StreamsWithEventsBeforeAsync`), the orphaned-lifecycle reconciliation and
+  `IPerspectiveSnapshotStore.GetLatestSnapshotBeforeAsync` compare versions instead of ids, and the fan-out refile
+  numbers the events it moves by their positions (migration 920). Guard tests fail a new stream path that orders or compares ids, in C#, in the SQL the
+  drivers send, and in every store, receive and replay function. No action is needed.
+- **A perspective row write that fails is no longer checkpointed, so its event is applied again on the next run
+  (#2805).** When a batch's row write failed (a set-based write rejected and the per-pair write it falls back to
+  failing too, a fence lock refused for any reason such as a read-only transaction, a failed flush, or an ownership
+  change), the runner's partial-progress save wrote the row a second time, stamped at the event whose write had just
+  failed, and could write it from a model the failed write had already stripped of its promoted fields. The next run's
+  idempotency filter then read that stamp and dropped the event as already applied (`[diag.filter.all-dropped]`),
+  leaving the row without the event's values and nothing pending to repair it. Partial progress is now saved only for
+  a fold that stopped part-way, before the row write began; once the write has begun, a failure applies nothing, the
+  row keeps the stamp of the last event that was written, and the batch is retried. The failure is logged once as
+  `[diag.write.failed] ... nothing is checkpointed and the batch is retried`, at Warning with its exception. Rows
+  already left behind by this defect are repaired by rebuilding or rewinding the affected streams.
+- **A perspective cursor flagged for rewind is rewound even when nothing is queued for its stream (#2811).** A rewind ran
+  only from a drain pair, and a pair formed only from a queued perspective row, so a flag raised on a settled stream (by
+  an operator, by a maintenance declaration, or left behind after its row was dead-lettered) was never acted on: the
+  row kept what it held, and a Blocking startup waited on the flag until its cap. The flag is now the request. The
+  startup scan queues the trigger of each flagged cursor it finds, and a new maintenance step
+  (`flagged-rewind-carry`) does the same each maintenance pass for flags raised later, through the same declaration
+  every rewind uses (the trigger floored to an event that can be replayed, the snapshots from it dropped, the replay
+  frontier cleared and the trigger queued). A flag whose trigger nothing can replay is cleared and logged at Warning.
+  The carry takes at most `Whizbang:Perspectives:Rewind:MaxFlaggedRewindsCarriedPerPass` cursors (default 1000), skips
+  a cursor another instance holds, and carries a flag again only after
+  `Whizbang:Perspectives:Rewind:FlaggedRewindCarryRetryInterval` (default 1 hour). Migration 916 adds a partial index on
+  the flag (the startup scan uses it too) and the `flag_carried_at` column. New metrics:
+  `whizbang.perspective.flagged_rewinds_carried` and `whizbang.perspective.flagged_rewinds_cleared`.
+- **A collective filter on an indexed member is answered by the member's index, for every member type (#2823).** The
+  collective predicate compiler compared a document member as text for an equality or `Contains`, and as `numeric`
+  for an ordering, while an `[Indexed]` member's index is built over the member cast to its own store type
+  (`integer`, `bigint`, `uuid`, `boolean` and so on), so the planner never used it and every collective apply
+  scanned the table, though the collective index analyzer (WHIZ309) reported the member as indexed. A member with a
+  store type (every number, an enumeration, a `Guid`, a `bool`, and the date and time types stored as a microsecond
+  count) is now compared through the same cast its index is built over, for equality, `Contains`, ordering and a null
+  test, and the value binds as the scalar the document stores. This also corrects equality and `Contains` on a `bool`
+  member, which compared `'True'` with the stored `true` and never matched, on a date or time member, which compared a
+  rendering with the stored microsecond count, and on a `decimal`, which compared `1.5` and `1.50` as different text.
+  A string member is still compared as text. Nothing to change.
+- **An outbox failure flush no longer deadlocks against a completion of the same stream (#2830).** When one flush
+  reported two failed messages on the same stream and a message leased to another instance sat between them, the
+  rows released behind the first failure reached past the second, so the flush held a later row of the stream while
+  it waited on an earlier one. A completion of those rows, which takes them in stream order, then waited on the
+  flush, and PostgreSQL aborted one of the two with a deadlock (seen at `complete_outbox_published`). The failure
+  flush now locks every outbox row it will write (each failed row and the rows each one releases) in one pass in
+  stream order before writing any, as the combined completion flush already did, and releases only the rows that
+  pass locked. Applied by migration 930 at startup; nothing to change.
+- **A derived id that two emissions produced is refused, never dropped as a duplicate (#2832).** Ids derived inside one
+  cascade share the root's prefix and differ only in a 36-bit hash, so two different emissions could derive the same id,
+  and every store absorbed the second as a duplicate with no signal. Each derived id now carries a 32-bit fingerprint of
+  the inputs it was derived from (envelope field `dfp`, `IMessageEnvelope.DerivationFingerprint`), and every store that
+  finds the id already written compares it, only when the insert conflicts: the outbox, the outbox's copy into the event
+  store, the inbox's deduplication and the inbox's copy into the event store (migrations 927 and 928). The same
+  fingerprint is a retry and stays a silent no-op; a copy without one (a minted id, an older producer) is deduplicated
+  as before. A different fingerprint is refused: a caller that awaits the write gets `DerivedIdCollisionException`
+  naming the id, both message types and both fingerprints; a write nobody awaits (a background flush, an inbox delivery,
+  the inbox's copy into the event store, a dead letter's recovery) dead-letters the refused message with
+  `MessageFailureReason.DerivedIdCollision`, held for review, and stores the rest. Every refusal, raised or
+  dead-lettered, is counted once on `whizbang.derived_ids.collisions` (tagged `store`) and logged at Warning, and is never
+  counted as `outbox.emission_deduplicated`. A coalesced composite, a redelivery bundle and an archived event keep each
+  event's fingerprint (migration 929), so their children and restored events are compared like a direct delivery. The
+  wire change is additive and rolling-deploy safe. No action is needed.
+- **An outbox claim no longer deadlocks against a completion of the same rows (#2845, #3104).** The claim locked the
+  oldest pending rows of the streams it chose in arrival order, and then the runs behind them in whatever order its
+  plan read them, relying on `SKIP LOCKED` never to wait. PostgreSQL can still make a skip-locked lock wait, in a
+  narrow race where a row's updater commits during the lock, so about once in several hundred busy claim cycles the
+  claim held one row while it waited on an earlier one a completion held, and PostgreSQL aborted one of the two with a
+  deadlock (seen at `complete_outbox_published`). The claim and the drain's stream continuation now lock their rows in
+  the stream order every other outbox writer uses, a stream at a time: its first row, and the rest of it only once the
+  first is held, so a stream another session is working on is skipped whole and none of its rows stays locked.
+  Claimers whose windows overlap (instances that see no live peer, outside the partition-map mode) settle each stream
+  first by a short-lived token, oldest stream first, so a claimer that finds a stream taken moves on to the next one
+  instead of coming back short. How many candidates it reads per stream it may take is
+  `Whizbang:Workers:Claim:OutboxHeadOverfetch` (`ClaimWorkerOptions.OutboxHeadOverfetch`, default 3). Applied by
+  migration 1340 at startup; nothing to change.
+- **A closed saga run whose stream is archived has its reclaim trigger published in the run's tenant, and a scheduled
+  saga trigger is never stored without a security context (#2864).** The stranded-saga sweep read a run's tenant from
+  its closing event in the hot store, which a stream archived whole no longer holds, so it published the trigger in the
+  maintenance cycle's own context, which is none. Under a strict security policy every lifecycle stage of the flush then
+  logged `SecurityContextRequiredException` for each trigger, and the trigger recovered after the stream's restore would
+  have fired days later still without a context. The scan now reads such a run's tenant from the stream ledger, and a
+  scheduled saga trigger published with no ambient context is published as the system for all tenants, the context the
+  saga framework's once-only publish already uses when there is no tenant. No action is needed.
+- **An instance keeps applying its own work after its service's partition ownership is reset under it, and a lone
+  instance has a valid partition map again within a tick (#2873).** A stream claimed while ownership by map is off (as
+  after the published map, the ownership table and the ownership-by-map switch were removed under a running instance)
+  kept the tenure of its claim from before, so its new work was recorded under an epoch no ownership row held any more:
+  every perspective write, outbox completion and perspective completion on that stream was fenced, and the same, only
+  instance never applied it, for as long as the process lived. A claim that carries no epoch for a stream now clears it
+  (`PartitionTenures.RecordClaim` takes the claim's streams), so nothing on that stream is fenced by an earlier claim;
+  back on map, the next claim records a tenure again and work still in flight from before is judged by its own epoch, as
+  before. The partition assigner now reads the published map on every tick (one keyed read every renew interval, on
+  the assigner only): when the map it published is gone or was replaced, it publishes again at once and asks for the
+  ownership-by-map switch again, instead of leaving every claimer with no valid map until the next membership change or
+  the five-minute backstop. A publish over a newer epoch's map is refused by the role epoch, so a deposed assigner's
+  tenure still ends. The fence for a partition that really moved to another instance is unchanged: the old owner's
+  writes land nowhere and the new owner applies the work.
+- **A fenced perspective write is no longer reported as an unobserved task exception (#2878).** Every perspective
+  write on the drain path that was fenced (its partition's ownership moved on after the work was claimed) left a
+  task nobody observed, so the instance's unobserved-task log reported the handled failure as an Error, often in a
+  burst at shutdown. The wait the drain path's lease race makes on the apply now observes its own failure, which
+  ends this for every failed apply, not only fenced ones. A fenced write on the drain path is also logged at
+  Information instead of as a Warning "Error processing perspective": nothing was written and the current owner
+  applies the work.
+- **The work-available wake probes no longer hot-loop connection attempts while the database is down (#2909).**
+  A probe used to tighten to 500 ms whenever NOTIFY went down, which is exactly when the database goes down, and its
+  ticks ran without waiting for each other, so every instance opened several new connections a second against a
+  restarting server. Now a probe runs one tick at a time (an overlapping timer tick is skipped and counted in
+  `SkippedOverlappingTicks`), a failed tick backs off with full jitter up to one minute (never faster than its base
+  interval, at least five seconds after a refused connection), and it tightens only while the database answers and
+  LISTEN does not. The probes never touch the LISTEN connection or its pool.
+- **An instance's database connections are small, named lanes instead of one shared pool of eight, and only the
+  ones that need a session stay direct (#2910).** The LISTEN connection, the signal sends, every coordination store,
+  the commit-order stamper and the wake probes shared one notification pool sized at eight, and the probes opened
+  unnamed connections of their own. They now draw from four lanes, each its own data source bound from
+  `Whizbang:ConnectionLanes`: the reserved signal lane (`SignalSize`, default 3: the LISTEN connection, its self-test
+  and the signal sends, still named `whizbang-<instance>`, direct), the coordination lane (`CoordinationSize`, default
+  2, named `whizbang-<instance>-coordination`) and the probe lane (`ProbeSize`, default 1, named
+  `whizbang-<instance>-probe`), and the stamper lane (one unpooled connection named `whizbang-<instance>-stamper`,
+  direct, open only while the instance holds the stamper's role). The coordination stores and the probes keep no
+  session (transaction-scoped advisory locks and transaction-local settings only), so their lanes resolve the pooled
+  `ConnectionStrings:<key>`, a transaction-mode pooler such as PgBouncer, and skip the session reset when the entry is
+  marked `Whizbang:Postgres:<key>:TransactionPooler=true`; a source guard fails any new session-level advisory lock
+  outside the two that run on unpooled connections. Nothing else can draw from the signal lane, so a busy coordination
+  store or probe can never make a LISTEN reconnect wait. At the defaults every instance holds one direct connection at
+  rest and at most three at its peak, the stamper role holder one more, and the maintainer-role holder up to two more
+  (below). Each lane resolves its string through the one resolver (#2917), so `ConnectionStrings:<key>-signal` can
+  point the signal lane somewhere of its own. A multi-schema service whose pooled entry goes through PgBouncer needs
+  the pooler to keep `search_path` (`track_extra_parameters = search_path`, PgBouncer 1.20 and later) or the role's
+  default `search_path` set on the server.
+- **A connection through a transaction-mode pooler stays open and warm instead of logging in again (#2910).** A
+  client connection to a transaction-mode pooler holds no server backend between transactions, but opening one costs
+  the pooler a login, and on a managed pooler an authentication lookup. Npgsql closes an idle pooled connection after
+  300 seconds, so every periodic job spaced further apart than that logged in again. On an entry marked
+  `Whizbang:Postgres:<key>:TransactionPooler=true`, the application's pool and the coordination and probe lanes now keep
+  idle connections for `Whizbang:ConnectionLanes:PooledIdleLifetimeSeconds` (default 1800, range 10 to 86400) and keep
+  `PooledMinPoolSize` warm (default 1, range 0 to 16, never more than the pool's maximum), with no `Connection
+  Lifetime` cap (Npgsql's default closes each connection after an hour). A `Connection Idle Lifetime`,
+  `Minimum Pool Size` or `Connection Lifetime` in the connection string wins. The direct lanes (signal, stamper, maintenance) are server
+  backends and keep their own lifetimes.
+- **Maintenance and integrity work run on a maintenance lane of their own, on the maintainer-role holder only (#2910).**
+  The maintenance pass, every maintenance step and the role-gated integrity workers ran on the pooled connections the
+  hot path uses, and left about 12.7 MB of compiled functions and plans in every pooled backend that ever served them
+  (#2921). On the instance whose turn it is, they now run on `MaintenanceSize` (default 2, range 1 to 8) unpooled slots
+  named `whizbang-<instance>-maintenance-<n>`, resolved for the maintenance role (`ConnectionStrings:<key>-maintenance`,
+  then `<key>-direct`, then `<key>`). Slot 1 is reserved for the light loops (the checkpoint publish, the integrity
+  delivery drain, the repair drain), so a heavy step never delays them. A heavy slot's connection is closed after each
+  pass (`RecycleAfterHeavyCycle`, default true) and every slot's at `MaxLifetimeSeconds` (default 600, 0 for no cap). An
+  instance that loses the role, or is paused, closes the lane's connections. Waiting for a slot is cancellable, logged
+  once after 60 seconds and fails after 10 minutes. A heavy step's server-wide admission lease (#2913) is the heavy slot's own connection,
+  named `whizbang-heavy-<kind>` while the step holds it and given its slot name back after, so the slot that is
+  counted is the one the work runs on. A step that reaches the database through a singleton store (the stream
+  disposition ledger, the received-stream re-sequence) finds the slot through the scope's flow and runs on it too. With
+  no credential-bearing maintenance string the work stays on the pooled path. The every-instance integrity receptors stay on the pooled path.
+- **The claim poll no longer plans its probes again on every call (#2919).** `claim_work` runs with custom plans
+  forced, so every statement of every poll was planned again, on every instance, several times a second; on a poll that
+  found nothing to take, planning was about 3 of its 4.2 ms. The poll's probes (whether any queue holds work, the idle
+  band's oldest row, the instance's rank, and the outbox and perspective acquisition guards) now run in helpers that
+  keep their plans between polls, and the expired-lease guard they keep compares the earliest held lease with the
+  poll's time, so its kept plan reads the head of the lease-expiry index instead of scanning every held row. The
+  acquisitions, the re-offer walks and the inbox guards are still planned per call: left to the plan cache they ran
+  about half again slower (migration 1016). Nothing to change.
+- **A maintenance lane connection gives back what heavy work cached by closing, not by a reset (#2921).** A
+  PostgreSQL backend keeps every function it compiled and every plan it cached until it exits, and `DISCARD PLANS`
+  and `DISCARD ALL` free none of it: measured, a backend that ran one maintenance pass and one integrity sweep held
+  about 12.7 MB and kept it for as long as it stayed open. Each maintenance lane slot now holds one unpooled
+  connection, named for its slot in `pg_stat_activity`, and closes it after a heavy cycle and at its lifetime cap, so
+  the backend exits and the memory is freed; a light loop's slot recycles only at the cap. Configured on the maintenance
+  lane's options with `RecycleAfterHeavyCycle` (default `true`) and `MaxLifetimeSeconds` (default `600`, `0` for no
+  cap). Nothing to change.
+- **A hot-path backend's memory is measured and guarded (#2922).** A PostgreSQL backend that has run the framework's
+  hot path once holds about 20 MB of cached plans, compiled functions and catalog entries, and one that also served
+  maintenance and integrity holds about 28 MB; resets free none of it and a recycled hot-path backend refills on its
+  first call. `BackendMemoryBudgetTests` now fails if a hot-path-only backend grows past 24 MB, 55 compiled functions
+  or 600 cached statements, or compiles a maintenance or integrity function. Size `max_connections` and pooler pool
+  sizes by backends times this cost. Nothing to change.
+- **An idle instance no longer asks for partition handovers once a second (#2925).** Every instance asked the
+  database which of its partitions were handing over every second, whether or not any were, so a shared server paid
+  one call per instance per second for no work. The handover worker now asks when the partition assigner publishes an
+  assignment, which is the only thing that marks a partition as handing over and which reaches every instance on the
+  signal bus at once, so a pending handover is still acknowledged on the next pass. Otherwise an idle instance asks
+  only on a slow backstop, for a publish it missed: `Whizbang:Database:PartitionAssigner:HandoverBackstop`, default one
+  minute, jittered up to a quarter longer, and validated as positive. While a handover is still in progress, after a
+  pass that failed, during a graceful leave, and on a host with no signal bus, it asks every second as before. Each
+  pass is reported through the worker's new `PassCompleted` event (`PartitionHandoverPass`: what woke it, how many
+  partitions were handing over, which it flipped, and any failure), for monitoring. Nothing to change.
+- **An event that comes after the cursor in its origin's order is applied without a rewind (#2933).** A received
+  stream's order is its events' origin positions, but the perspective worker's inversion detector, the completion's
+  straggler test, the batched completion's gate and the runner's idempotency check judged a pending event by its local
+  commit sequence or stream version. An event the consumer stored before another, but that its origin placed after
+  it, was rewound for when it waited while the other was applied, although applying it live is applying it in order.
+  Each check now asks the receive chain's rule, read from the cursor's origin marks: the event follows every applied
+  event of its origin, and the cursor's event is of that origin. An event before the cursor in its origin's order is
+  still rewound for. The drain fetch carries the verdict in the statement it already runs (migration 1052, new fetch
+  `get_stream_events_with_origin_order`); an older instance keeps the old fetch and rewinds as before. Nothing to change.
+- **A rewind reads only the collective events after its start, in one batch (#2936).** Rewinding one row of a
+  perspective that folds collective events read back every collective stream of the tenant, one stream at a time,
+  and only then dropped the collectives committed before the rewind's start: hundreds of reads and thousands of
+  events per rewind. The replay now reads only the collective streams holding a collective after its start, and
+  reads them together through the event store's batched read where the store offers one. The folded result is
+  unchanged. Nothing to change.
+- **A hot call rings the doorbells only when it queued one (#2937).** After every completion, flush, handler
+  commit, claim and store, the PostgreSQL coordinators ran `ring_doorbells()` as a round trip and transaction of
+  its own, whether or not the call had queued anything. The first doorbell a transaction queues now raises a notice
+  in the call's own response (migration 1050), and the coordinators ring only after a call that raised it. A
+  doorbell queued inside a caller's own transaction is rung by the calls that follow it for up to 30 seconds, as
+  before. Nothing to change; a host that sets `client_min_messages` above `notice` on the framework's connections
+  should leave it at `notice` or lower, or its doorbells wait for the claim poll.
+- **The work-available poll sources never open a pool of their own on the direct connection string (#2938).** The
+  outbox, inbox, perspective and schedule poll sources used to open every poll's connection from the direct string, in an
+  unnamed pool that Npgsql pruned when idle and opened again, so an idle service logged in again every few minutes. They
+  poll on the instance's registered probe lane (#2941), and a test of the turnkey registration now holds them to a
+  registered data source of the instance. Nothing to change.
+- **Every DbContext of a host runs its maintenance on the lane of its own database (#2939).** A host that registered
+  several contexts through the Postgres driver bound only the first to the maintenance lane, so the others ran their
+  maintenance and integrity work on the pooled connections. Each registered context is now bound: a context on the
+  same server and database as the first shares the service's lane, and a context on another database gets a lane of
+  its own, built from the maintenance role's string under its own name (`<name>-maintenance`, `<name>-direct`,
+  `<name>`) when its `ConnectionStrings:<name>` entry reaches the database the context does. A context is never bound to
+  a lane on another database: one whose database no credential-bearing maintenance string reaches stays on the pooled
+  path, and the startup log names it once. Every lane is the maintainer-role holder's alone and is released on role
+  loss. A lane scope borrows one slot of each database's lane for its cycle. `IMaintenanceLaneBinder` gains
+  `LaneOf`, a default member that keeps a binder on the registered lane. Nothing to change.
+- **Dapper hosts run their maintenance on the maintenance lane (#2940).** The Dapper driver registered no maintenance
+  lane, so on a Dapper host every maintenance and integrity step ran on the pooled connections. It now builds the lane
+  the EF Core driver has, on the maintainer-role holder only: the work coordinator runs on the slot's connection inside
+  a lane scope, and the connection factory, the maintenance steps and the stores they reach open a clone of it. A new
+  overload, `AddWhizbangPostgres(configuration, "<name>", ...)`, registers the driver over a named `ConnectionStrings`
+  entry, so the connection takes that entry's keys: its command timeout, `Whizbang:Postgres:<name>:TransactionPooler`
+  with the keep-warm defaults (`PooledIdleLifetimeSeconds`, `PooledMinPoolSize`), the lane's `<name>-maintenance` and
+  `<name>-direct`, and the signal and coordination lanes' variants. The overloads that take a connection string resolve
+  exactly as before.
+- **A received event that belongs before an event of its origin already applied always triggers the rewind (#2945).** The
+  receive chain judged an arriving event that carries both an origin position and an origin version against the applied
+  positions, versions and positioned ids of its origin, but not against applied events that carry neither: the replay
+  places those after it when their ids sort above its own, so it was applied live out of its origin's order. The chain
+  now also checks for an applied event of the origin that carries neither and sorts above the arrival, and declares the
+  rewind when one exists (migration 1053). Nothing to change.
+- **A collective filter on a member with a declared default is answered by the member's index (#2953).** A member
+  with a property initializer reads a missing document key as its default, and the collective predicate compiler
+  wrote that as `COALESCE(<member>, @default)`, an expression no index is built over, so every such filter scanned the
+  table while the collective index analyzer (WHIZ309) reported the member as indexed. The default and the compared
+  value are both known when the SQL is built, so the filter now compares the member's own read, the expression its
+  `[Indexed]` index is built over, and adds `OR <member> IS NULL` only when the default satisfies the comparison:
+  equality, `Contains` and ordering select exactly the rows they did, now through the index. The same holds for an
+  explicit `??` in an ordering (`(r.Data.Score ?? 0) < 5`). A comparison between two members expands a defaulted side
+  the same way, `(a = b OR (a IS NULL AND @default = b))`; an equality between two members used to ignore declared
+  defaults altogether, so it now also agrees with the in-memory replay on a row whose key is absent. A null test on a defaulted member, which can never be null, is now a constant. Under `!` the
+  member is still read through `COALESCE`, as no index answers a negation. A comparison between a sibling
+  perspective's member and the outer row now reads the sibling's own declared defaults rather than looking the member
+  up on the outer model. Nothing to change.
+- **A collective filter on a `char` member finds the stored character (#2954).** C# compares two chars as their code
+  points, so `r.Data.Letter == 'x'` carries the number 120, and the collective predicate compiler bound that number's
+  text, `"120"`, which no stored character equals, so the filter matched nothing (and `!=` matched every row). A `char`
+  member is stored as the one-character string it is, and the compiler now binds that string for an equality, an
+  inequality and a `Contains`, on both the Dapper and the Entity Framework Core drivers. Nothing to change.
+- **Each instance claims only work it can take now, from its own intake (#2958).** With ownership by map, an
+  instance's due work could sit behind an older backlog of a peer's work and wait for minutes; each inbox row, outbox
+  row and perspective event now records its partition's owner at write time (on the insert that already happens), and
+  a claim reads its own intake plus rows with no recorded owner, through owner and no-owner indexes that keep every read
+  bounded in both ownership modes. A claim that can find nothing no longer runs: one exact check of claimable work (due,
+  owned, outside a withheld idle band) answers first, and the pull checks use the same rule. A stored batch wakes the
+  claim loop only when it stored work this instance could claim, the drain linger polls on hosts with a message bus,
+  the doorbell debounce is recalibrated to measured ring rates, a repeat claim no longer re-arms the new-work wake, and
+  claimed-but-unstarted work is released only after its consumer has been idle for 30 seconds (never with ownership by
+  map). Lapsed leases are released by one function and a safety sweep on the maintenance path, and the drain stores
+  the received events it fetches, so the claim no longer runs the store pass; an event held back for its predecessor is
+  never charged an attempt while it waits. Migrations 1110, 1112, 1120 to 1122 and 1140 to 1144 add the functions and
+  the column; the new indexes build concurrently. **Upgrade:** nothing to change. Instances on older builds keep
+  working beside new ones: their calls resolve to the new functions with defaults, and rows they write carry no intake
+  owner, which every claim reads.
+- **A background loop no longer runs one more pass after its host stops it (#2975).** A loop's wait checked for a stop
+  before it armed its wake sources. A stop that landed between the two canceled the waits armed after it, a canceled
+  wait counts as fired, and the wait ended as a wake by that source instead of a stop: the loop ran one more pass on a
+  canceled token (seen as an extra partition handover ask with the trigger `Signal` on a host with no signal bus). A
+  timer that fired once the stop was requested, before the wait heard it, likewise ended the wait as a timeout. Every
+  wait now ends as stopped once the stop is requested, whichever source or timer completes it. Nothing to change.
+- **A `char` member can be indexed, and one index answers both a lens query and a collective filter on it (#2986).**
+  `[Indexed]` on a `char` was refused (WHIZ303) and `[IndexAllFields]` skipped it, so a filter on one always scanned.
+  A `char` is now indexed over `((data ->> 'X')::character(1))`, the cast Entity Framework Core compares a `char`
+  through, and the collective predicate compiler reads a `char` member through the same cast and casts each bound value
+  to `character(1)`, on both the Dapper and the Entity Framework Core drivers, so equality, `Contains` and null tests
+  are answered by that index with the same rows as before. `[IndexAllFields]` now indexes `char` and `char?` members,
+  which adds an index for each at the next start. Substring matching, case folding and search on a `char` are reported
+  as text-only capabilities (WHIZ305), and ordering a `char` in a collective filter is still refused.
+- **A collective filter using `??` on a physical column is answered by the column's index (#2987).** The collective
+  predicate compiler wrote `(r.Data.Score ?? 0) < 5` on a `[PhysicalField]` member as `COALESCE("score", @fallback) <
+  @value`, an expression no index is built over, so the filter scanned the table however the column was indexed. The
+  fallback and the compared value are both known when the SQL is built, so the filter now compares the column itself
+  and adds `OR "score" IS NULL` only when the fallback satisfies the comparison, as #2953 does for a document member:
+  it selects exactly the rows it did, now through the column's index, on both the Dapper and the Entity Framework Core
+  drivers. Under `!` the column is still read through `COALESCE`, as no index answers a negation. Nothing to change.
+- **A received stream is ordered by its origin's stream versions, so history stamped after the fact no longer replays
+  an update before the event that creates its row (#2994).** A receiver ordered one origin's events within a stream by
+  the origin's commit sequence. Commit sequences stamped before the stamper followed a stream's versions can be inverted
+  within a stream (the creating event at version 1 with a higher sequence than an update at version 49), so such a
+  stream was stored and replayed with the update first, a read model that ignores an update for a stream with no row
+  dropped it, and the row stayed wrong on rebuild, on rewind and after the received-stream re-sequence. Now two events
+  of one origin that both carry an origin stream version are ordered by that version; the commit sequence decides only
+  when either lacks one, and the id stays the last tie-break. The replay, the receive chain, its late-event check, the
+  re-sequence and the fan-out late-apply check all take the same rule. Origin commit sequences are not renumbered.
+  - **It takes effect once every instance of a service runs this release.** An earlier release orders by commit
+    sequence, so the new order (stream order rule 2) is latched only when every live instance announces it
+    (`stream_order_level` in its heartbeat). Until then every instance stores and replays as before. `SELECT
+    wh_stream_order_rule()` answers 1 or 2, and the `stream-order-gate` maintenance step logs the switch.
+  - **Received history is given its versions.** Events received before they carried their origin stream version hold
+    none. Once rule 2 is in force the origin-position fill asks each origin for them, in batches of its own budget
+    (`Whizbang:StreamIntegrity:OriginPositionFill:StreamVersionBatchesPerCycle`, default 10), counted by
+    `whizbang.stream_integrity.origin_stream_versions_requested` and `..._filled`. The origin must run this release to
+    answer.
+  - **The repair is throttled.** The scheduled received-stream re-sequence then stores each stream whose order changes
+    and rewinds its perspectives, at most `Whizbang:ReceivedStreamResequence:MaxRewindsPerPass` (default 100) rewinds a
+    maintenance pass. `Whizbang:ReceivedStreamResequence:Mode` set to `DryRun` only counts and logs what it would store
+    and rewind (`whizbang.perspective.received_stream_resequence.out_of_order` and `.declared`).
+  - `ReplayEventOrder.Order`, `ReceivedStreamOrder.FirstSlotTheFillChanges`,
+    `ReceivedStreamOrder.FillChangesTheOrder`, `RebuildRowRouting.Merge`, `ReplayFloor.Qualifies` and the
+    `LastInReplayOrder` constructor take the `StreamOrderRule` to order by.
+
+  **Upgrade:** nothing to configure. Deploy this release to every instance of each service; rule 2 takes effect on its
+  own once the last instance of the earlier release is gone, and the repair then runs in the background. To see what it
+  would rewind before it does, set `Whizbang:ReceivedStreamResequence:Mode` to `DryRun` first and read the log line and
+  counter, then set it back to `Declare`. An instance of an earlier release started after the switch is reported by a
+  warning each maintenance cycle; replace it. Code that calls the ordering helpers named above passes the rule it reads
+  from `StreamOrderRules.InForceAsync`.
+- **A collective `Contains` over a list holding a null selects the rows the replay selects (#2998).** The collective
+  predicate compiler bound a listed null into `IN (…)`, which never matches a NULL, so `wanted.Contains(r.Data.Note)`
+  with a null in `wanted` silently left out every row whose member is null or whose key is absent, while the in-memory
+  replay kept them. Under `!` the NULL that `IN` yields for a null member dropped rows the replay keeps, including every
+  row of `!empty.Contains(x)`. A listed null is now written as `OR <member> IS NULL` beside the list (or the null test
+  alone), which the member's index answers, for a member that can read as null: a document member, a `char` read
+  through its cast, or a physical column. A member with a declared default never reads as null, so a listed null
+  matches nothing there, as in the replay. Under `!` a membership that can be NULL is made false before it is negated.
+  On both the Dapper and the Entity Framework Core drivers. Nothing to change.
+- **A collective inequality, or an equality under `!`, keeps the rows whose member is null, as the replay does
+  (#3000).** C# compares a null by value (`null != "a"` and `null == null` are true) and SQL compares it as unknown,
+  so `r.Data.Note != "a"`, `!(r.Data.Note == "a")`, `r.Data.A == r.Data.B` with both null, and `r.Data.A != r.Data.B`
+  with one null each dropped rows the in-memory replay keeps. For a member that can read as null (no declared
+  default: a nullable or reference member, a `char`, a physical column), `!=` now emits `(x <> @p OR x IS NULL)`, an
+  equality under `!` is made false for a null before it is negated, two members compare with
+  `(a = b OR (a IS NULL AND b IS NULL))`, `IS DISTINCT FROM` or `IS NOT DISTINCT FROM`, and a `&&` under `!` follows.
+  A positive equality against a value is unchanged and still answered by the member's index; no inequality form is
+  answered by a btree index, before or after. A predicate inside `q.Of<T>().Any(...)` is no longer treated as negated
+  by a `!` around the `Any`, so it keeps its index there. The row id and a member with a declared default never read
+  as null and compare as before. On both the Dapper and the Entity Framework Core drivers. Nothing to change.
+- **Inbox writers lock their rows in one order, so they no longer deadlock each other (#3002).** Two failure flushes over
+  the same inbox rows could each hold a row the other waited for and lose one to a deadlock (40P01), because each wrote its
+  rows in the order it was handed them. Every writer of the inbox work state now takes its rows in message id order: the
+  claim, failures, completions, lease renewals and releases. The claim locks its whole batch, with the renewal of its own
+  lapsed leases, in one pass; a row another session holds is skipped, and a later claim takes it. Migrations 1710 and
+  1711. Nothing to configure.
+- **Perspective-work writers lock their rows in one order, so they no longer deadlock each other (#3003).** Two failure
+  flushes over the same work, a failure flush and a completion, or the two completion paths over one stream and
+  perspective could each hold a row the other waited for and lose one to a deadlock (40P01). Every writer of the
+  perspective work queue now takes its rows in stream, perspective and event order, and a stream's work rows before its
+  cursor. Migrations 1710 and 1712. Nothing to configure.
+- **A partition-count change, a partition handover and a stream purge no longer deadlock against completions, or hold
+  thousands of rows at once (#3004).** Each wrote many outbox rows in one statement, waiting on each in whatever order it
+  read them. They now lock their rows in the outbox's one order first. A handover's rewrite of the rows it moves never
+  waits, and it and the recompute after a partition-count change work in batches of 1000 rows, each its own transaction
+  (the setting `bulk_writer_batch_rows` in `wh_settings`). A handover interrupted between two batches is finished by the
+  next safety sweep. Migration 1713. Nothing to configure.
+- **A set-based perspective drain no longer holds a whole batch behind its slowest pair, and a catching-up
+  origin-position fill no longer floods the drain with rewinds (#3008).** A lap's rewind replayed its stream inline while
+  the lap began, so the batch's apply, and every pair's lease and affinity gate, waited for the slowest replay; finished
+  pairs then waited for the consumer's next batch to hand their rows over, outlived their lease, and were taken again
+  and charged an attempt. Rewinds now run after the batch, under the gate their pair already holds; each pair releases
+  its gate and hands its completions over as it ends; a row its claimer still holds is re-taken without another attempt
+  (a lapse never dead-letters); and a pair whose lease ran out parks its leased rows by their ids instead of reporting a
+  failure that matched no row. A catching-up fill (`Whizbang:StreamIntegrity:OriginPositionFill`) keeps to its base
+  budget while `CatchUpMaxPendingRewinds` (default 1,000) perspective rewinds wait, so the catch-up is safe at its default
+  pace. Nothing to do; lowering `CatchUpMaxBatchesPerCycle` to recover is no longer needed.
+- **`ClaimWorker` honors its injected `TimeProvider` across drain linger, spacing naps, and wake waits (#3011).**
+  `ClaimWorker` now uses `TimeProvider.GetTimestamp()` / `GetElapsedTime()` for drain linger tracking and bounds its
+  spacing naps and semaphore wake waits with the configured `TimeProvider` instead of real wall-clock timers. Hosts using
+  `TimeProvider.System` see no change; tests driving `ClaimWorker` with a fake clock advance deterministically without
+  thread-pool timing races.
+- **Standard perspectives now register runners, stores, and event associations automatically on Dapper (#3021).**
+  `AddWhizbangPostgres` now invokes perspective runner callbacks, wires `IPerspectiveStoreFactory` and
+  `IWorkCoordinatorStrategy`, and reconciles `wh_message_associations` during schema initialization using hash-tracked
+  change detection.
+- **A drain pair completes only its own perspective's rows (#3061).** A drain lap forms a pair for every perspective that
+  applies the events it fetched, and runs the pairs in parallel. Each pair completed every row of the events it handled,
+  including rows that belonged to other perspectives. So a perspective that applied an event live could complete
+  another perspective's row first: a flagged rewind's trigger row was completed before the rewind ran, and a row whose
+  own pair then failed was completed with nothing applied. A pair now completes its own perspective's rows and rows
+  that name no perspective. This was latent since April 2026; read models that share events with other perspectives may
+  be missing events from before this release, and a rebuild restores them.
+- **A worker's wait no longer fails when it stops while a source is being added (#3062).** A wake set (the wait every
+  worker loop parks on) reads its sources from callbacks on other threads, when a source completes or the loop stops,
+  while the loop may add a source between waits. A read that overlapped an add threw "Collection was modified" from the
+  stop's callback. The set now reads its sources as they stood when the read began. Nothing to change.
+- **A closed saga run whose reclaim trigger dead-lettered is armed again (#3077).** The reclaim claim doubled as the
+  "armed" mark, so a run whose only trigger ended held for review, or permanently failed, was read as armed forever and
+  its progress was never reclaimed. Each stranded-saga sweep now gives back the claim of up to 100 such runs of the
+  sagas the host reclaims (no copy of the trigger recovered or still recovering, none waiting in the outbox or an
+  inbox), settles their dead letters as superseded, and arms each again in its tenant, at most three times per run;
+  after that the run keeps its claim and its held dead letter for an operator (migration 1333).
+- **An operator gives up a held cohort in one call (#3077).** `POST /whizbang/dlq/cohorts/{fingerprint}/give-up?note=...`
+  (`IDeadLetterRecoveryService.GiveUpHeldCohortAsync`) marks every held dead letter of the cohort permanently failed,
+  with the note, so a cohort that will never be retried, such as copies of another service's saga triggers held in every
+  service that stored them, is settled without hand-written SQL (migration 1334).
+- **A service no longer stores other services' saga framework events (#3078).** `AddWhizbangSagas` no longer
+  subscribes the host to the saga watchdog tick, abandon deadline and reclaim trigger; `AddSagaService` does, and a
+  `[Saga]`'s generated receivers already did, so a service that runs no saga does not subscribe to the shared saga
+  topic. The three triggers now implement the new `ISelfAddressedEvent`: the dispatcher writes such an event addressed to
+  the publishing service, so a service that receives another service's trigger from the shared topic stores it settled
+  as a directed message (no body, no event-store append, no dispatch) instead of appending it to its own event store.
+  Foreign saga streams already stored are left to the cleanup of events a service neither consumes nor authored (#2060).
+  **Upgrade:** a host with a hand-written saga that relied on `AddWhizbangSagas` alone for the subscription registers
+  the saga with `AddSagaService`, which the routers already required.
+- **Each instance's heartbeat says its integrity capability level, and the fleet shows it (#3087).** The level an
+  instance announces in its addressed-delivery hello decides which integrity asks it answers, but nothing showed which
+  instances of a service ran which level during a rolling deploy. Every heartbeat now writes `integrity_level` in the
+  instance's registry metadata, beside `stream_order_level` and the other markers, read from the same source the hello
+  reads. The fleet section of `/whizbang/startup` shows it per instance (`integrityLevel`, absent for an instance of an
+  earlier release), and the `whizbang.stream_integrity.instances_by_level` gauge counts the live instances at each
+  level (attribute `level`; an earlier release counts as level 0), read each maintenance cycle by the
+  `integrity-level-report` step (migration 1338). The marker is reported only; nothing waits on it.
+
+  **Upgrade:** nothing to configure. `EFCoreWorkCoordinator` and `DapperWorkCoordinator` take the registered
+  `IntegrityCapabilityAnnouncement` as an optional last constructor argument; the drivers pass it.
+- **The sweep that releases lapsed leases goes table by table, so it no longer deadlocks against a completion (#3108).** It
+  released one holder at a time in one transaction, asking for the second holder's outbox rows while it held the first
+  one's inbox, perspective and stream rows. It releases the same rows as before. Migration 1714. Nothing to configure.
+- **Replayed events no longer re-fire tag hooks or get marked as new (#3129).** During perspective
+  rewinds, repairs, and rebuilds, already-processed events preserve `IsNewEvent = false` and
+  `ProcessingMode.Replay` across inline, coordinator-driven terminal, and fallback lifecycle stages, and
+  tag hook invocation skips events where `IsReplay` is true and `IsNewEvent` is false. Genuinely new
+  pending events such as out-of-order late arrivals continue to run their lifecycle receptors and tag
+  hooks once.
+- **A received stream's order is decided by one implementation, so an in-order stream is no longer re-sequenced on
+  every pass (#3132).** The re-sequence window marked a stream when an event's id sorted above the next one's, while the
+  plan placed events by their origin's commit sequence. An event whose id does not follow its commit order (a derived
+  id keeps its cause's timestamp) was marked by the window and never moved, so its stream was marked, and rewound, on
+  every pass. The window now marks a stream exactly when the order would move one of its events, and the plan is that
+  same order's moves (`wh_received_stream_order`, migration 1391). A collective fan-out the sink applies late is judged
+  against the same order (migration 1393), so a fan-out the replay folds after it is no longer missed.
+  **Upgrade:** `ReceivedStreamOrder.Resequence`, which no released version carries, is removed; order a stream's events
+  with `ReplayEventOrder.Order`.
+- **The received-stream re-sequence no longer re-sequences and rewinds the same stream on every pass without saying so
+  (#3133).** A stream that never settled, whatever the cause, was stored again and its perspectives rewound from its
+  first event on every lap, and the only signal was the side effects. Now each stream a declaring pass re-sequences
+  records, on its stream ledger row, when it was last re-sequenced, how many events moved, and how many times in a row
+  it has been re-sequenced with no new received event since the time before. A repeat is counted
+  (`whizbang.perspective.received_stream_resequence.repeats`, tagged by mode) and logged once as a warning naming the
+  stream. A stream that comes back more than `Whizbang:ReceivedStreamResequence:MaxRepeatsWithoutNewEvents` times in a
+  row (default 1) is held: left in its stored order and not rewound again, counted on every pass
+  (`whizbang.perspective.received_stream_resequence.held`), named once in a warning, and reported as
+  `ResequenceSkipReason.Held`, until a new received event reaches it. A local event, such as one a replay appends, does
+  not count as new. A dry run counts the repeats and holds it would make and writes nothing. An operator's run through
+  `IReceivedStreamResequencer` holds nothing unless its request sets `MaxRepeatsWithoutNewEvents`.
+
+  **Upgrade:** nothing to configure. `StreamResequence.Repeats`, `StreamLeftAlone.NewlyHeld` and
+  `ResequenceSkipReason.Held` are new; code that switches over `ResequenceSkipReason` handles the new value.
+- **A received-stream re-sequence rewinds from the first event it moved and keeps the snapshots below it (#3134).** It
+  removed every snapshot of the stream and replayed it from its first event, even when only its tail moved. It now
+  rewinds each perspective from the event at the lowest version it moved and removes only the snapshots at that version
+  or above (migration 1392); a perspective already rewinding from a lower version keeps its rewind, and a dry run
+  counts the snapshots the run would remove.
+- **A stopping host waits for the terminal lifecycle stages of every perspective batch (#3149).** The perspective
+  worker's stop waited only for the batch whose `PostAllPerspectives` and `PostLifecycle` stages it had started last.
+  With several drain consumers (the default), or a write-behind flush during the stop, the stages of another batch could
+  still be running when the host disposed its service provider, and failed with `ObjectDisposedException` partway
+  through: their remaining receptors and tag hooks did not run then. The stop now waits for all of them, for as long as
+  the host's shutdown timeout allows. A lifecycle that is still cut short has no completion marker, so the next start
+  replays its terminal stages when the event was stored within the last 30 minutes.
+- **A saga trigger published from a background path always carries a security context its receiver accepts
+  (#3162).** The stranded-saga sweep runs a run with no tenant on a maintenance worker that has no context of its own,
+  and before #2864 the reclaim trigger it armed there was stored with no scope: a receiver whose message security refuses
+  anonymous messages refused it, retried it to the attempt limit and dead-lettered it, so the run was never reclaimed.
+  The sweep now works a run with no tenant as the system for all tenants, the context the saga framework's once-only
+  publish already uses with no tenant, and every self-addressed saga event (a watchdog tick, an abandon deadline, a
+  reclaim trigger) published with no ambient context, however it is published, is published as the system for all
+  tenants. That also covers a stalled run re-driven from a background job, whose tick was stored with no scope. A run
+  whose trigger was dead-lettered this way is armed again by the next sweep (#3077). A test fails if a self-addressed
+  saga event, or a publish on the saga emitter, is added without this guarantee. No action is needed.
+- **A perspective row written outside its runner fills its promoted columns (#3179).** `IPerspectiveStore<T>`'s
+  `UpsertAsync`, `TryUpsertAsync` and `UpsertByPartitionKeyAsync` wrote the document only, so a row seeded, migrated
+  or written by a test through the store left every `[PhysicalField]` column NULL, and a filter or index on one of them
+  did not find it. Every write that is given no physical values now writes the row the model's runner writes, on the
+  Dapper PostgreSQL store and the EF Core store alike: the promoted columns filled from the same generated code the
+  runner uses (`PerspectiveRowForms.RowOf`), and a Split model's document without its promoted fields. A model with no
+  generated perspective is written as before.
+- **Framework wire resolution, inbox deserialization recovery, and claim re-offers (#3206, #3207, #3194).** Registers
+  body-claim and saga envelopes in `JsonContextRegistry`, matches `whizbang.is-claim` case-insensitively across Azure
+  Service Bus and RabbitMQ, dead-letters or fails unresolvable inbox messages instead of dropping and deduplicating
+  them, and excludes active in-flight streams from `claim_work` re-offer walks while adding repeating-stream details
+  to `ClaimCycleReport`.
+- **Integrity seals, epoch lock contention, pg_partman default split, and schema budgets (#3190, #3195, #3199, #3200, #3201, #3205, #3208, #3209).**
+  Folds placed composite children in chunk and cut-prefix reads and keeps re-armed pins visible, resolves held-event
+  subsets over combinatorial caps and preserves mid-epoch stops, queues contended sealed-epoch commit refolds on
+  `wh_sealed_epoch_refold_queue`, exposes `Whizbang:StreamIntegrity:HealthLog:DegradedAfter` (`24h` default) and prunes
+  resolved `wh_integrity_seal_stops` rows, splits overlapping `_default` partition rows before `partman.create_parent`,
+  and unifies Dapper and EF Core schema initialization timeouts onto the `600` s schema budget.
+- **An integrity message never exceeds the transport's message size limit (#3215).** Nothing bounded a directed
+  stream-integrity message as a whole. On Azure Service Bus (256 KiB), an origin's answer to a type-rich consumer's
+  audit ask, carrying every stream start it was asked about and every announced cut floor in one message, was refused;
+  the integrity delivery drain retried it five times and dropped it, and the same answer was lost on every audit. An
+  ask of a consumer of many types with its stream start questions was refused the same way, failing the audit cycle.
+  Every integrity request and answer (manifest asks and answers, origin-position asks and answers, redelivery
+  requests, checkpoints) now goes through one rule: it is measured serialized, as the transport receives it, against
+  the transport's limit less `Whizbang:StreamIntegrity:ControlMessageHeadroomBytes` (default 16 KiB), and split into
+  parts that each fit and that every release reads correctly: an answer's stream starts and proofs travel in answers
+  of their own, a stream-level page and an origin-position ask or answer are halved (each ask half with the held
+  events under its own composite prefixes), a whole-history type re-check is asked in halves of its types, and an
+  origin shortens a type-level window until its answer fits one message, so the window still seals. An audit claims
+  only as many stream start questions as fit beside its types; the rest are asked first on the next audit. A part
+  that still cannot fit is not sent: it is logged once per send and counted in the new
+  `oversized_integrity_messages` health fact, which the integrity health report and its gauge state. No action is
+  needed.
+- **A composite's child takes its composite's place in its stream, never its own id's (#3216).** An ordinary
+  composite carries no origin position, so a receiver stored its children without one and placed each by its own
+  derived id, which sorts at random against the stream's creating event emitted by the same handling. A replay, a
+  rewind or a rebuild could fold the first child before creation, a perspective that ignores earlier events dropped
+  it, and each receipt declared a rewind. A child without a position is now placed by its composite's id, its
+  ordinal breaking the tie among its siblings, in the replay order, the received-stream order and re-sequence, the
+  receive chain's stored order and its straggler test. Children stored before this release are placed the same way
+  from the first hop they stored. No action is needed; the re-sequence moves affected streams and rewinds their
+  perspectives.
+- **An ordinary composite now goes out with each child's origin position (#3216).** The publishing service's own fan-out
+  stores every child of a composite it owns, and the drain now reads each child's commit sequence and stream version back
+  from the event store and sends them on the composite's envelope, by ordinal. A receiver stores each child at its
+  origin's position, exactly as it stores a directly delivered event, so a replay, a rewind and a rebuild place it by
+  position whatever its id. This extends the decision of #1628 from identity-preserving bundles to ordinary composites.
+  The lists add at most two numbers per child and are omitted when the producer holds no child; an older receiver skips
+  them, and a composite from an older producer is placed as before.
+- **A composite's child without a position (from an older producer, or stored before this release) takes the top of its
+  composite's place (#3216).** When a receptor of a stream's creating event emits the composite, the composite and the
+  creating event share their id prefix and ordinal, so a child placed by its composite's id could still be folded before
+  creation. A child now follows every event that shares its composite's prefix and ordinal, in the replay order, the
+  received-stream order, the receive chain and its straggler test, the origin position fill and the replay-order
+  catch-up. A child past ordinal 4095 is recognized as its composite's and placed with its siblings. The straggler test
+  also declares a newcomer that an already applied child is placed after even when the child's own id sorts below it.
+  Children derived before #2266 cannot be recognized from what the store keeps; the origin position fill places them.
+- **A claim passes over a stream in flight in one probe, and a hung drain no longer holds its stream for ten minutes
+  (#3218).** Since a claim stopped re-offering streams whose drain is in flight (#3194), the inbox and perspective
+  re-offer walks tested the in-flight list inside their per-step index probe, where it is no index condition: a step
+  that met a stream in flight read every row the instance held of it. The streams in flight are the deep ones under a
+  bulk import, so each claim read in proportion to their backlog. Each walk is again one probe per stream, and the
+  streams in flight are dropped where its results are selected: a claim over 100 idle streams and 25 in-flight streams
+  read 1,101 held-lanes index entries at 40 rows per in-flight stream and 4,101 at 160, and now reads 126 at either
+  depth. A stream whose drain hangs stays out of the re-offer until its in-flight marker lapses, which took a fixed
+  600 seconds; the age is now `Whizbang:Workers:Claim:InFlightDrainMaxAgeSeconds`, default 120, and an eviction no
+  longer throws away a marker its drain refreshed meanwhile. A claim that comes back empty only because every held stream is in flight no longer makes
+  the next claim, which offers those streams again, count as a missed doorbell, so the notify bus is not reported
+  degraded when it is not. No action is needed; set the new key to shorten or lengthen how long a hung drain holds its
+  stream.
+- **A held subset is placed exactly as it was proven (#3220).** Past a combinatorial cap, the held-subset placement
+  checked a digest in one statement and read the events to place in another; an unknown answer resolved between the
+  two placed one more event without proof, and the epoch's seal stuck. Each bucket's held set is now read once, and
+  every check and placement is taken from that read, which also scans the held set once per capped bucket instead of
+  up to five times (about a quarter of the buffer reads on a held set of 20,000). No action is needed.
+- **The escalation backfill follows the configured unknown-answer bound (#3220).** Migration 1476 escalated events at
+  the default bound of three whatever `OriginPositionFill:UnknownAnswersBeforeResolution` said, so a service configured
+  with another bound reported the wrong events awaiting an operator. The position fill's first cycle corrects it to the
+  configured bound, once. No action is needed.
+- **A pin's age counts from when repair gave up (#3220).** The integrity health report's `pinned_since` started at the
+  first reading after the upgrade, so every long-standing pin read as age 0 for the whole `DegradedAfter` threshold. It
+  is now when repair gave up on the discrepancy, it moves back on the next reading for pins already recorded, and a
+  re-arm never restarts it. No action is needed.
+- **The pg_partman pass no longer blocks inserts while it splits the default partition (#3220).** On an existing
+  database, splitting rows out of a table's default partition held it locked through every interval's move, the
+  attach, `create_parent` and `run_maintenance`. Each interval is now split in a pass of its own that commits before
+  the next, and pg_partman runs only in a pass that split nothing. No action is needed.
+- **A message dead-lettered because the build had no serializer registration for its type is replayed once by the next
+  build, with no operator action (#3220).** Such a message was dead-lettered as `SerializationError`, held for review
+  with no recovery attempts, and the generation replay a new build runs skips held rows, so after the fixed build
+  shipped the pile waited for an operator. The inbox now dead-letters it under the new
+  `MessageFailureReason.SerializerRegistrationMissing` (36): a message type name the build has not registered, or JSON
+  metadata no registered context holds. It is held on the build that dead-lettered it, where a retry fails the same
+  way, and the first start of a later build re-offers it (migration 1540) and gives it one attempt. Each message is
+  replayed once: a replay that fails the same way is held for review and never replayed again, and operator holds are
+  never touched. A payload the serializer refuses as malformed JSON keeps `SerializationError` and stays held. On by
+  default; `Whizbang:DeadLetterRecovery:ReplayMissingRegistrationsAfterDeploy` (default `true`) turns it off, and the
+  replay runs only while `EnableGenerationReplay` is on.
+- **A failed first registration of the saga framework's messages is retried (#3220).** `SagasJsonContextInitializer`
+  claimed its once-guard before registering, so a registration that threw left every later call returning at once over
+  a process with the framework's saga messages unregistered. The guard now counts only a registration that finished.
+- **Schema initialization logs a failure to reset the context's command timeout (#3220).** The reset after the schema
+  pass swallowed any failure without a trace; it now logs a warning naming the schema, with the exception.
+- **A project with many perspectives no longer fails to compile with CS8103 (#3238).** #1622 moved the embedded
+  migration set out of the assembly's user-string heap, which is capped at 16,777,215 bytes, but each perspective's
+  DDL was still emitted as ordinary string literals: twice in every context's generated schema extensions (the whole
+  script and the per-perspective entries) and again in the generated `PerspectiveSchemas`. That text grows with every
+  perspective and every context that maps it, so a project with many of either reached the cap and stopped compiling
+  (the error pointed at a migration's file name, the literal emitted when the heap filled). Both generators now emit
+  that DDL as UTF-8 literals, which the compiler keeps in the data section, decoded once to exactly the text they
+  carried before, so every recorded perspective hash is unchanged.
+- **Upgrade:** `Whizbang.Generated.PerspectiveSchemas.Sql` is now `static readonly` instead of `const`. Passing it to a
+  registration method is unchanged; code that used it where a constant is required (an attribute argument, a `case`
+  label, another `const`) reads it at run time instead.
+- **A sweep of repair rewinds no longer holds every perspective consumer loop (#3256).** A repair rewind is one a writer
+  flagged on a stream that holds no new event for the perspective: the received-stream re-sequence's, a position fill's,
+  a carried flag's. Each one's replay holds the consumer loop that runs it, so a re-sequence sweep of many idle streams
+  took every loop for the length of its replays and live perspective work fell minutes behind. An instance now runs at
+  most `Whizbang:Perspectives:Rewind:MaxConcurrentRepairRewinds` repair rewinds at a time (default 1); past it, the next
+  one's rows are left pending for a later claim and counted in `whizbang.perspective.repair_rewinds_deferred`. A rewind
+  that live work waits on (the flagged stream also holds an event past the cursor, or a live event found the inversion)
+  is never a repair: it runs at once, at the priority of the work waiting on it. Zero restores the earlier behavior.
+- **An event no longer waits for the backstop poll when its fence clears while its stream is being drained, or when
+  the commit-order stamper's role is taken over on the same instance (#3314).** An event committed while an older
+  transaction in the same database was still open becomes visible once that transaction ends. If the stream's drain
+  was running at that moment, the claim that the event's doorbell started passed the stream over, and the event
+  waited for the drain linger or the backstop poll (5 to 10 seconds) to reach its perspectives and outbox. The claim
+  loop now claims the stream again as soon as that drain ends. In the same way, a stamper that loses its role and
+  takes it back, or recovers from a failed pass, stamps the rows it already knew were waiting instead of waiting
+  for the next commit or its poll. Nothing to change.
+- **A stopping host waits for a detached perspective stage whose apply failed or was canceled (#3336).** A perspective
+  apply starts its `PrePerspectiveDetached` stage in the background and waits for it at its end. An apply that failed or
+  was canceled first left the stage running with nothing waiting for it, so it could run on into a stopping host's
+  disposed service provider. The host now waits for it, as for every other detached stage. The `PrePerspectiveDetached`
+  and `PostPerspectiveDetached` stages an apply starts also run on the host's detached-stage token instead of the
+  apply's lease, so an apply that ends no longer cuts them short; and one that fails is logged at Error with its stage,
+  perspective and stream, where before nothing said so once its apply had ended.
+- **A pinned-pool borrow with no deadline waits until it is canceled (#3338).** With
+  `Whizbang:Workers:PinnedPool:BorrowTimeoutMilliseconds` at zero or less, or above 15 seconds, waiting for a connection
+  still ended at Npgsql's connect timeout, 15 seconds by default, and was not counted as a borrow timeout. The connect
+  timeout now bounds only opening a connection, so a server that cannot be reached still fails the borrow, and a borrow
+  that reaches its deadline says whether the pool was exhausted or the server did not answer. A server that accepts the
+  connection and then goes quiet during login no longer holds a borrow past its deadline or its caller's cancellation.
+- **An event stored while a rewind runs still fires `PostPerspectiveInline` (#3350).** A rewind reads its stream to the
+  end, so it also applies an event stored after it started. When that event's own work row was drained, the event was
+  taken for one already handled: its row was completed and its `PostPerspectiveInline` receptors never ran. The stage
+  now fires once for it. A receptor that throws there fails the row for the usual bounded retry. After a restart
+  between the rewind and the event's drain, the stage is still not fired: which events are owed it is held in memory.
+- **A saga run that ended before closed claims existed is ended by its end-of-life policy (#3355).** In a service that
+  runs the saga, a policy ends a run's stream only once the run's closed claim exists, and a run that finished on an
+  earlier release has none. Its stream now answers for it: when the newest deciding event on it completed, canceled,
+  abandoned or closed the run, nothing waits in the outbox or the inbox for it, and it has been quiet for
+  `Whizbang:StreamLifecycle:EndedRunGrace` (default 7 days), the policy ends it as any closed run. A run nothing
+  ended, or one opened again since, stays however old, and is asked about once a day. No claim is written, so nothing
+  else about an old run changes. Migration 1791. **Upgrade:** a hand-written saga that implements
+  `ISagaRunStreamOwner` itself calls `SagaRunStreams.Register<TInitiated, TCompleted, TReset>` so its completed event
+  is known.
+- **A saga run is never ended by the end-of-life policy of another stream type (#3359).** The stream lifecycle ledger
+  records a stream's type from the first event stored for it, and a policy was chosen by that type alone. A run whose
+  stream was stored with an item event first was recorded as an item stream, so an application that purges item streams
+  after an idle time had the whole run deleted, and the closed claim that protects an open run was never asked for. A
+  stream that holds an event of a run is now a run, whatever arrived first: every function that picks a stream for a
+  policy, reads what is due, or seals a stream before a purge checks what the stream holds, corrects the recorded type
+  and logs it, and only the run's own policy ends it, from a day after the correction. Runs recorded under another event of their own, such as their
+  completion, were outside every policy and are corrected too, and existing rows are corrected in bounded batches. A
+  stream that is a run of a saga nobody declares any more is kept and logged. A service that only receives another
+  service's runs is covered as well, with nothing to configure: the generated message catalog of the contracts it
+  references says which events are a run's, from the saga interfaces they implement. Its own run policy still ends a run
+  with no closed claim, which only the service that runs the saga has. **Upgrade:** migration 1790 applies on
+  start. Contracts assemblies must be rebuilt with this version's generator before a service that only receives their runs
+  can tell them. No stream is ended by a policy, and no sealed stream is disposed of, until an instance of
+  this version has run its first maintenance cycle, so instances of the version before cannot purge a run meanwhile. A
+  custom `IStreamDispositionLedger` must implement the new `DeclareRunStreamsAsync`.
+- **The snapshot interval counts a stream's events across drains (#3360).** `SnapshotEveryNEvents` (and
+  `EphemeralSnapshotEveryNEvents`) was counted by the perspective runner, which is created again for every drain, so a
+  stream that receives a few events at a time was hardly ever snapshotted and a rewind of it replayed far more events
+  than the interval promises. The count is now stored with the perspective row, in its metadata
+  (`PerspectiveMetadata.EventsSinceSnapshot`), and travels in the row's own read and write: a drain that takes no
+  snapshot makes no extra round trip. One drain larger than the interval still takes one snapshot, at its last event.
+  **Upgrade:** nothing to change, and no migration. A row an earlier release wrote records no count, so each stream
+  starts counting at its next event and takes its snapshot one interval later; snapshots are never written in a burst for
+  every stream that is past its interval. Expect more snapshot writes than before, at most one per interval of events
+  applied. A GraphQL lens's `metadata` gains the nullable field `eventsSinceSnapshot`, with its filter and sort inputs;
+  a schema a consumer pins changes by that addition only.
+
+#### Context, identity & serialization
+- **A `[GenerateStreamId]` command that is stored and also handled locally now has one stream (#2539).** A send that
+  both writes a copy and runs the command here (a command another service owns) built several envelopes for it, and
+  each generated a new stream id when `OnlyIfEmpty` was left `false`, so the stored copy and the local receptor named
+  different streams for the same message. A stream generated for a message is now generated once per message instance
+  and reused by every envelope built for it, outside a receptor's handling as inside one (#2537). Each new message
+  still starts a fresh stream. **Upgrade:** nothing to change. Sending the same message instance again now keeps the
+  stream it was given; create a new instance for a new stream.
+- **A stream id that is not a UUIDv7 and reaches a service only through its inbox is now reported (#2549).** The
+  stream id check (#2528) ran only where the message's .NET type was known, at event store appends and the dispatcher's
+  outbox path, so a remote producer's non-v7 stream id written straight to the inbox was never seen. The EF Core and
+  Dapper inbox writes now report it once per stream, with the stream id, the message type name and the entry point,
+  and count it in `whizbang.guid_ordering.non_v7_stream_ids`. With `StreamIdOrderingViolationSeverity` set to `Error`
+  the inbox write is refused before any SQL runs, so nothing of the batch is stored. The message type is resolved from
+  its stored name through the names the generated JSON contexts register, so a stream id declared with
+  `[WhizbangId(AcceptAnyVersion = true)]` is still never reported; a name that does not resolve is reported.
+  **Upgrade:** nothing to change. A service that raised stream ids to `Error` now also refuses such messages at the
+  inbox.
+- **A receptor reached by local dispatch from inside a handling derives in a handling of its own (#2633).** A
+  receptor body that calls `LocalInvokeAsync` (void, typed or synchronous), `SendAsync` to a local receptor, or a
+  local publish now runs the inner receptor in a handling of its own, naming that receptor and anchored on an id
+  derived for that one call. Before, the inner receptor derived in its caller's handling: `DeriveFrom` for the same
+  type and purpose as the caller threw "already called for purpose", and any other purpose, send or publish was
+  attributed to the caller. At top level nothing changes and nothing is allocated: a receptor reached by local dispatch
+  outside any handling has no delivered message, so `DeriveFrom` still throws, now saying so and naming local
+  dispatch. The ids the inner receptor derives, sends and publishes move once, and so do the caller's send ids after a
+  local invoke; an inbox row records the scheme its first claim ran under (migration 740,
+  `wh_inbox_state.derivation_scheme`, written by the claim in the update it already makes) and every retry runs under
+  it, so a handling that started on an earlier build keeps its ids when this build retries it. **Upgrade:** nothing to change; the migration runs on startup.
+- **An assembly with many message types no longer fails to load because its generated JSON context has too many
+  methods in one type (#2840).** A .NET type holds at most 65,535 methods. The generated `MessageJsonContext` emitted
+  a getter and a `ShouldSerialize` predicate per envelope field for every message type, and the compiler placed them
+  all in one closure class, so a contracts assembly with about 1,400 message types crossed the limit: the build stayed
+  green and every host loading the assembly crashed with `TypeLoadException`. `MessageEnvelope<T>` metadata is now built
+  by one generic factory, so an envelope field costs a constant number of methods whatever the message count;
+  `ShouldSerialize` predicates are shared methods; and each type's own metadata factories are written into nested
+  classes of bounded size. A 5,000-type assembly now has no type above about 1,000 methods. The wire is unchanged.
+  No action is needed: rebuild against the new package.
+- **An assembly that declares its own `MessageEnvelope<T>`, `MessageHop`, `MessageId` or another type named like a
+  framework type now compiles with its generated JSON context (#2843).** The context is generated into
+  `<Assembly>.Generated`, inside the assembly's namespace, so a type declared there under a framework type's simple name
+  captured every unqualified reference the generated code made to the framework type and the build failed. Every
+  framework type the generated context, its initializer and the strong-id initializer name is now written fully
+  qualified, and the generated context no longer imports the framework namespaces, so an unqualified reference cannot
+  compile. No action is needed.
+- **The generated stream id extractors no longer grow one class with the message count (#2859).** A .NET type holds
+  at most 65,535 methods, and an assembly with a type past that fails to load at runtime while the build stays green.
+  The generated `StreamIdExtractors` held an extractor, a Guid extractor and a writer per message type in one class,
+  about three methods per message type, so a contracts assembly would have reached the limit at roughly 21,700 message
+  types. The per-type members now live in nested classes of at most 512 message types each, and every public method
+  asks those classes in turn, most derived types first, so no generated type grows with the message count and each
+  dispatch method checks a bounded number of types. The public methods (`Resolve`, `TryResolveAsGuid`,
+  `GetGenerationPolicy`, `SetStreamId`, `GetStreamIdType`) and their answers are unchanged. The per-type
+  `StreamIdExtractors.Extract(...)` and `ExtractFromCommand(...)` overloads are no longer reachable from outside the
+  class; call `StreamIdExtractors.Resolve(...)` instead. Rebuild against the new package.
+- **A message hierarchy with an abstract generic base builds (#2894).** A base such as `BaseCommand<TStreamId>`,
+  which types the stream id with a strong id between a base command and the messages, failed to compile: the
+  auto-populate generator registered the open type for every `[Populate*]` property it inherited (CS0246), and
+  WHIZ015 reported the abstract base as a generic message. The auto-populate generator now skips generic type
+  definitions and types nested in one, and a class that closes a generic base declaring `[Populate*]` properties
+  gets its own populator case, so those properties are still set. WHIZ015 no longer reports an abstract generic
+  class; a concrete generic message is still reported. A `#pragma warning disable WHIZ015` around an abstract
+  generic base can be removed.
+- **The inbox no longer reports a composite's own stream id as not UUIDv7 (#2898).** A repair answer's bundle
+  (`RedeliveryComposite`) rides the broker session its origin derives as a name-based UUIDv5, and every receiving
+  service logged `InboxWrite saw stream id ... for ...RedeliveryComposite...: version 5, not UUIDv7` for it, a warning
+  no consumer could act on; with `StreamIdOrderingViolationSeverity` raised to `Error` the bundle was refused. A
+  composite is transport packaging, expanded into its children before anything is stored, so the inbox write no longer
+  reports or refuses a composite row's stream id; each child's stream id is still reported where the fan-out writes
+  it. Nothing to change.
+- **Whizbang.Core is checked by the native AOT analyzer, and runs a received message without building code at run
+  time (#3137).** Whizbang.Core was left out of the AOT analyzer, so code that breaks native AOT compiled without a
+  warning; it is now analyzed like every other library, and `IL3050` (code that needs runtime code generation) is an
+  error library-wide, as `IL2026`, `IL2046` and `IL2075` already were. The transport consumer workers stored a typed
+  received envelope by building `SerializeEnvelope<T>` for its payload type by reflection, which a native AOT service
+  cannot guarantee; they now call the new `IEnvelopeSerializer.SerializeEnvelope(IMessageEnvelope)`, which writes the
+  payload under its runtime type. The member has a default, so an existing serializer keeps compiling; the default
+  serves a reference-type message and refuses a value-type one, which `EnvelopeSerializer` serves. The multi-pass type
+  binder now resolves a wire type name through the names generated JSON contexts register instead of `Type.GetType`
+  and `Assembly.GetType`, so it no longer binds a type the trimmer may have removed. It binds only registered types,
+  which are the only ones the transport could read; a full name two different registered types share no longer binds
+  either. `JsonMessageSerializer(JsonSerializerOptions)` no longer adds the
+  non-generic `JsonStringEnumConverter`, which native AOT cannot guarantee; it adds a closed
+  `JsonStringEnumConverter<TEnum>` for each envelope enum the old converter wrote by name, so what it writes through the
+  registered options is byte for byte what it wrote before, and a peer on the previous version reads it.
+
+  **Upgrade note:** the old converter also wrote by name any enum described by a context of your own built with
+  `System.Text.Json`'s source generator and included in the options you pass to `JsonMessageSerializer`. Those enums
+  are now written as numbers. To keep their names, set `UseStringEnumConverter = true` on that context's
+  `[JsonSourceGenerationOptions]`. Enums on message types described by Whizbang's generated contexts are unaffected:
+  they were written as numbers before and still are.
+- **Output to callers carries a protected member's value, not its stored form (#3188).** GraphQL lens fields with
+  projection, a LINQ projection of a single protected member, SignalR payloads, FastEndpoints responses and tag
+  payloads return the same value the lens API returns. Storage and transport are unchanged: the event store,
+  outbox, inbox, transports and perspective rows keep protected members encrypted. Hosts that serialize responses
+  themselves use `ProtectedClientOutput.CreateOptions()` or `ForClients()`. Indexed `eq` and `in` filters on a
+  protected member work through GraphQL.
+- **A framework message type that cannot be resolved on receive now fails a test instead of shipping (#3221).** A new
+  suite composes every runtime package as a receiving service does, finds each public message type and each payload a
+  transport puts in an envelope by reflecting over the packages, and checks that each one's envelope and bare wire
+  names, short and versioned, and each former name bind on receive; it also fails when a runtime package is left out of
+  the check, or when a package with message types does not activate itself. `Whizbang.Sagas` now registers each
+  message type's wire names from the same list its message-type catalog serves, so a new framework saga message
+  resolves on receive once it is cataloged, which an existing test already requires. No consumer change is needed.
+
+#### Observability & tooling
+- **Re-running only the failed jobs no longer crashes the Sonar analysis (#2422).** The job that ends the scan ran the
+  JRE and scanner engine the job that began it downloaded, from paths a fresh runner did not have, and aborted. The
+  analysis state now carries those downloads and the ending job restores them; when it cannot, it fails saying a full
+  re-run is needed. Nothing to change.
+- **The claim-cost check of the partition assignment no longer fails when other work shares the database server
+  (#2462).** It compared shared-buffer counts, which include catalog reloads and index metapage rereads another
+  session can cause, and the dead rows an earlier rolled-back claim left behind. It now compares the rows each claim
+  read, counted by the backend inside the claim's own transaction on tables vacuumed before every measurement, which
+  are the same whatever else runs on the server. Nothing to change.
+- **The stream lifecycle cost scenario no longer fails when other work shares the database server (#2473).** Its
+  vacuum had to mark every page it measured all-visible, and a snapshot held elsewhere (an autovacuum worker analyzing
+  a catalog of the test's database, or a backend whose snapshot reached back to a transaction open in another database)
+  left a page unmarked. The vacuum now runs once nothing on the server can still see an older version of the rows,
+  a condition that stays true once it holds. Nothing to change.
+- **The repository settings capture keeps a ruleset's bypass list as a list (#2480).** Capturing the settings
+  baseline wrote a ruleset with one bypass actor as an object and one with none as `null`, so a fresh capture
+  differed in shape from the baseline the drift check reads. Both are now written as JSON arrays. Contributors
+  only; nothing changes for a consumer of the packages.
+- **The data-only role end-to-end test no longer fails because a build server is busy (#2508).** Each of its phases
+  (a start, a stop, the maintenance steps, a publish and apply) had a wall-clock bound of its own, 60 s, and a second
+  start whose Converge stage ran longer than that on a loaded server failed the test with nothing wrong. Each phase now
+  waits on its own completion signal for as long as it takes, and one deadline for the whole test, just inside the
+  test's own timeout, is the hang detector: a test that runs past it fails naming the phase and startup stage it stopped
+  in, as before. The library itself is unchanged.
+- **The stream lifecycle cost scenario's vacuum marks every page it measures on a busy server (#2521).** A row's commit
+  is hinted only once the WAL is flushed through the commit LSN the commit log keeps for its group of 32 transaction
+  ids, the latest commit in the group, and other databases' asynchronous commits landed in the rows' group after the
+  scenario flushed; a plain vacuum also passes by a page another backend has pinned for the moment. Either left pages
+  unmarked. The scenario now waits until every id of the rows' groups has finished, flushes the WAL once more, and
+  vacuums with `FREEZE`, which waits for a pin. Nothing to change.
+- **The claim poll cost scenario measures one fixed workload instead of a random draw (#2521).** Its fill drew stream,
+  event and poller ids at random, and the ids decide the partitions, so the cost it reported was partly the draw: 7,624
+  to 8,125 blocks a call at depth 50 against a ceiling of 8,000. The workload is now fixed, as the dearest id set
+  measured (8,563 at depth 50), and its depth-50 ceiling is 10,000 until a mid-depth poll reading five to six times a
+  deep one is fixed (#2523). Nothing to change.
+- **Per-message paths no longer read a message type's name unless a log or a trace needs it (#2548).** The runtime
+  caches a type's name behind a weak handle, so a read with debug logging or tracing off allocated again after every
+  garbage collection. The lifecycle stage skips in the receptor invoker, stream id generation and inheritance on
+  dispatch and cascade, the dispatch and perspective sync activity names, and the stream id check on every event store
+  append and outbox write now read the name only once the log level is enabled, a listener is attached, or the id is
+  actually reported. A few startup and repair-traffic logs follow the same rule. **Upgrade:** nothing to change.
+- **A rebuild with nothing changed no longer recompiles Whizbang.Core (#2568).** The committed pinned-type ledger now
+  lists the two integrity messages added for origin-position filling, so the build no longer rewrites it and no
+  longer recompiles every project above Core.
+- **The generated receptor registry builds in a project that bans `Type.FullName` (#2652).** The registry rendered
+  its type keys with `Type.FullName`, which the banned-API analyzer (RS0030) rejects, so a consumer that bans it
+  needed a `NoWarn`. It now renders them with `TypeNameFormatter`; the exemption can be removed.
+- **The packed vector body size measurement counts only the rows it wrote (#2806).** The scenario that reports what
+  packing saves on a stored vector event body compared the whole event-body table's size after a rewrite, before and
+  after the packing pass. The rewrite keeps the dead versions any open snapshot on the server can still see, so when
+  another session held one, the table measured larger after packing and the check failed with packing unchanged. It
+  now sums the stored size of the live rows the test wrote, which rows another writer appends and versions a held
+  snapshot keeps cannot change (a test proves both). Test-only; nothing to change.
+- **A release publish no longer stalls on one large package and leaves the rest unpublished (#2839).** The NuGet push
+  sends each package on its own, smallest first, skips a version nuget.org already has, gives each push a long enough
+  timeout with retries, keeps going past a package that fails, and fails the job at the end only if a package is still
+  missing. A rerun uploads only what did not land. Previously one slow upload of the largest package could time out
+  the whole job before most packages were pushed.
+- **Every periodic-timer loop in the library ends when its timer stops ticking (#2883).** A disposed
+  `PeriodicTimer` answers every wait with false at once, so a loop that ignored the answer would run its body
+  again and again and never let the host stop. The in-process tracker sweep was the one loop left in that shape
+  (its timer was not disposed while it ran, so it never spun in practice); it now ends on the answer like the
+  others. The new repository check WHIZ613 fails the build wherever the answer of
+  `PeriodicTimer.WaitForNextTickAsync` is dropped. It is a repository-only analyzer that never ships in a package,
+  so an application sees nothing. Nothing to change.
+- **Readings and the first maintenance pass no longer start at the same instant in every database (#2911).** The
+  event-type sample and the pending-reclamation reading took their windows on multiples of the interval, so every
+  database on a shared server read at once, and a start read immediately. Each database's windows are now shifted by a
+  phase read from its name, each run starts at a random point in the head of its window
+  (`Whizbang:TableStatistics:SampleJitter`, default 0.25, from 0 to 0.5), and a start waits for its database's next
+  window; one instance of a database still claims each window. The first maintenance pass after a start waits a random
+  share of the interval (`Whizbang:Workers:Maintenance:FirstPassJitter`, default 0.5, from 0 to 1; 0 runs it at once).
+- **The pending-reclamation reading and the event-type census read a bounded number of rows (#2912).** The ephemeral
+  pointer prune's pending count read every pointer past its horizon until enough qualified (tens of thousands of index
+  entries, each with a version probe, to report a capped number); it now reads at most the cap plus one pointers and
+  reports what those held as a lower bound, and reads nothing while the prune is not due (migration 1006). The census
+  samples each table at the smaller of `Whizbang:TableStatistics:EventTypeSamplePercent` and the share that reads about
+  `Whizbang:TableStatistics:EventTypeSampleMaxRows` rows (default 5000) by the catalog's row estimate. The default
+  intervals are longer: `PendingReclamationSampleInterval` 30 minutes (was 5) and `EventTypeSampleInterval` one hour
+  (was 15 minutes). **Upgrade:** a dashboard that expected the old cadence sees the gauges refresh less often; set the
+  intervals back to keep it.
+- **A flagged rewind is logged as flagged, not as an inversion (#2934).** The perspective worker wrote its
+  "Inversion diagnostics" line, with a pending and a cursor sequence, for every rewind of a drain pair, including
+  one a writer had flagged for the cursor, where nothing was compared and the "pending" sequence was only the
+  trigger's own. The flagged rewind now logs only that the cursor was flagged and its trigger event; the diagnostics
+  line is written for a detected inversion alone, so the two can be told apart in the logs. Nothing to change.
+- **The roles health component reads the role status at most once per observe interval (#2935).** Every health
+  probe read every role's assignment from the database, so frequent liveness and readiness probes made the role
+  status read one of the largest statements on an idle fleet. A successful read now answers the probes of one
+  observe interval (`Whizbang:Database:InstanceAssignment:ObserveInterval`, default 30 seconds) on the host's
+  `TimeProvider`; a failed read is not kept. One status read also reads the instance tombstones once instead of once
+  per role (migration 1051). Nothing to change.
+- **A test run no longer removes the containers other test runs on the same machine are using (#2952).**
+  Contributor-facing only: `scripts/Run-Tests.ps1` used to remove every `whizbang-test-*` container (the shared
+  Postgres and RabbitMQ among them) and every Testcontainers reaper when a run ended, and some of them when an
+  integration run started, so the first of two concurrent runs to finish failed the other. A run now removes no
+  test container and prunes nothing. `-FullCleanup` removes them all after the run and `-CleanupOnly` without one,
+  only when asked; `-Cleanup` is accepted and ignored, warning when passed as `$true`. Nothing to change for
+  consumers of the packages.
+- **A brief database slowdown no longer takes every instance out of rotation at once (#2960).** Readiness turned any
+  health source that did not answer within `Whizbang:Health:SourceTimeout` (2 seconds) into `Faulted`, so one slow
+  `SELECT 1` made an instance not-ready, and every instance sharing the database flipped together. An observed
+  dependency failure (a source that does not answer, throws or is canceled, and a failed connectivity probe such as the
+  `event-store` ping) now reads `Degraded` (HTTP 200, visible) until the dependency has had no success for the new
+  `Whizbang:Health:FaultAfter` (default 30 seconds), then `Faulted`; one success resets it. A database that stays down,
+  refusing or never answering, still turns the instance not-ready after the window. A `Faulted` that is the instance's
+  own state (lifecycle `Faulted`/`Halted`, schema `Halted`, a failed blocking startup step) still counts at once.
+  The `roles` and `assignment` components are never `Faulted` any more, a timeout included: a source declares its worst
+  state through the new `IWhizbangHealthSource.WorstState` (default `Faulted`). A source is now handed a token canceled
+  at its deadline, so a query the probe gave up on stops, and a source has at most one report running: a later probe
+  waits for it instead of starting another. Liveness is unchanged. A custom source can mark its own dependency failure
+  as windowed with `new ComponentHealth(ComponentState.Faulted, detail) { IsObservation = true }`.
+  **Upgrade:** a component that times out now reads `Degraded` for up to 30 seconds before readiness fails; set
+  `Whizbang:Health:FaultAfter` to `00:00:00` to keep the earlier immediate behavior.
+- **A test run's project filters select the same projects at every step, and a filter that selects nothing fails at
+  once (#2974).** Contributor-facing only: `scripts/Run-Tests.ps1` matched `-ProjectFilter` and
+  `-ExcludeProjectFilter` against a project's `.csproj` path when it built, counted or ran `-Coverage`, and against
+  the DLL file name when it found what to run, so a path-shaped pattern built the solution for an hour and ran
+  nothing, or excluded a project at one step and ran it at the next. An exclude given without `-ProjectFilter` or
+  `-Tag` was ignored. Both are now regular expressions matched against the project name (such as
+  `Whizbang.Core.Tests`) at every step, an exclude works on its own, and a pattern that selects no project, excludes
+  none, or leaves none together with the other is refused before anything builds, naming the pattern. `-Cleanup`
+  also accepts its value as text (`'$false'`, `'true'`), as a shell or remote runner passes it. Nothing to change
+  for consumers of the packages.
+- **A health probe made right after a dependency recovers no longer reads Degraded from an earlier probe's
+  deadline (#3088).** A probe that joined a source's report still in flight, which then stopped only because
+  the probe that started it had given up, reported that earlier deadline as its own failure. The probe now asks
+  the source again, within its own deadline, once the abandoned report has finished; at most one report per
+  source is still in flight at a time.
+- **A test wait scaled for CI now ends, and says what it was waiting for, before the test times out (#3113, #3118).**
+  `TestTimeouts.Scale` bounds a wait inside a test body by that test's own timeout, keeping a tenth of it (at least
+  5 seconds) in reserve. With `WHIZBANG_TEST_TIMEOUT_MULTIPLIER=5`, a 45-second wait in a 150-second test used to run
+  past the test's timeout, so the failure named nothing. Now the wait's own exception reports first. The sample suites'
+  counted perspective wait names the streams, the count it reached and what each perspective applied. A failed or
+  timed-out Azure Service Bus sample test writes the hosts' recent log lines and a dump of the coordination tables to
+  `TestResults/<test>-diagnostics-<time>.log`, which CI uploads as an artifact. The sample's emulator configuration now
+  declares the operating-mode and addressed-delivery subscriptions that every host opens; their absence had the hosts'
+  receive loops retry "entity not found" thousands of times a second. A test fails when a subscription the fixture's
+  hosts open is missing from that configuration, and a running emulator is reused only for the configuration it was
+  started with.
+- **The .NET 11 packages no longer use runtime async (#3384).** On .NET 11.0.0 and 11.0.1 the runtime can lose a local
+  variable across an `await` in a method compiled with runtime async, so the method goes on with null or zero and nothing
+  throws (dotnet/runtime#137356). The packages compile to ordinary async state machines again until a runtime with the
+  fix is the lowest one supported. Nothing in the API changes. If you run an earlier version on .NET 11, set
+  `DOTNET_TC_QuickJit=0` until you upgrade: it avoids the fault at the cost of a slower start.
+
+### Security
+
+- **Packages depend on the patched .NET 10.0.16 servicing release (#3025).** System.Text.Json 10.0.15 has a
+  high-severity advisory, and Microsoft.Bcl.Cryptography 10.0.15 (GHSA-jhxf-6qff-p2jg), which arrives through
+  Aspire.Hosting, has another. The library now depends on 10.0.16 of System.Text.Json, EF Core, Microsoft.Data.Sqlite
+  and the Microsoft.Extensions floor, and the hosting packages pin Microsoft.Bcl.Cryptography 10.0.16. A consumer on
+  net10.0 resolves the patched versions with no change of their own; restore passes again with NuGet audit on.
+
+#### Security
+- **Opening an encrypted offloaded body refuses a data key that is not 256 bits (#2789).** The body cipher passed
+  whatever data key the key wrapper unwrapped straight to AES-GCM, which also accepts 128- and 192-bit keys, so a
+  custom or misbehaving wrapper could open a body labeled `AES-256-GCM` under a weaker key. Opening now fails with a
+  `CryptographicException` naming the key id when the unwrapped key is not 32 bytes (the receiver dead-letters it as
+  an integrity failure), and the buffer the wrapper returned is zeroed after every open, not only the cipher's copy.
+  Sealing always minted 32-byte keys, so bodies sealed by Whizbang are unaffected.
+- **The language server uses a patched Lucene.Net (#3386).** Lucene.Net moves from 4.8.0-beta00017 to 4.8.0-beta00018, which
+  fixes GHSA-m739-f9cm-66x2 (XML external entity handling in its analysis package).
+
 ## [0.4521.0] - 2026-11-20
 
 ### Changed

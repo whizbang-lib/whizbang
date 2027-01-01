@@ -49,6 +49,58 @@ Describe 'a CI build' {
   }
 }
 
+# The .NET 11 SDK's pack writes the checkout's branch into every nuspec. The two builds of the check come from a branch and
+# from a detached worktree of the same commit, so the branch alone made every package differ. Packed for real, from a
+# small project in a repository of its own: the value only exists once pack has read the checkout.
+Describe 'a package packed from a branch' {
+  BeforeAll {
+    $script:PackRoot = Join-Path ([System.IO.Path]::GetTempPath()) "whizbang-nuspec-$([guid]::NewGuid().ToString('N'))"
+    New-Item -ItemType Directory -Path $script:PackRoot | Out-Null
+    Copy-Item (Join-Path $script:RepoRoot 'global.json') $script:PackRoot
+    $targets = [xml](Get-Content -Raw (Join-Path $script:RepoRoot 'Directory.Build.targets'))
+    $script:Target = $targets.Project.Target | Where-Object Name -EQ 'WhizbangPackagesNameNoBranch'
+    Set-Content (Join-Path $script:PackRoot 'A.cs') 'public class A { }'
+
+    function Get-PackedRepository([string]$ExtraTarget) {
+      Set-Content (Join-Path $script:PackRoot 'P.csproj') @"
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net11.0</TargetFramework>
+    <RepositoryUrl>https://example.com/r</RepositoryUrl>
+    <RepositoryType>git</RepositoryType>
+    <PublishRepositoryUrl>true</PublishRepositoryUrl>
+  </PropertyGroup>
+  $ExtraTarget
+</Project>
+"@
+      $out = & dotnet pack (Join-Path $script:PackRoot 'P.csproj') -c Release -o (Join-Path $script:PackRoot 'out') -v q 2>&1
+      if ($LASTEXITCODE -ne 0) { throw "pack failed: $out" }
+      $zip = [System.IO.Compression.ZipFile]::OpenRead((Join-Path $script:PackRoot 'out/P.1.0.0.nupkg'))
+      try {
+        $reader = [System.IO.StreamReader]::new($zip.GetEntry('P.nuspec').Open())
+        return ([xml]$reader.ReadToEnd()).package.metadata.repository
+      } finally { $zip.Dispose() }
+    }
+    git -C $script:PackRoot init -q -b release/v1
+    git -C $script:PackRoot remote add origin https://example.com/r.git
+    git -C $script:PackRoot add A.cs
+    git -C $script:PackRoot -c user.name=t -c user.email=t@example.com -c commit.gpgsign=false commit -q -m t
+  }
+
+  AfterAll { Remove-Item -Recurse -Force $script:PackRoot }
+
+  It 'would name the branch without the target, so the target is still needed' {
+    (Get-PackedRepository '').branch | Should -Be 'refs/heads/release/v1'
+  }
+
+  It 'names the commit and no branch with it' {
+    $script:Target | Should -Not -BeNullOrEmpty
+    $repository = Get-PackedRepository $script:Target.OuterXml
+    $repository.commit | Should -Match '^[0-9a-f]{40}$'
+    $repository.GetAttribute('branch') | Should -BeNullOrEmpty
+  }
+}
+
 # Every generator assembly is merged once, in place, with its symbols embedded, and that one file is what the tests
 # load, what coverage reads (the Whizbang.Generators.Shared code merged into it needs the symbols) and what the package
 # ships. ILRepack writes the merged assembly to a per-run temp folder and records the symbol file's path from the stream
