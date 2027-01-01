@@ -345,13 +345,19 @@ internal static class TableMaintenanceSql {
         """;
       squeeze.Parameters.Add(new NpgsqlParameter("q", qualified));
       squeeze.CommandTimeout = 0;   // the worker copies the whole table; the budget bounds how much per cycle
-      await squeeze.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+      try {
+        await squeeze.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+      } catch (PostgresException ex) when (PgSqueezePrerequisites.IsPluginRefused(ex)) {
+        return PgSqueezePrerequisites.PluginNotAllowed(null);
+      }
+    }
+    // squeeze_table returns as if it had run when another squeeze is running in the database, having only warned.
+    if (await _fileNodeAsync(conn, qualified, cancellationToken).ConfigureAwait(false) == before) {
+      return "pg_squeeze returned without rewriting it, as it does while another squeeze is running in this database; it is tried again on a later cycle";
     }
     await AnalyzeAsync(conn, qualified, cancellationToken).ConfigureAwait(false);
-    // squeeze_table returns as if it had run when another squeeze is running in the database, having only warned.
-    var rewritten = await _fileNodeAsync(conn, qualified, cancellationToken).ConfigureAwait(false) != before;
     return await UnwrittenDefaultIndexes.VerifySqueezedAsync(
-      conn, prefix, tableName, rewritten, lockTimeouts.Rebuild, cancellationToken).ConfigureAwait(false);
+      conn, prefix, tableName, lockTimeouts.Rebuild, cancellationToken).ConfigureAwait(false);
   }
 
   /// <summary>The number of the table's current file, which every rewrite replaces.</summary>
@@ -410,7 +416,7 @@ internal static class TableMaintenanceSql {
   /// </summary>
   internal static async Task<bool> DropIndexConcurrentlyAsync(
       DbConnection conn, string qualified, TimeSpan lockTimeout, CancellationToken cancellationToken) {
-    var before = await BoundLockWaitsAsync(conn, lockTimeout, cancellationToken).ConfigureAwait(false);
+    var before = await _boundLockWaitsAsync(conn, lockTimeout, cancellationToken).ConfigureAwait(false);
     try {
       await using var drop = conn.CreateWhizbangCommand();
       drop.CommandText = $"DROP INDEX CONCURRENTLY IF EXISTS {qualified}";
@@ -418,7 +424,7 @@ internal static class TableMaintenanceSql {
       await drop.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
       return true;
     } finally {
-      await RestoreLockTimeoutAsync(conn, before).ConfigureAwait(false);
+      await _restoreLockTimeoutAsync(conn, before).ConfigureAwait(false);
     }
   }
 
@@ -436,7 +442,7 @@ internal static class TableMaintenanceSql {
       now.CommandText = "SELECT clock_timestamp()";
       started = (DateTime)(await now.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false))!;
     }
-    var before = await BoundLockWaitsAsync(conn, lockTimeout, cancellationToken).ConfigureAwait(false);
+    var before = await _boundLockWaitsAsync(conn, lockTimeout, cancellationToken).ConfigureAwait(false);
     try {
       await using var reindex = conn.CreateWhizbangCommand();
       reindex.CommandText = $"REINDEX INDEX CONCURRENTLY {qualified}";
@@ -445,7 +451,7 @@ internal static class TableMaintenanceSql {
     } catch (PostgresException ex) when (ex.SqlState == PostgresErrorCodes.LockNotAvailable) {
       return await QueueIndexBlockersAsync(conn, qualified, started, cancellationToken).ConfigureAwait(false);
     } finally {
-      await RestoreLockTimeoutAsync(conn, before).ConfigureAwait(false);
+      await _restoreLockTimeoutAsync(conn, before).ConfigureAwait(false);
     }
     await using var size = CoordinatorCommandTimeout.Apply(conn.CreateWhizbangCommand());
     size.CommandText = "SELECT pg_relation_size(to_regclass(@q))";
@@ -485,7 +491,7 @@ internal static class TableMaintenanceSql {
   }
 
   /// <summary>Sets the session's <c>lock_timeout</c> to <paramref name="lockTimeout"/> and returns the value it replaced.</summary>
-  internal static async Task<string> BoundLockWaitsAsync(DbConnection conn, TimeSpan lockTimeout, CancellationToken cancellationToken) {
+  private static async Task<string> _boundLockWaitsAsync(DbConnection conn, TimeSpan lockTimeout, CancellationToken cancellationToken) {
     await using var set = CoordinatorCommandTimeout.Apply(conn.CreateWhizbangCommand());
     set.CommandText = "SELECT current_setting('lock_timeout'), set_config('lock_timeout', @v, false)";
     set.Parameters.Add(new NpgsqlParameter("v",
@@ -496,11 +502,24 @@ internal static class TableMaintenanceSql {
   }
 
   /// <summary>Puts the session's <c>lock_timeout</c> back, even when the caller is being canceled.</summary>
-  internal static async Task RestoreLockTimeoutAsync(DbConnection conn, string before) {
+  private static async Task _restoreLockTimeoutAsync(DbConnection conn, string before) {
     await using var restore = CoordinatorCommandTimeout.Apply(conn.CreateWhizbangCommand());
     restore.CommandText = "SELECT set_config('lock_timeout', @v, false)";
     restore.Parameters.Add(new NpgsqlParameter("v", before));
     await restore.ExecuteNonQueryAsync(CancellationToken.None).ConfigureAwait(false);
+  }
+
+  /// <summary>Bounds the session's lock waits to <paramref name="lockTimeout"/> until the result is disposed.</summary>
+  /// <param name="conn">An open connection.</param>
+  /// <param name="lockTimeout">The longest to wait for any one lock.</param>
+  /// <param name="cancellationToken">Cancellation token.</param>
+  /// <returns>What puts the session's own <c>lock_timeout</c> back.</returns>
+  internal static async Task<IAsyncDisposable> WithBoundLockWaitsAsync(
+      DbConnection conn, TimeSpan lockTimeout, CancellationToken cancellationToken) =>
+    new BoundLockWaits(conn, await _boundLockWaitsAsync(conn, lockTimeout, cancellationToken).ConfigureAwait(false));
+
+  private sealed class BoundLockWaits(DbConnection conn, string before) : IAsyncDisposable {
+    public ValueTask DisposeAsync() => new(_restoreLockTimeoutAsync(conn, before));
   }
 
   private static async Task _tableFunctionAsync(DbCommand cmd, string function, string tableName, CancellationToken cancellationToken) {

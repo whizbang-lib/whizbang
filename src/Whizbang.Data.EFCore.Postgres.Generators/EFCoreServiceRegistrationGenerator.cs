@@ -3436,7 +3436,7 @@ public class EFCoreServiceRegistrationGenerator : IIncrementalGenerator {
   /// <summary>
   /// The life columns and their checks on a table an earlier release created (#3063): added, the checks NOT VALID so no
   /// existing row is scanned and no long lock is held (the key migration step validates them). The default is constant,
-  /// so adding the key column rewrites nothing. The primary key is swapped by the key migration step, not here: an
+  /// so adding the key column rewrites nothing; <see cref="LifeKeyColumnSql"/> keeps the table safe to squeeze. The primary key is swapped by the key migration step, not here: an
   /// earlier release's upsert names its key on id alone. A keyed model (#3013) keeps no lives.
   /// </summary>
   private static void _appendLivesMigrationSql(StringBuilder sb, PerspectiveModelInfo perspective, string quotedSchema) {
@@ -3444,7 +3444,7 @@ public class EFCoreServiceRegistrationGenerator : IIncrementalGenerator {
       return;
     }
     var table = $"{quotedSchema}.{perspective.StoreName}";
-    sb.AppendLine($"ALTER TABLE {table} ADD COLUMN IF NOT EXISTS deleted_id UUID NOT NULL DEFAULT '{LIVE_KEY}';");
+    sb.AppendLine(LifeKeyColumnSql.Add(table, $"'{LIVE_KEY}'"));
     sb.AppendLine($"ALTER TABLE {table} ADD COLUMN IF NOT EXISTS deleted_at TIMESTAMPTZ;");
     sb.AppendLine("DO $wb$");
     sb.AppendLine("BEGIN");

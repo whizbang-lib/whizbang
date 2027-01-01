@@ -131,6 +131,29 @@ public class PgSqueezeUnwrittenDefaultTests {
   }
 
   /// <summary>
+  /// The server's list of output plugins is not shown to every role: one that may not read it is told nothing, and the
+  /// reading does not fail.
+  /// </summary>
+  /// <param name="cancellationToken">Cancellation token.</param>
+  /// <returns>A task.</returns>
+  /// <code-under-test>src/Whizbang.Data.Postgres/PgSqueezePrerequisites.cs</code-under-test>
+  [Test]
+  [Timeout(300_000)]
+  public async Task ARoleThatMayNotReadTheServersPlugins_ReadsTheOtherPrerequisitesAsync(CancellationToken cancellationToken) {
+    await _createAsync("wh_plain", cancellationToken);
+    var role = $"plain_{Guid.NewGuid():N}";
+    await _execAsync($"CREATE ROLE {role} LOGIN PASSWORD 'plain'", cancellationToken);
+    await using var db = new NpgsqlConnection(new NpgsqlConnectionStringBuilder(_database) { Username = role, Password = "plain" }.ConnectionString);
+    await db.OpenAsync(cancellationToken);
+
+    var facts = await PgSqueezePrerequisites.ReadAsync(db, "wh_plain", cancellationToken);
+
+    await Assert.That(facts.OutputPluginLibraries).IsNull();
+    await Assert.That(facts.Role).IsEqualTo(role);
+    await Assert.That(facts.WalLevel).IsEqualTo("logical");
+  }
+
+  /// <summary>
   /// The path every squeeze takes, with the real prerequisites and the real pg_squeeze: the table is made safe, squeezed,
   /// and its indexes are read and recorded as sound.
   /// </summary>
@@ -148,11 +171,16 @@ public class PgSqueezeUnwrittenDefaultTests {
     await using var db = new NpgsqlConnection(_database);
     await db.OpenAsync(cancellationToken);
 
-    var unmet = await TableMaintenanceSql.SqueezeAndAnalyzeAsync(
-      db, "", TABLE, SqueezeLockTimeouts.Default, PgSqueezePrerequisites.Unmet, cancellationToken);
+    var columns = await _scalarAsync<short>($"SELECT relnatts FROM pg_class WHERE oid = '{TABLE}'::regclass", cancellationToken);
 
-    await Assert.That(unmet).IsNull();
-    await _requireIntactAsync(TABLE, cancellationToken);
+    for (var squeeze = 0; squeeze < 3; squeeze++) {
+      await Assert.That(await TableMaintenanceSql.SqueezeAndAnalyzeAsync(
+        db, "", TABLE, SqueezeLockTimeouts.Default, PgSqueezePrerequisites.Unmet, cancellationToken)).IsNull();
+      await _requireIntactAsync(TABLE, cancellationToken);
+      await Assert.That((int)await _scalarAsync<short>($"SELECT relnatts FROM pg_class WHERE oid = '{TABLE}'::regclass", cancellationToken))
+        .IsEqualTo(columns + 1).Because("the table is made safe once, and a dropped column never goes away");
+    }
+
     await Assert.That(await _scalarAsync<string>("SELECT string_agg(index_name, ',' ORDER BY index_name) FROM wh_index_checks", cancellationToken))
       .IsEqualTo("wh_guarded_expression,wh_guarded_key,wh_guarded_partial");
   }

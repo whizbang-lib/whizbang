@@ -4,6 +4,7 @@
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
+using Npgsql;
 using TUnit.Core;
 using Whizbang.Core.Serialization;
 using Whizbang.Data.Postgres.Tests.Shared;
@@ -58,8 +59,24 @@ public class UnwrittenDefaultIndexTests : EFCoreTestBase {
     _runAsync(SqueezeScenarios.ASqueezeThatStillDamagesAnIndex_IsRepaired_AndNotRepeatedAsync);
 
   [Test]
-  public Task ASqueezeThatDidNotRun_VouchesForNoIndexAsync() =>
-    _runAsync(SqueezeScenarios.ASqueezeThatDidNotRun_VouchesForNoIndexAsync);
+  public Task ASqueezeThatDidNotRun_KeepsTheRequest_AndVouchesForNoIndexAsync() =>
+    _runAsync(SqueezeScenarios.ASqueezeThatDidNotRun_KeepsTheRequest_AndVouchesForNoIndexAsync);
+
+  [Test]
+  public Task TheGuard_AddsOneColumnOnce_HoweverOftenTheTableIsSqueezedAsync() =>
+    _runAsync(SqueezeScenarios.TheGuard_AddsOneColumnOnce_HoweverOftenTheTableIsSqueezedAsync);
+
+  [Test]
+  public Task AServerThatRefusesThePlugin_IsReportedWithWhatToSetAsync() =>
+    _runAsync(SqueezeScenarios.AServerThatRefusesThePlugin_IsReportedWithWhatToSetAsync);
+
+  [Test]
+  public Task RowsOfOneStreamUnderDifferentKeys_AreNotDuplicatesAsync() =>
+    _runAsync(SqueezeScenarios.RowsOfOneStreamUnderDifferentKeys_AreNotDuplicatesAsync);
+
+  [Test]
+  public Task RowsUnderOneKey_AreReadFromTheTable_WhateverPlanTheSessionPrefersAsync() =>
+    _runAsync(SqueezeScenarios.RowsUnderOneKey_AreReadFromTheTable_WhateverPlanTheSessionPrefersAsync);
 
   [Test]
   public Task ASqueezeThatDamagesAnIndex_WithARowStoredTwice_LeavesTheRepairToTheCycleAsync() =>
@@ -100,14 +117,24 @@ public class UnwrittenDefaultIndexTests : EFCoreTestBase {
         .ConfigureWarnings(w => w.Ignore(Microsoft.EntityFrameworkCore.Diagnostics.CoreEventId.ManyServiceProvidersCreatedWarning)).Options), connectionString)));
   }
 
-  /// <summary>With a schema-initialization connection configured, the indexes are read and rebuilt on it.</summary>
+  /// <summary>
+  /// With a schema-initialization connection configured, the indexes are read and rebuilt on it: the application's own role
+  /// here may do neither.
+  /// </summary>
   [Test]
   public async Task WithASchemaInitConnection_TheRepairRunsOnItAsync() {
+    await using var admin = new NpgsqlConnection(ConnectionString);
+    await admin.OpenAsync();
+    var role = "app_" + Guid.NewGuid().ToString("N");
+    await using (var create = new NpgsqlCommand($"CREATE ROLE {role} LOGIN PASSWORD 'app'", admin)) {
+      await create.ExecuteNonQueryAsync();
+    }
+    var application = new NpgsqlConnectionStringBuilder(ConnectionString) { Username = role, Password = "app" }.ConnectionString;
     var services = new ServiceCollection();
     services.AddKeyedSingleton<SchemaInitConnection>(typeof(WorkCoordinationDbContext), new SchemaInitConnection(ConnectionString));
     await using var provider = services.BuildServiceProvider();
     await using var context = new WorkCoordinationDbContext(new DbContextOptionsBuilder<WorkCoordinationDbContext>()
-      .UseNpgsql(ConnectionString)
+      .UseNpgsql(application)
       .UseApplicationServiceProvider(provider)
       .ConfigureWarnings(w => w.Ignore(Microsoft.EntityFrameworkCore.Diagnostics.CoreEventId.ManyServiceProvidersCreatedWarning))
       .Options);

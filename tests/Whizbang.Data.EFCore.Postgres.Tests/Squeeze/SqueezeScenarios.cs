@@ -1,10 +1,15 @@
 // Copyright (c) whizbang-lib contributors.
 // SPDX-License-Identifier: MIT
 
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging.Abstractions;
+using Microsoft.Extensions.Options;
 using Npgsql;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
+using Whizbang.Core.Capabilities;
 using Whizbang.Core.Messaging;
+using Whizbang.Core.Workers;
 
 namespace Whizbang.Data.Postgres.Tests.Shared;
 
@@ -27,13 +32,13 @@ internal static class SqueezeScenarios {
   /// <summary>
   /// The stand-in. <c>squeeze.behavior</c> says whether it honors a dropped column, as pg_squeeze does; whether it is busy
   /// and returns having done nothing, as pg_squeeze does while another squeeze runs in the database; and a statement to run
-  /// once the damaged indexes are in place, as a write between the squeeze and the check is.
+  /// once the damaged indexes are in place, as a write between the squeeze and the check is; and what it refuses with.
   /// </summary>
   private const string STAND_IN = """
     CREATE SCHEMA squeeze;
     CREATE TABLE squeeze.calls (tabname name);
-    CREATE TABLE squeeze.behavior (honors_dropped boolean NOT NULL, busy boolean NOT NULL, afterwards text);
-    INSERT INTO squeeze.behavior VALUES (true, false, NULL);
+    CREATE TABLE squeeze.behavior (honors_dropped boolean NOT NULL, busy boolean NOT NULL, afterwards text, refusal text);
+    INSERT INTO squeeze.behavior VALUES (true, false, NULL, NULL);
     CREATE FUNCTION squeeze.squeeze_table(
         tabschema name, tabname name, clustering_index name DEFAULT NULL, rel_tablespace name DEFAULT NULL,
         ind_tablespaces name[] DEFAULT NULL)
@@ -42,9 +47,13 @@ internal static class SqueezeScenarios {
       rel regclass := format('%I.%I', tabschema, tabname)::regclass;
       unwritten int2[] := ARRAY(SELECT attnum FROM pg_attribute WHERE attrelid = rel AND atthasmissing);
       b squeeze.behavior;
+      copied regclass;
     BEGIN
       INSERT INTO squeeze.calls VALUES (tabname);
       SELECT * INTO b FROM squeeze.behavior;
+      IF b.refusal IS NOT NULL THEN
+        RAISE EXCEPTION USING ERRCODE = 'insufficient_privilege', MESSAGE = b.refusal;
+      END IF;
       IF b.busy THEN
         RETURN;
       END IF;
@@ -53,6 +62,12 @@ internal static class SqueezeScenarios {
         EXECUTE format('TRUNCATE %s', rel);
         EXECUTE format('INSERT INTO %s SELECT * FROM copied', rel);
       ELSE
+        -- The rows as they are stored, in a new file that takes the place of the table's: the copy has no such columns.
+        EXECUTE format('CREATE TABLE squeeze.copied AS SELECT id, v FROM %s', rel);
+        copied := 'squeeze.copied'::regclass;
+        UPDATE pg_class c SET relfilenode = o.relfilenode FROM pg_class o
+          WHERE (c.oid = rel AND o.oid = copied) OR (c.oid = copied AND o.oid = rel);
+        DROP TABLE squeeze.copied;
         UPDATE pg_attribute SET atthasmissing = false WHERE attrelid = rel AND attnum = ANY (unwritten);
         EXECUTE format('REINDEX TABLE %s', rel);
         UPDATE pg_attribute SET atthasmissing = true WHERE attrelid = rel AND attnum = ANY (unwritten);
@@ -145,24 +160,94 @@ internal static class SqueezeScenarios {
   }
 
   /// <summary>
-  /// A squeeze that did nothing says nothing about the indexes: one an earlier squeeze may have damaged, and reading
-  /// cannot judge, is not taken as sound.
+  /// A squeeze that returned having done nothing, because another one was running in the database, vouches for no index and
+  /// ends no request: the table is squeezed on a later cycle, and only then does the request end.
   /// </summary>
-  public static async Task ASqueezeThatDidNotRun_VouchesForNoIndexAsync(Host host) {
+  public static async Task ASqueezeThatDidNotRun_KeepsTheRequest_AndVouchesForNoIndexAsync(Host host) {
     await _createAsync(host, rows: 5);
     await _executeAsync(host, $"ALTER TABLE {TABLE} DROP CONSTRAINT {KEY}");
     await DamageAsync(host.ConnectionString, TABLE);
-    await _executeAsync(host, "UPDATE squeeze.behavior SET busy = true");
+    // A small table counts as bloated enough here, so its request is offered to the cycle.
+    await _executeAsync(host, $"""
+      UPDATE squeeze.behavior SET busy = true;
+      INSERT INTO wh_settings (setting_key, setting_value, value_type)
+        VALUES ('table_rewrite_bloat_threshold', '0', 'string'), ('table_rewrite_min_rows', '1', 'string')
+        ON CONFLICT (setting_key) DO UPDATE SET setting_value = EXCLUDED.setting_value;
+      ANALYZE {TABLE};
+      """);
+    await host.Coordinator.RequestTableRewriteAsync(TABLE);
 
-    await _squeezeAsync(host);
+    await _rewriteCycleAsync(host);
 
     await Assert.That(await _callsAsync(host)).IsEqualTo(1L);
+    await Assert.That(await _isRequestedAsync(host)).IsTrue().Because("nothing was rewritten, so the table still owes a rewrite");
+    await Assert.That(host.Messages).Contains(static m => m.Contains($"Table {TABLE} was not rewritten") && m.Contains("another squeeze"));
     await Assert.That(await _scalarAsync<long>(host, "SELECT count(*) FROM wh_index_checks")).IsEqualTo(0L);
 
     await _executeAsync(host, "UPDATE squeeze.behavior SET busy = false");
-    await _squeezeAsync(host);
+    await _rewriteCycleAsync(host);
+
+    await Assert.That(await _isRequestedAsync(host)).IsFalse();
     await Assert.That(await _scalarAsync<long>(host, "SELECT count(*) FROM wh_index_checks")).IsEqualTo(2L)
       .Because("this one rewrote the table with every column written out");
+  }
+
+  /// <summary>
+  /// The table gains one dropped column and never another, however often it is squeezed: dropped columns count toward
+  /// PostgreSQL's limit of 1,600 columns, and never go away.
+  /// </summary>
+  public static async Task TheGuard_AddsOneColumnOnce_HoweverOftenTheTableIsSqueezedAsync(Host host) {
+    await _createAsync(host, rows: 5);
+    var before = await _attributesAsync(host);
+
+    for (var squeeze = 0; squeeze < 5; squeeze++) {
+      await _squeezeAsync(host);
+      await Assert.That(await _attributesAsync(host)).IsEqualTo(before + 1);
+    }
+    // Two instances that both saw no dropped column yet: the second finds the first one's once it has the lock.
+    await _executeAsync(host, UnwrittenDefaultIndexes.GuardSql(TABLE));
+
+    await Assert.That(await _callsAsync(host)).IsEqualTo(5L);
+    await Assert.That(await _attributesAsync(host)).IsEqualTo(before + 1);
+  }
+
+  /// <summary>
+  /// A server that refuses pg_squeeze as an output plugin, met by a role that may not read the setting that says so: the
+  /// refusal is reported with what to set. Any other refusal still fails.
+  /// </summary>
+  public static async Task AServerThatRefusesThePlugin_IsReportedWithWhatToSetAsync(Host host) {
+    await _createAsync(host, rows: 5);
+    await _executeAsync(host, "UPDATE squeeze.behavior SET refusal = 'library \"pg_squeeze\" may not be used as an output plugin'");
+
+    await Assert.That(await host.Coordinator.SqueezeTableAsync(TABLE)).IsNull();
+    await Assert.That(host.Messages).Contains(static m => m.Contains($"Table {TABLE} was not rewritten") && m.Contains("output_plugin_libraries"));
+
+    await _executeAsync(host, "UPDATE squeeze.behavior SET refusal = 'permission denied for schema elsewhere'");
+    await Assert.That(async () => await host.Coordinator.SqueezeTableAsync(TABLE)).Throws<PostgresException>();
+  }
+
+  /// <summary>
+  /// Rows of one stream under different keys are different records (the live one and a deleted one): removing the older
+  /// copy of one key leaves every other key's row, and every other stream's.
+  /// </summary>
+  public static async Task RowsOfOneStreamUnderDifferentKeys_AreNotDuplicatesAsync(Host host) {
+    await _createAsync(host, rows: 2);
+    await DamageAsync(host.ConnectionString, TABLE);
+    // Stream 1: its older row, a copy of it, and a row under another key. Stream 2: its older row and one under another key.
+    await _executeAsync(host, $"""
+      INSERT INTO {TABLE} (id, v, k) SELECT id, v * 100, 8 FROM {TABLE};
+      INSERT INTO {TABLE} (id, v) SELECT id, -1 FROM {TABLE} WHERE v = 1;
+      """);
+    var index = (await host.Coordinator.GetDamagedIndexesAsync()).Single(static d => d.IndexName == KEY);
+    var one = await _scalarAsync<Guid>(host, $"SELECT id FROM {TABLE} WHERE v = 1");
+    var two = await _scalarAsync<Guid>(host, $"SELECT id FROM {TABLE} WHERE v = 2");
+
+    await Assert.That(index.DuplicateKeys).IsEqualTo(1L);
+    await Assert.That(await host.Coordinator.GetDuplicatedStreamsAsync(index, Guid.Empty, 10)).IsEquivalentTo([one]);
+    await Assert.That(await host.Coordinator.RemoveDuplicateRowsAsync(index, two)).IsEqualTo(0);
+    await Assert.That(await host.Coordinator.RemoveDuplicateRowsAsync(index, one)).IsEqualTo(1);
+
+    await Assert.That(await _scalarAsync<string>(host, $"SELECT string_agg(v::text, ',' ORDER BY v) FROM {TABLE}")).IsEqualTo("-1,2,100,200");
   }
 
   /// <summary>A row stored twice before the check leaves the index as it is, for the maintenance cycle to repair.</summary>
@@ -190,10 +275,23 @@ internal static class SqueezeScenarios {
       INSERT INTO wh_sound SELECT gen_random_uuid(), g FROM generate_series(1, 5) g;
       ALTER TABLE wh_sound ADD COLUMN k int NOT NULL DEFAULT 7;
       ALTER TABLE wh_sound ADD CONSTRAINT wh_sound_key PRIMARY KEY (id, k);
+      CREATE SCHEMA elsewhere;
+      CREATE TABLE elsewhere.wh_other AS SELECT 1 AS id;
+      ALTER TABLE elsewhere.wh_other ADD COLUMN k int NOT NULL DEFAULT 7;
+      CREATE INDEX wh_other_key ON elsewhere.wh_other (id, k);
+      CREATE TABLE orders AS SELECT 1 AS id;
+      ALTER TABLE orders ADD COLUMN k int NOT NULL DEFAULT 7;
+      CREATE INDEX orders_key ON orders (id, k);
+      CREATE INDEX wh_squeezed_unfinished ON wh_squeezed (id, k);
       """);
     await Assert.That(await host.Coordinator.GetDamagedIndexesAsync()).IsEmpty().Because("no index was written anew since it was created");
 
+    // Beside the framework's own damaged table: one in another service's schema, an application's own, and an index whose
+    // build did not finish, none of which is the framework's to repair.
     await DamageAsync(host.ConnectionString, TABLE);
+    await DamageAsync(host.ConnectionString, "elsewhere.wh_other");
+    await DamageAsync(host.ConnectionString, "orders");
+    await _executeAsync(host, "UPDATE pg_index SET indisvalid = false WHERE indexrelid = 'wh_squeezed_unfinished'::regclass");
     await _executeAsync(host, "REINDEX TABLE wh_sound; INSERT INTO wh_index_checks VALUES ('wh_gone', 'wh_sound', 1, now())");
     var found = await host.Coordinator.GetDamagedIndexesAsync();
 
@@ -201,8 +299,8 @@ internal static class SqueezeScenarios {
       new DamagedIndex(TABLE, KEY) { BlankEntries = 50, KeyedByStream = true },
       new DamagedIndex(TABLE, "wh_squeezed_expression"),
       new DamagedIndex(TABLE, "wh_squeezed_partial"),
-    ]);
-    await Assert.That(found.Select(static d => d.Proven)).IsEquivalentTo([true, false, false]);
+    ], TUnit.Assertions.Enums.CollectionOrdering.Matching).Because("damage that was found comes before damage that is only not ruled out");
+    await Assert.That(found.Select(static d => d.Proven)).IsEquivalentTo([true, false, false], TUnit.Assertions.Enums.CollectionOrdering.Matching);
     await Assert.That(await _scalarAsync<string>(host, "SELECT string_agg(index_name, ',') FROM wh_index_checks")).IsEqualTo("wh_sound_key")
       .Because("the sound index is remembered by its file, and the record of an index that is gone is removed");
 
@@ -280,7 +378,8 @@ internal static class SqueezeScenarios {
     await _createAsync(host, rows: 5);
     await _executeAsync(host, $"CREATE UNIQUE INDEX wh_squeezed_live ON {TABLE} (v) WHERE k = 7");
     await DamageAsync(host.ConnectionString, TABLE);
-    await _executeAsync(host, $"INSERT INTO {TABLE} (id, v) VALUES (gen_random_uuid(), 1)");
+    // A second record with v = 1 the index should have refused, and one with v = 2 that its predicate leaves out.
+    await _executeAsync(host, $"INSERT INTO {TABLE} (id, v, k) VALUES (gen_random_uuid(), 1, 7), (gen_random_uuid(), 2, 8)");
 
     var index = (await host.Coordinator.GetDamagedIndexesAsync()).Single(static d => d.IndexName == "wh_squeezed_live");
 
@@ -289,7 +388,31 @@ internal static class SqueezeScenarios {
     await Assert.That(await host.Coordinator.GetDuplicatedStreamsAsync(index, Guid.Empty, 10)).IsEmpty();
     await Assert.That(await host.Coordinator.RemoveDuplicateRowsAsync(index, Guid.Empty)).IsEqualTo(0);
     await Assert.That((await host.Coordinator.RebuildDamagedIndexAsync(index, TimeSpan.FromMinutes(1))).SizeAfterBytes).IsNull();
-    await Assert.That(await _scalarAsync<long>(host, $"SELECT count(*) FROM {TABLE}")).IsEqualTo(6L);
+    await Assert.That(await _scalarAsync<long>(host, $"SELECT count(*) FROM {TABLE}")).IsEqualTo(7L);
+  }
+
+  /// <summary>
+  /// The rows under one key are counted, listed and removed by reading the table, never the damaged index, whatever plan
+  /// the session prefers: the index would answer with its blank entries.
+  /// </summary>
+  public static async Task RowsUnderOneKey_AreReadFromTheTable_WhateverPlanTheSessionPrefersAsync(Host host) {
+    await _createAsync(host, rows: 5);
+    await DamageAsync(host.ConnectionString, TABLE);
+    await _executeAsync(host, $"INSERT INTO {TABLE} (id, v) SELECT id, -1 FROM {TABLE} WHERE v = 1");
+    await _executeAsync(host, $"VACUUM ANALYZE {TABLE}");
+    await using (var db = new NpgsqlConnection(host.ConnectionString)) {
+      await db.OpenAsync();
+      await _executeAsync(db, $"ALTER DATABASE \"{db.Database}\" SET enable_seqscan = off");
+      // Sessions opened from here on prefer an index wherever one can answer.
+      NpgsqlConnection.ClearPool(db);
+    }
+
+    var index = (await host.Coordinator.GetDamagedIndexesAsync()).Single(static d => d.IndexName == KEY);
+
+    await Assert.That(index.DuplicateKeys).IsEqualTo(1L);
+    var stream = (await host.Coordinator.GetDuplicatedStreamsAsync(index, Guid.Empty, 10)).Single();
+    await Assert.That(await host.Coordinator.RemoveDuplicateRowsAsync(index, stream)).IsEqualTo(1);
+    await Assert.That(await _scalarAsync<long>(host, $"SELECT count(*) FROM {TABLE} WHERE v = -1")).IsEqualTo(1L);
   }
 
   /// <summary>
@@ -420,6 +543,37 @@ internal static class SqueezeScenarios {
 
   private static async Task _squeezeAsync(Host host) =>
     await host.Coordinator.SqueezeTableAsync(TABLE, SqueezeLockTimeouts.Default);
+
+  /// <summary>One maintenance cycle's online rewrite of the queued tables through pg_squeeze.</summary>
+  private static async Task _rewriteCycleAsync(Host host) {
+    var capabilities = new CapabilityRegistry([new ReadySqueeze()], NullLogger<CapabilityRegistry>.Instance);
+    await capabilities.RefreshAsync(CancellationToken.None);
+    var step = new OnlineTableRewriteStep([new PgSqueezeTableRewriter()],
+      Options.Create(new MaintenanceWorkerOptions { TableRewriteStrategy = TableRewriteStrategy.PgSqueeze }), capabilities,
+      NullLogger<OnlineTableRewriteStep>.Instance);
+    await using var services = new ServiceCollection().AddSingleton(host.Coordinator).BuildServiceProvider();
+    await step.RunAsync(services, CancellationToken.None);
+  }
+
+  /// <summary>pg_squeeze, probed Ready, as on a server that has it.</summary>
+  private sealed class ReadySqueeze : ICapabilityProvider {
+    private static readonly CapabilityDescriptor _squeeze = new(new CapabilityId(RequiresPostgresExtensionAttribute.PROVIDER, "pg_squeeze"),
+      "online rewrite", ["Online table rewrite"], true, [], new Dictionary<CapabilityState, string>());
+
+    public string Name => RequiresPostgresExtensionAttribute.PROVIDER;
+    public IReadOnlyList<CapabilityDescriptor> Descriptors { get; } = [_squeeze];
+    public IReadOnlyList<string> Scopes { get; } = ["db"];
+
+    public Task<IReadOnlyList<CapabilityStatus>> ProbeAsync(string scope, CancellationToken cancellationToken) =>
+      Task.FromResult<IReadOnlyList<CapabilityStatus>>([new CapabilityStatus(_squeeze, scope, CapabilityState.Ready, null, null, null)]);
+  }
+
+  private static Task<bool> _isRequestedAsync(Host host) => _scalarAsync<bool>(host,
+    $"SELECT EXISTS (SELECT 1 FROM wh_settings WHERE setting_key = 'pending_table_rewrites' AND '{TABLE}' = ANY (string_to_array(setting_value, ',')))");
+
+  /// <summary>Every column the table has had, dropped ones included.</summary>
+  private static Task<int> _attributesAsync(Host host) =>
+    _scalarAsync<int>(host, $"SELECT relnatts::int FROM pg_class WHERE oid = '{TABLE}'::regclass");
 
   private static Task<long> _callsAsync(Host host) => _scalarAsync<long>(host, "SELECT count(*) FROM squeeze.calls");
 

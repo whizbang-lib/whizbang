@@ -115,20 +115,35 @@ internal static partial class UnwrittenDefaultIndexes {
         return null;
       }
     }
-    string? notYet = null;
-    var before = await TableMaintenanceSql.BoundLockWaitsAsync(conn, lockTimeout, cancellationToken).ConfigureAwait(false);
+    await using var bounded = await TableMaintenanceSql.WithBoundLockWaitsAsync(conn, lockTimeout, cancellationToken).ConfigureAwait(false);
     try {
       await using var guard = CoordinatorCommandTimeout.Apply(conn.CreateWhizbangCommand());
-      guard.CommandText = $"ALTER TABLE {qualified} ADD COLUMN {GUARD_COLUMN} INT; ALTER TABLE {qualified} DROP COLUMN {GUARD_COLUMN}";
+      guard.CommandText = GuardSql(qualified);
       await guard.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+      return null;
     } catch (PostgresException ex) when (ex.SqlState == PostgresErrorCodes.LockNotAvailable) {
-      notYet = "it has a column default PostgreSQL never wrote into its older rows, and the brief exclusive lock that makes it safe to squeeze "
+      return "it has a column default PostgreSQL never wrote into its older rows, and the brief exclusive lock that makes it safe to squeeze "
         + $"was not free within {PgSqueezeTableRewriter.LOCK_TIMEOUT_KEY} ({lockTimeout:c}); it is tried again on a later cycle (#3442)";
-    } finally {
-      await TableMaintenanceSql.RestoreLockTimeoutAsync(conn, before).ConfigureAwait(false);
     }
-    return notYet;
   }
+
+  /// <summary>
+  /// Adds and drops the empty column, unless the table has a dropped column already. It looks once it holds the lock, so
+  /// two instances that both saw none add one between them: a dropped column counts toward the 1,600 a table may have.
+  /// </summary>
+  /// <param name="qualified">The table, qualified and quoted.</param>
+  /// <returns>One statement, which takes the table's exclusive lock.</returns>
+  internal static string GuardSql(string qualified) => $"""
+    DO $whizbang_squeeze_guard$
+    BEGIN
+      LOCK TABLE {qualified} IN ACCESS EXCLUSIVE MODE;
+      IF NOT EXISTS (SELECT 1 FROM pg_catalog.pg_attribute a
+                      WHERE a.attrelid = '{qualified.Replace("'", "''", StringComparison.Ordinal)}'::regclass AND a.attnum > 0 AND a.attisdropped) THEN
+        ALTER TABLE {qualified} ADD COLUMN {GUARD_COLUMN} INT;
+        ALTER TABLE {qualified} DROP COLUMN {GUARD_COLUMN};
+      END IF;
+    END $whizbang_squeeze_guard$
+    """;
 
   /// <summary>Why the framework no longer squeezes the table, or null when it may (<c>wh_squeeze_stops</c>).</summary>
   /// <param name="conn">An open connection.</param>
@@ -149,23 +164,20 @@ internal static partial class UnwrittenDefaultIndexes {
   /// <summary>
   /// Reads the table's indexes after a squeeze that ran with the table made safe. An index that reads blank stops every
   /// later squeeze of the table and is rebuilt at once when it holds no duplicate keys; one that cannot be judged by
-  /// reading is taken as sound when the squeeze rewrote the table, because it then wrote every column out.
+  /// reading is taken as sound, because the squeeze that wrote it wrote every column out. Call only when the squeeze
+  /// replaced the table's file.
   /// </summary>
   /// <param name="conn">An open connection as the table's owner, outside any transaction.</param>
   /// <param name="prefix">The framework schema's prefix.</param>
   /// <param name="table">The table, unqualified.</param>
-  /// <param name="rewritten">Whether the squeeze replaced the table's file.</param>
   /// <param name="lockTimeout">The longest a rebuild waits for any one lock.</param>
   /// <param name="cancellationToken">Cancellation token.</param>
   /// <returns>Null when every index is sound; otherwise what was found and done.</returns>
   internal static async Task<string?> VerifySqueezedAsync(
-      DbConnection conn, string prefix, string table, bool rewritten, TimeSpan lockTimeout, CancellationToken cancellationToken) {
+      DbConnection conn, string prefix, string table, TimeSpan lockTimeout, CancellationToken cancellationToken) {
     var blank = new List<string>();
     foreach (var suspect in await _suspectsAsync(conn, prefix, table, null, cancellationToken).ConfigureAwait(false)) {
       var entries = await _blankEntriesAsync(conn, prefix, suspect, cancellationToken).ConfigureAwait(false);
-      if (entries is null && !rewritten) {
-        continue;
-      }
       if (entries is null or 0) {
         await _recordSoundAsync(conn, prefix, suspect, cancellationToken).ConfigureAwait(false);
         continue;

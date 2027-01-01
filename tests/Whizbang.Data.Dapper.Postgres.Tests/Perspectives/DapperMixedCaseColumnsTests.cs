@@ -95,6 +95,38 @@ public class DapperMixedCaseColumnsTests : PostgresTestBase {
     await Assert.That(checks).IsEqualTo(1L);
   }
 
+  /// <summary>
+  /// A table an earlier release created gains its key column with a default PostgreSQL never writes into the older rows, so
+  /// an empty column is added and dropped with it and pg_squeeze writes every column out (#3442). Applying the schema again
+  /// adds nothing: a dropped column counts toward the 1,600 a table may have.
+  /// </summary>
+  [Test]
+  public async Task TheSchema_LeavesAnEarlierReleasesTableSafeToSqueeze_AndApplyingItAgainAddsNoColumnAsync() {
+    await _startAsync();
+    await using var db = await _openAsync();
+    await db.ExecuteAsync($"""
+      DROP TABLE {TABLE} CASCADE;
+      CREATE TABLE {TABLE} (
+        id UUID NOT NULL DEFAULT gen_random_uuid() PRIMARY KEY, data JSONB NOT NULL, metadata JSONB NOT NULL, scope JSONB,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(), updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(), version BIGINT NOT NULL DEFAULT 0);
+      INSERT INTO {TABLE} (data, metadata) VALUES (jsonb_build_object(), jsonb_build_object());
+      """);
+    var sql = Whizbang.Data.Postgres.CatalogCheckedDdl.Guard(_entries().Single().Value);
+
+    await db.ExecuteAsync(sql);
+
+    async Task<(int All, int Dropped)> attributesAsync() => (
+      await db.ExecuteScalarAsync<int>($"SELECT relnatts::int FROM pg_class WHERE oid = '{TABLE}'::regclass"),
+      await db.ExecuteScalarAsync<int>($"SELECT count(*)::int FROM pg_attribute WHERE attrelid = '{TABLE}'::regclass AND attisdropped"));
+    var added = await attributesAsync();
+    await Assert.That(await db.ExecuteScalarAsync<bool>(
+      $"SELECT atthasmissing FROM pg_attribute WHERE attrelid = '{TABLE}'::regclass AND attname = 'deleted_id'")).IsTrue();
+    await Assert.That(added.Dropped).IsEqualTo(1);
+    await db.ExecuteAsync(sql);
+    await db.ExecuteAsync(sql);
+    await Assert.That(await attributesAsync()).IsEqualTo(added);
+  }
+
   /// <summary>The runner writes the columns, the store reloads the Split model from them, and SQL filters and sorts.</summary>
   [Test]
   public async Task TheRunner_WritesTheColumns_TheStoreReadsThem_AndSqlFiltersAndSortsAsync() {

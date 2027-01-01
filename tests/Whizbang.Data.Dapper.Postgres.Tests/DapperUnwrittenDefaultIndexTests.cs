@@ -52,8 +52,24 @@ public class DapperUnwrittenDefaultIndexTests : PostgresTestBase {
     _runAsync(SqueezeScenarios.ASqueezeThatStillDamagesAnIndex_IsRepaired_AndNotRepeatedAsync);
 
   [Test]
-  public Task ASqueezeThatDidNotRun_VouchesForNoIndexAsync() =>
-    _runAsync(SqueezeScenarios.ASqueezeThatDidNotRun_VouchesForNoIndexAsync);
+  public Task ASqueezeThatDidNotRun_KeepsTheRequest_AndVouchesForNoIndexAsync() =>
+    _runAsync(SqueezeScenarios.ASqueezeThatDidNotRun_KeepsTheRequest_AndVouchesForNoIndexAsync);
+
+  [Test]
+  public Task TheGuard_AddsOneColumnOnce_HoweverOftenTheTableIsSqueezedAsync() =>
+    _runAsync(SqueezeScenarios.TheGuard_AddsOneColumnOnce_HoweverOftenTheTableIsSqueezedAsync);
+
+  [Test]
+  public Task AServerThatRefusesThePlugin_IsReportedWithWhatToSetAsync() =>
+    _runAsync(SqueezeScenarios.AServerThatRefusesThePlugin_IsReportedWithWhatToSetAsync);
+
+  [Test]
+  public Task RowsOfOneStreamUnderDifferentKeys_AreNotDuplicatesAsync() =>
+    _runAsync(SqueezeScenarios.RowsOfOneStreamUnderDifferentKeys_AreNotDuplicatesAsync);
+
+  [Test]
+  public Task RowsUnderOneKey_AreReadFromTheTable_WhateverPlanTheSessionPrefersAsync() =>
+    _runAsync(SqueezeScenarios.RowsUnderOneKey_AreReadFromTheTable_WhateverPlanTheSessionPrefersAsync);
 
   [Test]
   public Task ASqueezeThatDamagesAnIndex_WithARowStoredTwice_LeavesTheRepairToTheCycleAsync() =>

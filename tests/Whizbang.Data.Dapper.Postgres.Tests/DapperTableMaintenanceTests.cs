@@ -221,8 +221,13 @@ public class DapperTableMaintenanceTests : PostgresTestBase {
       CREATE FUNCTION squeeze.squeeze_table(
           tabschema name, tabname name, clustering_index name DEFAULT NULL, rel_tablespace name DEFAULT NULL,
           ind_tablespaces name[] DEFAULT NULL)
-        RETURNS void LANGUAGE sql
-        AS $$ INSERT INTO squeeze.calls VALUES (tabschema, tabname) $$;
+        RETURNS void LANGUAGE plpgsql
+        AS $$ BEGIN
+          INSERT INTO squeeze.calls VALUES (tabschema, tabname);
+          CREATE TEMP TABLE copied ON COMMIT DROP AS SELECT * FROM wh_settings;
+          TRUNCATE wh_settings;
+          INSERT INTO wh_settings SELECT * FROM copied;
+        END $$;
       """);
     var coordinator = new DapperWorkCoordinator(ConnectionString, Whizbang.Core.Serialization.JsonContextRegistry.CreateCombinedOptions()) {
       SqueezePrerequisitesUnmet = (_, _) => null,
