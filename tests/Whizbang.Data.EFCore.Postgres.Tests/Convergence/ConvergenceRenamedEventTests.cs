@@ -1,10 +1,16 @@
 // Copyright (c) whizbang-lib contributors.
 // SPDX-License-Identifier: MIT
 
+using System.Text.Json;
+using Microsoft.Extensions.DependencyInjection;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
 using TUnit.Core;
 using Whizbang.Core;
+using Whizbang.Core.Dispatch;
+using Whizbang.Core.Messaging;
+using Whizbang.Core.Minting;
+using Whizbang.Core.Observability;
 using Whizbang.Core.Serialization;
 using Whizbang.Core.ValueObjects;
 
@@ -81,6 +87,59 @@ public class ConvergenceRenamedEventTests : EFCoreTestBase {
         "SELECT count(*) FROM wh_event_store WHERE event_id = ANY(@ids) AND event_type = @former", ("ids", new[] { below, above }), ("former", former)))
         .IsEqualTo(2L).Because($"the {store.Name} keeps a repaired event under the name it was sent with");
     }
+  }
+
+  /// <summary>
+  /// #3375: the origin renamed the event and was deployed first. The consumer knows the new name only from the message that
+  /// taught it, and repairs what it is missing under it while it is still behind. Deployed with the rename, it stays settled.
+  /// </summary>
+  [Test]
+  public async Task EventsMissingUnderANameOnlyTheOriginHas_AreRepairedWhileTheConsumerIsBehind_AndItStaysConvergedOnceDeployedAsync() {
+    var renamed = _current.Replace(nameof(EntryRenamed), $"EntryFiled{TrackedGuid.New().Value:N}", StringComparison.Ordinal);
+    await using var pair = await ConvergencePair.CreateAsync("renamed-by-the-origin", ConnectionString, DbContextOptions, [_current],
+      o => o.MaxAuditWindowSequences = (int)WIDTH, consumerKeepsOnlyConsumed: true, catalog: new ReleasedCatalog("") { Released = false });
+    var h = pair.Harness;
+    await EraFixtures.UseEpochWidthAsync(h, WIDTH);
+    var stream = TrackedGuid.New().Value;
+    TwoServiceEmit entry(int n) => ConvergenceEmit.Of(stream, new EntryRenamed { EntryId = stream, Sequence = n })
+      with { Type = n > 15 ? renamed : _current };
+
+    _learnFromAnArrival(renamed, stream);
+    var events = new List<Guid>();
+    await EraFixtures.FillToAsync(h, HEAD_AFTER, entry, events);
+    var missing = events[25];
+    _ = await h.DeliverInBatchesAsync([.. events.Where(id => id != missing)], withStreamVersion: true);
+    const string HELD_AS_RENAMED = "SELECT count(*) FROM wh_event_store WHERE event_id = @id AND event_type = @type";
+
+    var behind = await ConvergenceRunner.RunAsync(pair);
+    await Assert.That(await TwoServiceHarness.CountAsync(h.Consumer, HELD_AS_RENAMED, ("id", missing), ("type", renamed))).IsEqualTo(1L)
+      .Because($"the audit asks under a learned name as under any other, and keeps the name it was sent with\n{behind.Report}");
+    await Assert.That(behind.Verdict).IsEqualTo(ConvergenceVerdict.Converges).Because(behind.Report);
+
+    // The deploy that brings the rename: the name is the build's own now.
+    JsonContextRegistry.RegisterTypeName(renamed, typeof(EntryRenamed), JsonContextRegistry.CreateCombinedOptions().TypeInfoResolver!);
+    await pair.RestartAsync("consumer");
+    var deployed = await ConvergenceRunner.RunAsync(pair);
+    await Assert.That(deployed.Verdict).IsEqualTo(ConvergenceVerdict.Converges).Because(deployed.Report);
+  }
+
+  // A bundle with one event under a name the consumer has never seen, which says by its key which message it is.
+  private static void _learnFromAnArrival(string name, Guid stream) {
+    var bundle = new RedeliveryComposite {
+      StreamId = stream,
+      InnerPayloads = [JsonElement.Parse("{}")],
+      InnerTypeNames = [name],
+      InnerEventIds = [TrackedGuid.New().Value],
+      InnerContracts = [new MessageContractStamp { Key = TypeNameFormatter.GetFullName(_current), Version = 1 }],
+    };
+    var source = new MessageEnvelope<JsonElement> {
+      MessageId = MessageId.New(),
+      Payload = JsonElement.Parse("{}"),
+      Hops = [],
+      DispatchContext = new MessageDispatchContext { Mode = DispatchModes.Outbox, Source = MessageSource.Inbox },
+    };
+    using var services = new ServiceCollection().AddSingleton<IEnvelopeSerializer>(new EnvelopeSerializer()).BuildServiceProvider();
+    _ = CompositeInboxFanout.TryExpand(bundle, source, services);
   }
 
   /// <summary>The catalog of both services: it knows the former name once this release is running.</summary>
