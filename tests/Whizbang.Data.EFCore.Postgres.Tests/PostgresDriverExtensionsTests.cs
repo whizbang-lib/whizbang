@@ -591,6 +591,34 @@ public class PostgresDriverExtensionsTests {
              + "something else would answer Operational against an unreachable database");
   }
 
+  [Test]
+  public async Task Postgres_WithoutADataSource_RegistersNothingToProbeAsync() {
+    var services = new ServiceCollection();
+    services.AddDbContext<PostgresTestDbContext>(options => options.UseInMemoryDatabase("NoProbeDb").ConfigureWarnings(w => w.Ignore(CoreEventId.ManyServiceProvidersCreatedWarning)));
+    _ = new WhizbangPerspectiveBuilder(services).WithEFCore<PostgresTestDbContext>().WithDriver.Postgres;
+    services.RemoveAll<NpgsqlDataSource>();
+    await using var provider = services.BuildServiceProvider();
+
+    await Assert.That(provider.GetService<Whizbang.Core.OperatingMode.IDatastoreProbe>()).IsNull();
+  }
+
+  /// <summary>#2988: the instance asks its own data source whether the database answers, and a refused connection reads as one.</summary>
+  [Test]
+  public async Task Postgres_RegistersTheDatastoreProbe_OverTheServicesOwnDataSourceAsync() {
+    var services = new ServiceCollection();
+    services.AddDbContext<PostgresTestDbContext>(options => options.UseInMemoryDatabase("ProbeDb").ConfigureWarnings(w => w.Ignore(CoreEventId.ManyServiceProvidersCreatedWarning)));
+    _ = new WhizbangPerspectiveBuilder(services).WithEFCore<PostgresTestDbContext>().WithDriver.Postgres;
+    services.AddSingleton(NpgsqlDataSource.Create(
+      "Host=127.0.0.1;Port=1;Username=nobody;Password=nobody;Database=nothing;Timeout=1"));
+    await using var provider = services.BuildServiceProvider();
+
+    var probe = provider.GetRequiredService<Whizbang.Core.OperatingMode.IDatastoreProbe>();
+    var failure = await Assert.That(async () => await probe.ProbeAsync(CancellationToken.None)).ThrowsException();
+
+    await Assert.That(Whizbang.Core.OperatingMode.DatastoreFailureReasons.Of(failure!))
+      .IsEqualTo(Whizbang.Core.OperatingMode.DatastoreFailureReasons.CONNECTION_REFUSED);
+  }
+
   private sealed class RunningLifecycle : IWhizbangLifecycleState {
     public LifecyclePhase Phase => LifecyclePhase.Running;
     public ValueTask AdvanceToAsync(LifecyclePhase phase, CancellationToken cancellationToken) => default;

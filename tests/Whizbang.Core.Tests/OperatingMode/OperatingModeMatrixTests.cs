@@ -68,6 +68,7 @@ public class OperatingModeMatrixTests {
   [Arguments(OperatingModes.READ_ONLY, 10)]
   [Arguments(OperatingModes.ISOLATED, 20)]
   [Arguments("LoadTest", 20)]
+  [Arguments(OperatingModes.DISCONNECTED, 25)]
   [Arguments(OperatingModes.STANDBY, 30)]
   public async Task RankOf_OrdersModesByRestrictionAsync(string mode, int rank) {
     await Assert.That(OperatingModes.RankOf(mode)).IsEqualTo(rank);
@@ -99,6 +100,13 @@ public class OperatingModeMatrixTests {
   [Arguments(OperatingModes.READ_ONLY, COMMANDS_ACCEPT, Deny)]
   [Arguments(OperatingModes.READ_ONLY, EXTERNAL, Allow)]
   // Standby (reserved): every framework capability held.
+  [Arguments(OperatingModes.DISCONNECTED, MESSAGING_RELAY, Hold)]
+  [Arguments(OperatingModes.DISCONNECTED, MESSAGING_CONSUME, Hold)]
+  [Arguments(OperatingModes.DISCONNECTED, PROVISIONING, Hold)]
+  [Arguments(OperatingModes.DISCONNECTED, PROVISIONING_RECREATE, Deny)]
+  [Arguments(OperatingModes.DISCONNECTED, SCHEDULES, Hold)]
+  [Arguments(OperatingModes.DISCONNECTED, COMMANDS_ACCEPT, Deny)]
+  [Arguments(OperatingModes.DISCONNECTED, EXTERNAL, Allow)]
   [Arguments(OperatingModes.STANDBY, MESSAGING_RELAY, Hold)]
   [Arguments(OperatingModes.STANDBY, MESSAGING_CONSUME, Hold)]
   [Arguments(OperatingModes.STANDBY, PROVISIONING, Hold)]

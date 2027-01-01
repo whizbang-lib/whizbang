@@ -44,6 +44,7 @@ public class WorkerDbMechanismsTests {
     [typeof(Whizbang.Core.Workers.OutboxDrainWorker)] = DbMechanism.Outbox,
     [typeof(Whizbang.Core.Workers.PartitionAssignerWorker)] = DbMechanism.Role,
     [typeof(Whizbang.Core.Workers.WhizbangShutdownService)] = DbMechanism.Lifecycle,
+    [typeof(Whizbang.Core.OperatingMode.DatastoreConnectionMonitor)] = DbMechanism.Lifecycle,
     [typeof(Whizbang.Core.Workers.TransportConsumerWorker)] = DbMechanism.Inbox,
     [typeof(Whizbang.Core.Workers.BackupTickCoordinator)] = DbMechanism.Maintenance,
     [typeof(Whizbang.Core.Workers.DeadLetterRecoveryWorker)] = DbMechanism.DeadLetter,
