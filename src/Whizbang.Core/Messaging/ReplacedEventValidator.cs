@@ -20,9 +20,27 @@ public sealed class ReplacedEventValidator(IServiceProvider services) : IHostedS
 
   /// <inheritdoc />
   public Task StartAsync(CancellationToken cancellationToken) {
-    _ = _services.GetService<IPerspectiveRunnerRegistry>();
-    return Task.CompletedTask;
+    var misses = _misses();
+    return misses.Count == 0
+      ? Task.CompletedTask
+      : throw new InvalidOperationException(
+        "These perspectives apply an event type that a registered upcaster replaces, and none of the types it becomes, so they "
+        + "would never see those events: " + string.Join("; ", misses) + ". Apply the new type in the perspective. It may go on "
+        + "applying the old one as well, for an event the upcaster declines.");
   }
+
+  private List<string> _misses() {
+    using var scope = _services.CreateScope();
+    var perspectives = scope.ServiceProvider.GetService<IPerspectiveRunnerRegistry>()?.GetRegisteredPerspectives() ?? [];
+    var upcasters = scope.ServiceProvider.GetRequiredService<EventUpcasterPipeline>();
+    return [.. perspectives.SelectMany(perspective => _missedBy(perspective, upcasters))];
+  }
+
+  private static IEnumerable<string> _missedBy(PerspectiveRegistrationInfo perspective, EventUpcasterPipeline upcasters) =>
+    perspective.EventTypes
+      .Select(applied => (Applied: applied, Becomes: upcasters.TypeNamesMadeFrom(applied)))
+      .Where(e => e.Becomes.Count > 0 && !e.Becomes.Intersect(perspective.EventTypes, StringComparer.Ordinal).Any())
+      .Select(e => $"'{perspective.ClrTypeName}' applies '{e.Applied}', which becomes {string.Join(" or ", e.Becomes.Select(static name => $"'{name}'"))}");
 
   /// <inheritdoc />
   public Task StopAsync(CancellationToken cancellationToken) => Task.CompletedTask;

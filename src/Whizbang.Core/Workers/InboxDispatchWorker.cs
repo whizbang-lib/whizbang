@@ -1453,11 +1453,10 @@ public sealed partial class InboxDispatchWorker : BackgroundService {
     if (receptorInvoker is null) {
       return default;
     }
-    var runtimeType = typedEnvelope.Payload.GetType();
     var hasPre = _receptorRegistry.HasReceptors(LifecycleStage.PreInboxInline, work.MessageType)
-      || RuntimeHasReceptors(runtimeType, LifecycleStage.PreInboxInline);
+      || _runtimeHandles(typedEnvelope.Payload, LifecycleStage.PreInboxInline);
     var hasPost = _receptorRegistry.HasReceptors(LifecycleStage.PostInboxInline, work.MessageType)
-      || RuntimeHasReceptors(runtimeType, LifecycleStage.PostInboxInline);
+      || _runtimeHandles(typedEnvelope.Payload, LifecycleStage.PostInboxInline);
     if (!hasPre && !hasPost) {
       return default;
     }
@@ -1569,13 +1568,12 @@ public sealed partial class InboxDispatchWorker : BackgroundService {
     // authoritative "is anyone listening at this stage" check. Without the runtime branch
     // the gate would silently skip runtime-registered receptors (the integration-test
     // PreInboxDetached failure on a consumer's service was this exact bug).
-    var runtimeMessageType = typedEnvelope.Payload?.GetType();
     var hasDetached = !_isGatedStage(detachedStage)
       || _receptorRegistry.HasReceptors(detachedStage, work.MessageType)
-      || RuntimeHasReceptors(runtimeMessageType, detachedStage);
+      || _runtimeHandles(typedEnvelope.Payload, detachedStage);
     var hasInline = !_isGatedStage(inlineStage)
       || _receptorRegistry.HasReceptors(inlineStage, work.MessageType)
-      || RuntimeHasReceptors(runtimeMessageType, inlineStage);
+      || _runtimeHandles(typedEnvelope.Payload, inlineStage);
     if (!hasDetached && !hasInline) {
       return null;
     }
@@ -1746,6 +1744,10 @@ public sealed partial class InboxDispatchWorker : BackgroundService {
           or LifecycleStage.PreInboxInline
           or LifecycleStage.PostInboxDetached
           or LifecycleStage.PostInboxInline;
+
+  // The payload's own startup handlers, or those a converter kept of what it was (#2837).
+  private bool _runtimeHandles(object? payload, LifecycleStage stage) =>
+    RuntimeHasReceptors(payload?.GetType(), stage) || ConvertedOriginals.HasKept(payload, _runtimeReceptorRegistry, stage);
 
   /// <summary>
   /// Whether any receptor was registered at runtime for this message type at this stage. Internal

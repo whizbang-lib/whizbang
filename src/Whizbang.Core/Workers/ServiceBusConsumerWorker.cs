@@ -610,11 +610,10 @@ public partial class ServiceBusConsumerWorker(
       // silently fail to fire runtime-registered receptors (integration-test waits,
       // dynamic registrations). Mirrors the InboxDispatchWorker gate fix; null
       // registries preserve legacy fire-unconditionally behavior for test harnesses.
-      var runtimeMessageType = typedEnvelope.Payload.GetType();
       if (!_receptorRegistry.HasReceptors(LifecycleStage.PreInboxDetached, work.MessageType)
           && !_receptorRegistry.HasReceptors(LifecycleStage.PreInboxInline, work.MessageType)
-          && !RuntimeHasReceptors(runtimeMessageType, LifecycleStage.PreInboxDetached)
-          && !RuntimeHasReceptors(runtimeMessageType, LifecycleStage.PreInboxInline)) {
+          && !_runtimeHandles(typedEnvelope.Payload, LifecycleStage.PreInboxDetached)
+          && !_runtimeHandles(typedEnvelope.Payload, LifecycleStage.PreInboxInline)) {
         continue;
       }
       var lifecycleContext = new LifecycleExecutionContext {
@@ -730,6 +729,10 @@ public partial class ServiceBusConsumerWorker(
     }
   }
 
+
+  // The payload's own startup handlers, or those a converter kept of what it was (#2837).
+  private bool _runtimeHandles(object? payload, LifecycleStage stage) =>
+    RuntimeHasReceptors(payload?.GetType(), stage) || ConvertedOriginals.HasKept(payload, _runtimeReceptorRegistry, stage);
 
   /// <summary>
   /// Whether any receptor was registered at runtime for this message type at this stage. Internal

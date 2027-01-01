@@ -594,6 +594,9 @@ public partial class PerspectiveRewindLoopTests : EFCoreTestBase {
     services.AddScoped<IPerspectiveCheckpointCompleter>(sp => new EFCorePostgresPerspectiveCheckpointCompleter(sp.GetRequiredService<WorkCoordinationDbContext>()));
     services.AddSingleton<IScopeContextAccessor>(new ScopeContextAccessor());
     services.AddOptions<Whizbang.Core.Configuration.WhizbangCoreOptions>();
+    // The running worker, which a rebuild asks for to keep it off the rows it rewrites; made below, so found when asked.
+    PerspectiveWorker? running = null;
+    services.AddSingleton(_ => running!);
     services.AddPerspectiveRunners();
     EFCoreInfrastructureRegistration.RegisterPerspectiveModel(
       services, typeof(WorkCoordinationDbContext), typeof(Order), "wh_per_order",
@@ -675,6 +678,8 @@ public partial class PerspectiveRewindLoopTests : EFCoreTestBase {
       generationProvider: new DefaultGenerationProvider(),
       perspectiveNotificationListener: new NoOpWorkNotificationListener(),
       governor: PerspectiveWorker.CreateDefaultGovernor(workerOptions));
+
+    running = perspectiveWorker;
 
     return new Pipeline {
       Services = provider,

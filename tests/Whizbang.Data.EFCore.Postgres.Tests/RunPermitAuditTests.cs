@@ -94,6 +94,7 @@ public sealed class RunPermitAuditTests {
     "RegistrationCollisionStartupValidator",
     // Refuses a host that declares a perspective fan-out it could not apply, from its registrations alone (#2620).
     "PerspectiveFanOutWiringValidator",
+    // Refuses a perspective that applies only what a converter replaces, from the host's registrations alone (#2837).
     "ReplacedEventValidator",
     // Refuses a host where a strict perspective has a collective applied to its model, from its registrations alone (#2788).
     "StrictPerspectiveCollectiveValidator",

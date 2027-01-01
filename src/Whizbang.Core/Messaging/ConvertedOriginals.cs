@@ -57,6 +57,16 @@ internal static class ConvertedOriginals {
     return all;
   }
 
+  /// <summary>
+  /// Whether a handler its converters kept of what the message was runs at the stage. A worker that skips a stage nothing
+  /// handles asks this beside the message's own type: a handler registered at startup is in no compile-time list.
+  /// </summary>
+  /// <param name="message">The message being handled, or null.</param>
+  /// <param name="registry">The registry the originals' handlers are found in.</param>
+  /// <param name="stage">The stage.</param>
+  internal static bool HasKept(object? message, IReceptorRegistry registry, LifecycleStage stage) =>
+    _any && message is not null && WithKept(message, [], registry, stage).Count > 0;
+
   private static ReceptorInfo _given(ConvertedOriginal original, ReceptorInfo receptor, List<ReceptorInfo> others) {
     var invoke = receptor.InvokeAsync;
     return receptor with {
