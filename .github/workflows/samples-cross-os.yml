@@ -17,6 +17,9 @@ name: Samples on Windows and macOS
 # caught on the push to develop instead. When GitHub never gives the macOS leg a runner at all, the job fails without
 # running a step; ci-runner-fallback.yml re-runs exactly that case, and a leg that ran a step and failed stays failed.
 #
+# Each leg also writes a project's message contract locks from nothing and compares them, byte for byte, with the committed
+# ones (#3372): a lock is the same file whatever machine writes it, or every contributor on another one would change it.
+#
 # Each leg first runs the sample's own prerequisite check with --build-only, so a runner image that loses a tool the
 # build needs (PowerShell 7, the pinned SDK) fails with the check's message rather than an MSBuild error. Running the
 # sample (containers, the Angular UI) is not part of this job: the macOS runners have no container engine.
@@ -135,3 +138,20 @@ jobs:
             dotnet build $target -c Release --no-restore
             if ($LASTEXITCODE -ne 0) { throw "Build failed: $target" }
           }
+
+      # Git hides a difference in line endings from a diff, so the files are hashed as they are.
+      - name: Write message contract locks, and compare them with the committed ones
+        shell: pwsh
+        run: |
+          $project = 'tests/Whizbang.IndependentDeploy.Fixtures/Contracts.Earlier'
+          $locks = git ls-files -s -- "$project/.whizbang/contracts"
+          if ($locks.Count -lt 10) { throw "Expected the fixture's committed locks, found $($locks.Count)" }
+          Remove-Item -Recurse "$project/.whizbang/contracts"
+          dotnet build $project -c Release -p:WhizbangLockContracts=new
+          if ($LASTEXITCODE -ne 0) { throw 'The locks were not written' }
+          foreach ($entry in $locks) {
+            $committed, $path = ($entry -split '\s+', 4)[1, 3]
+            if (-not (Test-Path $path)) { throw "Not written: $path" }
+            if ((git hash-object --no-filters -- $path) -ne $committed) { throw "Written differently on this machine: $path" }
+          }
+          Write-Host "$($locks.Count) locks are the same, byte for byte."
