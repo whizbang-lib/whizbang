@@ -21,13 +21,17 @@ namespace Whizbang.Testing.Containers;
 /// To remove it: <c>docker rm -f whizbang-test-rabbitmq</c>
 /// </para>
 /// <para>
-/// Usage:
+/// Because it persists, a fixture runs on a virtual host of its own (#2973), so nothing it sends or declares reaches
+/// another suite or outlives it:
 /// <code>
 /// [Before(Test)]
 /// public async Task SetupAsync() {
-///   await SharedRabbitMqContainer.InitializeAsync();
-///   var connectionString = SharedRabbitMqContainer.ConnectionString;
+///   _virtualHost = await SharedRabbitMqContainer.CreateVirtualHostAsync("orders");
+///   var connectionString = _virtualHost.ConnectionString;
 /// }
+///
+/// [After(Test)]
+/// public async Task CleanupAsync() => await _virtualHost.DisposeAsync();
 /// </code>
 /// </para>
 /// </remarks>
@@ -54,10 +58,11 @@ public static class SharedRabbitMqContainer {
 #pragma warning restore S4487
 
   /// <summary>
-  /// Gets the shared RabbitMQ connection string.
+  /// Gets the connection string to the shared broker's default virtual host, which every suite that uses it shares and no
+  /// run cleans up. A fixture takes a virtual host of its own instead (<see cref="CreateVirtualHostAsync"/>).
   /// </summary>
   /// <exception cref="InvalidOperationException">Thrown if container is not initialized.</exception>
-  public static string ConnectionString =>
+  public static string DefaultVirtualHostConnectionString =>
     _connectionString ?? throw new InvalidOperationException("Shared RabbitMQ not initialized. Call InitializeAsync() first.");
 
   /// <summary>
@@ -129,6 +134,22 @@ public static class SharedRabbitMqContainer {
     if (!await TryInitializeAsync(cancellationToken)) {
       throw new SkipTestException("RabbitMQ container is not available (Docker may not be running)");
     }
+  }
+
+  /// <summary>
+  /// Starts or reuses the shared broker and gives the caller a virtual host of its own on it, deleted with everything in it
+  /// when disposed. Skips the test when Docker or RabbitMQ is not available, as <see cref="InitializeOrSkipAsync"/> does.
+  /// </summary>
+  /// <param name="purpose">What the fixture tests, in lowercase letters, digits and hyphens; part of the name.</param>
+  /// <param name="options">The opt-out and the age at which an earlier run's leftover is removed; null for the defaults.</param>
+  /// <param name="cancellationToken">Cancellation token.</param>
+  /// <returns>The virtual host.</returns>
+  /// <tests>tests/Whizbang.Transports.RabbitMQ.Integration.Tests/Containers/RabbitMqTestVirtualHostIntegrationTests.cs:Dispose_DeletesTheHostWithEverythingInItAsync</tests>
+  public static async Task<RabbitMqTestVirtualHost> CreateVirtualHostAsync(
+      string purpose, RabbitMqTestVirtualHostOptions? options = null, CancellationToken cancellationToken = default) {
+    await InitializeOrSkipAsync(cancellationToken);
+    return await RabbitMqTestVirtualHost.CreateAsync(
+      ManagementApiUri, new Uri(DefaultVirtualHostConnectionString), purpose, options, cancellationToken);
   }
 
   /// <summary>

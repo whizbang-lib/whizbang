@@ -302,12 +302,13 @@ public class KeyedPerspectiveRunnerBaseTests {
     await Assert.That(completion.EventsProcessed).IsEqualTo(2);
     await Assert.That(completion.LastEventId).IsEqualTo(second.MessageId.Value);
     await Assert.That(completion.RowChanged).IsTrue();
+    await Assert.That(completion.NothingToReplay).IsFalse();
     await Assert.That(coordinator.Acquired).IsEqualTo(1);
     await Assert.That(store.TransactionStreams).IsEquivalentTo([_stream]);
   }
 
   [Test]
-  public async Task RewindAndRunAsync_AStreamWithNoEvents_DeletesItsRows_AndMovesNoCursorAsync() {
+  public async Task RewindAndRunAsync_AStreamWithNoEvents_KeepsItsRows_MovesNoCursor_AndSaysItFoundNothingAsync() {
     await using var services = _services();
     var store = new RecordingStore();
     var runner = new Runner(services, new InMemoryEventStore(), store);
@@ -319,7 +320,24 @@ public class KeyedPerspectiveRunnerBaseTests {
     await Assert.That(empty.LastEventId).IsEqualTo(Guid.Empty);
     await Assert.That(empty.Status).IsEqualTo(PerspectiveProcessingStatus.None);
     await Assert.That(empty.RowChanged).IsFalse();
-    await Assert.That(withRows.RowChanged).IsTrue().Because("deleting a row is a change");
+    await Assert.That(empty.NothingToReplay).IsTrue();
+    await Assert.That(withRows.RowChanged).IsFalse()
+      .Because("a rewind with nothing to apply leaves the rows as they are (#3464), as an ordinary perspective's row is left");
+    await Assert.That(withRows.NothingToReplay).IsTrue();
+    await Assert.That(store.Rows.Keys).IsEquivalentTo([new KeyedRowKey(_item2)]);
+  }
+
+  [Test]
+  public async Task RunRebuildAsync_AStreamWithNoEvents_StillDeletesItsRowsAsync() {
+    await using var services = _services();
+    var store = new RecordingStore();
+    store.Rows[new KeyedRowKey(_item2)] = new Row { OwnerId = _stream, ItemId = _item2 };
+    var runner = new Runner(services, new InMemoryEventStore(), store);
+
+    var completions = await runner.RunRebuildAsync(_stream, NAME);
+
+    await Assert.That(completions[0].RowChanged).IsTrue().Because("a rebuild reproduces the rows from the stream, and it holds none");
+    await Assert.That(completions[0].NothingToReplay).IsFalse();
     await Assert.That(store.Rows).IsEmpty();
   }
 

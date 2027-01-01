@@ -38,8 +38,7 @@ namespace Whizbang.Transports.RabbitMQ.Integration.Tests;
 /// </summary>
 /// <remarks>
 /// Exchanges are namespace-derived (fixed); isolation on the shared broker comes from
-/// unique queue names (per-test SubscriberName), unique message markers/ids, and
-/// [NotInParallel("RabbitMQ")]. Publishes ride the REAL flip path: OutboxWork →
+/// a virtual host per test (#2973). Publishes ride the REAL flip path: OutboxWork →
 /// TransportPublishStrategy(+NamespaceOutboxStrategy) → marked destination → transport
 /// (passive existence probe — publishers never declare command inbox exchanges).
 /// </remarks>
@@ -53,13 +52,14 @@ public sealed class NamespaceInboxFlipE2ELockTests {
 
   private static readonly JsonSerializerOptions _jsonOptions = JsonContextRegistry.CreateCombinedOptions();
 
+  private RabbitMqTestVirtualHost? _virtualHost;
   private IConnection? _connection;
   private readonly List<IAsyncDisposable> _disposables = [];
 
   [Before(Test)]
   public async Task SetupAsync(CancellationToken cancellationToken) {
-    await SharedRabbitMqContainer.InitializeOrSkipAsync(cancellationToken);
-    _connection = await RabbitMqTestBroker.ConnectAsync(cancellationToken);
+    _virtualHost = await SharedRabbitMqContainer.CreateVirtualHostAsync("namespace-inbox", cancellationToken: cancellationToken);
+    _connection = await RabbitMqTestBroker.ConnectAsync(_virtualHost.ConnectionString, cancellationToken);
   }
 
   [After(Test)]
@@ -81,6 +81,9 @@ public sealed class NamespaceInboxFlipE2ELockTests {
       // Ignore close races on shutdown.
     }
     _connection = null;
+    if (_virtualHost is not null) {
+      await _virtualHost.DisposeAsync();
+    }
   }
 
   // ---------- helpers ----------

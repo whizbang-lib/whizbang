@@ -49,12 +49,12 @@ public sealed class RabbitMqHostRegistrationIntegrationTests {
   [Timeout(RabbitMqTestBroker.TEST_HANG_GUARD_MILLISECONDS)]
   public async Task AddRabbitMQTransport_WithNoPreRegisteredConnection_OpensARealBrokerConnectionAsync(
       CancellationToken cancellationToken) {
-    await SharedRabbitMqContainer.InitializeOrSkipAsync(cancellationToken);
+    await using var virtualHost = await SharedRabbitMqContainer.CreateVirtualHostAsync("host-registration", cancellationToken: cancellationToken);
 
     // Arrange + Act — nothing pre-registers IConnection, so resolving it runs the registration's
     // own factory: the retry wrapper, the ConnectionFactory this library configures, and the
     // recovery-event wire-up.
-    await using var provider = _buildProvider(_ => { });
+    await using var provider = _buildProvider(virtualHost, _ => { });
     var connection = provider.GetRequiredService<IConnection>();
 
     // Assert — open, and genuinely usable rather than merely constructed
@@ -76,13 +76,13 @@ public sealed class RabbitMqHostRegistrationIntegrationTests {
   [Timeout(RabbitMqTestBroker.TEST_HANG_GUARD_MILLISECONDS)]
   public async Task DrainDeadLetterQueue_WithACoordinatorRegistered_ImportsThroughTheSeamAndAcksTheBrokerCopyAsync(
       CancellationToken cancellationToken) {
-    await SharedRabbitMqContainer.InitializeOrSkipAsync(cancellationToken);
+    await using var virtualHost = await SharedRabbitMqContainer.CreateVirtualHostAsync("host-registration", cancellationToken: cancellationToken);
 
     // Arrange — a host container: the registration under test plus a coordinator that can take
     // custody. The quarantine detector is what puts a REAL dead-letter on the DLQ, x-death header
     // and all, rather than a message this test published there by hand.
     var coordinator = new RecordingWorkCoordinator();
-    await using var provider = _buildProvider(services => {
+    await using var provider = _buildProvider(virtualHost, services => {
       services.AddSingleton<IWorkCoordinator>(coordinator);
       services.AddSingleton<IPoisonMessageDetector>(_quarantineEverything());
     });
@@ -133,11 +133,11 @@ public sealed class RabbitMqHostRegistrationIntegrationTests {
   [Timeout(RabbitMqTestBroker.TEST_HANG_GUARD_MILLISECONDS)]
   public async Task DrainDeadLetterQueue_WithNoCoordinatorRegistered_LeavesTheMessageOnTheBrokerDlqAsync(
       CancellationToken cancellationToken) {
-    await SharedRabbitMqContainer.InitializeOrSkipAsync(cancellationToken);
+    await using var virtualHost = await SharedRabbitMqContainer.CreateVirtualHostAsync("host-registration", cancellationToken: cancellationToken);
 
     // The same registration, minus the coordinator — a transport-only host, or one whose data
     // package failed to register.
-    await using var provider = _buildProvider(services =>
+    await using var provider = _buildProvider(virtualHost, services =>
       services.AddSingleton<IPoisonMessageDetector>(_quarantineEverything()));
 
     var exchange = $"dlq-nocustody-{Guid.CreateVersion7():N}";
@@ -174,10 +174,10 @@ public sealed class RabbitMqHostRegistrationIntegrationTests {
   // HELPERS
   // ========================================
 
-  private static ServiceProvider _buildProvider(Action<IServiceCollection> configure) {
+  private static ServiceProvider _buildProvider(RabbitMqTestVirtualHost virtualHost, Action<IServiceCollection> configure) {
     var services = new ServiceCollection();
     services.AddLogging(builder => builder.SetMinimumLevel(LogLevel.Warning));
-    services.AddRabbitMQTransport(SharedRabbitMqContainer.ConnectionString);
+    services.AddRabbitMQTransport(virtualHost.ConnectionString);
     configure(services);
     return services.BuildServiceProvider();
   }

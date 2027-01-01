@@ -84,6 +84,16 @@ public sealed class EFCoreEventStore<TDbContext>(
   /// Projects a (filtered, ordered) pointer query into body-aware rows via LEFT JOIN on
   /// <c>wh_event_body</c>. Apply Where/OrderBy on the pointer query BEFORE calling this.
   /// </summary>
+  /// <remarks>
+  /// #3414: every lookup here is one index probe per row the pointer query returns, in every plan. PostgreSQL guesses a
+  /// stream's length from the distinct stream ids in a sample, many times too long when most events are in long streams,
+  /// and with that guess it answered an <c>EXISTS</c> by hashing the whole event store once per call, and joined the
+  /// bodies by reading the whole body table. A subquery with a <c>LIMIT</c> can be neither hashed nor flattened into a join.
+  /// The body's version test holds for every event and is there for Entity Framework, which turns a correlated
+  /// <c>Take(1)</c> whose only condition is an equality into a <c>row_number()</c> over the whole body table; with a
+  /// condition it cannot make a join key of, it stays a <c>LATERAL ... LIMIT 1</c>, a probe of the body's primary key.
+  /// </remarks>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/EventStoreReadManyCostTests.cs</tests>
   // IDE0031 (use null propagation) is off across this projection: it is an EF Core expression
   // tree, where `b?.Metadata` is a compile error (CS8072, "an expression tree lambda may not
   // contain a null propagating operator"). The explicit null check is the only legal spelling,
@@ -91,9 +101,8 @@ public sealed class EFCoreEventStore<TDbContext>(
 #pragma warning disable IDE0031
   private IQueryable<EventRow> _bodyAwareRows(IQueryable<EventStoreRecord> pointers) =>
     from e in pointers
-    join body in _context.Set<EventBodyRecord>().AsNoTracking()
-      on e.Id equals body.EventId into bodies
-    from b in bodies.DefaultIfEmpty()
+    from b in _context.Set<EventBodyRecord>().AsNoTracking()
+      .Where(body => body.EventId == e.Id && e.Version >= 0).Take(1).DefaultIfEmpty()
     select new EventRow {
       Id = e.Id,
       StreamId = e.StreamId,
@@ -102,7 +111,8 @@ public sealed class EFCoreEventStore<TDbContext>(
       // The first event in its stream (#1878): version 0, or version 1 when the stream holds no version 0. The
       // lookup is a probe of the (stream_id, version) unique index, made for version-1 rows only.
       IsFirstInStream = e.Version == 0
-        || (e.Version == 1 && !_context.Set<EventStoreRecord>().Any(z => z.StreamId == e.StreamId && z.Version == 0)),
+        || (e.Version == 1 && _context.Set<EventStoreRecord>().Where(z => z.StreamId == e.StreamId && z.Version == 0)
+          .Select(z => (int?)z.Version).FirstOrDefault() == null),
       CommitSequence = e.CommitSequence,
       OriginServiceId = e.OriginServiceId,
       OriginCommitSequence = e.OriginCommitSequence,
@@ -593,9 +603,15 @@ public sealed class EFCoreEventStore<TDbContext>(
     var ids = anchorsByStream.Keys.ToArray();
     var anchorIds = anchorsByStream.Values.SelectMany(a => a).Distinct().ToArray();
     var events = _context.Set<EventStoreRecord>().AsNoTracking();
-    var pointers = events.Where(e => ids.Contains(e.StreamId)
-      && (anchorIds.Contains(e.Id)
-        || e.Version > events.Where(a => a.StreamId == e.StreamId && anchorIds.Contains(a.Id)).Min(a => (int?)a.Version)));
+    // Each stream's floor is found once and joined (#3414). Asked for inside the filter it was asked for every event, and a
+    // generic plan answered it by looking up every anchor of the batch each time.
+    var floorOf = events.Where(a => ids.Contains(a.StreamId) && anchorIds.Contains(a.Id))
+      .GroupBy(a => a.StreamId)
+      .Select(g => new { StreamId = g.Key, Version = g.Min(a => a.Version) });
+    var pointers = from e in events
+                   join floor in floorOf on e.StreamId equals floor.StreamId
+                   where e.Version >= floor.Version
+                   select e;
     var rows = await _bodyAwareRows(pointers.OrderBy(e => e.StreamId).ThenBy(e => e.Version).ThenBy(e => e.Id))
       .ToListAsync(cancellationToken);
     var held = rows.Where(r => anchorIds.Contains(r.Id)).ToDictionary(r => r.Id, r => (r.StreamId, r.Version));

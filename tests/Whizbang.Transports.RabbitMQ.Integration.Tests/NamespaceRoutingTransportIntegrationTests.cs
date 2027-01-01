@@ -31,16 +31,15 @@ namespace Whizbang.Transports.RabbitMQ.Integration.Tests;
 [NotInParallel("RabbitMQ")]
 [System.Diagnostics.CodeAnalysis.SuppressMessage("Design", "CA1001:Types that own disposable fields should be disposable", Justification = "#2468: the [After(Test)] hook disposes them, the fixture's one teardown; a disposable fixture would be disposed by TUnit a second time.")]
 public sealed class NamespaceRoutingTransportIntegrationTests {
+  private RabbitMqTestVirtualHost? _virtualHost;
   private IConnection? _connection;
   private RabbitMQChannelPool? _channelPool;
   private RabbitMQTransport? _transport;
 
   [Before(Test)]
   public async Task SetupAsync(CancellationToken cancellationToken) {
-    // Initialize shared container once for all tests
-    await SharedRabbitMqContainer.InitializeOrSkipAsync(cancellationToken);
-
-    _connection = await RabbitMqTestBroker.ConnectAsync(cancellationToken);
+    _virtualHost = await SharedRabbitMqContainer.CreateVirtualHostAsync("namespace-routing", cancellationToken: cancellationToken);
+    _connection = await RabbitMqTestBroker.ConnectAsync(_virtualHost.ConnectionString, cancellationToken);
     _channelPool = new RabbitMQChannelPool(_connection, maxChannels: 5);
 
     // Use JsonContextRegistry to get combined options with all registered types
@@ -60,35 +59,7 @@ public sealed class NamespaceRoutingTransportIntegrationTests {
   }
 
   [After(Test)]
-  public Task CleanupAsync() {
-    // Fire-and-forget cleanup to avoid test hanging on connection close
-    var transport = _transport;
-    var channelPool = _channelPool;
-    var connection = _connection;
-
-    _transport = null;
-    _channelPool = null;
-    _connection = null;
-
-    _ = Task.Run(async () => {
-      try {
-        if (transport != null) {
-          await transport.DisposeAsync();
-        }
-
-        channelPool?.Dispose();
-
-        if (connection != null) {
-          await connection.CloseAsync();
-          connection.Dispose();
-        }
-      } catch {
-        // Ignore cleanup errors
-      }
-    }, CancellationToken.None);
-
-    return Task.CompletedTask;
-  }
+  public Task CleanupAsync() => RabbitMqTestTeardown.EndAsync(_virtualHost, _connection, _channelPool);
 
   // ========================================
   // REAL RABBITMQ TRANSPORT TESTS

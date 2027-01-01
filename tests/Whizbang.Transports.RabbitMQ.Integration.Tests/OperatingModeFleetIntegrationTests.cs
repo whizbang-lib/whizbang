@@ -112,12 +112,11 @@ public sealed class OperatingModeFleetIntegrationTests {
   [Test]
   [Timeout(120_000)]
   public async Task RequestFleetAsync_TightensEveryService_AndEachEmitsOperatingModeChanged_OnRabbitMqAsync(CancellationToken cancellationToken) {
-    await SharedRabbitMqContainer.InitializeOrSkipAsync(cancellationToken);
     var run = Guid.NewGuid().ToString("N")[..8];
     // A fleet request reaches every service bound to the broker-wide control topic: on the shared broker's default virtual
     // host that is every other suite's services too, and the durable queues this test declares would keep collecting every
     // later suite's requests. The test runs on a virtual host of its own, deleted with everything in it when it is done.
-    await using var broker = await RabbitMqTestVirtualHost.CreateAsync("opm-" + run, cancellationToken);
+    await using var broker = await SharedRabbitMqContainer.CreateVirtualHostAsync("operating-mode", cancellationToken: cancellationToken);
     await using var alpha = await _startAsync("opm-alpha-" + run, OperatingModes.NORMAL, broker.ConnectionString);
     // Already Isolated: its messaging is held, and its control topic is still consumed.
     await using var beta = await _startAsync("opm-beta-" + run, OperatingModes.ISOLATED, broker.ConnectionString);

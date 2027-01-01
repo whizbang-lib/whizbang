@@ -150,7 +150,7 @@ public class PerspectiveRunnerRegistryGenerator : IIncrementalGenerator {
         ? singleStreamInterfaces[0].TypeArguments[0]
         : globalInterfaces[0].TypeArguments[0];
 
-    if (!_modelHasStreamIdAttribute(modelType)) {
+    if (ModelStreamId.Find(modelType) is null) {
       // Cannot generate runner without StreamId - skip silently
       return null;
     }
@@ -231,16 +231,6 @@ public class PerspectiveRunnerRegistryGenerator : IIncrementalGenerator {
   private static bool _allowsMixedEphemeralAndSourced(INamedTypeSymbol perspective) =>
     perspective.GetAttributes().Any(a => string.Equals(
       TypeNameUtilities.SimpleNameOrNull(a.AttributeClass), "DangerouslyAllowMixedEphemeralAndSourcedEventsAttribute", StringComparison.Ordinal));
-
-  /// <summary>
-  /// Checks if the model type has a property with the [StreamId] attribute.
-  /// </summary>
-  private static bool _modelHasStreamIdAttribute(ITypeSymbol modelType) {
-    return modelType.GetMembers()
-        .OfType<IPropertySymbol>()
-        .Any(property => property.GetAttributes()
-            .Any(a => TypeNameUtilities.IsNamed(a.AttributeClass, "Whizbang.Core.StreamIdAttribute")));
-  }
 
   /// <summary>
   /// Extracts event types from perspective interfaces in both runtime and code-gen formats.

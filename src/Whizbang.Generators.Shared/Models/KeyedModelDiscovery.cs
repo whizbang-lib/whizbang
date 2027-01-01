@@ -45,7 +45,6 @@ public sealed record KeyedModelInfo(
 /// <tests>tests/Whizbang.Generators.Tests/KeyedPerspectiveSchemaGenerationTests.cs</tests>
 public static class KeyedModelDiscovery {
   private const string ROW_KEY_ATTRIBUTE = "Whizbang.Core.Perspectives.RowKeyAttribute";
-  private const string STREAM_ID_ATTRIBUTE = "Whizbang.Core.StreamIdAttribute";
   private const string KEYED_PERSPECTIVE = "Whizbang.Core.Perspectives.IKeyedPerspective<TModel>";
   private const string PHYSICAL_FIELD_ATTRIBUTE = "Whizbang.Core.Perspectives.PhysicalFieldAttribute";
   private const string VECTOR_FIELD_ATTRIBUTE = "Whizbang.Core.Perspectives.VectorFieldAttribute";
@@ -63,15 +62,14 @@ public static class KeyedModelDiscovery {
   /// <param name="model">A perspective model.</param>
   /// <returns>True for a keyed model.</returns>
   public static bool HasRowKeys(ITypeSymbol model) =>
-    _properties(model).Any(static p => _rowKeyOf(p) is not null);
+    ModelStreamId.PropertiesOf(model).Any(static p => _rowKeyOf(p) is not null);
 
   /// <summary>The model's stream id and row-key parts, and the first reason a runner cannot be built from them.</summary>
   /// <param name="model">A keyed perspective's model.</param>
   /// <returns>What the model declares.</returns>
   public static KeyedModelInfo From(ITypeSymbol model) {
-    var properties = _properties(model).ToList();
-    var streamId = properties.FirstOrDefault(static p =>
-      p.GetAttributes().Any(static a => TypeNameUtilities.IsNamed(a.AttributeClass, STREAM_ID_ATTRIBUTE)));
+    var properties = ModelStreamId.PropertiesOf(model).ToList();
+    var streamId = ModelStreamId.Find(model);
     var keyed = properties.Select(static p => (Property: p, RowKey: _rowKeyOf(p))).Where(static k => k.RowKey is not null).ToList();
     var parts = keyed
       .Select(static k => new RowKeyPartInfo(
@@ -203,16 +201,4 @@ public static class KeyedModelDiscovery {
 
   private static AttributeData? _rowKeyOf(IPropertySymbol property) =>
     property.GetAttributes().FirstOrDefault(static a => TypeNameUtilities.IsNamed(a.AttributeClass, ROW_KEY_ATTRIBUTE));
-
-  // The model's own and inherited instance properties, a derived declaration first.
-  private static IEnumerable<IPropertySymbol> _properties(ITypeSymbol model) {
-    var seen = new HashSet<string>(StringComparer.Ordinal);
-    for (var type = model; type is not null; type = type.BaseType) {
-      foreach (var property in type.GetMembers().OfType<IPropertySymbol>()) {
-        if (!property.IsStatic && !property.IsIndexer && seen.Add(property.Name)) {
-          yield return property;
-        }
-      }
-    }
-  }
 }

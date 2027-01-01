@@ -157,6 +157,51 @@ public class StrandedSagaSweepStepTests {
       .Because("the maintenance cycle runs registered steps; registering twice would sweep twice");
   }
 
+  /// <summary>
+  /// A service that registers sagas but has no dispatcher sweeps in silence (#3441): the default emitter publishes
+  /// through the dispatcher, so without one there is no emitter, and the steps that arm reclaims have nothing to do.
+  /// </summary>
+  [Test]
+  [NotInParallel(ProcessWideSagaNamespace.NOT_IN_PARALLEL_KEY)]
+  public async Task Step_SagasRegisteredAndNoDispatcher_SweepsWithNothingLoggedAsync() {
+    using var processWide = new ProcessWideSagaNamespace();   // AddWhizbangSagas sets the process-wide namespace
+    var services = new ServiceCollection();
+    services.AddLogging();
+    services.AddSingleton<IWorkCoordinator>(new PendingCoordinator(new HashSet<Guid>()));
+    services.AddWhizbangSagas();
+    await using var provider = services.BuildServiceProvider();
+    await using var scope = provider.CreateAsyncScope();
+    var log = new LogSink();
+
+    await new StrandedSagaSweepStep(log).RunAsync(scope.ServiceProvider, CancellationToken.None);
+
+    await Assert.That(log.Entries).IsEmpty()
+      .Because("a service with no dispatcher has nothing to publish a reclaim through, and warned about it every cycle");
+  }
+
+  /// <summary>
+  /// An application's own emitter needs no dispatcher, so a service with one and no dispatcher still has its closed runs
+  /// released and scanned through it (#3441).
+  /// </summary>
+  [Test]
+  [NotInParallel(ProcessWideSagaNamespace.NOT_IN_PARALLEL_KEY)]
+  public async Task Step_ApplicationsOwnEmitterAndNoDispatcher_StillReleasesAndScansAsync() {
+    using var processWide = new ProcessWideSagaNamespace();
+    var emitter = new CountingEmitter();
+    var services = new ServiceCollection();
+    services.AddLogging();
+    services.AddWhizbangSagas();
+    services.AddSingleton<ISagaEventEmitter>(emitter);
+    await using var provider = services.BuildServiceProvider();
+    await using var scope = provider.CreateAsyncScope();
+    var log = new LogSink();
+
+    await new StrandedSagaSweepStep(log).RunAsync(scope.ServiceProvider, CancellationToken.None);
+
+    await Assert.That((emitter.Releases, emitter.Scans)).IsEqualTo((1, 1));
+    await Assert.That(log.Entries).IsEmpty();
+  }
+
   // ── Test doubles ───────────────────────────────────────────────────────
 
   private sealed class AskingParticipant(string name, IReadOnlyList<Guid> ids) : ISagaWatchdogParticipant {
@@ -205,6 +250,23 @@ public class StrandedSagaSweepStepTests {
     public Task<WatchdogTickOutcome> TryRecoverViaWatchdogTickAsync(SagaCompletionWatchdogTickEvent tick, CancellationToken cancellationToken)
       => Task.FromResult(WatchdogTickOutcome.ReArmed);
     public Task<int> ArmStrandedSagasAsync(ISagaWakeLookup wakes, CancellationToken cancellationToken) => Task.FromException<int>(ex);
+  }
+
+  private sealed class CountingEmitter : ISagaEventEmitter {
+    public int Releases { get; private set; }
+    public int Scans { get; private set; }
+    public Task PublishAsync<TEvent>(TEvent eventData) where TEvent : IEvent => Task.CompletedTask;
+    public Task<bool> PublishOnceAsync<TEvent>(string claimKey, TEvent eventData, CancellationToken cancellationToken)
+      where TEvent : IEvent => Task.FromResult(true);
+    public Task<IReadOnlyList<UnarmedClosedRun>?> ReleaseDeadLetteredReclaimsAsync(
+        IReadOnlyCollection<string> sagaNames, int limit, int maxRearms, CancellationToken cancellationToken) {
+      Releases++;
+      return Task.FromResult<IReadOnlyList<UnarmedClosedRun>?>(null);
+    }
+    public Task<ClosedRunScan?> ScanClosedRunsAsync(string? after, int window, CancellationToken cancellationToken) {
+      Scans++;
+      return Task.FromResult<ClosedRunScan?>(null);
+    }
   }
 
   private sealed class PendingCoordinator(IReadOnlySet<Guid> pending) : IWorkCoordinator {

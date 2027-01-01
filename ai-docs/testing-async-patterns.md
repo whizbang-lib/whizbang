@@ -88,7 +88,8 @@ public async Task SetupAsync() {
 }
 ```
 
-**`SharedRabbitMqContainer`** - Shared RabbitMQ container.
+**`SharedRabbitMqContainer`** - Shared RabbitMQ container. Take a virtual host of your own on it with
+`CreateVirtualHostAsync` and dispose it after the test (`test-containers.md`).
 
 ### Whizbang.Testing.Observability
 

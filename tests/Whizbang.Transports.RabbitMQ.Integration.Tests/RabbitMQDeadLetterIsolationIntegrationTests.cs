@@ -42,17 +42,17 @@ public sealed class RabbitMQDeadLetterIsolationIntegrationTests {
   [Timeout(RabbitMqTestBroker.TEST_HANG_GUARD_MILLISECONDS)]
   public async Task PoisonFromOneSubscriber_LandsOnlyInItsOwnDeadLetterQueueAndStoreAsync(
       CancellationToken cancellationToken) {
-    await SharedRabbitMqContainer.InitializeOrSkipAsync(cancellationToken);
+    await using var virtualHost = await SharedRabbitMqContainer.CreateVirtualHostAsync("dead-letter-isolation", cancellationToken: cancellationToken);
 
     // Arrange: two services subscribed to the same exchange. The owner quarantines every message, so it dead-letters
     // the poison; the bystander handles it normally.
     var ownerStore = new RecordingWorkCoordinator();
     var bystanderStore = new RecordingWorkCoordinator();
-    await using var owner = _buildProvider(services => {
+    await using var owner = _buildProvider(virtualHost, services => {
       services.AddSingleton<IWorkCoordinator>(ownerStore);
       services.AddSingleton<IPoisonMessageDetector>(new QuarantineEveryMessage());
     });
-    await using var bystander = _buildProvider(services => services.AddSingleton<IWorkCoordinator>(bystanderStore));
+    await using var bystander = _buildProvider(virtualHost, services => services.AddSingleton<IWorkCoordinator>(bystanderStore));
 
     var exchange = $"dlq-isolation-{Guid.CreateVersion7():N}";
     var ownerSubscriber = $"owner-{Guid.CreateVersion7():N}";
@@ -76,13 +76,13 @@ public sealed class RabbitMQDeadLetterIsolationIntegrationTests {
       await _awaitOnDeadLetterQueueAsync(owner, ownerDlq, messageId, cancellationToken);
 
       // Assert: each dead-letter queue is reachable only through its own key on the direct dead-letter exchange.
-      await Assert.That(await RabbitMqManagementProbe.ExchangeTypeAsync(deadLetterExchange, cancellationToken))
+      await Assert.That(await RabbitMqManagementProbe.ExchangeTypeAsync(virtualHost, deadLetterExchange, cancellationToken))
         .IsEqualTo("direct")
         .Because("a direct dead-letter exchange routes each dead-lettered message by its queue's own key");
-      await Assert.That(await RabbitMqManagementProbe.QueueBindingsAsync(bystanderDlq, cancellationToken))
+      await Assert.That(await RabbitMqManagementProbe.QueueBindingsAsync(virtualHost, bystanderDlq, cancellationToken))
         .IsEquivalentTo([(deadLetterExchange, bystanderDlq)])
         .Because("the bystander's DLQ must be bound only on its own key, so the owner's poison can never reach it");
-      await Assert.That(await RabbitMqManagementProbe.QueueBindingsAsync(ownerDlq, cancellationToken))
+      await Assert.That(await RabbitMqManagementProbe.QueueBindingsAsync(virtualHost, ownerDlq, cancellationToken))
         .IsEquivalentTo([(deadLetterExchange, ownerDlq)]);
 
       // ...and so only the owner's dead-letter store takes custody of it.
@@ -107,10 +107,10 @@ public sealed class RabbitMQDeadLetterIsolationIntegrationTests {
   // HELPERS
   // ========================================
 
-  private static ServiceProvider _buildProvider(Action<IServiceCollection> configure) {
+  private static ServiceProvider _buildProvider(RabbitMqTestVirtualHost virtualHost, Action<IServiceCollection> configure) {
     var services = new ServiceCollection();
     services.AddLogging(builder => builder.SetMinimumLevel(LogLevel.Warning));
-    services.AddRabbitMQTransport(SharedRabbitMqContainer.ConnectionString);
+    services.AddRabbitMQTransport(virtualHost.ConnectionString);
     configure(services);
     return services.BuildServiceProvider();
   }

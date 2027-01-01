@@ -60,12 +60,13 @@ public sealed class RoleCatalog {
   private readonly List<RoleDeclaration> _prefixes = [];
 
   /// <summary>
-  /// The framework's own roles: the migrator and the perspective-rebuild family are held for one unit of work; the
+  /// The framework's own roles: the migrator, the lifecycle replay and the perspective-rebuild family are held for one unit of work; the
   /// maintainer, the commit-order stamper and the partition assigner are held for a tenure by one loop each.
   /// </summary>
   public static IReadOnlyList<RoleDeclaration> FrameworkRoles { get; } = [
     new(StartupDuties.MIGRATOR, RoleKind.Episodic),
     new(StartupDuties.MAINTAINER, RoleKind.Standing),
+    new(StartupDuties.LIFECYCLE_REPLAY, RoleKind.Episodic),
     new(CommitOrderStamperOptions.ROLE, RoleKind.Standing),
     new(PartitionAssignerOptions.ROLE, RoleKind.Standing),
     new(PerspectiveRebuildDuty.DUTY_PREFIX, RoleKind.Episodic, isPrefix: true),

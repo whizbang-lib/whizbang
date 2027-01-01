@@ -43,7 +43,7 @@ public class EFCoreStoredScopeReadBackTests : EFCoreTestBase {
     var coordinator = new EFCoreWorkCoordinator<WorkCoordinationDbContext>(
       dbContext, _jsonOptions, NullLogger<EFCoreWorkCoordinator<WorkCoordinationDbContext>>.Instance);
 
-    var orphans = await coordinator.GetOrphanedLifecycleEventsAsync(
+    var orphans = await coordinator.OrphansOfTheLastAsync(
       new Dictionary<string, IReadOnlyList<string>> { [eventType] = [PERSPECTIVE] }, TimeSpan.FromHours(1));
 
     await Assert.That(orphans).Count().IsEqualTo(1)

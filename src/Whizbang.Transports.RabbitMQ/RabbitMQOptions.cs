@@ -42,6 +42,23 @@ public class RabbitMQOptions {
   public int MaxChannels { get; set; } = 10;
 
   /// <summary>
+  /// How long a publish waits for the broker to confirm it. The broker confirms a persistent message once it is stored in
+  /// every queue it was routed to; a publish it refuses, or does not confirm in this time, is a failed publish that the
+  /// outbox retries (#3369). A message the broker stored but could not confirm in time is therefore sent again, and the
+  /// receiving inbox drops the copy by its message id.
+  /// <para>
+  /// In a bulk publish the time starts again at each confirm, so it bounds how long the broker may stay silent, not how
+  /// long the whole batch takes. Zero or less waits without a limit.
+  /// </para>
+  /// Default: 30 seconds
+  /// </summary>
+  /// <docs>messaging/transports/rabbitmq</docs>
+  /// <tests>tests/Whizbang.Transports.RabbitMQ.Component.Tests/RabbitMQPublisherConfirmTests.cs:PublishAsync_NoConfirmInTime_FailsAsync</tests>
+  /// <tests>tests/Whizbang.Transports.RabbitMQ.Component.Tests/RabbitMQPublisherConfirmTests.cs:PublishBatchAsync_EachConfirmStartsTheWaitAgainAsync</tests>
+  /// <tests>tests/Whizbang.Transports.RabbitMQ.Component.Tests/RabbitMQPublisherConfirmTests.cs:PublishAsync_NoLimit_WaitsUntilConfirmedAsync</tests>
+  public TimeSpan PublishConfirmTimeout { get; set; } = TimeSpan.FromSeconds(30);
+
+  /// <summary>
   /// How many times a single failing message is redelivered before being moved to the dead-letter queue.
   /// Each time a message handler throws an exception, the message is NACKed and requeued.
   /// A <c>x-delivery-count</c> header tracks how many times the message has been delivered.

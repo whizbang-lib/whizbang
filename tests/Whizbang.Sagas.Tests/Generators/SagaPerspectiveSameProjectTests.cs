@@ -15,8 +15,11 @@ namespace Whizbang.Sagas.Tests.Generators;
 
 /// <summary>A saga run's row, projected in the same project that declares the saga (#2745).</summary>
 public class SameProjectSagaRun : BaseSagaModel {
-  /// <summary>The run's stream: the saga id every event of the run is stored on.</summary>
-  [StreamId]
+  /// <summary>
+  /// The run's stream: the saga id every event of the run is stored on. Named here rather than read from
+  /// <see cref="BaseSagaModel.Id"/>, as a model written before that was the stream id does (#2746).
+  /// </summary>
+  [StreamId(Override = true)]
   public Guid RunId { get; set; }
 }
 

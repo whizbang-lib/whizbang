@@ -134,6 +134,14 @@ public static class SharedFixtureSource {
   }
 
   /// <summary>
+  /// Fails the calling test at once when the shared emulator has started to refuse everything, instead of letting it time out
+  /// (#3381). Runs before every test of the assembly; it costs nothing before the emulator starts or while it works.
+  /// </summary>
+  [BeforeEvery(Test)]
+  public static Task FailWhenTheEmulatorIsStuckAsync(CancellationToken cancellationToken) =>
+    _sharedEmulator?.EnsureUsableAsync(cancellationToken) ?? Task.CompletedTask;
+
+  /// <summary>
   /// How long the emulator's images may take to download: the start deadline every container start has
   /// (<see cref="ReaperFreeContainers.DefaultStartDeadline"/>). The images come from mcr.microsoft.com, which the CI image
   /// mirror does not cover (#3127).

@@ -13,7 +13,7 @@ public static class SharedRabbitMqFixtureSource {
   private static bool _initialized;
 
   public static string RabbitMqConnectionString =>
-    SharedRabbitMqContainer.ConnectionString;
+    SharedRabbitMqContainer.DefaultVirtualHostConnectionString;
 
   public static string PostgresConnectionString =>
     SharedPostgresContainer.ConnectionString;

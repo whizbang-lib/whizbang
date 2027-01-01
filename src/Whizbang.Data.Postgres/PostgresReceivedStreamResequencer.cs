@@ -228,8 +228,9 @@ public sealed partial class PostgresReceivedStreamResequencer(
   private readonly record struct WouldRewind(int Rewinds, int Snapshots, IReadOnlyList<string> Perspectives);
 
   /// <summary>
-  /// What re-sequencing each stream rewinds and removes: its perspective cursors, by name (#3256), and (#3134) its
-  /// snapshots at the lowest version its plan moves or above, or with no version, the ones the apply removes.
+  /// What re-sequencing each stream rewinds and removes: its cursors of the perspectives that read an event at or after the
+  /// lowest version its plan moves (<c>_wh_resequence_rewinds</c>, #3464), by name (#3256), and (#3134) those perspectives'
+  /// snapshots at that version or above, or with no version, the ones the apply removes.
   /// </summary>
   private async Task<SortedDictionary<Guid, WouldRewind>> _wouldRewindAsync(
       NpgsqlConnection connection, NpgsqlTransaction? transaction, Dictionary<Guid, IReadOnlyList<ResequencedEvent>> plans,
@@ -239,9 +240,12 @@ public sealed partial class PostgresReceivedStreamResequencer(
       return counts;
     }
     await using var command = new WhizbangNpgsqlCommand(
-      $"SELECT t.s, ARRAY(SELECT c.perspective_name::text FROM {_prefix}wh_perspective_cursors c WHERE c.stream_id = t.s "
-      + "AND c.perspective_name <> '__collective__' ORDER BY c.perspective_name), "
-      + $"(SELECT count(*)::int FROM {_prefix}wh_perspective_snapshots sn WHERE sn.stream_id = t.s "
+      // #3464: the perspectives the apply rewinds, by its own rule: those that read an event at or after the first moved one.
+      $"WITH rewinds AS MATERIALIZED (SELECT r.stream_id, r.perspective_name FROM {_prefix}_wh_resequence_rewinds($1, $2) r) "
+      + $"SELECT t.s, ARRAY(SELECT c.perspective_name::text FROM {_prefix}wh_perspective_cursors c "
+      + "JOIN rewinds r ON r.stream_id = c.stream_id AND r.perspective_name = c.perspective_name WHERE c.stream_id = t.s ORDER BY c.perspective_name), "
+      + $"(SELECT count(*)::int FROM {_prefix}wh_perspective_snapshots sn "
+      + "JOIN rewinds r ON r.stream_id = sn.stream_id AND r.perspective_name = sn.perspective_name WHERE sn.stream_id = t.s "
       + "AND (sn.snapshot_version IS NULL OR sn.snapshot_version >= t.first_moved)) FROM unnest($1, $2) AS t(s, first_moved)",
       connection, transaction);
     command.Parameters.Add(new NpgsqlParameter { Value = plans.Keys.ToArray(), NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Uuid });

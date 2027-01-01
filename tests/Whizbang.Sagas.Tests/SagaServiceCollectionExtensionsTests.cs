@@ -107,12 +107,57 @@ public class SagaServiceCollectionExtensionsTests {
   public async Task AddWhizbangSagas_NoEmitterRegistered_RegistersTheDispatcherBackedOneAsync() {
     using var namespaceScope = SagaItemStreams.ResetAppDefaultNamespaceForTesting();
     var services = new ServiceCollection();
+    services.AddSingleton<Whizbang.Core.IDispatcher>(new RecordingDispatcher());
     services.AddWhizbangSagas();
+    await using var sp = services.BuildServiceProvider();
+    await using var scope = sp.CreateAsyncScope();
 
-    var registration = services.Single(d => d.ServiceType == typeof(Whizbang.Sagas.Services.ISagaEventEmitter));
+    var emitter = scope.ServiceProvider.GetRequiredService<Whizbang.Sagas.Services.ISagaEventEmitter>();
 
-    await Assert.That(registration.ImplementationType).IsEqualTo(typeof(Whizbang.Sagas.Services.DispatcherSagaEventEmitter));
-    await Assert.That(registration.Lifetime).IsEqualTo(ServiceLifetime.Scoped);
+    await Assert.That(emitter).IsTypeOf<Whizbang.Sagas.Services.DispatcherSagaEventEmitter>();
+    await Assert.That(services.Single(d => d.ServiceType == typeof(Whizbang.Sagas.Services.ISagaEventEmitter)).Lifetime)
+      .IsEqualTo(ServiceLifetime.Scoped);
+  }
+
+  /// <summary>
+  /// With no dispatcher there is no default emitter, so code that asks whether there is one is told no instead of
+  /// failing (#3441). The dispatcher may be registered after the sagas are.
+  /// </summary>
+  [Test]
+  public async Task AddWhizbangSagas_NoDispatcher_HasNoEmitter_AndOneRegisteredLaterBringsItAsync() {
+    using var namespaceScope = SagaItemStreams.ResetAppDefaultNamespaceForTesting();
+    var services = new ServiceCollection();
+    services.AddWhizbangSagas();
+    await using (var without = services.BuildServiceProvider()) {
+      await using var scope = without.CreateAsyncScope();
+      await Assert.That(scope.ServiceProvider.GetService<Whizbang.Sagas.Services.ISagaEventEmitter>()).IsNull();
+    }
+
+    services.AddSingleton<Whizbang.Core.IDispatcher>(new RecordingDispatcher());
+    await using var with = services.BuildServiceProvider();
+    await using var withScope = with.CreateAsyncScope();
+
+    await Assert.That(withScope.ServiceProvider.GetService<Whizbang.Sagas.Services.ISagaEventEmitter>()).IsNotNull();
+  }
+
+  /// <summary>
+  /// A saga service cannot run without an emitter, so resolving one in a host with no dispatcher still fails, and the
+  /// message says what is missing (#3441).
+  /// </summary>
+  [Test]
+  public async Task SagaService_NoDispatcherAndNoEmitter_FailsNamingTheDispatcherAsync() {
+    using var namespaceScope = SagaItemStreams.ResetAppDefaultNamespaceForTesting();
+    var services = new ServiceCollection();
+    services.AddLogging();
+    services.AddSagaService<SagaRegistrationDefaultsTests.HandWrittenSaga>(SagaRegistrationDefaultsTests.HandWrittenSaga.NAME, TimeSpan.FromHours(1));
+    await using var sp = services.BuildServiceProvider();
+    await using var scope = sp.CreateAsyncScope();
+
+    var thrown = await Assert.That(() => scope.ServiceProvider.GetRequiredService<SagaRegistrationDefaultsTests.HandWrittenSaga>())
+      .ThrowsExactly<ArgumentNullException>();
+
+    await Assert.That(thrown!.ParamName).IsEqualTo("emitter");
+    await Assert.That(thrown.Message).Contains(nameof(Whizbang.Core.IDispatcher));
   }
 
   private sealed class ConsumerEmitter : Whizbang.Sagas.Services.ISagaEventEmitter {

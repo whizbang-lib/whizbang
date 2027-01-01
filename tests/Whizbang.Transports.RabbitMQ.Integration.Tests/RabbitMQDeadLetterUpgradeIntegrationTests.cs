@@ -18,6 +18,8 @@ using Whizbang.Testing.Transport;
 
 #pragma warning disable CA1707 // Identifiers should not contain underscores (test method names use underscores by convention)
 
+#pragma warning disable TUnit0023 // The [After(Test)] hook hands the pool to RabbitMqTestTeardown, which disposes it
+
 namespace Whizbang.Transports.RabbitMQ.Integration.Tests;
 
 /// <summary>
@@ -33,26 +35,19 @@ namespace Whizbang.Transports.RabbitMQ.Integration.Tests;
 [NotInParallel("RabbitMQ")]
 [System.Diagnostics.CodeAnalysis.SuppressMessage("Design", "CA1001:Types that own disposable fields should be disposable", Justification = "The [After(Test)] hook disposes them, this suite's one teardown.")]
 public sealed class RabbitMQDeadLetterUpgradeIntegrationTests {
+  private RabbitMqTestVirtualHost? _virtualHost;
   private IConnection? _connection;
   private RabbitMQChannelPool? _channelPool;
 
   [Before(Test)]
   public async Task SetupAsync(CancellationToken cancellationToken) {
-    await SharedRabbitMqContainer.InitializeOrSkipAsync(cancellationToken);
-    _connection = await RabbitMqTestBroker.ConnectAsync(cancellationToken);
+    _virtualHost = await SharedRabbitMqContainer.CreateVirtualHostAsync("dead-letter-upgrade", cancellationToken: cancellationToken);
+    _connection = await RabbitMqTestBroker.ConnectAsync(_virtualHost.ConnectionString, cancellationToken);
     _channelPool = new RabbitMQChannelPool(_connection, maxChannels: 5);
   }
 
   [After(Test)]
-  public async Task CleanupAsync() {
-    _channelPool?.Dispose();
-    if (_connection is not null) {
-      await _connection.CloseAsync();
-      _connection.Dispose();
-    }
-    _channelPool = null;
-    _connection = null;
-  }
+  public Task CleanupAsync() => RabbitMqTestTeardown.EndAsync(_virtualHost, _connection, _channelPool);
 
   [Test]
   [Timeout(RabbitMqTestBroker.TEST_HANG_GUARD_MILLISECONDS)]
@@ -65,14 +60,14 @@ public sealed class RabbitMQDeadLetterUpgradeIntegrationTests {
     var awaiter = new MessageIdAwaiter(envelope.MessageId.ToString());
     var subscription = await transport.SubscribeRetryingTimeoutsAsync(awaiter.Handler, _destination(exchange, subscriber), ct);
     try {
-      var arguments = await RabbitMqManagementProbe.QueueArgumentsAsync(queue, ct);
+      var arguments = await RabbitMqManagementProbe.QueueArgumentsAsync(_virtualHost!, queue, ct);
       await Assert.That(arguments!["x-dead-letter-exchange"]).IsEqualTo($"{exchange}.dlx.direct");
       await Assert.That(arguments["x-dead-letter-routing-key"]).IsEqualTo(dlq)
         .Because("the empty queue was deleted and re-declared with the per-queue dead-letter route");
-      await Assert.That(await RabbitMqManagementProbe.QueueBindingsAsync(dlq, ct))
+      await Assert.That(await RabbitMqManagementProbe.QueueBindingsAsync(_virtualHost!, dlq, ct))
         .IsEquivalentTo([($"{exchange}.dlx.direct", dlq)])
         .Because("the DLQ leaves the earlier fanout, or other subscribers' poison would still be copied into it");
-      await Assert.That(await RabbitMqManagementProbe.ExchangeTypeAsync($"{exchange}.dlx", ct)).IsNull()
+      await Assert.That(await RabbitMqManagementProbe.ExchangeTypeAsync(_virtualHost!, $"{exchange}.dlx", ct)).IsNull()
         .Because("with no dead-letter queue left bound to it, the earlier fanout is retired");
 
       // The subscription consumes: the re-declare happened on channels of its own, not on a closed one.
@@ -100,10 +95,10 @@ public sealed class RabbitMQDeadLetterUpgradeIntegrationTests {
 
     await Assert.That(await _depthAsync(queue, ct)).IsEqualTo(1u)
       .Because("a refused upgrade must never drop the queue's messages");
-    var arguments = await RabbitMqManagementProbe.QueueArgumentsAsync(queue, ct);
+    var arguments = await RabbitMqManagementProbe.QueueArgumentsAsync(_virtualHost!, queue, ct);
     await Assert.That(arguments!["x-dead-letter-exchange"]).IsEqualTo($"{exchange}.dlx");
     await Assert.That(arguments.ContainsKey("x-dead-letter-routing-key")).IsFalse();
-    await Assert.That(await RabbitMqManagementProbe.QueueBindingsAsync(dlq, ct))
+    await Assert.That(await RabbitMqManagementProbe.QueueBindingsAsync(_virtualHost!, dlq, ct))
       .Contains(($"{exchange}.dlx", ""))
       .Because("the refused queue still dead-letters into the earlier fanout, so its DLQ must stay bound there");
   }
@@ -124,7 +119,7 @@ public sealed class RabbitMQDeadLetterUpgradeIntegrationTests {
         await transport.SubscribeRetryingTimeoutsAsync((_, _, _) => Task.CompletedTask, _destination(exchange, subscriber), ct));
 
       await Assert.That(thrown!.InnerException!.Message).Contains($"'{queue}'").And.Contains("1 consumer");
-      var arguments = await RabbitMqManagementProbe.QueueArgumentsAsync(queue, ct);
+      var arguments = await RabbitMqManagementProbe.QueueArgumentsAsync(_virtualHost!, queue, ct);
       await Assert.That(arguments!["x-dead-letter-exchange"]).IsEqualTo($"{exchange}.dlx")
         .Because("a queue still being consumed is left exactly as it was");
     }
@@ -145,11 +140,11 @@ public sealed class RabbitMQDeadLetterUpgradeIntegrationTests {
     var subscription = await transport.SubscribeRetryingTimeoutsAsync(
       (_, _, _) => Task.CompletedTask, _destination(exchange, subscriber), ct);
     try {
-      await Assert.That(await RabbitMqManagementProbe.ExchangeTypeAsync($"{exchange}.dlx", ct)).IsEqualTo("fanout")
+      await Assert.That(await RabbitMqManagementProbe.ExchangeTypeAsync(_virtualHost!, $"{exchange}.dlx", ct)).IsEqualTo("fanout")
         .Because("another service's DLQ is still bound to the earlier fanout");
-      await Assert.That(await RabbitMqManagementProbe.QueueBindingsAsync(otherDlq, ct))
+      await Assert.That(await RabbitMqManagementProbe.QueueBindingsAsync(_virtualHost!, otherDlq, ct))
         .IsEquivalentTo([($"{exchange}.dlx", "")]);
-      await Assert.That(await RabbitMqManagementProbe.QueueBindingsAsync(dlq, ct))
+      await Assert.That(await RabbitMqManagementProbe.QueueBindingsAsync(_virtualHost!, dlq, ct))
         .IsEquivalentTo([($"{exchange}.dlx.direct", dlq)])
         .Because("the upgraded service's DLQ no longer receives copies of the other service's poison");
     } finally {
@@ -173,9 +168,9 @@ public sealed class RabbitMQDeadLetterUpgradeIntegrationTests {
     var subscription = await transport.SubscribeRetryingTimeoutsAsync(
       (_, _, _) => Task.CompletedTask, _destination(exchange, subscriber), ct);
     try {
-      var arguments = await RabbitMqManagementProbe.QueueArgumentsAsync(queue, ct);
+      var arguments = await RabbitMqManagementProbe.QueueArgumentsAsync(_virtualHost!, queue, ct);
       await Assert.That(arguments!["x-dead-letter-routing-key"]).IsEqualTo(dlq);
-      await Assert.That(await RabbitMqManagementProbe.ExchangeTypeAsync($"{exchange}.dlx", ct)).IsNull();
+      await Assert.That(await RabbitMqManagementProbe.ExchangeTypeAsync(_virtualHost!, $"{exchange}.dlx", ct)).IsNull();
     } finally {
       subscription.Dispose();
     }

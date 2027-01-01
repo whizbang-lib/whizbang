@@ -35,13 +35,20 @@ internal static class RabbitMqTestBroker {
   /// <summary><see cref="DELIVERY_HANG_GUARD_MILLISECONDS"/> as a span, for the waits that take one.</summary>
   internal static TimeSpan DeliveryHangGuard { get; } = TimeSpan.FromMilliseconds(DELIVERY_HANG_GUARD_MILLISECONDS);
 
-  /// <summary>A connection to the shared broker, retried as <see cref="RabbitMQConnectionRetry"/> retries it.</summary>
-  public static Task<IConnection> ConnectAsync(CancellationToken cancellationToken = default) =>
-    ConnectAsync(SharedRabbitMqContainer.ConnectionString, cancellationToken);
-
-  /// <summary>A connection to <paramref name="connectionString"/> (a virtual host of the shared broker), retried the same way.</summary>
+  /// <summary>
+  /// A connection to <paramref name="connectionString"/> (a virtual host of the shared broker), retried as
+  /// <see cref="RabbitMQConnectionRetry"/> retries it.
+  /// </summary>
   public static Task<IConnection> ConnectAsync(string connectionString, CancellationToken cancellationToken = default) =>
     ConnectAsync(new ConnectionFactory { Uri = new Uri(connectionString) }, new RabbitMQOptions(), Console.WriteLine, cancellationToken);
+
+  /// <summary>
+  /// A connection to <paramref name="uri"/> that the client never recovers, so a cut connection stays cut; retried the
+  /// same way while it is being made.
+  /// </summary>
+  public static Task<IConnection> ConnectWithoutRecoveryAsync(Uri uri, CancellationToken cancellationToken = default) =>
+    ConnectAsync(new ConnectionFactory { Uri = uri, AutomaticRecoveryEnabled = false }, new RabbitMQOptions(), Console.WriteLine,
+      cancellationToken);
 
   /// <summary>A connection made through <paramref name="factory"/>, retried under <paramref name="options"/>.</summary>
   internal static Task<IConnection> ConnectAsync(

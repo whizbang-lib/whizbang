@@ -28,15 +28,15 @@ namespace Whizbang.Transports.RabbitMQ.Integration.Tests;
 [Category("Integration")]
 [NotInParallel("RabbitMQ")]
 public class RabbitMQFifoIntegrationTests {
+  private RabbitMqTestVirtualHost? _virtualHost;
   private IConnection? _connection;
   private RabbitMQChannelPool? _channelPool;
   private RabbitMQTransport? _transport;
 
   [Before(Test)]
   public async Task SetupAsync(CancellationToken cancellationToken) {
-    await SharedRabbitMqContainer.InitializeOrSkipAsync(cancellationToken);
-
-    _connection = await RabbitMqTestBroker.ConnectAsync(cancellationToken);
+    _virtualHost = await SharedRabbitMqContainer.CreateVirtualHostAsync("fifo", cancellationToken: cancellationToken);
+    _connection = await RabbitMqTestBroker.ConnectAsync(_virtualHost.ConnectionString, cancellationToken);
     _channelPool = new RabbitMQChannelPool(_connection, maxChannels: 5);
 
     var jsonOptions = JsonContextRegistry.CreateCombinedOptions();
@@ -56,32 +56,7 @@ public class RabbitMQFifoIntegrationTests {
   }
 
   [After(Test)]
-  public Task CleanupAsync() {
-    var transport = _transport;
-    var channelPool = _channelPool;
-    var connection = _connection;
-
-    _transport = null;
-    _channelPool = null;
-    _connection = null;
-
-    _ = Task.Run(async () => {
-      try {
-        if (transport != null) {
-          await transport.DisposeAsync();
-        }
-        channelPool?.Dispose();
-        if (connection != null) {
-          await connection.CloseAsync();
-          connection.Dispose();
-        }
-      } catch {
-        // Ignore cleanup errors
-      }
-    }, CancellationToken.None);
-
-    return Task.CompletedTask;
-  }
+  public Task CleanupAsync() => RabbitMqTestTeardown.EndAsync(_virtualHost, _connection, _channelPool, _transport);
 
   // ========================================
   // SAC FIFO ORDERING TESTS

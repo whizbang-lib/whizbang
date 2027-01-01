@@ -87,6 +87,7 @@ public class RewindDeletedArchiveTests {
     await Assert.That(completion.DroppedStragglers).IsEquivalentTo([late.MessageId.Value])
       .Because("the worker retires the late event's work only when the runner names it; left pending, every claim refuses it again");
     await Assert.That(completion.LastEventId).IsEqualTo(Guid.Empty).Because("nothing was replayed, so the cursor is not moved");
+    await Assert.That(completion.NothingToReplay).IsFalse().Because("the rewind was refused, not run over an empty stream");
     await Assert.That(completion.Status).IsEqualTo(PerspectiveProcessingStatus.None);
     await Assert.That((await rows.GetByStreamIdAsync(streamId))!.Total).IsEqualTo(10).Because("the row is left as it was");
     var warnings = logs.Where(l => l.Level == LogLevel.Warning).Select(l => l.Message).ToList();
