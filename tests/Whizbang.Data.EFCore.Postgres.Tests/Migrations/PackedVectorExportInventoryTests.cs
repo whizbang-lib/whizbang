@@ -73,6 +73,8 @@ public partial class PackedVectorExportInventoryTests {
     ["wh_scan_closed_saga_runs"] = (Use.InProcess, "#2762: reads a closing event's entity id, in the database, to arm its run's reclaim"),
     ["wh_release_dead_lettered_saga_reclaims"] = (Use.InProcess,
       "#3077: reads a closing event's entity id, in the database, to arm again a run whose reclaim trigger dead-lettered"),
+    ["wh_release_readable_dead_letters"] = (Use.InProcess,
+      "#3375: reads the version a waiting event was written as from its metadata, in the database; reads no body"),
     ["wh_archive_stream"] = (Use.StorageCopy, "moves an archived stream's bodies to wh_event_archive in the stored form"),
     ["wh_truncate_stream_prefix"] = (Use.StorageCopy, "moves a truncated prefix's bodies to wh_event_archive in the stored form"),
     ["wh_trace_metadata"] = (Use.Export, "the trace store hands the payload to consumer code as a JsonElement"),
