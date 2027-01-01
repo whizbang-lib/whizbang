@@ -446,7 +446,7 @@ public partial class AzureServiceBusTransport : ITransport, ITransportWithRecove
   /// <docs>messaging/transports/azure-service-bus#receive-liveness</docs>
   /// <tests>tests/Whizbang.Transports.AzureServiceBus.Tests/AzureServiceBusTransportLivenessWiringTests.cs:StalledSubscription_WithADisconnectListener_IsTheOnlyOneReportedAsync</tests>
   /// <tests>tests/Whizbang.Transports.AzureServiceBus.Tests/AzureServiceBusTransportLivenessWiringTests.cs:DisposedSubscription_SilentWithABacklog_IsNotRecoveredAsync</tests>
-  /// <tests>tests/Whizbang.Transports.AzureServiceBus.Tests/AzureServiceBusTransportLivenessWiringTests.cs:StalledSubscription_StillHandlingAnotherMessage_IsReportedOnceAndTheMessageCompletesAsync</tests>
+  /// <tests>tests/Whizbang.Transports.AzureServiceBus.Component.Tests/AzureServiceBusTransportLivenessHandlingTests.cs:StalledSubscription_StillHandlingAnotherMessage_IsReportedOnceAndTheMessageCompletesAsync</tests>
   private Task _recoverStalledSubscriptionAsync(string topicName, string subscriptionName) {
     if (_watchedSubscriptions.TryGetValue((topicName, subscriptionName), out var subscription)) {
       if (!subscription.IsActive) {

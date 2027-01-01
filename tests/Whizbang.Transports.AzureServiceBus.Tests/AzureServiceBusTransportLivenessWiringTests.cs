@@ -182,40 +182,6 @@ public class AzureServiceBusTransportLivenessWiringTests {
   }
 
   /// <summary>
-  /// A subscription recovered while it is receiving is reported for replacement once, and nothing is settled on the
-  /// message it is handling: the handler finishes and completes it.
-  /// </summary>
-  [Test]
-  public async Task StalledSubscription_StillHandlingAnotherMessage_IsReportedOnceAndTheMessageCompletesAsync() {
-    var (transport, client, time, recoveryCalls) = _createTransport(enableSessions: true);
-    var handling = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-    var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-    var subscription = await transport.SubscribeBatchAsync(
-      (_, _) => { handling.TrySetResult(); return release.Task; }, _destination(), new TransportBatchOptions());
-    var reported = 0;
-    subscription.OnDisconnected += (_, _) => reported++;
-    time.Advance(_pastThreshold);
-    await transport.LivenessWatchdog!.ProbeAsync();
-    time.Advance(_confirmation);
-    var receiver = new RecordingTransportSessionReceiver();
-    var delivery = client.LastSessionProcessor!.RaiseSessionMessageAsync(
-      AsbTransportTestData.SessionArgs(
-        AsbTransportTestData.EnvelopeMessage(AsbTransportTestData.CreateEnvelope(), sequenceNumber: 2), receiver));
-    await handling.Task;
-
-    await transport.LivenessWatchdog.ProbeAsync();
-    await transport.LivenessWatchdog.ProbeAsync();
-    release.SetResult();
-    await delivery;
-
-    await Assert.That(reported).IsEqualTo(1);
-    await Assert.That(recoveryCalls).IsEmpty();
-    await Assert.That(receiver.Completed).Count().IsEqualTo(1);
-    await Assert.That(receiver.Abandoned).IsEmpty();
-    await Assert.That(receiver.DeadLettered).IsEmpty();
-  }
-
-  /// <summary>
   /// Suspects message 1, receives <paramref name="sequenceNumber"/> through the given path, lets the confirmation time
   /// pass and returns how many recoveries the next sweep made.
   /// </summary>
@@ -279,33 +245,6 @@ public class AzureServiceBusTransportLivenessWiringTests {
     await transport.LivenessWatchdog.ProbeAsync();
     await Assert.That(recoveryCalls).Count().IsEqualTo(1)
       .Because("with a slot free for the whole confirmation time nothing explains the wait");
-  }
-
-  /// <summary>Without sessions, a slot is a message whose handler is running.</summary>
-  [Test]
-  public async Task NonSessionSubscription_EveryCallInProgress_CountsTheStallFromTheCallThatEndsAsync() {
-    var (transport, client, time, recoveryCalls) = _createTransport(enableSessions: false, slots: 1);
-    var handling = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-    var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-    await transport.SubscribeAsync((_, _, _) => { handling.TrySetResult(); return release.Task; }, _destination());
-    time.Advance(_pastThreshold);
-    await transport.LivenessWatchdog!.ProbeAsync();
-    var delivery = client.LastProcessor!.RaiseMessageAsync(AsbTransportTestData.MessageArgs(
-      AsbTransportTestData.EnvelopeMessage(AsbTransportTestData.CreateEnvelope(), sequenceNumber: 2),
-      new RecordingTransportReceiver()));
-    await handling.Task;
-
-    time.Advance(TimeSpan.FromMinutes(9));
-    release.SetResult();
-    await delivery;
-    time.Advance(TimeSpan.FromMinutes(9));
-    await transport.LivenessWatchdog.ProbeAsync();
-    await Assert.That(recoveryCalls).IsEmpty()
-      .Because("the only call ended nine minutes ago, so there has been room for nine minutes");
-
-    time.Advance(TimeSpan.FromMinutes(1));
-    await transport.LivenessWatchdog.ProbeAsync();
-    await Assert.That(recoveryCalls).Count().IsEqualTo(1);
   }
 
   private static ProcessSessionEventArgs _session(string id) =>
