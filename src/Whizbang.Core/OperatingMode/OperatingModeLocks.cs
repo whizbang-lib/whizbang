@@ -157,8 +157,15 @@ public sealed partial class OperatingModeLocks : BackgroundService, IOperatingMo
   }
 
   /// <inheritdoc />
-  /// <remarks>A transition reconciles the holdings with the new state and re-dispatches what it hands off.</remarks>
-  public Task ApplyAsync(OperatingStateSnapshot state, CancellationToken cancellationToken) => ReconcileAsync(state, cancellationToken);
+  /// <remarks>
+  /// A transition reconciles the holdings with the new state and re-dispatches what it hands off. While this instance
+  /// cannot reach the datastore nothing is reconciled (#2988): the holdings are in it, and they are every instance's; the
+  /// transition that reports the datastore back reconciles them.
+  /// </remarks>
+  public Task ApplyAsync(OperatingStateSnapshot state, CancellationToken cancellationToken) {
+    ArgumentNullException.ThrowIfNull(state);
+    return state.DatastoreReachable ? ReconcileAsync(state, cancellationToken) : Task.CompletedTask;
+  }
 
   /// <summary>
   /// Reconciles the operating mode's holdings with <paramref name="state"/>: releases each holding whose capability no

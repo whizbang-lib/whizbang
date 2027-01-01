@@ -29,8 +29,15 @@ public static class OperatingModes {
   /// <summary>Reserved for a warm-standby region: every framework capability is held and commands are refused.</summary>
   public const string STANDBY = "Standby";
 
+  /// <summary>
+  /// The instance cannot reach its datastore (#2988): it pulls nothing from the transport, refuses new work and keeps
+  /// probing. It enters and leaves this mode by itself; no configuration and no request can select it.
+  /// </summary>
+  /// <docs>operations/operating-mode/disconnected</docs>
+  public const string DISCONNECTED = "Disconnected";
+
   /// <summary>The built-in modes, in their order of restriction (least first).</summary>
-  public static IReadOnlyList<string> BuiltIn { get; } = [NORMAL, READ_ONLY, ISOLATED, STANDBY];
+  public static IReadOnlyList<string> BuiltIn { get; } = [NORMAL, READ_ONLY, ISOLATED, DISCONNECTED, STANDBY];
 
   /// <summary>
   /// The built-in spelling of <paramref name="mode"/> when it names a built-in mode in any case; the trimmed name
@@ -48,13 +55,14 @@ public static class OperatingModes {
 
   /// <summary>
   /// How restrictive a mode is, for naming the effective mode when several sources impose one: Normal 0, ReadOnly 10,
-  /// Isolated and every custom mode 20, Standby 30.
+  /// Isolated and every custom mode 20, Disconnected 25, Standby 30.
   /// </summary>
   /// <param name="mode">A canonical mode name.</param>
   /// <returns>The rank.</returns>
   public static int RankOf(string mode) => Canonicalize(mode) switch {
     NORMAL => 0,
     READ_ONLY => 10,
+    DISCONNECTED => 25,
     STANDBY => 30,
     _ => 20,
   };

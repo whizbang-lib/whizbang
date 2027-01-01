@@ -237,6 +237,7 @@ WHIZ710 | active | Whizbang.Core | RebindEnvironment is still set: remove it
 WHIZ711 | active | Whizbang.Data.EFCore.Postgres.Generators | DbContext overrides OnConfiguring
 WHIZ712 | active | Whizbang.Core | Restored copy not rebound automatically: it shares its source's broker
 WHIZ713 | active | Whizbang.Core | This .NET runtime can lose a local variable across an await
+WHIZ714 | active | Whizbang.Core | Datastore unreachable: the instance is disconnected
 WHIZ801 | active | Whizbang.Generators | VectorField Invalid Type
 WHIZ802 | active | Whizbang.Generators | VectorField Invalid Dimensions
 WHIZ803 | retired | Whizbang.Generators | Declared but never reported; retired in #1427, never reused

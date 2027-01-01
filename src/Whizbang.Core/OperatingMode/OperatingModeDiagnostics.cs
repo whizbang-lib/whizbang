@@ -45,6 +45,10 @@ public static class OperatingModeDiagnostics {
   public static readonly WhizbangRuntimeDiagnostic AutoRebindSkipped =
     new("WHIZ712", "Restored copy not rebound automatically: it shares its source's broker");
 
+  /// <summary>The instance has not reached its datastore for the whole fault window and refuses work (#2988).</summary>
+  public static readonly WhizbangRuntimeDiagnostic DatastoreDisconnected =
+    new("WHIZ714", "Datastore unreachable: the instance is disconnected");
+
   /// <summary>The diagnostic for a fence verdict that isolates, or null for one that does not.</summary>
   /// <param name="verdict">The verdict.</param>
   /// <returns>The diagnostic, or null.</returns>

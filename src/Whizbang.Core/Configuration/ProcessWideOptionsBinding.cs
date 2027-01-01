@@ -292,6 +292,28 @@ internal static class ProcessWideOptionsBinding {
       sp.GetRequiredService<IOptions<DatabaseAvailabilityOptions>>().Value, sp.GetService<TimeProvider>() ?? TimeProvider.System));
   }
 
+  /// <summary>
+  /// Registers the <see cref="OperatingMode.DatastoreConnectionOptions"/>, bound from <c>Whizbang:DatastoreConnection</c>
+  /// and validated when the host starts (#2988). Idempotent.
+  /// </summary>
+  /// <docs>operations/operating-mode/disconnected#settings</docs>
+  /// <tests>tests/Whizbang.Core.Tests/OperatingMode/DatastoreConnectionOptionsTests.cs</tests>
+  internal static void AddDatastoreConnection(IServiceCollection services) {
+    services.AddOptions<OperatingMode.DatastoreConnectionOptions>().ValidateOnStart();
+    services.TryAddEnumerable(ServiceDescriptor.Singleton<IValidateOptions<OperatingMode.DatastoreConnectionOptions>, OperatingMode.DatastoreConnectionOptionsValidator>());
+    services.TryAddEnumerable(ServiceDescriptor.Singleton<IConfigureOptions<OperatingMode.DatastoreConnectionOptions>, DatastoreConnectionBinding>());
+  }
+
+  /// <summary>Applies <c>Whizbang:DatastoreConnection</c> to <see cref="OperatingMode.DatastoreConnectionOptions"/>.</summary>
+  /// <param name="services">The provider the host's configuration is read from.</param>
+  private sealed class DatastoreConnectionBinding(IServiceProvider services) : IConfigureOptions<OperatingMode.DatastoreConnectionOptions> {
+    public void Configure(OperatingMode.DatastoreConnectionOptions options) {
+#pragma warning disable IL2026 // intercepted: the binder source generator compiles this call to typed assignments (BindingExtensions.g.cs); format's analyzer pass does not see the generator's suppressor
+      Section(services, OperatingMode.DatastoreConnectionOptions.SECTION).Bind(options);
+#pragma warning restore IL2026
+    }
+  }
+
   /// <summary>Applies <c>Whizbang:DatabaseAvailability</c> to <see cref="DatabaseAvailabilityOptions"/>.</summary>
   /// <param name="services">The provider the host's configuration is read from.</param>
   private sealed class DatabaseAvailabilityBinding(IServiceProvider services) : IConfigureOptions<DatabaseAvailabilityOptions> {

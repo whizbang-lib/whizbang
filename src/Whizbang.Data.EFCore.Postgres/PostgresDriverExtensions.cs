@@ -691,6 +691,13 @@ public static class PostgresDriverExtensions {
             ct => PingEventStoreAsync(sp.GetRequiredService<NpgsqlDataSource>(), ct),
             sp.GetRequiredService<IWhizbangLifecycleState>(),
             "event-store database unreachable"));
+        // #2988: the same question, asked by the instance itself: while the database does not answer it pulls no message
+        // from the transport, and after the fault window it is Disconnected. A host that registers no data source of its
+        // own has nothing to ask, and is not watched.
+        selector.Services.TryAddSingleton<Whizbang.Core.OperatingMode.IDatastoreProbe>(static sp =>
+          sp.GetService<NpgsqlDataSource>() is { } source
+            ? new Whizbang.Data.Postgres.OperatingMode.PostgresDatastoreProbe(source.OpenConnectionAsync)
+            : null!);
 
         // TURNKEY: table statistics for OTel metrics, the same provider and collector the Dapper driver
         // registers. The provider schema-qualifies its queries: pass the model's default schema so

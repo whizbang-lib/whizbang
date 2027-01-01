@@ -111,6 +111,9 @@ internal static class PostgresCoordinationRegistration {
   internal static IServiceCollection AddWhizbangPostgresCoordination(this IServiceCollection services, string connectionString) {
     ArgumentException.ThrowIfNullOrWhiteSpace(connectionString);
     services.TryAddSingleton<INotificationConnectionStringFallback>(new DriverConnectionStringFallback(connectionString));
+    // #2988: what the instance probes to know whether it reaches its datastore.
+    services.TryAddSingleton<Whizbang.Core.OperatingMode.IDatastoreProbe>(
+      Whizbang.Data.Postgres.OperatingMode.PostgresDatastoreProbe.Over(connectionString));
     return services.AddWhizbangPostgresCoordination();
   }
 }

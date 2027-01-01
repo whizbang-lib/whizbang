@@ -46,7 +46,7 @@ public sealed partial class AddressedDeliveryWorker : BackgroundService {
   private readonly TaskCompletionSource _subscribed = new(TaskCreationOptions.RunContinuationsAsynchronously);
   private readonly SemaphoreSlim _gate = new(1, 1);
   private readonly IDisposable _obedience;
-  private ISubscription? _subscription;
+  private volatile ISubscription? _subscription;
 
   /// <summary>Creates the worker.</summary>
   [System.Diagnostics.CodeAnalysis.SuppressMessage("Major Code Smell", "S107:Methods should not have too many parameters", Justification = "A dependency-injection constructor: each parameter is a separate registered service the container supplies.")]
@@ -104,14 +104,11 @@ public sealed partial class AddressedDeliveryWorker : BackgroundService {
     var changed = wakes.Add(_change);
     try {
       try {
-        await _gate.WaitAsync(stoppingToken).ConfigureAwait(false);
-        try {
-          _subscription = await _transport.SubscribeBatchAsync(
+        // Not under the gate (#2988): a subscribe waits while the datastore is unreachable, and a change of the run permit
+        // (a stop included) waits for the gate.
+        _subscription = await _transport.SubscribeBatchAsync(
           HandleBatchAsync, AddressedDeliveryControlTopic.SubscribeDestination(_instance.ServiceName),
           new TransportBatchOptions { BatchSize = 10, SlideMs = 20, MaxWaitMs = 200 }, stoppingToken).ConfigureAwait(false);
-        } finally {
-          _gate.Release();
-        }
         // The permit may have closed while it subscribed: the subscription receives only while it is open.
         await ApplyAsync().ConfigureAwait(false);
       } catch (Exception ex) when (ex is not OperationCanceledException) {

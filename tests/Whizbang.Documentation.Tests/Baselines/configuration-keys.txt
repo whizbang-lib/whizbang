@@ -213,6 +213,12 @@ Whizbang:DataProtection:Retention:Policies:*:Purpose
 Whizbang:DataProtection:Retention:SweepInterval
 Whizbang:DataProtection:StorageChange:CheckInterval
 Whizbang:DataProtection:StorageChange:RetryAfter
+Whizbang:DatastoreConnection:Enabled
+Whizbang:DatastoreConnection:FaultWindow
+Whizbang:DatastoreConnection:MinProbeSpacing
+Whizbang:DatastoreConnection:ProbeInterval
+Whizbang:DatastoreConnection:ProbeTimeout
+Whizbang:DatastoreConnection:RetryInterval
 Whizbang:DeadLetterLogging:Level
 Whizbang:DeadLetterRecovery:AdaptiveScanBatchEnabled
 Whizbang:DeadLetterRecovery:AutoCanaryOnNewGeneration

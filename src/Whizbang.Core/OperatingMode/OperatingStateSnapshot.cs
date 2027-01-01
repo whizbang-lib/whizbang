@@ -24,6 +24,12 @@ public enum OperatingStateSource {
   /// release only what a runtime or fleet request imposed.
   /// </summary>
   Fleet = 3,
+
+  /// <summary>
+  /// This instance's own datastore connection (#2988): imposed while the datastore cannot be reached, lifted when it
+  /// answers. Never persisted and never shared; another instance may still reach it.
+  /// </summary>
+  Datastore = 4,
 }
 
 /// <summary>One source's restriction: the mode it imposes and why.</summary>
@@ -42,12 +48,14 @@ public sealed record OperatingStateImposition(
 /// outcome of each capability, which is the most restrictive outcome any source imposes. Immutable.
 /// </summary>
 /// <remarks>
-/// <para>Two rules sit over the matrix and no configuration loosens them:</para>
+/// <para>These rules sit over the matrix and no configuration loosens them:</para>
 /// <list type="bullet">
 /// <item>Until the state is resolved (the fence has run and the persisted runtime state is read), the messaging
 /// capabilities and schedules are held, when a fence or store is registered.</item>
 /// <item>On a protected namespace (another environment's, or any listed namespace once the fence has found a restored
 /// copy), every messaging capability is held, in every mode.</item>
+/// <item>While this instance cannot reach its datastore, consuming is held in every mode (#2988): a message taken then
+/// could be lost, because nothing can be stored.</item>
 /// <item>In Isolated (or a custom mode based on it), a messaging capability the matrix allows is held unless the
 /// broker is fenced: bound to this database in its place, or to a restored copy's own provisional binding.</item>
 /// </list>
@@ -119,6 +127,10 @@ public sealed class OperatingStateSnapshot {
   /// <summary>The fence's verdict; null when no fence is registered or it has not run.</summary>
   public EnvironmentFenceResult? Fence { get; }
 
+  /// <summary>Whether this instance reaches its datastore (#2988), as its last probe found; true when nothing watches it.</summary>
+  /// <tests>tests/Whizbang.Core.Tests/OperatingMode/OperatingStateDatastoreTests.cs</tests>
+  public bool DatastoreReachable { get; init; } = true;
+
   /// <summary>Whether the broker is one of the protected namespaces.</summary>
   public bool BrokerProtected { get; }
 
@@ -160,6 +172,9 @@ public sealed class OperatingStateSnapshot {
     if (OperatingCapabilities.IsMessaging(capability) && (BrokerProtected || (_isolating && !BrokerFenced))) {
       outcome = CapabilityOutcomes.MostRestrictive(outcome, CapabilityOutcome.Hold);
     }
+    if (!DatastoreReachable && string.Equals(capability, OperatingCapabilities.MESSAGING_CONSUME, StringComparison.OrdinalIgnoreCase)) {
+      outcome = CapabilityOutcomes.MostRestrictive(outcome, CapabilityOutcome.Hold);
+    }
     return outcome;
   }
 
@@ -198,12 +213,16 @@ public sealed class OperatingStateSnapshot {
     return _capabilities(next).Any(c => next.Outcome(c) < Outcome(c));
   }
 
-  /// <summary>Whether moving to <paramref name="next"/> changes any capability's outcome or the effective mode.</summary>
+  /// <summary>
+  /// Whether moving to <paramref name="next"/> changes any capability's outcome, the effective mode, or whether the
+  /// datastore is reachable.
+  /// </summary>
   /// <param name="next">The next snapshot.</param>
   /// <returns>Whether anything a reader can see changes.</returns>
   public bool Differs(OperatingStateSnapshot next) {
     ArgumentNullException.ThrowIfNull(next);
     return !string.Equals(Mode, next.Mode, StringComparison.Ordinal)
+      || DatastoreReachable != next.DatastoreReachable
       || _capabilities(next).Any(c => next.Outcome(c) != Outcome(c));
   }
 
@@ -216,6 +235,7 @@ public sealed class OperatingStateSnapshot {
     _matrix.GetCapabilities().Union(next._matrix.GetCapabilities(), StringComparer.OrdinalIgnoreCase);
 
   private static int _sourcePrecedence(OperatingStateSource source) => source switch {
+    OperatingStateSource.Datastore => 4,
     OperatingStateSource.Fence => 3,
     OperatingStateSource.Configuration => 2,
     OperatingStateSource.Fleet => 1,
