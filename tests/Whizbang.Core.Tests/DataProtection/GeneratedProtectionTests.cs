@@ -41,6 +41,7 @@ public class GeneratedProtectionTests {
     var typeInfo = JsonContextRegistry.CreateCombinedOptions().GetTypeInfo(typeof(GeneratedProtectionRenamed));
     var today = new GeneratedProtectionRenamed(Guid.CreateVersion7(), "Ada Lovelace");
     string before;
+    using (FormerNameWriting.DecideForTesting(isNeeded: false))
     using (leases.EnterForWrite(today)) {
       before = JsonSerializer.Serialize(today, typeInfo).Replace("\"PersonId\"", "\"CustomerId\"", StringComparison.Ordinal)
         .Replace("\"DisplayName\"", "\"FullName\"", StringComparison.Ordinal);
@@ -53,6 +54,36 @@ public class GeneratedProtectionTests {
       read = JsonSerializer.Deserialize(before, typeInfo);
     }
     await Assert.That(read).IsEqualTo(today);
+  }
+
+  /// <summary>
+  /// #3375: while a service may read a former name, a value is written under it too. It is sealed there as under its own, and
+  /// its subject is there to find the key by, or erasing the person would leave a copy.
+  /// </summary>
+  [Test]
+  public async Task AProtectedMember_IsSealedUnderEveryNameItIsWrittenUnderAsync() {
+    var leases = new ProtectedPayloadLeases(
+      new SubjectKeyCache(new FakeSubjectKeyStore(), Options.Create(new SubjectKeyCacheOptions()), new FakeTimeProvider()), new AesGcmFieldCipher());
+    var typeInfo = JsonContextRegistry.CreateCombinedOptions().GetTypeInfo(typeof(GeneratedProtectionRenamed));
+    var person = new GeneratedProtectionRenamed(Guid.CreateVersion7(), "Ada Lovelace");
+
+    string json;
+    using (FormerNameWriting.DecideForTesting(isNeeded: true))
+    using (leases.EnterForWrite(person)) {
+      json = JsonSerializer.Serialize(person, typeInfo);
+    }
+
+    await Assert.That(json).DoesNotContain("Ada Lovelace");
+    var written = JsonElement.Parse(json);
+    await Assert.That(written.EnumerateObject().Select(static member => member.Name)).IsEquivalentTo(["PersonId", "CustomerId", "DisplayName", "FullName"]);
+    await Assert.That(ProtectedEnvelopeJson.IsEnvelope(written.GetProperty("DisplayName"))).IsTrue();
+    await Assert.That(ProtectedEnvelopeJson.IsEnvelope(written.GetProperty("FullName"))).IsTrue();
+    await Assert.That(ProtectedTypes.SubjectIdsOf(typeof(GeneratedProtectionRenamed), written)).IsEquivalentTo([person.PersonId]);
+    object? read;
+    using (leases.EnterForRead(typeof(GeneratedProtectionRenamed), json)) {
+      read = JsonSerializer.Deserialize(json, typeInfo);
+    }
+    await Assert.That(read).IsEqualTo(person);
   }
 
   private static readonly Guid _customer = Guid.CreateVersion7();
