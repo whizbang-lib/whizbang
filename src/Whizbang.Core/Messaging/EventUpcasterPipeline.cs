@@ -123,7 +123,16 @@ public sealed class EventUpcasterPipeline {
   /// </summary>
   /// <param name="event">The deserialized event.</param>
   /// <returns>The upcasted event (or the same instance when nothing matched).</returns>
-  public IEvent Apply(IEvent @event) {
+  public IEvent Apply(IEvent @event) => Apply(@event, contract: null);
+
+  /// <summary><see cref="Apply(IEvent)"/> for an event whose stored version may be known (#3372).</summary>
+  /// <param name="event">The deserialized event.</param>
+  /// <param name="contract">The version it was written as, or null when that isn't known.</param>
+  /// <returns>The upcasted event (or the same instance when nothing matched).</returns>
+  public IEvent Apply(IEvent @event, Whizbang.Core.Observability.MessageContractStamp? contract) {
+    if (contract?.Version == 0) {
+      return @event;
+    }
     ArgumentNullException.ThrowIfNull(@event);
 
     var current = @event;

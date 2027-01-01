@@ -5,6 +5,7 @@ using TUnit.Assertions.Extensions;
 using TUnit.Core;
 using Whizbang.Core;
 using Whizbang.Core.Messaging;
+using Whizbang.Core.Observability;
 
 namespace Whizbang.Core.Tests.Messaging;
 
@@ -47,6 +48,41 @@ public class EventUpcasterPipelineTests {
     var result = pipeline.Apply(unrelated);
 
     await Assert.That(result).IsSameReferenceAs(unrelated);
+  }
+
+  /// <summary>An event whose class holds two versions of its message, at version 2 now.</summary>
+  [Attributes.SchemaVersion(2, Reason = "For the upcasters")]
+  public sealed record PricedEvent : IEvent {
+    /// <summary>The stream.</summary>
+    [StreamId] public Guid StreamId { get; init; }
+    /// <summary>In cents up to version 1, in whole units since.</summary>
+    public decimal Price { get; init; }
+  }
+
+  private sealed class CentsToUnits(List<int?> asked) : IEventUpcaster {
+    public bool CanUpcast(IEvent storedEvent) => throw new InvalidOperationException("The pipeline asks with the version.");
+    public bool CanUpcast(IEvent storedEvent, MessageContractStamp? contract) {
+      asked.Add(contract?.Version);
+      return storedEvent is PricedEvent && contract?.Version == 1;
+    }
+    public IEvent Upcast(IEvent storedEvent) => (PricedEvent)storedEvent with { Price = ((PricedEvent)storedEvent).Price / 100 };
+  }
+
+  /// <summary>
+  /// #3372: one class holds both versions, and nothing in the event says which it is. Asked without the version, the converter
+  /// would divide every price, or none.
+  /// </summary>
+  [Test]
+  public async Task Apply_TellsAnUpcasterTheVersion_AndTheNextOneWhatItBecameAsync() {
+    var asked = new List<int?>();
+    var pipeline = new EventUpcasterPipeline([new CentsToUnits(asked), new CentsToUnits(asked)]);
+    var stored = new PricedEvent { Price = 500 };
+
+    await Assert.That(((PricedEvent)pipeline.Apply(stored, new MessageContractStamp { Version = 1 })).Price).IsEqualTo(5m);
+    await Assert.That(asked.ToArray()).IsEquivalentTo(new int?[] { 1, 2 }, TUnit.Assertions.Enums.CollectionOrdering.Matching).Because("what the first made is this build's version, and must not be converted again");
+    await Assert.That(pipeline.Apply(stored, new MessageContractStamp { Version = 2 })).IsSameReferenceAs(stored);
+    await Assert.That(pipeline.Apply(stored, contract: null)).IsSameReferenceAs(stored).Because("an unknown version is not version 1");
+    await Assert.That(pipeline.Apply(stored)).IsSameReferenceAs(stored);
   }
 
   [Test]

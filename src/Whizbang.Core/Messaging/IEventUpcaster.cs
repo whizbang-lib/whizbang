@@ -44,6 +44,18 @@ public interface IEventUpcaster {
   bool CanUpcast(IEvent storedEvent);
 
   /// <summary>
+  /// <see cref="CanUpcast(IEvent)"/> for an upcaster that has to know which version of its message the event was written as
+  /// (#3372): one class can hold several. Override this one and ignore the other; the pipeline asks only this.
+  /// </summary>
+  /// <param name="storedEvent">The event, possibly already transformed by an earlier upcaster.</param>
+  /// <param name="contract">
+  /// The version it was written as, or the one an earlier upcaster made of it. <b>Null means not known, and never version 1</b>:
+  /// a message at version 1 says nothing, and neither does one a service with an older library stored. Without a version,
+  /// answer true only when the event's own members show what it is.
+  /// </param>
+  bool CanUpcast(IEvent storedEvent, Whizbang.Core.Observability.MessageContractStamp? contract) => CanUpcast(storedEvent);
+
+  /// <summary>
   /// The stored event types this upcaster consumes as <b>input</b> that are NOT otherwise part of a
   /// rebuilt perspective's own subscription — i.e. the source types of a <i>type-change</i> upcast
   /// (<c>LegacyA</c> → <c>GenericB</c>, where the perspective subscribes to <c>GenericB</c>, not <c>LegacyA</c>).

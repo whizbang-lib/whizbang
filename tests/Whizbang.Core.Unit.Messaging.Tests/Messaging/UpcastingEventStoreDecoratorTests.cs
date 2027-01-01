@@ -99,6 +99,52 @@ public class UpcastingEventStoreDecoratorTests {
   }
 
   /// <summary>
+  /// #2837: the live drain and the read of what a perspective just processed look for an old type too, as a replay does, and
+  /// leave out what nobody asked for. Before, an old event reached a read model only when it was rebuilt.
+  /// </summary>
+  [Test]
+  public async Task TheDrainsRead_AndTheOneBetweenCheckpoints_WidenLikeAReplayAsync() {
+    var foreign = new RecordingStore(yield: new ForeignEvent());
+    var sut = new UpcastingEventStoreDecorator(foreign, new EventUpcasterPipeline([new ForeignToNewUpcaster()]));
+
+    await Assert.That(sut.DeserializeStreamEvents([], [typeof(NewEvent)]).Single().Payload).IsTypeOf<NewEvent>();
+    await Assert.That(foreign.LastEventTypes).IsEquivalentTo([typeof(NewEvent), typeof(ForeignEvent)]);
+    await Assert.That((await sut.GetEventsBetweenPolymorphicAsync(Guid.NewGuid(), null, Guid.NewGuid(), [typeof(NewEvent)])).Single().Payload).IsTypeOf<NewEvent>();
+    await Assert.That(foreign.LastEventTypes).IsEquivalentTo([typeof(NewEvent), typeof(ForeignEvent)]);
+
+    // The converter declines this one, so it stays a type nobody asked for.
+    var declined = new UpcastingEventStoreDecorator(new RecordingStore(yield: new OtherForeignEvent()), new EventUpcasterPipeline([new ForeignToNewUpcaster()]));
+    await Assert.That(declined.DeserializeStreamEvents([], [typeof(NewEvent)])).IsEmpty();
+    await Assert.That(await declined.GetEventsBetweenPolymorphicAsync(Guid.NewGuid(), null, Guid.NewGuid(), [typeof(NewEvent)])).IsEmpty();
+  }
+
+  /// <summary>#3372: an upcaster is told the version the event was stored as, on every read.</summary>
+  [Test]
+  public async Task EveryRead_TellsTheUpcasterTheStoredVersionAsync() {
+    var asked = new List<MessageContractStamp?>();
+    var sut = new UpcastingEventStoreDecorator(new RecordingStore(yield: new OldEvent(), contract: _third), new EventUpcasterPipeline([new AskingUpcaster(asked)]));
+
+    await foreach (var _ in sut.ReadPolymorphicAsync(Guid.NewGuid(), null, [typeof(OldEvent)])) {
+      // Only what the upcaster is told matters here.
+    }
+    _ = sut.DeserializeStreamEvents([], [typeof(OldEvent)]);
+    _ = await sut.GetEventsBetweenPolymorphicAsync(Guid.NewGuid(), null, Guid.NewGuid(), [typeof(OldEvent)]);
+
+    await Assert.That(asked.Count(static c => c == _third)).IsEqualTo(3);
+  }
+
+  private static readonly MessageContractStamp _third = new() { Version = 3 };
+
+  private sealed class AskingUpcaster(List<MessageContractStamp?> asked) : IEventUpcaster {
+    public bool CanUpcast(IEvent storedEvent) => false;
+    public bool CanUpcast(IEvent storedEvent, MessageContractStamp? contract) {
+      asked.Add(contract);
+      return false;
+    }
+    public IEvent Upcast(IEvent storedEvent) => storedEvent;
+  }
+
+  /// <summary>
   /// A rewind's read through the archive (#1738) is upcast exactly as the ordinary read is, the read widened by a type
   /// change included: an archived event is as old as events get, so it is the likeliest to need an upcaster.
   /// </summary>
@@ -306,7 +352,8 @@ public class UpcastingEventStoreDecoratorTests {
     public Guid? ExtractStreamId(object message, Type messageType) => message is RekeyableEvent e ? e.StreamId : null;
   }
 
-  private static MessageEnvelope<IEvent> _makeEnvelope(IEvent payload) => new() {
+  private static MessageEnvelope<IEvent> _makeEnvelope(IEvent payload, MessageContractStamp? contract = null) => new() {
+    Contract = contract,
     MessageId = MessageId.New(),
     Payload = payload,
     Hops = [],
@@ -348,7 +395,7 @@ public class UpcastingEventStoreDecoratorTests {
   }
 
   /// <summary>Inner store that records the requested event types and yields one fixed payload.</summary>
-  private sealed class RecordingStore(IEvent yield) : IEventStore {
+  private sealed class RecordingStore(IEvent yield, MessageContractStamp? contract = null) : IEventStore {
     public IReadOnlyList<Type> LastEventTypes { get; private set; } = [];
 
     public async IAsyncEnumerable<MessageEnvelope<IEvent>> ReadPolymorphicAsync(
@@ -356,20 +403,20 @@ public class UpcastingEventStoreDecoratorTests {
         [System.Runtime.CompilerServices.EnumeratorCancellation] CancellationToken cancellationToken = default) {
       LastEventTypes = eventTypes;
       await Task.CompletedTask;
-      yield return _makeEnvelope(yield);
+      yield return _makeEnvelope(yield, contract);
     }
 
     public Task<List<MessageEnvelope<IEvent>>> GetEventsBetweenPolymorphicAsync(
         Guid streamId, Guid? afterEventId, Guid upToEventId, IReadOnlyList<Type> eventTypes,
         CancellationToken cancellationToken = default) {
       LastEventTypes = eventTypes;
-      return Task.FromResult(new List<MessageEnvelope<IEvent>> { _makeEnvelope(yield) });
+      return Task.FromResult(new List<MessageEnvelope<IEvent>> { _makeEnvelope(yield, contract) });
     }
 
     public List<MessageEnvelope<IEvent>> DeserializeStreamEvents(
         IReadOnlyList<StreamEventData> streamEvents, IReadOnlyList<Type> eventTypes) {
       LastEventTypes = eventTypes;
-      return [_makeEnvelope(yield)];
+      return [_makeEnvelope(yield, contract)];
     }
 
     public Task AppendAsync<TMessage>(Guid streamId, MessageEnvelope<TMessage> envelope, CancellationToken cancellationToken = default) => Task.CompletedTask;
