@@ -54,7 +54,7 @@ public class MessageContractsStartupStepTests {
   }
 
   [Test]
-  [Arguments(true, "not every message")]
+  [Arguments(true, "no messages to compare")]
   [Arguments(false, "no row yet")]
   public async Task AStartThatCanNotTell_RecordsThat_AndSaysWhyAsync(bool hasRow, string because) {
     var coordinator = new RecordingCoordinator(hasRow);
@@ -64,6 +64,27 @@ public class MessageContractsStartupStepTests {
 
     await Assert.That(coordinator.Recorded).IsEquivalentTo([(instance, (string?)null)]).Because("a value from an earlier start must not stay");
     await Assert.That(report.ToString()).Contains(because);
+  }
+
+  private sealed class CatalogWithAnUnlockedAssembly : IMessageTypeCatalog {
+    public IReadOnlyList<MessageTypeCatalogEntry> GetAll() => [
+      new(typeof(MessageContractsStartupStepTests), "Shop.Message", "event", null),
+      new(typeof(System.Text.StringBuilder), "Elsewhere.Message", "event", null),
+    ];
+  }
+
+  /// <summary>One assembly without locks is enough for nothing to be known, and its name is what there is to act on.</summary>
+  [Test]
+  public async Task AnAssemblyWithoutLocks_IsNamedAsync() {
+    MessageContracts.Registered.RegisterLocks(typeof(MessageContractsStartupStepTests).Assembly, "locks");
+    var coordinator = new RecordingCoordinator(hasRow: true);
+    var services = new ServiceCollection().AddSingleton<IServiceInstanceProvider>(new ServiceInstanceProvider(Guid.CreateVersion7(), "svc", "host", 1))
+      .AddScoped<IWorkCoordinator>(_ => coordinator).AddSingleton<IMessageTypeCatalog>(new CatalogWithAnUnlockedAssembly());
+
+    var report = await new MessageContractsStartupStep(services.BuildServiceProvider().GetRequiredService<IServiceScopeFactory>()).ExecuteAsync(CancellationToken.None);
+
+    await Assert.That(coordinator.Recorded.Single().Fingerprint).IsNull();
+    await Assert.That(report.Reason!).StartsWith("System.Private.CoreLib has messages without contract locks");
   }
 
   [Test]

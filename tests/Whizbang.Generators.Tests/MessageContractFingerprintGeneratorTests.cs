@@ -40,6 +40,8 @@ public class MessageContractFingerprintGeneratorTests {
   public async Task WithoutALock_OrWithOneThatCanNotBeRead_NothingIsSaidAsync() {
     await Assert.That(_generated()).IsEqualTo("");
     await Assert.That(_generated(("/repo/.whizbang/contracts/Shop.Cart/v1.json", "{"))).IsEqualTo("");
+    await Assert.That(_generated(_pay, ("/repo/.whizbang/contracts/Shop.Cart/v1.json", "{"))).IsEqualTo("")
+      .Because("left out, the hash would say that what the others say is all there is");
     await Assert.That(_generated(("/repo/.whizbang/represented/Shop.Cart/v1.json", _cart.Item2))).IsEqualTo("").Because("another service's message is no contract of this one");
   }
 

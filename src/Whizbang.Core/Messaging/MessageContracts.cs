@@ -73,10 +73,7 @@ public sealed class MessageContracts {
   /// <param name="catalog">The application's messages, or null.</param>
   /// <docs>operations/startup/rolling-upgrades#the-same-message-contracts</docs>
   public string? FingerprintOf(IMessageTypeCatalog? catalog) {
-    if (catalog is not { IsAvailable: true }) {
-      return null;
-    }
-    var assemblies = catalog.GetAll().Where(static e => !string.Equals(e.Kind, PERSPECTIVE_KIND, StringComparison.Ordinal)).Select(static e => e.Type.Assembly).Distinct().ToList();
+    var assemblies = _assembliesOf(catalog);
     lock (_gate) {
       if (assemblies.Count == 0 || !assemblies.TrueForAll(_locks.ContainsKey)) {
         return null;
@@ -85,6 +82,19 @@ public sealed class MessageContracts {
       return Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(string.Join('\n', each))));
     }
   }
+
+  /// <summary>The assemblies with messages that have no locks, by name: why <see cref="FingerprintOf"/> isn't known.</summary>
+  /// <param name="catalog">The application's messages, or null.</param>
+  internal IReadOnlyList<string> WithoutLocks(IMessageTypeCatalog? catalog) {
+    var assemblies = _assembliesOf(catalog);
+    lock (_gate) {
+      return [.. assemblies.Where(a => !_locks.ContainsKey(a)).Select(static a => TypeNameFormatter.AssemblySimpleName(a) ?? "").Order(StringComparer.Ordinal)];
+    }
+  }
+
+  private static List<System.Reflection.Assembly> _assembliesOf(IMessageTypeCatalog? catalog) => catalog is { IsAvailable: true }
+    ? [.. catalog.GetAll().Where(static e => !string.Equals(e.Kind, PERSPECTIVE_KIND, StringComparison.Ordinal)).Select(static e => e.Type.Assembly).Distinct()]
+    : [];
 
   private const string PERSPECTIVE_KIND = "perspective";
 

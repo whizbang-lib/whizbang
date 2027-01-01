@@ -29,11 +29,14 @@ internal sealed class MessageContractsStartupStep(IServiceScopeFactory scopeFact
     if (services.GetService<IWorkCoordinator>() is not { } workCoordinator || services.GetService<IServiceInstanceProvider>() is not { } instance) {
       return new StartupStepReport(StartupStepOutcome.Skipped, "no work coordinator or no instance identity is registered");
     }
-    var fingerprint = MessageContracts.Registered.FingerprintOf(services.GetService<IMessageTypeCatalog>());
+    var catalog = services.GetService<IMessageTypeCatalog>();
+    var fingerprint = MessageContracts.Registered.FingerprintOf(catalog);
     var recorded = await workCoordinator.RecordMessageContractsAsync(instance.InstanceId, fingerprint, cancellationToken).ConfigureAwait(false);
     return new StartupStepReport(StartupStepOutcome.Completed, (recorded, fingerprint) switch {
       (false, _) => "this instance has no row yet, so an older one goes by the version",
-      (_, null) => "not every message has a contract lock, so an older instance goes by the version",
+      (_, null) when MessageContracts.Registered.WithoutLocks(catalog) is { Count: > 0 } without =>
+        $"{string.Join(", ", without)} has messages without contract locks, so an older instance goes by the version",
+      (_, null) => "there are no messages to compare, so an older instance goes by the version",
       _ => null,
     });
   }

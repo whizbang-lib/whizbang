@@ -25,11 +25,10 @@ public class MessageContractFingerprintGenerator : IIncrementalGenerator {
       .Select(static (options, _) => options.GlobalOptions.TryGetValue("build_property.ProjectDir", out var directory) ? directory : null);
     var fingerprint = context.AdditionalTextsProvider.Combine(folder)
       .Where(static f => MessageContractPaths.IsOwnLockPath(f.Left.Path, f.Right))
-      // A lock that can't be read is the build check's to report.
+      // A lock that can't be read is the build check's to report. Here nothing is known of its message, so nothing is registered.
       .Select(static (f, ct) => MessageContractLock.Parse(f.Left.GetText(ct)?.ToString() ?? "", out _) is { } l
         ? $"{l.Message}\n{l.Version.ToString(System.Globalization.CultureInfo.InvariantCulture)}\n{l.Shape.Hash}"
         : null)
-      .Where(static line => line is not null)
       .Collect()
       .Select(static (lines, _) => _fingerprintOf(lines));
     context.RegisterSourceOutput(fingerprint, static (output, hash) => {
@@ -40,7 +39,7 @@ public class MessageContractFingerprintGenerator : IIncrementalGenerator {
   }
 
   private static string? _fingerprintOf(ImmutableArray<string?> lines) {
-    if (lines.IsEmpty) {
+    if (lines.IsEmpty || lines.Contains(null)) {
       return null;
     }
     using var sha = SHA256.Create();
