@@ -83,7 +83,7 @@ Describe 'The second runner of <gate>' -ForEach $GateCases {
   It 'runs only when the first reached no verdict' {
     $unsettled = "!contains(fromJSON('[""success"", ""failure""]'), needs.$gate.outputs.verdict)"
     (Get-Job 'queue-gates-second') | Should -Match ('(?s)\n    if: .*' + [regex]::Escape($unsettled) + '.*\n    runs-on:')
-    Get-StepById 'queue-gates-second' $gate | Should -Match ('(?m)^        if: \$\{\{ !cancelled\(\) && ' + [regex]::Escape($unsettled) + ' \}\}$')
+    Get-StepById 'queue-gates-second' $gate | Should -Match ('(?m)^        if: \$\{\{ !cancelled\(\) && ' + [regex]::Escape($unsettled) + ' \}\}$')  # review-checks:allow: cancelled() is GitHub's function name
   }
 
   It 'reports the outcome of the check itself' {
