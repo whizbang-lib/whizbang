@@ -359,6 +359,16 @@ public enum MessageFailureReason {
   SerializerRegistrationMissing = 36,
 
   /// <summary>
+  /// The payload was written as a later version of its message than this build has, and this build can't read it (#3375).
+  /// Nothing is wrong with the message or the build: a service that sends the message was deployed first. Recovery holds it,
+  /// and the first start of a build that has the version releases it, however many deploys that takes. An event is stored as
+  /// it was received meanwhile, and only what reads it here waits.
+  /// </summary>
+  /// <docs>operations/dead-letter-queue/recovery#a-later-version-waits-for-the-build-that-has-it</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/LaterVersionReleaseSqlTests.cs</tests>
+  WrittenByALaterVersion = 37,
+
+  /// <summary>
   /// Unclassified error - reason not determined. Numbered far above the classified reasons so a
   /// new one can be appended without moving it, and last so the members read in value order.
   /// </summary>

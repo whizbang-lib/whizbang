@@ -146,6 +146,47 @@ public class MissingRegistrationReplayWorkerTests {
       .Because("a row of an earlier build still gets its one attempt whoever made it due");
   }
 
+  // ===== A message of a later version (#3375) =====
+
+  /// <summary>Whatever the build before this one was: the version decides, not that a deploy happened.</summary>
+  [Test]
+  [Arguments(true)]
+  [Arguments(false)]
+  public async Task AtStartup_WhatWaitedForAVersionThisBuildHas_IsReleasedAsync(bool replaysMissingRegistrations) {
+    MessageContracts.Registered.Register(typeof(ReleasedOrder), 2, "sales/released");
+    MessageContracts.Registered.Register(typeof(ReleasedOrderNow), 3, "sales/released");
+    MessageContracts.Registered.Register(typeof(RenamedOnly), 1, "sales/renamed-only");
+    var fake = new ReplayingFakeStore { ReleaseReturn = 4 };
+
+    var worker = await _startAndScanOnceAsync(fake,
+      new DeadLetterRecoveryOptions { GenerationReplayStaggerMinutes = 17, ReplayMissingRegistrationsAfterDeploy = replaysMissingRegistrations });
+
+    var (generation, reads, stagger) = fake.ReleaseCalls.Single();
+    await Assert.That((generation, stagger)).IsEqualTo((CURRENT, 17));
+    await Assert.That(reads.Where(r => r.Key.StartsWith("sales/", StringComparison.Ordinal))).IsEquivalentTo([new MessageContract("sales/released", 3)])
+      .Because("each message is named once, with the latest version here, and nothing waits for a first version");
+    await Assert.That(worker.TotalGenerationReplays).IsEqualTo(4L);
+  }
+
+  [Test]
+  [Arguments(EARLIER, 0, true)]
+  [Arguments(EARLIER, 1, false)]
+  [Arguments(CURRENT, 0, false)]
+  public async Task ARowThatWaitedForAVersion_IsGivenOneAttempt_OnABuildOtherThanItsOwnAsync(string generation, int attempts, bool isTried) {
+    var fake = new FakeStore();
+    var entry = _entry(generation, attempts) with { FailureReason = MessageFailureReason.WrittenByALaterVersion };
+    fake.Batches.Enqueue([entry]);
+
+    _ = await _startAndScanOnceAsync(fake, new DeadLetterRecoveryOptions { ReplayMissingRegistrationsAfterDeploy = false });
+
+    await Assert.That(fake.RecoverCalls.Count).IsEqualTo(isTried ? 1 : 0);
+    await Assert.That(fake.HoldCalls.Count).IsEqualTo(isTried ? 0 : 1);
+  }
+
+  private sealed record ReleasedOrder : IEvent;
+  private sealed record ReleasedOrderNow : IEvent;
+  private sealed record RenamedOnly : IEvent;
+
   // ===== Helpers =====
 
   private static DeadLetterEntry _entry(string generation, int recoveryAttempts) => new(
@@ -197,6 +238,14 @@ public class MissingRegistrationReplayWorkerTests {
   private sealed class ReplayingFakeStore : FakeStore, IDeadLetterRecoveryService {
     public List<(string Generation, IReadOnlyList<MessageFailureReason> Reasons, int Stagger)> ReplayCalls { get; } = [];
     public int ReplayReturn { get; init; }
+    public List<(string Generation, IReadOnlyCollection<MessageContract> Reads, int Stagger)> ReleaseCalls { get; } = [];
+    public int ReleaseReturn { get; init; }
+
+    public Task<int> ReleaseReadableAsync(
+        string currentGeneration, IReadOnlyCollection<MessageContract> reads, int staggerMinutes, CancellationToken ct = default) {
+      ReleaseCalls.Add((currentGeneration, reads, staggerMinutes));
+      return Task.FromResult(ReleaseReturn);
+    }
     public bool ReplayThrows { get; init; }
 
     public Task<int> ReplayHeldForGenerationAsync(

@@ -189,7 +189,7 @@ public class InboxDispatchWorkerUndeserializablePayloadTests {
   /// isn't known, a refused payload is a damaged one, as before.
   /// </summary>
   [Test]
-  [Arguments(2, MessageFailureReason.SerializerRegistrationMissing, "a later version")]
+  [Arguments(2, MessageFailureReason.WrittenByALaterVersion, "a later version")]
   [Arguments(1, MessageFailureReason.SerializationError, "a retry will not change")]
   [Arguments(null, MessageFailureReason.SerializationError, "a retry will not change")]
   public async Task Dispatch_PayloadOfALaterVersionRefused_WaitsForTheNextDeployAsync(int? version, MessageFailureReason expected, string says) {

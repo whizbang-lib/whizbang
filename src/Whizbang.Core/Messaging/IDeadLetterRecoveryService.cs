@@ -109,6 +109,24 @@ public interface IDeadLetterRecoveryService {
       string currentGeneration, IReadOnlyList<MessageFailureReason> reasons, int staggerMinutes, CancellationToken ct = default)
     => Task.FromResult(0);
 
+  /// <summary>
+  /// Releases the messages that waited for a version this build has (#3375): every held row of
+  /// <see cref="MessageFailureReason.WrittenByALaterVersion"/> whose message and version, as stored with it, are among
+  /// <paramref name="reads"/>, with its recovery attempts cleared and its due time staggered. What this build can't read
+  /// either stays held, and a row an operator holds is left alone. The default, for a service with no such release, releases
+  /// nothing. Returns the number of rows released.
+  /// </summary>
+  /// <param name="currentGeneration">The build identity the rows are released onto.</param>
+  /// <param name="reads">The messages this build has past their first version, with the latest version of each.</param>
+  /// <param name="staggerMinutes">Window to spread the releases across; 0 makes all due at once.</param>
+  /// <param name="ct">Cancellation token.</param>
+  /// <returns>The number of rows released.</returns>
+  /// <docs>operations/dead-letter-queue/recovery#a-later-version-waits-for-the-build-that-has-it</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/LaterVersionReleaseSqlTests.cs</tests>
+  Task<int> ReleaseReadableAsync(
+      string currentGeneration, IReadOnlyCollection<MessageContract> reads, int staggerMinutes, CancellationToken ct = default)
+    => Task.FromResult(0);
+
   // -------------------- Held-cohort campaign surface (P1) --------------------
   // Backing for DeadLetterRecoveryOptions.RetryHeldOnStartup. Campaigns operate on
   // HELD rows grouped by error_fingerprint; the worker orchestrates, this surface

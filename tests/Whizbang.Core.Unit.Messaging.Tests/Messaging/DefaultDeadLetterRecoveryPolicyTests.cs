@@ -121,6 +121,16 @@ public class DefaultDeadLetterRecoveryPolicyTests {
     await Assert.That(result.HoldForReviewAfterExhaustion).IsTrue();
   }
 
+  /// <summary>A message of a later version waits for the build that has it (#3375): no retry of this one reads it.</summary>
+  [Test]
+  public async Task GetPolicy_WrittenByALaterVersion_HoldsUntilABuildReadsItAsync() {
+    var result = _newPolicy().GetPolicy(_entry(MessageFailureReason.WrittenByALaterVersion));
+
+    await Assert.That(result.Name).IsEqualTo("HoldUntilRead");
+    await Assert.That(result.MaxRecoveryAttempts).IsEqualTo(0);
+    await Assert.That(result.HoldForReviewAfterExhaustion).IsTrue();
+  }
+
   [Test]
   public async Task Options_ReplayMissingRegistrationsAfterDeploy_DefaultsOnAsync() {
     await Assert.That(new DeadLetterRecoveryOptions().ReplayMissingRegistrationsAfterDeploy).IsTrue()

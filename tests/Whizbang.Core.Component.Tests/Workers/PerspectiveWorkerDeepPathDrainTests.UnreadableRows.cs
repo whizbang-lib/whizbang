@@ -274,7 +274,7 @@ public partial class PerspectiveWorkerDeepPathDrainTests {
   /// <summary>#3375: the same for an event a perspective can't read: it waits for the build that knows its version.</summary>
   [Test]
   [Timeout(30000)]
-  [Arguments("""{"cv":{"v":2}}""", MessageFailureReason.SerializerRegistrationMissing)]
+  [Arguments("""{"cv":{"v":2}}""", MessageFailureReason.WrittenByALaterVersion)]
   [Arguments("""{"cv":{"v":1}}""", MessageFailureReason.SerializationError)]
   [Arguments(null, MessageFailureReason.SerializationError)]
   public async Task DrainMode_RowOfALaterVersionThatCanNotBeRead_WaitsForTheNextDeployAsync(
@@ -294,6 +294,78 @@ public partial class PerspectiveWorkerDeepPathDrainTests {
     var (_, failure) = harness.FailureCapture.Items.Single();
     await Assert.That(failure.MessageId).IsEqualTo(work);
     await Assert.That(failure.Reason).IsEqualTo(expected);
+  }
+
+  /// <summary>
+  /// #3375: what waits for a later build is held at its first failure, and the events after it go on. Retried until its
+  /// attempts ran out it was filed as one of too many attempts, which no build's start releases.
+  /// </summary>
+  [Test]
+  [Timeout(30000)]
+  [Arguments(true, MessageFailureReason.WrittenByALaterVersion)]
+  [Arguments(false, MessageFailureReason.SerializerRegistrationMissing)]
+  public async Task DrainMode_RowThatWaitsForALaterBuild_IsHeldAtItsFirstFailure_AndTheNextEventIsAppliedAsync(
+      bool isLater, MessageFailureReason expected, CancellationToken cancellationToken) {
+    var (streamId, waitingEvent, waitingWork, nextEvent) = (Guid.CreateVersion7(), Guid.CreateVersion7(), Guid.CreateVersion7(), Guid.CreateVersion7());
+    const string unheld = "Elsewhere.Drain.Unheld, Elsewhere.Contracts";
+    var waiting = _raw(streamId, waitingEvent, waitingWork);
+    var coordinator = new DrainWorkCoordinator();
+    coordinator.EnqueueStreamEvents([
+      isLater ? waiting with { Metadata = """{"cv":{"v":2}}""" } : waiting with { EventType = unheld },
+      _raw(streamId, nextEvent, Guid.CreateVersion7())]);
+    var eventStore = new DrainEventStore {
+      ThrowForEventIds = [waitingEvent],
+      Failure = () => isLater ? new System.Text.Json.JsonException("Total is no number") : new MessageRepresentationRefusedException(unheld, ["it is missing Customer"]),
+    };
+    eventStore.EnqueueDeserialized([_envelope(nextEvent, new DrainDeepEvent("next"))]);
+    var (runner, store) = (new DrainRunner(), new HeldRows());
+    var (worker, harness, _) = _createWorker(coordinator, eventStore, _registry(runner), deadLetterStore: store);
+
+    using var cts = new CancellationTokenSource();
+    await worker.StartAsync(cts.Token);
+    await harness.EnqueueDrainStreamAsync(streamId, cts.Token);
+    await coordinator.FirstCompletion.WaitAsync(cancellationToken);
+    await cts.CancelAsync();
+    try { await worker.StopAsync(CancellationToken.None); } catch (OperationCanceledException) { /* stopping is teardown; its outcome is not what this test asserts */ }
+
+    await Assert.That(runner.ReceivedBatches.SelectMany(b => b)).IsEquivalentTo([nextEvent]);
+    await Assert.That(store.Moves).IsEquivalentTo([(DeadLetterSourceTable.PERSPECTIVE_EVENTS, waitingWork, expected)]);
+    await Assert.That(harness.FailureCapture.Items).IsEmpty().Because("a row that is held has no attempt to count");
+  }
+
+  /// <summary>A row that can't be held now is failed instead, so it is tried again rather than lost.</summary>
+  [Test]
+  [Timeout(30000)]
+  public async Task DrainMode_RowThatWaitsForALaterBuild_IsFailed_WhenItCanNotBeHeldAsync(CancellationToken cancellationToken) {
+    var (streamId, work) = (Guid.CreateVersion7(), Guid.CreateVersion7());
+    var coordinator = new DrainWorkCoordinator();
+    coordinator.EnqueueStreamEvents([_raw(streamId, Guid.CreateVersion7(), work) with { Metadata = """{"cv":{"v":2}}""" }]);
+    var (worker, harness, _) = _createWorker(coordinator, new DrainEventStore { ThrowOnDeserialize = true }, _registry(new DrainRunner()),
+      deadLetterStore: new HeldRows { IsDown = true });
+
+    using var cts = new CancellationTokenSource();
+    await worker.StartAsync(cts.Token);
+    await harness.EnqueueDrainStreamAsync(streamId, cts.Token);
+    await harness.FailureCapture.WaitForCountAsync(1, cancellationToken);
+    await cts.CancelAsync();
+    try { await worker.StopAsync(CancellationToken.None); } catch (OperationCanceledException) { /* stopping is teardown; its outcome is not what this test asserts */ }
+
+    var (_, failure) = harness.FailureCapture.Items.Single();
+    await Assert.That((failure.MessageId, failure.Reason)).IsEqualTo((work, MessageFailureReason.WrittenByALaterVersion));
+  }
+
+  private sealed class HeldRows : IDeadLetterStore {
+    public List<(string Table, Guid Row, MessageFailureReason Reason)> Moves { get; } = [];
+    public bool IsDown { get; init; }
+
+    public Task<Guid?> MoveAsync(Guid deadLetterId, string sourceTable, Guid sourceId, MessageFailureReason failureReason, string? errorText,
+        Guid instanceId, string generation, CancellationToken ct = default) {
+      if (IsDown) {
+        throw new InvalidOperationException("the database is down");
+      }
+      Moves.Add((sourceTable, sourceId, failureReason));
+      return Task.FromResult<Guid?>(deadLetterId);
+    }
   }
 
   private sealed record ReplacedByDeepEvent : IEvent;

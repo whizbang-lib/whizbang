@@ -1032,7 +1032,8 @@ public partial class PerspectiveWorkerDeepPathDrainTests {
       IConsumerRegistry? consumerRegistry = null,
       IPerspectiveFanOutRegistry? fanOutRegistry = null,
       PerspectiveRewindOptions? rewindOptions = null,
-      MessageUpcasterPipeline? upcasters = null) {
+      MessageUpcasterPipeline? upcasters = null,
+      IDeadLetterStore? deadLetterStore = null) {
     var instanceProvider = new FakeInstanceProvider();
     var harness = new PerspectiveWorkerTestHarness();
 
@@ -1108,7 +1109,7 @@ public partial class PerspectiveWorkerDeepPathDrainTests {
       perspectiveDrainChannel: drainChannel ?? harness.DrainChannel,
       leaseHandleOptions: leaseHandleOptions ?? Options.Create(new LeaseHandleOptions()),
       leaseRenewalOptions: leaseRenewalOptions ?? Options.Create(new LeaseRenewalWorkerOptions()),
-      deadLetterStore: NullDeadLetterStore.Instance,
+      deadLetterStore: deadLetterStore ?? NullDeadLetterStore.Instance,
       generationProvider: new DefaultGenerationProvider(),
       perspectiveNotificationListener: new NoOpWorkNotificationListener(),
       governor: PerspectiveWorker.CreateDefaultGovernor((Options.Create(options)).Value),
