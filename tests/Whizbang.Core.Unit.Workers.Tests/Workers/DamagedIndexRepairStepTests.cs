@@ -67,6 +67,7 @@ public class DamagedIndexRepairStepTests {
 
   private sealed class Rebuilder(List<string> calls) : IPerspectiveRebuilder {
     public Queue<RebuildResult> Results { get; } = [];
+    public HashSet<Guid> Throws { get; } = [];
     public List<RebuildTrigger> Triggers { get; } = [];
     public static RebuildResult Rebuilt => new(PERSPECTIVE, 1, 3, TimeSpan.Zero, true, null) { StreamsRequested = 1 };
 
@@ -78,6 +79,9 @@ public class DamagedIndexRepairStepTests {
     public Task<RebuildResult> RebuildStreamsAsync(string perspectiveName, IEnumerable<Guid> streamIds, RebuildOrigin origin, CancellationToken ct = default) {
       calls.Add($"rebuild {perspectiveName} {streamIds.Single().ToString()[^1]}");
       Triggers.Add(origin.Trigger);
+      if (Throws.Contains(streamIds.Single())) {
+        throw new InvalidOperationException("the replay stopped partway");
+      }
       return Task.FromResult(Results.TryDequeue(out var result) ? result : Rebuilt);
     }
 
@@ -137,8 +141,26 @@ public class DamagedIndexRepairStepTests {
   public async Task ADamagedIndexWithOneRowPerKey_IsRebuilt_WarnsAndCountsItAsync() {
     var coordinator = new Coordinator { Found = [_damaged(), _damaged("expression", blank: null)] };
 
-    var (logger, metrics, _) = await _runAsync(coordinator);
+    var repaired = new List<string>();
+    using var listener = new MeterListener {
+      InstrumentPublished = static (instrument, l) => {
+        if (instrument.Name == "whizbang.maintenance.damaged_index.repaired") {
+          l.EnableMeasurementEvents(instrument);
+        }
+      },
+    };
+    // Only this test's step repairs indexes of this name, so another test's measurements are told apart by it.
+    listener.SetMeasurementEventCallback<long>((_, value, tags, _) => {
+      if (value > 0 && tags.ToArray().Any(static t => t.Value is "expression")) {
+        repaired.Add(string.Join(',', tags.ToArray().Select(static t => $"{t.Key}:{t.Value}")));
+      }
+    });
+    listener.Start();
 
+    var (logger, metrics, _) = await _runAsync(coordinator);
+    listener.RecordObservableInstruments();
+
+    await Assert.That(repaired).IsEquivalentTo([$"index:expression,table:{TABLE}"]);
     await Assert.That(coordinator.Calls).IsEquivalentTo(["reindex pk", "reindex expression"]);
     await Assert.That(coordinator.LockTimeout).IsEqualTo(TimeSpan.FromSeconds(7));
     await Assert.That(logger.Collector.GetSnapshot().Select(static r => r.Level)).IsEquivalentTo([LogLevel.Warning, LogLevel.Information])
@@ -183,6 +205,21 @@ public class DamagedIndexRepairStepTests {
     var health = await _healthAsync(metrics);
     await Assert.That(health.State).IsEqualTo(ComponentState.Degraded);
     await Assert.That(health.Detail).Contains("pk on wh_per_order__store (9 blank entries, 1 keys held by two or more rows)");
+  }
+
+  [Test]
+  public async Task ARebuildThatThrowsPartway_RemovesNothing_AndTheOtherStreamsStillRunAsync() {
+    var coordinator = new Coordinator { Found = [_damaged(duplicates: 2)], Duplicated = [_one, _two], Outcomes = { ["pk"] = new QueueIndexRebuild(null) } };
+    var rebuilder = new Rebuilder(coordinator.Calls) { Throws = { _one } };
+
+    var (logger, metrics, _) = await _runAsync(coordinator, rebuilder, new Tables(TABLE));
+
+    await Assert.That(coordinator.Calls).IsEquivalentTo(
+      ["list 100", "rebuild Orders 1", "rebuild Orders 2", "remove 2", "rebuild Orders 2", "reindex pk"],
+      TUnit.Assertions.Enums.CollectionOrdering.Matching).Because("the row of the stream whose replay failed is never removed");
+    await Assert.That(logger.Collector.GetSnapshot().Single(static r => r.Exception is not null).Message).Contains("rebuilding stream");
+    await Assert.That(logger.Collector.GetSnapshot().Select(static r => r.Message)).Contains(static m => m.Contains("both rows are kept"));
+    await Assert.That(metrics.CurrentDamagedIndexes.Count).IsEqualTo(1);
   }
 
   [Test]
@@ -291,6 +328,10 @@ public class DamagedIndexRepairStepTests {
       $"duplicate_keys=2 index:pk,table:{TABLE}", $"duplicate_keys=1 index:partial,table:{TABLE}",
     ]).Because("an index only suspected is not reported as damaged");
     await Assert.That((await _healthAsync(metrics)).Detail).Contains("partial on wh_per_order__store (0 blank entries, 1 keys");
+
+    metrics.UpdateDamagedIndexes([_damaged("suspect", blank: null)]);
+    await Assert.That((await _healthAsync(metrics)).State).IsEqualTo(ComponentState.Operational)
+      .Because("damage that is only not ruled out is no reason to call the service degraded");
 
     seen.Clear();
     metrics.UpdateDamagedIndexes(null);

@@ -69,7 +69,6 @@ public sealed partial class DamagedIndexRepairStep(
         left -= await _leaveOneRowPerKeyAsync(services, coordinator, index, left, cancellationToken).ConfigureAwait(false);
       }
       if (await _rebuildAsync(coordinator, index, cancellationToken).ConfigureAwait(false)) {
-        _after.Remove(index.IndexName);
         metrics?.DamagedIndexesRepaired.Add(1,
           new KeyValuePair<string, object?>(MaintenanceMetrics.INDEX_TAG, index.IndexName),
           new KeyValuePair<string, object?>(MaintenanceMetrics.TABLE_TAG, index.TableName));
@@ -152,11 +151,16 @@ public sealed partial class DamagedIndexRepairStep(
       ?? await tables.FindPerspectiveAsync(PerspectiveStoreNames.ContractOf(table), cancellationToken).ConfigureAwait(false);
 
   /// <summary>Whether the stream's events were replayed in full into its row.</summary>
-  private static async Task<bool> _rebuiltAsync(
+  private async Task<bool> _rebuiltAsync(
       IPerspectiveRebuilder rebuilder, string perspective, Guid stream, CancellationToken cancellationToken) {
-    var result = await rebuilder.RebuildStreamsAsync(
-      perspective, [stream], new RebuildOrigin(Trigger: RebuildTrigger.IndexRepair), cancellationToken).ConfigureAwait(false);
-    return result is { Success: true, StreamsProcessed: 1, StreamsWithoutModel: 0 };
+    try {
+      var result = await rebuilder.RebuildStreamsAsync(
+        perspective, [stream], new RebuildOrigin(Trigger: RebuildTrigger.IndexRepair), cancellationToken).ConfigureAwait(false);
+      return result is { Success: true, StreamsProcessed: 1, StreamsWithoutModel: 0 };
+    } catch (Exception ex) when (ex is not OperationCanceledException) {
+      LogRebuildFailed(_logger, stream, perspective, ex);
+      return false;
+    }
   }
 
   [LoggerMessage(EventId = 1, Level = LogLevel.Warning,
@@ -187,6 +191,10 @@ public sealed partial class DamagedIndexRepairStep(
   [LoggerMessage(EventId = 7, Level = LogLevel.Warning,
     Message = "Index repair: stream {Stream} of {Perspective} holds two rows under one key in {Table} and could not be rebuilt from its events, so both rows are kept (#3442)")]
   static partial void LogStreamNotRebuilt(ILogger logger, Guid stream, string perspective, string table);
+
+  [LoggerMessage(EventId = 9, Level = LogLevel.Warning,
+    Message = "Index repair: rebuilding stream {Stream} of {Perspective} from its events failed (#3442)")]
+  static partial void LogRebuildFailed(ILogger logger, Guid stream, string perspective, Exception exception);
 
   [LoggerMessage(EventId = 8, Level = LogLevel.Warning,
     Message = "Index repair: stream {Stream} of {Perspective} has one row in {Table} again, but the rebuild that confirms its content did not succeed; rebuild the stream (#3442)")]
