@@ -26,6 +26,10 @@ namespace Whizbang.Core.Startup;
 /// exists only on the instance whose turn it is.
 /// </para>
 /// <para>
+/// An answer of yes tells the integrity gap tracker (#3497), when one is registered, which tenure it is, so an instance
+/// that took the duty back reads the pending gaps again.
+/// </para>
+/// <para>
 /// One helper, so every caller asks the same question the same way. The rule used to be written out in each caller,
 /// and four copies of a three-clause condition are four chances for one to drift.
 /// </para>
@@ -45,16 +49,22 @@ public static class MaintainerDuty {
   /// <tests>tests/Whizbang.Core.Unit.Workers.Tests/Startup/MaintainerDutyTests.cs:WithADutyLoopThatDoesNotManageTheMaintainerDuty_EveryInstanceHasATurnAsync</tests>
   /// <tests>tests/Whizbang.Core.Unit.Workers.Tests/Startup/MaintainerDutyTests.cs:WhileTheRunPermitIsClosed_NoInstanceHasATurnAsync</tests>
   /// <tests>tests/Whizbang.Core.Unit.Workers.Tests/Workers/MaintenanceLaneScopeTests.cs:MaintainerDuty_TellsARegisteredLaneToLetGo_OnlyWhenTheAnswerIsNoAsync</tests>
+  /// <tests>tests/Whizbang.Core.Unit.Workers.Tests/Startup/MaintainerDutyTests.cs:ATurnInANewTenure_ForgetsThePendingGapsOfTheLastOneAsync</tests>
   public static bool IsThisInstancesTurn(IServiceProvider services) {
     ArgumentNullException.ThrowIfNull(services);
+    var holder = services.GetService<DutyHolderWorker>() is { } loop && loop.Roles.Contains(StartupDuties.MAINTAINER, StringComparer.Ordinal)
+      ? loop
+      : null;
     var turn = services.GetService<Whizbang.Core.RunControl.WhizbangRunPermit>() is not { IsRunning: false }
-      && (services.GetService<DutyHolderWorker>() is not { } holder
-        || !holder.Roles.Contains(StartupDuties.MAINTAINER, StringComparer.Ordinal)
-        || holder.Holds(StartupDuties.MAINTAINER));
+      && holder?.Holds(StartupDuties.MAINTAINER) is not false;
     if (!turn) {
       // #2910: the maintenance lane is the holder's alone. Every role-gated worker asks this on every tick, so an
       // instance that lost the role (or was paused) lets the lane's connections go within one tick of any of them.
       services.GetService<Whizbang.Core.Workers.IMaintenanceLane>()?.ReleaseOnRoleLoss();
+    } else if (holder is not null) {
+      // #3497: an instance that took the duty back works from what the store keeps, not from the pending gaps it held
+      // before another instance had the duty. Said here because every integrity worker asks this before it reads them.
+      services.GetService<Whizbang.Core.Messaging.IntegrityGapTracker>()?.NoteTenure(holder.TenureOf(StartupDuties.MAINTAINER));
     }
     return turn;
   }

@@ -49,6 +49,9 @@ public sealed class IntegrityGapTracker {
   private readonly System.Threading.SemaphoreSlim _turn = new(1, 1);
   private System.Threading.Tasks.Task? _hydrating;
   private bool _hydrated;
+  // #3497: what the store is known to hold, as this instance loaded or wrote it.
+  private readonly HashSet<PendingGap> _kept = [];
+  private long? _tenure;
 
   /// <summary>Records a checkpoint arrival for liveness accounting. <paramref name="requestTopic"/>
   /// is the origin-carried address directed integrity requests publish to (newest wins; null keeps
@@ -249,9 +252,64 @@ public sealed class IntegrityGapTracker {
   }
 
   /// <summary>
+  /// #3497: says which tenure of the maintainer duty this instance works in. A tenure other than the one before means
+  /// another instance may have held the duty in between, so the pending gaps held here are forgotten and the next
+  /// <see cref="EnsureHydratedAsync"/> reads what the store keeps. The first tenure of a process forgets nothing.
+  /// <see cref="Whizbang.Core.Startup.MaintainerDuty"/> says it each time a worker asks whose turn it is.
+  /// </summary>
+  /// <param name="tenure">The tenure (<see cref="Whizbang.Core.Startup.DutyHolderWorker.TenureOf"/>).</param>
+  /// <docs>resilience/stream-integrity#the-gap-tracker-survives-a-handover</docs>
+  /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/IntegrityGapTrackerDurabilityTests.cs:ANewTenure_ReloadsThePendingGaps_AndTakesTheNewerCheckpointTimesAsync</tests>
+  public void NoteTenure(long tenure) {
+    lock (_lock) {
+      if (_tenure == tenure) {
+        return;
+      }
+      if (_tenure is not null) {
+        _pending.Clear();
+        _kept.Clear();
+        _hydrated = false;
+      }
+      _hydrating = null;   // a load asked for before this is not applied, so nobody waits for it again
+      _tenure = tenure;
+    }
+  }
+
+  /// <summary>
+  /// #3497: how the origin's pending gaps differ from what this tracker last knew the store to hold: the rows to remove and
+  /// the rows to add. Only these are written, so a row another instance wrote is never touched, and a write that failed is
+  /// made good by the next.
+  /// </summary>
+  /// <param name="originServiceId">The origin.</param>
+  /// <returns>The gaps no longer pending and the gaps newly pending, each once.</returns>
+  /// <docs>resilience/stream-integrity#the-gap-tracker-survives-a-handover</docs>
+  /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/IntegrityGapTrackerDurabilityTests.cs:UnkeptChanges_AreWhatTheStoreDoesNotKnow_UntilMarkedKeptAsync</tests>
+  public (IReadOnlyList<PendingGap> Settled, IReadOnlyList<PendingGap> Found) GetUnkeptChanges(Guid originServiceId) {
+    lock (_lock) {
+      HashSet<PendingGap> pending = [.. _pending.Where(p => p.Gap.OriginServiceId == originServiceId).Select(p => p.Gap)];
+      return ([.. _kept.Where(k => k.OriginServiceId == originServiceId && !pending.Contains(k))], [.. pending.Where(p => !_kept.Contains(p))]);
+    }
+  }
+
+  /// <summary>#3497: the store now holds these changes (<see cref="GetUnkeptChanges"/>).</summary>
+  /// <param name="settled">The gaps removed.</param>
+  /// <param name="found">The gaps added.</param>
+  /// <docs>resilience/stream-integrity#the-gap-tracker-survives-a-handover</docs>
+  /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/IntegrityGapTrackerDurabilityTests.cs:UnkeptChanges_AreWhatTheStoreDoesNotKnow_UntilMarkedKeptAsync</tests>
+  public void MarkKept(IReadOnlyList<PendingGap> settled, IReadOnlyList<PendingGap> found) {
+    ArgumentNullException.ThrowIfNull(settled);
+    ArgumentNullException.ThrowIfNull(found);
+    lock (_lock) {
+      _kept.ExceptWith(settled);
+      _kept.UnionWith(found);
+    }
+  }
+
+  /// <summary>
   /// #2104: loads what the store kept of this tracker (<see cref="IWorkCoordinator.IntegrityLoadGapTrackerStateAsync"/>)
-  /// once per process, before the first read that needs it: the known origins with their last checkpoint times, and the
-  /// pending gaps. What this process already learned from a live checkpoint wins over the kept copy. A load that throws
+  /// once per process, and again in each new tenure of the maintainer duty (<see cref="NoteTenure"/>, #3497), before the
+  /// first read that needs it: the known origins with their last checkpoint times, and the pending gaps. Of an origin known
+  /// both here and there, the later checkpoint wins. A load that throws
   /// leaves the tracker unloaded, so the next caller tries again; a store that keeps nothing (null) counts as loaded.
   /// </summary>
   /// <param name="coordinator">The store.</param>
@@ -261,45 +319,56 @@ public sealed class IntegrityGapTracker {
   public async System.Threading.Tasks.Task EnsureHydratedAsync(
       IWorkCoordinator coordinator, System.Threading.CancellationToken cancellationToken = default) {
     ArgumentNullException.ThrowIfNull(coordinator);
-    System.Threading.Tasks.Task loading;
-    lock (_lock) {
-      if (_hydrated) {
-        return;
+    while (_loading(coordinator, cancellationToken) is { } loading) {
+      try {
+        await loading.ConfigureAwait(false);
+      } catch {
+        lock (_lock) {
+          _hydrating = null;   // a failed load is not a load: the next caller tries again
+        }
+        throw;
       }
-      // Concurrent first readers share one load.
-      loading = _hydrating ??= _loadAsync(coordinator, cancellationToken);
-    }
-    try {
-      await loading.ConfigureAwait(false);
-    } catch {
-      lock (_lock) {
-        _hydrating = null;   // a failed load is not a load: the next caller tries again
-      }
-      throw;
     }
   }
 
-  private async System.Threading.Tasks.Task _loadAsync(IWorkCoordinator coordinator, System.Threading.CancellationToken cancellationToken) {
-    var state = await coordinator.IntegrityLoadGapTrackerStateAsync(cancellationToken).ConfigureAwait(false);
-    if (state is not null) {
-      _hydrate(state);
-    }
+  // The load to wait for, shared by concurrent readers; null once what the store keeps is loaded.
+  private System.Threading.Tasks.Task? _loading(IWorkCoordinator coordinator, System.Threading.CancellationToken cancellationToken) {
     lock (_lock) {
+      return _hydrated ? null : _hydrating ??= _loadAsync(coordinator, _tenure, cancellationToken);
+    }
+  }
+
+  private async System.Threading.Tasks.Task _loadAsync(
+      IWorkCoordinator coordinator, long? tenure, System.Threading.CancellationToken cancellationToken) {
+    var state = await coordinator.IntegrityLoadGapTrackerStateAsync(cancellationToken).ConfigureAwait(false);
+    lock (_lock) {
+      if (_tenure != tenure) {
+        return;   // #3497: asked for before the duty changed hands, so it may predate the other instance's work
+      }
+      if (state is not null) {
+        _hydrate(state);
+      }
       _hydrated = true;
     }
   }
 
   private void _hydrate(IntegrityGapTrackerState state) {
     foreach (var origin in state.Origins) {
-      _origins.TryAdd(origin.OriginServiceId, (origin.OriginServiceName, origin.LastCheckpointAt, origin.RequestTopic));
+      _ = _origins.AddOrUpdate(
+        origin.OriginServiceId,
+        _ => (origin.OriginServiceName, origin.LastCheckpointAt, origin.RequestTopic),
+        (_, known) => origin.LastCheckpointAt > known.LastSeen
+          ? (origin.OriginServiceName, origin.LastCheckpointAt, origin.RequestTopic ?? known.RequestTopic)
+          : known);
     }
-    lock (_lock) {
-      foreach (var gap in state.Pending.Where(g => !_pending.Exists(p => p.Gap == g))) {
+    foreach (var gap in state.Pending) {
+      if (!_pending.Exists(p => p.Gap == gap)) {
         if (_pending.Count >= MAX_PENDING) {
           break;
         }
         _pending.Add((gap, null));
       }
+      _ = _kept.Add(gap);
     }
   }
 }

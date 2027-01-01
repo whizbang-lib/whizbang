@@ -96,10 +96,9 @@ public sealed partial class IntegrityCheckpointReceptor {
     foreach (var (id, name) in origins) {
       // #2365: the comparison a repair requested here runs under, as a checkpoint's.
       using var span = IntegrityTracing.StartAudit(IntegrityTracing.KIND_CHECKPOINT, name, default);
-      var before = on.Tracker.PeekPending(id);
       await _confirmAsync(on, name, on.Tracker.TakeDuePending(id, now, on.CheckpointInterval), authority,
         on.Tracker.GetConfirmationBudget(id, now, on.CheckpointInterval, fromCheckpoint: false), now, cancellationToken).ConfigureAwait(false);
-      await _keepPendingAsync(on.Coordinator, on.Tracker, id, before, cancellationToken).ConfigureAwait(false);
+      await _keepPendingAsync(on.Coordinator, on.Tracker, id, cancellationToken).ConfigureAwait(false);
     }
   }
 

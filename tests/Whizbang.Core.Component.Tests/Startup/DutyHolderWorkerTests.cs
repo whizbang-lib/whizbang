@@ -749,6 +749,29 @@ public class DutyHolderWorkerTests {
   }
 
   [Test]
+  public async Task TenureOf_MovesEachTimeTheRoleIsWonAsync() {
+    // #3497: an instance that wins a role again cannot trust what it kept in memory from its last tenure.
+    var grant = new Grant();
+    var elector = new Elector();
+    elector.Answers.Enqueue(() => DutyAttempt.Granted(grant));
+    var worker = _worker(elector, new Store(), [_done("Rewrite")]);
+    var never = worker.TenureOf(ROLE);
+    long? onWinning = null;
+    worker.OnBecameHolder += role => onWinning = worker.TenureOf(role);
+
+    await worker.RunOnceAsync(CancellationToken.None);
+    var first = worker.TenureOf(ROLE);
+    await worker.RunOnceAsync(CancellationToken.None);
+    var kept = worker.TenureOf(ROLE);
+    await worker.ReleaseHeldAsync();
+    elector.Answers.Enqueue(() => DutyAttempt.Granted(new Grant()));
+    await worker.RunOnceAsync(CancellationToken.None);
+
+    await Assert.That((never, first, kept, worker.TenureOf(ROLE))).IsEqualTo((0L, 1L, 1L, 2L));
+    await Assert.That(onWinning).IsEqualTo(2L).Because("the tenure has moved by the time the role reads as held");
+  }
+
+  [Test]
   public async Task StoppingDuringWork_IsNotMistakenForALostGrant_AndKeepsTheRoleForTheHostsStopAsync() {
     var grant = new Grant();
     var elector = new Elector();

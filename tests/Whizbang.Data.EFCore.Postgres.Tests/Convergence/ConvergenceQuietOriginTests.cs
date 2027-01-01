@@ -90,4 +90,28 @@ public class ConvergenceQuietOriginTests : EFCoreTestBase {
     var result = await ConvergenceRunner.RunAsync(pair);
     await Assert.That(result.Verdict).IsEqualTo(ConvergenceVerdict.Converges).Because(result.Report);
   }
+
+  /// <summary>
+  /// What a false confirmation costs: after a restart with changed rules the recheck goes by the pair's last verdict, so it
+  /// can ask the origin for events the consumer already holds. The answer arrives and changes nothing.
+  /// </summary>
+  /// <docs>resilience/stream-integrity#a-restart-with-changed-rules</docs>
+  [Test]
+  public async Task ARedeliveryOfEventsAlreadyHeld_ChangesNothingAsync() {
+    await using var pair = await _pairAsync();
+    var h = pair.Harness;
+    await EraFixtures.UseEpochWidthAsync(h, 10);
+    await h.RunOriginCheckpointAsync();
+    var stream = TrackedGuid.New().Value;
+    var ids = await h.EmitAsync([.. Enumerable.Range(1, EVENTS).Select(n => ConvergenceEmit.Of(stream, new EntryAppended(stream, n)))]);
+    _ = await h.DeliverAsync(ids, withStreamVersion: true);
+    var before = await TwoServiceHarness.FingerprintAsync(h.Consumer, [stream]);
+
+    await h.OperatorRedeliverAsync([stream], [ConvergenceEmit.TypeOf<EntryAppended>()]);
+
+    await Assert.That(h.Redelivered).IsEquivalentTo(ids).Because("precondition: the origin sent every event again");
+    await Assert.That(await TwoServiceHarness.FingerprintAsync(h.Consumer, [stream])).IsEqualTo(before);
+    await Assert.That(h.DispatchableRedeliveries).IsEmpty().Because("no handler runs again for an event already handled");
+    await _convergesAsync(pair);
+  }
 }

@@ -754,10 +754,17 @@ public partial class IntegrityCheckpointReceptorTests {
       return Task.CompletedTask;
     }
 
-    public Task IntegrityReplacePendingGapsAsync(
-        Guid originServiceId, IReadOnlyList<IntegrityGapTracker.PendingGap> pending, CancellationToken cancellationToken = default) {
+    /// <summary>#3497: when set, keeping pending gaps throws it.</summary>
+    public Exception? FailKeeping { get; set; }
+
+    public Task IntegrityUpdatePendingGapsAsync(
+        Guid originServiceId, IReadOnlyList<IntegrityGapTracker.PendingGap> settled,
+        IReadOnlyList<IntegrityGapTracker.PendingGap> found, CancellationToken cancellationToken = default) {
+      if (FailKeeping is { } failure) {
+        return Task.FromException(failure);
+      }
       PendingWrites++;
-      KeptPending[originServiceId] = pending;
+      KeptPending[originServiceId] = [.. KeptPending.GetValueOrDefault(originServiceId, []).Except(settled), .. found];
       return Task.CompletedTask;
     }
 

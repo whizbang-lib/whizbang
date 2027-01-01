@@ -78,7 +78,6 @@ public sealed partial class IntegrityCheckpointReceptor(
     await coordinator.IntegrityRecordOriginCheckpointAsync(
       message.OriginServiceId, message.OriginServiceName, message.RequestTopic, checkpointAt, message.ToCommitSequence,
       cancellationToken).ConfigureAwait(false);
-    var pendingBefore = tracker.PeekPending(message.OriginServiceId);
     var metrics = services.GetService<Whizbang.Core.Observability.StreamIntegrityMetrics>();
     metrics?.CheckpointsReceived.Add(1, new KeyValuePair<string, object?>("origin", message.OriginServiceName));
     // #2008: the origin's announced domains replace its claims; the map built from every claim decides which buckets
@@ -111,7 +110,7 @@ public sealed partial class IntegrityCheckpointReceptor(
       .Where(b => keeps(b.EventType) && !authority.Lacks(message.OriginServiceId, b.EventType))
       .ToList();
     if (verified.Count == 0) {
-      await _keepPendingAsync(coordinator, tracker, message.OriginServiceId, pendingBefore, cancellationToken).ConfigureAwait(false);
+      await _keepPendingAsync(coordinator, tracker, message.OriginServiceId, cancellationToken).ConfigureAwait(false);
       return;
     }
     var actualBuckets = await coordinator
@@ -152,22 +151,22 @@ public sealed partial class IntegrityCheckpointReceptor(
         });
       }
     }
-    await _keepPendingAsync(coordinator, tracker, message.OriginServiceId, pendingBefore, cancellationToken).ConfigureAwait(false);
+    await _keepPendingAsync(coordinator, tracker, message.OriginServiceId, cancellationToken).ConfigureAwait(false);
   }
 
   /// <summary>
-  /// #2104: keeps the origin's pending gaps in the store when a confirmation changed them (a gap confirmed, healed or
-  /// first seen), so a restarted process still confirms them. A checkpoint or a recheck (#3497) that changed
-  /// nothing writes nothing.
+  /// #2104: keeps the origin's pending gaps in the store when a confirmation changed them (a gap confirmed, healed or first
+  /// seen), so a restarted process still confirms them. #3497: only the changes are written, so what another instance kept
+  /// stays. A checkpoint or a recheck that changed nothing writes nothing.
   /// </summary>
   private static async Task _keepPendingAsync(
-      IWorkCoordinator coordinator, IntegrityGapTracker tracker, Guid originServiceId,
-      IReadOnlyList<IntegrityGapTracker.PendingGap> before, CancellationToken cancellationToken) {
-    var after = tracker.PeekPending(originServiceId);
-    if (after.SequenceEqual(before)) {
+      IWorkCoordinator coordinator, IntegrityGapTracker tracker, Guid originServiceId, CancellationToken cancellationToken) {
+    var (settled, found) = tracker.GetUnkeptChanges(originServiceId);
+    if (settled.Count + found.Count == 0) {
       return;
     }
-    await coordinator.IntegrityReplacePendingGapsAsync(originServiceId, after, cancellationToken).ConfigureAwait(false);
+    await coordinator.IntegrityUpdatePendingGapsAsync(originServiceId, settled, found, cancellationToken).ConfigureAwait(false);
+    tracker.MarkKept(settled, found);
   }
 
   /// <summary>Wire-only, directed at the origin — the pump's own publish pattern. A lost request

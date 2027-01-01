@@ -317,4 +317,52 @@ public partial class IntegrityCheckpointReceptorTests {
     await Assert.That(off.Tracker.PeekPending(off.OriginId).Count).IsEqualTo(1);
     await Assert.That(async () => await off.Receptor.RecheckPendingGapsAsync(null!, clock.GetUtcNow())).Throws<ArgumentNullException>();
   }
+
+  /// <summary>
+  /// #3497: A holds the maintainer duty, B takes it over, settles one gap and finds another, and A takes it back. A works from
+  /// what the store keeps, not from what it remembers.
+  /// </summary>
+  /// <docs>resilience/stream-integrity#the-gap-tracker-survives-a-handover</docs>
+  [Test]
+  public async Task TheDutyTakenBack_ConfirmsNoGapSettledMeanwhile_AndLosesNoneFoundMeanwhileAsync() {
+    var clock = new FakeTimeProvider(_seenAt);
+    var a = _fixture(_reporting(), clock: clock);
+    a.Tracker.NoteTenure(1);
+    await _deficitSeenAsync(a, clock);   // both instances would read the same store: A pends the window (0, 5]
+
+    var b = _fixture(_reporting(), coordinator: a.Coordinator, clock: clock);
+    b.Tracker.NoteTenure(1);
+    await _recheckAsync(b, clock);
+    clock.Advance(TimeSpan.FromSeconds(60));
+    await _recheckAsync(b, clock);
+    await b.Receptor.HandleAsync(_checkpoint(a, from: 5, to: 9, count: 2));
+    var settledByB = b.Dispatcher.Published.Count;
+
+    a.Tracker.NoteTenure(2);
+    await _recheckAsync(a, clock);
+    var onReturn = (Published: a.Dispatcher.Published.Count, Kept: a.Coordinator.KeptPending[a.OriginId].Single().FromCommitSequence);
+    clock.Advance(TimeSpan.FromSeconds(60));
+    await _recheckAsync(a, clock);
+
+    await Assert.That(settledByB).IsEqualTo(1).Because("precondition: B confirmed the first gap");
+    await Assert.That(onReturn).IsEqualTo((0, 5L)).Because("the gap B settled is B's news; the gap B found is still kept");
+    await Assert.That(((IntegrityGapDetected)a.Dispatcher.Published.Single()).FromCommitSequence).IsEqualTo(5L)
+      .Because("A confirms the gap B found, an interval after A first looked at it");
+  }
+
+  [Test]
+  public async Task Recheck_ThatCouldNotKeepItsResult_KeepsItAtTheNextChangeAsync() {
+    var clock = new FakeTimeProvider(_seenAt);
+    var fx = _fixture(_reporting(), clock: clock);
+    await _deficitSeenAsync(fx, clock);
+    fx.Coordinator.FailKeeping = new InvalidOperationException("the store is away");
+    clock.Advance(TimeSpan.FromSeconds(60));
+    await Assert.That(async () => await _recheckAsync(fx, clock)).Throws<InvalidOperationException>();
+    fx.Coordinator.FailKeeping = null;
+
+    await fx.Receptor.HandleAsync(_checkpoint(fx, from: 5, to: 5, count: 0, emptyBuckets: true));
+
+    await Assert.That(fx.Coordinator.KeptPending[fx.OriginId]).IsEmpty()
+      .Because("a gap confirmed here and still kept would be confirmed again after a restart");
+  }
 }

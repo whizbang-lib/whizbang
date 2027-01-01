@@ -2792,16 +2792,18 @@ public interface IWorkCoordinator {
     long? latestCommitSequence = null, CancellationToken cancellationToken = default) => Task.CompletedTask;
 
   /// <summary>
-  /// #2104: replaces the kept pending gaps of one origin with <paramref name="pending"/> (empty = none), so a gap seen
-  /// before a restart is confirmed by the first checkpoint after it. No-op = unsupported.
+  /// #2104: keeps the pending gaps of one origin across restarts. #3497: only the changes are written, so what another
+  /// instance kept for the origin stays. No-op = unsupported.
   /// </summary>
   /// <param name="originServiceId">The origin.</param>
-  /// <param name="pending">The origin's pending gaps after this checkpoint.</param>
+  /// <param name="settled">The gaps no longer pending; one the store does not hold is ignored.</param>
+  /// <param name="found">The gaps newly pending; one the store already holds takes the count given.</param>
   /// <param name="cancellationToken">Cancellation token.</param>
-  /// <docs>resilience/stream-integrity#the-gap-tracker-survives-a-restart</docs>
+  /// <docs>resilience/stream-integrity#the-gap-tracker-survives-a-handover</docs>
   /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/IntegrityGapTrackerStoreSqlTests.cs</tests>
-  Task IntegrityReplacePendingGapsAsync(
-    Guid originServiceId, IReadOnlyList<IntegrityGapTracker.PendingGap> pending, CancellationToken cancellationToken = default) =>
+  Task IntegrityUpdatePendingGapsAsync(
+    Guid originServiceId, IReadOnlyList<IntegrityGapTracker.PendingGap> settled,
+    IReadOnlyList<IntegrityGapTracker.PendingGap> found, CancellationToken cancellationToken = default) =>
     Task.CompletedTask;
 
   /// <summary>
