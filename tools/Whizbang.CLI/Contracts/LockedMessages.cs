@@ -31,8 +31,20 @@ internal static class LockedMessages {
   /// <param name="project">The project, or a folder with some.</param>
   /// <param name="name">What was typed.</param>
   /// <param name="problem">Why there is no answer, or empty.</param>
-  public static LockedMessage? Find(string project, string name, out string problem) {
-    var messages = ContractInventory.FoldersOf(project).Where(Directory.Exists).SelectMany(Directory.EnumerateDirectories).Select(_read).OfType<LockedMessage>().ToList();
+  public static LockedMessage? Find(string project, string name, out string problem) => _find(ContractInventory.FoldersOf(project), name, out problem);
+
+  /// <summary>
+  /// <see cref="Find"/> among the locks of a library: <paramref name="folder"/> is its contracts folder, or the library's own, as
+  /// a project (<c>.whizbang/contracts</c>) or as the package NuGet unpacked (<c>whizbang/contracts</c>).
+  /// </summary>
+  /// <param name="folder">The folder.</param>
+  /// <param name="name">What was typed.</param>
+  /// <param name="problem">Why there is no answer, or empty.</param>
+  public static LockedMessage? FindIn(string folder, string name, out string problem) =>
+    _find([folder, Path.Combine(folder, ".whizbang", "contracts"), Path.Combine(folder, "whizbang", "contracts")], name, out problem);
+
+  private static LockedMessage? _find(IEnumerable<string> folders, string name, out string problem) {
+    var messages = folders.Where(Directory.Exists).SelectMany(Directory.EnumerateDirectories).Select(_read).OfType<LockedMessage>().ToList();
     var found = messages.Where(m => m.Latest.Message == name || m.Latest.Type == name).ToList();
     if (found.Count == 0) {
       found = [.. messages.Where(m => _last(m.Latest.Message) == name || _last(m.Latest.Type) == name)];

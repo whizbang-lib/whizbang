@@ -52,6 +52,37 @@ public class ContractRestoreCommandTests {
     await Assert.That(File.Exists(_removal)).IsTrue();
   }
 
+  /// <summary>
+  /// A library that deleted an event still brings its locks. A service that has such events stored writes the class into its own
+  /// project, and the library's files stay as they came.
+  /// </summary>
+  [Test]
+  [Arguments("whizbang/contracts", "")]
+  [Arguments(".whizbang/contracts", "")]
+  [Arguments("whizbang/contracts", "whizbang/contracts")]
+  public async Task ALibrarysEvent_ComesBackInThisProjectAsync(string where, string given) {
+    var library = Directory.CreateDirectory(Path.Combine(_folder, "packages", "sales")).FullName;
+    var gift = Directory.CreateDirectory(Path.Combine(library, where, "Sales.Gift")).FullName;
+    await File.WriteAllTextAsync(Path.Combine(gift, "v1.json"),
+      new MessageContractLock("Sales.Gift", 1, "Sales.Gift", null, [], new("event", [new("Code", "string")], [])).ToJson());
+    await File.WriteAllTextAsync(Path.Combine(gift, "removed.json"), new MessageContractRemoval("Sales.Gift", 1, "No more gifts").ToJson());
+
+    var run = await _runAsync("restore", "Gift", "--from", Path.Combine(library, given));
+
+    await Assert.That(run.Exit).IsEqualTo(ContractsCommand.EXIT_DONE).Because(run.Error);
+    await Assert.That(await File.ReadAllTextAsync(Path.Combine(_folder, "Gift.cs"))).Contains("record Gift :").And.Contains("string Code");
+    await Assert.That(File.Exists(Path.Combine(gift, "removed.json"))).IsTrue();
+  }
+
+  [Test]
+  public async Task WithALibrary_OnlyItsEventsAreLookedAtAsync() {
+    var run = await _runAsync("restore", "Cart", "--from", Path.Combine(_folder, "nowhere"));
+
+    await Assert.That(run.Exit).IsEqualTo(ContractsCommand.EXIT_REFUSED);
+    await Assert.That(run.Error).Contains("no message 'Cart'");
+    await Assert.That(File.Exists(Path.Combine(_folder, "Cart.cs"))).IsFalse();
+  }
+
   [Test]
   public async Task AFileThatIsThere_IsNeverWrittenOver_AndTheRecordStaysAsync() {
     await File.WriteAllTextAsync(Path.Combine(_folder, "Cart.cs"), "// mine");

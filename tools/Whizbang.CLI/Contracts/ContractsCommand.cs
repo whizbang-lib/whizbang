@@ -64,7 +64,7 @@ internal static partial class ContractsCommand {
       return await _removeAsync(Path.GetFullPath(project, environment.Folder), options, output, error);
     }
     if (options.Command == "restore") {
-      return await _restoreAsync(Path.GetFullPath(project, environment.Folder), options, output, error);
+      return await _restoreAsync(Path.GetFullPath(project, environment.Folder), options, environment.Folder, output, error);
     }
     if (options.Command == "verify") {
       return await _verifyAsync(project, options, output, error, environment, cancellationToken);
@@ -117,8 +117,11 @@ internal static partial class ContractsCommand {
   /// Writes one version's class from its lock, as a new file. The latest one is the event itself again, so the record that it
   /// was removed goes. An earlier one stands beside it, for an upcaster that reads old events.
   /// </summary>
-  private static async Task<int> _restoreAsync(string project, Options options, TextWriter output, TextWriter error) {
-    var message = LockedMessages.Find(project, options.Message!, out var problem);
+  private static async Task<int> _restoreAsync(string project, Options options, string currentFolder, TextWriter output, TextWriter error) {
+    string problem;
+    var message = options.From is { } library
+      ? LockedMessages.FindIn(Path.GetFullPath(library, currentFolder), options.Message!, out problem)
+      : LockedMessages.Find(project, options.Message!, out problem);
     var wanted = message is null ? null : message.Versions.FirstOrDefault(l => l.Version == (options.Version ?? message.Latest.Version));
     if (message is not null && wanted is null) {
       problem = $"version {options.Version} of {message.Latest.Message} was never locked. These were: {string.Join(", ", message.Versions.Select(static l => l.Version))}.";
@@ -128,21 +131,25 @@ internal static partial class ContractsCommand {
       return EXIT_REFUSED;
     }
     var isLatest = wanted == message.Latest;
-    var file = Path.GetFullPath(options.Output ?? $"{MessageContractSource.NameOf(wanted, isLatest)}.cs", message.ProjectFolder);
-    var name = Path.GetRelativePath(message.ProjectFolder, file).Replace('\\', '/');
+    // A library's locks are its own to change: the class goes into this project, and nothing else does.
+    var target = options.From is null ? message.ProjectFolder : _folderOf(project);
+    var file = Path.GetFullPath(options.Output ?? $"{MessageContractSource.NameOf(wanted, isLatest)}.cs", target);
+    var name = Path.GetRelativePath(target, file).Replace('\\', '/');
     if (File.Exists(file)) {
       await _lineAsync(error, $"whizbang contracts: {name} is there already, and is left as it is. Name another file with --output.");
       return EXIT_REFUSED;
     }
     Directory.CreateDirectory(Path.GetDirectoryName(file)!);
     await File.WriteAllTextAsync(file, MessageContractSource.Write(wanted, isLatest), CancellationToken.None);
-    if (isLatest && message.Removal is not null) {
+    if (isLatest && options.From is null && message.Removal is not null) {
       File.Delete(message.RemovalFile);
     }
     await _lineAsync(output, $"{wanted.Message} v{wanted.Version} is back in {name}.");
     await _lineAsync(output, "A lock holds what its JSON depends on, so methods, comments and the types it used for its lists and ids are not as they were.");
     return EXIT_DONE;
   }
+
+  private static string _folderOf(string project) => Directory.Exists(project) ? project : Path.GetDirectoryName(project)!;
 
   private const string PREFIX = "Whizbang: ";
   private const string NEW = "new";
@@ -235,7 +242,7 @@ internal static partial class ContractsCommand {
 
   private static Task _lineAsync(TextWriter to, string line) => to.WriteLineAsync(line.AsMemory(), CancellationToken.None);
 
-  private sealed record Options(string Command, string? Project, string? Mode, string? SharedBranch, string? Since, bool NoBuild, bool Help, string? Message = null, string? Reason = null, int? Version = null, string? Output = null);
+  private sealed record Options(string Command, string? Project, string? Mode, string? SharedBranch, string? Since, bool NoBuild, bool Help, string? Message = null, string? Reason = null, int? Version = null, string? Output = null, string? From = null);
 
   private static Options? _parse(string[] args, out string? usageError) {
     usageError = null;
@@ -275,7 +282,7 @@ internal static partial class ContractsCommand {
     }
     var isKnown = arg is "--project" or "-p"
       || (arg == "--reason" && options.Command == "remove")
-      || (arg is "--version" or "--output" && options.Command == "restore")
+      || (arg is "--version" or "--output" or "--from" && options.Command == "restore")
       || (arg == "--shared-branch" && options.Command is "lock" or "verify")
       || (arg == "--since" && options.Command == "verify");
     if (!isKnown) {
@@ -296,6 +303,7 @@ internal static partial class ContractsCommand {
       "--since" => options with { Since = value },
       "--reason" => options with { Reason = value },
       "--output" => options with { Output = value },
+      "--from" => options with { From = value },
       _ => options with { Project = value },
     };
   }
@@ -324,7 +332,8 @@ internal static partial class ContractsCommand {
     type, or the last part of either.
 
     restore writes an event's class back from its lock, in a new file, and takes the record of its removal away. With
-    --version it writes an earlier version instead, under a name of its own, for an upcaster that reads old events.
+    --version it writes an earlier version instead, under a name of its own, for an upcaster that reads old events. With
+    --from it reads the locks a library brought, for an event whose class the library deleted.
 
     Options:
       --new                    Lock each new or changed message as a new version
@@ -339,6 +348,7 @@ internal static partial class ContractsCommand {
       --reason <text>          remove only: why the event is gone
       --version <n>            restore only: the version to write (default: the latest)
       --output <file>          restore only: where to write it, from the project's folder (default: the class's name)
+      --from <folder>          restore only: a library's folder, as a project or an unpacked package, or its contracts folder
       --help, -h               Show this help
 
     Exit codes:
