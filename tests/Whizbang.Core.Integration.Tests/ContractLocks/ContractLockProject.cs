@@ -74,6 +74,23 @@ internal sealed class ContractLockProject : IDisposable {
     return (result.ExitCode == 0, result.StandardOutput + result.StandardError);
   }
 
+  /// <summary>Adds properties and items to the project file, and restores it again.</summary>
+  public async Task ExtendAsync(string properties, string items = "") {
+    var file = Path.Combine(Folder, "App.csproj");
+    var text = await File.ReadAllTextAsync(file);
+    await File.WriteAllTextAsync(file, text
+      .Replace("<Nullable>enable</Nullable>", "<Nullable>enable</Nullable>" + properties, StringComparison.Ordinal)
+      .Replace("<Reference Include=", items + "<Reference Include=", StringComparison.Ordinal));
+    await _runAsync(_dotnet, $"restore \"{Folder}\"", mustSucceed: true);
+  }
+
+  /// <summary>Packs the project, and returns the folder the package is in.</summary>
+  public async Task<string> PackAsync() {
+    var packages = Path.Combine(_root, "packages");
+    await _runAsync(_dotnet, $"pack \"{Folder}\" --no-restore -nodeReuse:false -tl:off --output \"{packages}\"", mustSucceed: true);
+    return packages;
+  }
+
   /// <summary>Runs <c>whizbang contracts</c> on the project, with no terminal.</summary>
   public async Task<(int Exit, string Output)> RunCliAsync(string arguments) {
     var cli = Path.Combine(AppContext.BaseDirectory, "Whizbang.CLI.dll");

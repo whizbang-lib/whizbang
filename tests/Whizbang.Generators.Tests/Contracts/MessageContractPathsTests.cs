@@ -72,4 +72,14 @@ public class MessageContractPathsTests {
   public async Task OnlyALockFile_IsReadAsOneAsync(string path, bool expected) {
     await Assert.That(MessageContractPaths.IsLockPath(path)).IsEqualTo(expected);
   }
+
+  /// <summary>A package keeps its locks in a folder without the dot, because NuGet leaves dotted ones out. They are never a project's own.</summary>
+  [Test]
+  [Arguments("/home/me/.nuget/packages/sales/1.0.0/whizbang/contracts/Shop.Cart/v1.json", null, true)]
+  [Arguments("/app/packages/sales/1.0.0/whizbang/contracts/Shop.Cart/v1.json", "/app/", true)]
+  [Arguments("/app/whizbang/contracts/Shop.Cart/notes.json", "/app/", false)]
+  public async Task ALockInAPackage_IsASenders_AndNeverTheProjectsOwnAsync(string path, string? project, bool isSenders) {
+    await Assert.That(MessageContractPaths.IsSendersLockPath(path, project)).IsEqualTo(isSenders);
+    await Assert.That(MessageContractPaths.IsOwnLockPath(path, project)).IsFalse();
+  }
 }
