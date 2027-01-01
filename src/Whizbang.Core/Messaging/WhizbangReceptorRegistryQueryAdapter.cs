@@ -95,7 +95,12 @@ public sealed class WhizbangReceptorRegistryQueryAdapter(
   /// here — they register after startup and carry no compile-time namespace/kind metadata;
   /// the predicate surface (<see cref="HasAnyConsumer"/>) still covers them at the discard
   /// gates.</remarks>
-  public IReadOnlyList<HandledMessageInfo> GetHandledMessages()
+  public IReadOnlyList<HandledMessageInfo> GetHandledMessages() {
+    var handled = _handledAsDeclared();
+    return _upcasters is null ? handled : [.. handled, .. _upcasters.SourcesOfHandled(handled)];
+  }
+
+  private IReadOnlyList<HandledMessageInfo> _handledAsDeclared()
     => _scoped?.GetHandledMessages() ?? Whizbang.Core.Generated.WhizbangReceptorRegistryQuery.GetHandledMessages();
 
   /// <inheritdoc />
@@ -104,8 +109,12 @@ public sealed class WhizbangReceptorRegistryQueryAdapter(
     var consumed = _consumedAsDeclared();
     return _upcasters is null
       ? consumed
-      : [.. consumed, .. _upcasters.ExtraInputTypeNamesFor([.. consumed.Select(static c => c.TypeName)]).Select(static name => new ConsumedMessageInfo(name, IsEvent: true))];
+      : [.. consumed, .. _convertedInto(_upcasters, consumed, areEvents: true), .. _convertedInto(_upcasters, consumed, areEvents: false)];
   }
+
+  private static IEnumerable<ConsumedMessageInfo> _convertedInto(EventUpcasterPipeline upcasters, IReadOnlyList<ConsumedMessageInfo> consumed, bool areEvents) =>
+    upcasters.ExtraInputTypeNamesFor([.. consumed.Where(c => c.IsEvent == areEvents).Select(static c => c.TypeName)])
+      .Select(name => new ConsumedMessageInfo(name, areEvents));
 
   private IReadOnlyList<ConsumedMessageInfo> _consumedAsDeclared()
     => _scoped?.GetConsumedMessages() ?? Whizbang.Core.Generated.WhizbangReceptorRegistryQuery.GetConsumedMessages();
@@ -120,9 +129,8 @@ public sealed class WhizbangReceptorRegistryQueryAdapter(
 
   private ConsumedMessageInfo? _findConverted(string messageType) {
     var name = EventTypeMatchingHelper.NormalizeTypeName(messageType);
-    return _upcasters is not null && _madeFrom(_upcasters, name).Any(made => _findConsumedMessage(made) is not null)
-      ? new ConsumedMessageInfo(name, IsEvent: true)
-      : null;
+    var made = _upcasters is null ? null : _madeFrom(_upcasters, name).Select(_findConsumedMessage).FirstOrDefault(static c => c is not null);
+    return made is null ? null : made with { TypeName = name };
   }
 
   // Which of them reads the message is known only once its payload is, so one being consumed is enough to keep it.

@@ -113,7 +113,7 @@ public sealed class JsonLifecycleMessageDeserializer(
   // Every stage's handlers get what is read here, so a message is converted here and nowhere after.
   private object _deserialize(JsonElement jsonElement, string messageTypeName, MessageContractStamp? contract) {
     var stored = _read(jsonElement, messageTypeName, contract);
-    return _upcasters is not null && stored is IEvent @event ? _upcasters.Apply(@event, contract) : stored;
+    return _upcasters?.ApplyToReceived(stored, contract) ?? stored;
   }
 
   private object _read(JsonElement jsonElement, string messageTypeName, MessageContractStamp? contract) {

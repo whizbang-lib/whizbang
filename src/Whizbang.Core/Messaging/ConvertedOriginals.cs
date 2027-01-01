@@ -51,27 +51,28 @@ internal static class ConvertedOriginals {
     foreach (var original in originals) {
       foreach (var receptor in registry.GetReceptorsFor(original.Message.GetType(), stage)
           .Where(r => (r.ReceptorType ?? r.RuntimeInstance?.GetType()) is { } type && original.KeepsHandler(type))) {
-        all.Add(_given(original.Message, receptor, all));
+        all.Add(_given(original, receptor, all));
       }
     }
     return all;
   }
 
-  private static ReceptorInfo _given(object original, ReceptorInfo receptor, List<ReceptorInfo> others) {
+  private static ReceptorInfo _given(ConvertedOriginal original, ReceptorInfo receptor, List<ReceptorInfo> others) {
     var invoke = receptor.InvokeAsync;
     return receptor with {
       // A class that handles both types runs once for each, which its one id would make a second run of the same handler.
       ReceptorId = others.Exists(o => string.Equals(o.ReceptorId, receptor.ReceptorId, StringComparison.Ordinal))
-        ? $"{receptor.ReceptorId} ({TypeNameFormatter.Format(original.GetType())})"
+        ? $"{receptor.ReceptorId} ({TypeNameFormatter.Format(original.Message.GetType())})"
         : receptor.ReceptorId,
-      InvokeAsync = (services, _, envelope, caller, ct) => invoke(services, original, _asOriginal(envelope, original), caller, ct),
+      InvokeAsync = (services, _, envelope, caller, ct) => invoke(services, original.Message, _asOriginal(envelope, original), caller, ct),
     };
   }
 
-  // The same message in every way but its payload, and the version that payload is no longer says.
-  private static MessageEnvelope<object> _asOriginal(IMessageEnvelope envelope, object original) => new() {
+  // The same message in every way but its payload, and the version that payload was written as.
+  private static MessageEnvelope<object> _asOriginal(IMessageEnvelope envelope, ConvertedOriginal original) => new() {
     MessageId = envelope.MessageId,
-    Payload = original,
+    Payload = original.Message,
+    Contract = original.Contract,
     Hops = envelope.Hops,
     DispatchContext = envelope.DispatchContext,
     Priority = envelope.Priority,
@@ -87,5 +88,6 @@ internal static class ConvertedOriginals {
 
 /// <summary>An earlier form of a converted message.</summary>
 /// <param name="Message">The message as it was.</param>
+/// <param name="Contract">The version it was written as, or null when that isn't known.</param>
 /// <param name="KeepsHandler">Whether a handler of it still runs.</param>
-internal readonly record struct ConvertedOriginal(object Message, Func<Type, bool> KeepsHandler);
+internal readonly record struct ConvertedOriginal(object Message, MessageContractStamp? Contract, Func<Type, bool> KeepsHandler);

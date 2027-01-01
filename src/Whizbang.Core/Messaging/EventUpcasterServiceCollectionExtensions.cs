@@ -36,7 +36,7 @@ public static class EventUpcasterServiceCollectionExtensions {
     services.AddSingleton<IEventUpcaster, TUpcaster>();
 
     // One pipeline, built from whatever upcasters are registered (in order).
-    services.TryAddSingleton(sp => new EventUpcasterPipeline(sp.GetServices<IEventUpcaster>()));
+    services.TryAddSingleton(sp => new EventUpcasterPipeline(sp.GetServices<IEventUpcaster>(), sp.GetServices<ICommandUpcaster>()));
 
     return services;
   }
@@ -54,7 +54,7 @@ public static class EventUpcasterServiceCollectionExtensions {
       where TUpcaster : class, ICommandUpcaster {
     ArgumentNullException.ThrowIfNull(services);
     services.AddSingleton<ICommandUpcaster, TUpcaster>();
-    services.TryAddSingleton(sp => new EventUpcasterPipeline(sp.GetServices<IEventUpcaster>()));
+    services.TryAddSingleton(sp => new EventUpcasterPipeline(sp.GetServices<IEventUpcaster>(), sp.GetServices<ICommandUpcaster>()));
     return services;
   }
 }

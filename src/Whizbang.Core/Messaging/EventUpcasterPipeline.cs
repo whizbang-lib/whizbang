@@ -29,7 +29,8 @@ namespace Whizbang.Core.Messaging;
 /// <docs>fundamentals/events/event-upcasting</docs>
 /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/EventUpcasterPipelineTests.cs</tests>
 public sealed class EventUpcasterPipeline {
-  private readonly IEventUpcaster[] _upcasters;
+  private readonly Step<IEvent>[] _events;
+  private readonly Step<ICommand>[] _commands;
 
   // One entry per upcaster that declares a type-change (non-empty SourceTypes + TargetTypes). Holds
   // the source/target types in both Type and TypeNameFormatter.Format() string form so the read seam
@@ -52,8 +53,9 @@ public sealed class EventUpcasterPipeline {
   public EventUpcasterPipeline(IEnumerable<IEventUpcaster> upcasters, IEnumerable<ICommandUpcaster> commandUpcasters) {
     ArgumentNullException.ThrowIfNull(commandUpcasters);
     ArgumentNullException.ThrowIfNull(upcasters);
-    _upcasters = [.. upcasters];
-    _typeChanges = [.. _upcasters
+    _events = [.. upcasters.Select(static u => new Step<IEvent>(u.CanUpcast, u.Upcast, u.KeepsHandler, u.SourceTypes, u.TargetTypes))];
+    _commands = [.. commandUpcasters.Select(static u => new Step<ICommand>(u.CanUpcast, u.Upcast, u.KeepsHandler, u.SourceTypes, u.TargetTypes))];
+    _typeChanges = [.. _events.Select(static s => (s.SourceTypes, s.TargetTypes)).Concat(_commands.Select(static s => (s.SourceTypes, s.TargetTypes)))
       .Where(u => u.SourceTypes.Count > 0 && u.TargetTypes.Count > 0)
       .Select(u => new TypeChangeContribution(
         SourceTypes: [.. u.SourceTypes],
@@ -66,7 +68,7 @@ public sealed class EventUpcasterPipeline {
   /// <c>true</c> when at least one upcaster is registered. Callers can short-circuit the read
   /// path entirely when this is <c>false</c>.
   /// </summary>
-  public bool HasAny => _upcasters.Length > 0;
+  public bool HasAny => _events.Length + _commands.Length > 0;
 
   /// <summary>
   /// <c>true</c> when at least one registered upcaster declares a type-change
@@ -104,6 +106,22 @@ public sealed class EventUpcasterPipeline {
   internal IReadOnlyList<string> TypeNamesMadeFrom(string storedTypeName) =>
     _typeChanges.Length == 0 ? [] : _reach([storedTypeName], static c => c.SourceTypeNames, static c => c.TargetTypeNames);
 
+  /// <summary>
+  /// What upcasters read to make one of <paramref name="handled"/>, each as handled in its own namespace: a command is sent to
+  /// the inbox of the namespace its type is in, and subscriptions are made from this list.
+  /// </summary>
+  /// <param name="handled">What the service handles, by its own types.</param>
+  internal IEnumerable<HandledMessageInfo> SourcesOfHandled(IReadOnlyList<HandledMessageInfo> handled) {
+    var byName = handled.ToLookup(static h => h.MessageTypeName, StringComparer.Ordinal);
+    return _typeChanges.SelectMany(static c => c.SourceTypeNames).Distinct(StringComparer.Ordinal).SelectMany(source => {
+      var name = Generated.WhizbangReceptorRegistryQuery.NormalizeTypeName(source);
+      return byName.Contains(name)
+        ? []
+        : TypeNamesMadeFrom(source).SelectMany(made => byName[Generated.WhizbangReceptorRegistryQuery.NormalizeTypeName(made)]).Take(1)
+          .Select(made => made with { MessageTypeName = name, ContractNamespace = TypeNameFormatter.GetNamespace(source)?.ToLowerInvariant() ?? string.Empty });
+    });
+  }
+
   // What the type changes lead to from a set of types, step by step, without that set. A type is added once, so upcasters
   // that undo each other end.
   private List<T> _reach<T>(
@@ -136,24 +154,43 @@ public sealed class EventUpcasterPipeline {
   /// <param name="event">The deserialized event.</param>
   /// <param name="contract">The version it was written as, or null when that isn't known.</param>
   /// <returns>The upcasted event (or the same instance when nothing matched).</returns>
-  public IEvent Apply(IEvent @event, Whizbang.Core.Observability.MessageContractStamp? contract) {
-    ArgumentNullException.ThrowIfNull(@event);
+  public IEvent Apply(IEvent @event, Whizbang.Core.Observability.MessageContractStamp? contract) => _apply(@event, contract, _events);
 
-    var current = @event;
+  /// <summary>
+  /// A received message as its handlers get it: an event through the event upcasters, a command through the command ones,
+  /// anything else as it is.
+  /// </summary>
+  /// <param name="message">The deserialized message.</param>
+  /// <param name="contract">The version it was written as, or null when that isn't known.</param>
+  /// <returns>The converted message, or the same instance when nothing matched.</returns>
+  internal object ApplyToReceived(object message, Whizbang.Core.Observability.MessageContractStamp? contract) => message switch {
+    IEvent @event => _apply(@event, contract, _events),
+    ICommand command => _apply(command, contract, _commands),
+    _ => message,
+  };
+
+  private sealed record Step<T>(
+    Func<T, Whizbang.Core.Observability.MessageContractStamp?, bool> Can, Func<T, T> Upcast, Func<Type, bool> KeepsHandler,
+    IReadOnlyList<Type> SourceTypes, IReadOnlyList<Type> TargetTypes);
+
+  private static T _apply<T>(T message, Whizbang.Core.Observability.MessageContractStamp? contract, Step<T>[] steps) where T : class, IMessage {
+    ArgumentNullException.ThrowIfNull(message);
+
+    var current = message;
     var version = contract;
     List<ConvertedOriginal>? originals = null;
-    // Where is lazy, so each upcaster is asked about the event as it stands after the ones before it.
-    foreach (var upcaster in _upcasters.Where(u => u.CanUpcast(current, version))) {
+    // Where is lazy, so each upcaster is asked about the message as it stands after the ones before it.
+    foreach (var step in steps.Where(s => s.Can(current, version))) {
       var original = current;
-      current = upcaster.Upcast(original);
+      current = step.Upcast(original);
       ArgumentNullException.ThrowIfNull(current);
       if (current.GetType() != original.GetType()) {
-        (originals ??= []).Add(new(original, upcaster.KeepsHandler));
+        (originals ??= []).Add(new(original, version, step.KeepsHandler));
       }
       // What an upcaster makes is what this build's type is, so the next one isn't told of the version it replaced.
       version = MessageContracts.Registered.StampOf(current.GetType());
     }
-    if (!ReferenceEquals(current, @event)) {
+    if (!ReferenceEquals(current, message)) {
       ConvertedOriginals.Record(current, originals ?? []);
     }
     return current;
