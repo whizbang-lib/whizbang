@@ -271,6 +271,31 @@ public partial class PerspectiveWorkerDeepPathDrainTests {
     await Assert.That(runner.RunWithEventsCallCount).IsEqualTo(0);
   }
 
+  /// <summary>#3375: the same for an event a perspective can't read: it waits for the build that knows its version.</summary>
+  [Test]
+  [Timeout(30000)]
+  [Arguments("""{"cv":{"v":2}}""", MessageFailureReason.SerializerRegistrationMissing)]
+  [Arguments("""{"cv":{"v":1}}""", MessageFailureReason.SerializationError)]
+  [Arguments(null, MessageFailureReason.SerializationError)]
+  public async Task DrainMode_RowOfALaterVersionThatCanNotBeRead_WaitsForTheNextDeployAsync(
+      string? metadata, MessageFailureReason expected, CancellationToken cancellationToken) {
+    var (streamId, work) = (Guid.CreateVersion7(), Guid.CreateVersion7());
+    var coordinator = new DrainWorkCoordinator();
+    coordinator.EnqueueStreamEvents([_raw(streamId, Guid.CreateVersion7(), work) with { Metadata = metadata }]);
+    var (worker, harness, _) = _createWorker(coordinator, new DrainEventStore { ThrowOnDeserialize = true }, _registry(new DrainRunner()));
+
+    using var cts = new CancellationTokenSource();
+    await worker.StartAsync(cts.Token);
+    await harness.EnqueueDrainStreamAsync(streamId, cts.Token);
+    await harness.FailureCapture.WaitForCountAsync(1, cancellationToken);
+    await cts.CancelAsync();
+    try { await worker.StopAsync(CancellationToken.None); } catch (OperationCanceledException) { /* stopping is teardown; its outcome is not what this test asserts */ }
+
+    var (_, failure) = harness.FailureCapture.Items.Single();
+    await Assert.That(failure.MessageId).IsEqualTo(work);
+    await Assert.That(failure.Reason).IsEqualTo(expected);
+  }
+
   private sealed record ReplacedByDeepEvent : IEvent;
 
   private sealed class DecliningConverter : IEventUpcaster {
