@@ -28,7 +28,8 @@ namespace Whizbang.Core.Messaging;
 public sealed class WhizbangReceptorRegistryQueryAdapter(
     IReceptorRegistry runtimeRegistry, Whizbang.Core.ServiceAssemblyScope? scope = null,
     EventUpcasterPipeline? upcasters = null) : IReceptorRegistryQuery {
-  private readonly bool _converts = upcasters is { HasTypeChanges: true };
+  // Null unless a converter changes a type, so a service without one is asked nothing more.
+  private readonly EventUpcasterPipeline? _upcasters = upcasters is { HasTypeChanges: true } ? upcasters : null;
 
   private readonly Whizbang.Core.Generated.ScopedReceptorRegistryQuery? _scoped =
     scope is { IsScoped: true } ? new(scope) : null;
@@ -66,15 +67,19 @@ public sealed class WhizbangReceptorRegistryQueryAdapter(
   /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/WhizbangReceptorRegistryQueryAdapterTests.cs:HasAnyConsumer_EnvelopeWrappedName_OfARuntimeConsumedPayload_CountsAsConsumerAsync</tests>
   public bool HasAnyConsumer(string messageType) {
     var payloadType = EventTypeMatchingHelper.ExtractInnerPayloadTypeName(messageType);
-    if (_converts && payloadType.Length == 0) {
-      return false;
-    }
     return _hasAnyConsumer(payloadType)
       || (StoredTypeResolver.TryGetCurrentName(payloadType, out var current) && _hasAnyConsumer(current))
       || _anyStandIn(payloadType, default, static (query, _, name) => query._hasAnyConsumer(name));
   }
 
   private bool _hasAnyConsumer(string payloadType)
+    => _consumesItself(payloadType) || (_upcasters is not null && _madeFrom(_upcasters, payloadType).Any(_consumesItself));
+
+  // An event a converter reads is consumed when something it can become is (#2837).
+  private static IReadOnlyList<string> _madeFrom(EventUpcasterPipeline upcasters, string payloadType)
+    => upcasters.TypeNamesMadeFrom(EventTypeMatchingHelper.NormalizeTypeName(payloadType));
+
+  private bool _consumesItself(string payloadType)
     => (_scoped?.HasAnyConsumer(payloadType) ?? Whizbang.Core.Generated.WhizbangReceptorRegistryQuery.HasAnyConsumer(payloadType))
        || runtimeRegistry.HasRuntimeConsumerFor(payloadType);
 
@@ -88,7 +93,14 @@ public sealed class WhizbangReceptorRegistryQueryAdapter(
 
   /// <inheritdoc />
   /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/WhizbangReceptorRegistryQueryAdapterTests.cs:GetConsumedMessages_DelegatesToGeneratedStaticAsync</tests>
-  public IReadOnlyList<ConsumedMessageInfo> GetConsumedMessages()
+  public IReadOnlyList<ConsumedMessageInfo> GetConsumedMessages() {
+    var consumed = _consumedAsDeclared();
+    return _upcasters is null
+      ? consumed
+      : [.. consumed, .. _upcasters.ExtraInputTypeNamesFor([.. consumed.Select(static c => c.TypeName)]).Select(static name => new ConsumedMessageInfo(name, IsEvent: true))];
+  }
+
+  private IReadOnlyList<ConsumedMessageInfo> _consumedAsDeclared()
     => _scoped?.GetConsumedMessages() ?? Whizbang.Core.Generated.WhizbangReceptorRegistryQuery.GetConsumedMessages();
 
   /// <inheritdoc />
@@ -96,7 +108,15 @@ public sealed class WhizbangReceptorRegistryQueryAdapter(
   public ConsumedMessageInfo? FindConsumedMessage(string messageType)
     => _findConsumedMessage(messageType)
        ?? (StoredTypeResolver.TryGetCurrentName(messageType, out var current) ? _findConsumedMessage(current) : null)
-       ?? _findConsumedStandIn(messageType);
+       ?? _findConsumedStandIn(messageType)
+       ?? _findConverted(messageType);
+
+  private ConsumedMessageInfo? _findConverted(string messageType) {
+    var name = EventTypeMatchingHelper.NormalizeTypeName(messageType);
+    return _upcasters is not null && _madeFrom(_upcasters, name).Any(made => _findConsumedMessage(made) is not null)
+      ? new ConsumedMessageInfo(name, IsEvent: true)
+      : null;
+  }
 
   // Which of them reads the message is known only once its payload is, so one being consumed is enough to keep it.
   private ConsumedMessageInfo? _findConsumedStandIn(string messageType) {

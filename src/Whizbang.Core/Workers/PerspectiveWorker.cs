@@ -2125,8 +2125,9 @@ public partial class PerspectiveWorker(
     // #2918: the keys every protected model the batch's perspectives load, apply, snapshot and save is sealed under, for
     // the subjects its events name, resolved in one call before anything is applied, so no model waits for the key store.
     await leases.PrefetchDocumentKeysAsync(typedEvents.Select(static e => (object?)e.Payload), cancellationToken).ConfigureAwait(false);
+    var converted = _readAgainAsStored(scope.ServiceProvider.GetService<EventUpcasterPipeline>(), eventStore, rowsToParse, typedEvents, eventTypes, rowErrors);
     await _failUnreadableDrainRowsAsync(
-      rowsToParse, typedEvents, eventTypes, rowErrors,
+      rowsToParse, typedEvents, eventTypes, converted, rowErrors,
       ConsumedMessageTypes.HandledCollectiveEventTypes(scope.ServiceProvider), cancellationToken).ConfigureAwait(false);
 
     if (_perspectivesPerEventType is null) {
@@ -2326,7 +2327,7 @@ public partial class PerspectiveWorker(
   /// <tests>tests/Whizbang.Core.Component.Tests/Workers/PerspectiveWorkerDeepPathDrainTests.CollectiveGate.cs:DrainMode_RegistryThatCannotAnswer_CompletesACollectiveRowOfATypeThisServiceDoesNotKnowAsync</tests>
   private async Task _failUnreadableDrainRowsAsync(
       List<StreamEventData> rows, List<MessageEnvelope<IEvent>> typedEvents, IReadOnlyList<Type> eventTypes,
-      Dictionary<Guid, Exception> rowErrors, IReadOnlyList<string>? handledCollectiveTypes, CancellationToken ct) {
+      ConvertedRows converted, Dictionary<Guid, Exception> rowErrors, IReadOnlyList<string>? handledCollectiveTypes, CancellationToken ct) {
     var read = new HashSet<Guid>(typedEvents.Count);
     foreach (var envelope in typedEvents) {
       read.Add(envelope.MessageId.Value);
@@ -2334,12 +2335,12 @@ public partial class PerspectiveWorker(
     if (read.Count >= rows.Count) {
       return;
     }
-    var typeMap = EventTypeMatchingHelper.BuildTypeLookup(eventTypes);
+    var typeMap = EventTypeMatchingHelper.BuildTypeLookup([.. eventTypes, .. converted.Types]);
     var failed = new List<StreamEventData>();
     var unhandled = new List<StreamEventData>();
-    var readAsAnother = new List<Guid>();
+    List<Guid> readAsAnother = [.. rows.Where(row => converted.NothingToApply.Contains(row.EventId)).Select(row => row.EventWorkId)];
     HashSet<string>? handledCollective = null;
-    foreach (var row in rows.Where(row => !read.Contains(row.EventId))) {
+    foreach (var row in rows.Where(row => !read.Contains(row.EventId) && !converted.NothingToApply.Contains(row.EventId))) {
       switch (_fateOf(row, typeMap, rowErrors.GetValueOrDefault(row.EventId), handledCollectiveTypes, ref handledCollective)) {
         case UnreadRowFate.UnhandledCollective:
           unhandled.Add(row);
@@ -2362,6 +2363,34 @@ public partial class PerspectiveWorker(
       _completeUnhandledCollectiveRows(unhandled);
     }
     _completeCollectiveSinkWorkRows([.. readAsAnother]);
+  }
+
+  /// <summary>The types converters read for this service's perspectives, and the events of them that are not for one.</summary>
+  private readonly record struct ConvertedRows(IReadOnlyList<Type> Types, HashSet<Guid> NothingToApply);
+
+  /// <summary>
+  /// Tells the events a converter declined, or made into something no perspective here applies, from the ones that could not
+  /// be read (#2837). Both come back as no event, and a store that skips an unreadable one only logs it; completed, such a
+  /// row's event would be lost. So they are read once more, this time asking for every type they can be.
+  /// </summary>
+  /// <docs>operations/workers/perspective-worker#unreadable-stored-events</docs>
+  /// <tests>tests/Whizbang.Core.Component.Tests/Workers/PerspectiveWorkerDeepPathDrainTests.UnreadableRows.cs:DrainMode_RowAConverterDeclined_IsCompleted_AndOneItsTypeCouldNotReadIsFailedAsync</tests>
+  private ConvertedRows _readAgainAsStored(
+      EventUpcasterPipeline? upcasters, IEventStore eventStore, List<StreamEventData> rows, List<MessageEnvelope<IEvent>> typedEvents,
+      IReadOnlyList<Type> eventTypes, Dictionary<Guid, Exception> rowErrors) {
+    var types = upcasters?.ExtraInputTypesFor(eventTypes) ?? [];
+    if (types.Count == 0) {
+      return new([], []);
+    }
+    var read = typedEvents.Select(static e => e.MessageId.Value).ToHashSet();
+    var typeMap = EventTypeMatchingHelper.BuildTypeLookup(types);
+    List<StreamEventData> unread = [.. rows.Where(row => !read.Contains(row.EventId) && !rowErrors.ContainsKey(row.EventId)
+      && (EventTypeMatchingHelper.TryResolveType(typeMap, row.EventType, out _) || RepresentedMessageReader.IsRepresentedAmong(typeMap, row.EventType)))];
+    if (unread.Count == 0) {
+      return new(types, []);
+    }
+    var stored = _deserializeDrainRows(eventStore, unread, [.. eventTypes.Concat(types).Concat(upcasters!.ChangedTypes).Distinct()], rowErrors);
+    return new(types, [.. stored.Select(static e => e.MessageId.Value)]);
   }
 
   /// <summary>What becomes of a fetched row whose event was not read.</summary>

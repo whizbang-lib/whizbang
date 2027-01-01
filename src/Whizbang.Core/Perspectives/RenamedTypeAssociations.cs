@@ -58,7 +58,25 @@ public static class RenamedTypeAssociations {
   internal static IReadOnlyList<RenamedMessageType> From(
       IMessageTypeCatalog? catalog, MessageRepresentations representations, EventUpcasterPipeline? upcasters = null) {
     ArgumentNullException.ThrowIfNull(representations);
-    _ = upcasters;
+    var named = _named(catalog, representations);
+    return upcasters is { HasTypeChanges: true } ? _withConverted(named, upcasters) : named;
+  }
+
+  // What a converter reads is added as it is, a living type's name included: its events are what the converter is there for.
+  private static List<RenamedMessageType> _withConverted(List<RenamedMessageType> named, EventUpcasterPipeline upcasters) {
+    var others = named.ToDictionary(r => r.CurrentName, r => r.FormerNames, StringComparer.Ordinal);
+    var converted = upcasters.ChangedTypes.Select(TypeNameFormatter.Format).ToDictionary(
+      target => target,
+      target => upcasters.ExtraInputTypeNamesFor([target]).SelectMany(source => others.GetValueOrDefault(source, []).Prepend(source)).ToList(),
+      StringComparer.Ordinal);
+    return [.. others.Keys.Union(converted.Keys, StringComparer.Ordinal)
+      .Select(name => new RenamedMessageType(name, [.. others.GetValueOrDefault(name, []).Concat(converted.GetValueOrDefault(name, []))
+        .Distinct(StringComparer.Ordinal)
+        .Order(StringComparer.Ordinal)]))
+      .OrderBy(r => r.CurrentName, StringComparer.Ordinal)];
+  }
+
+  private static List<RenamedMessageType> _named(IMessageTypeCatalog? catalog, MessageRepresentations representations) {
     List<MessageTypeCatalogEntry> messages = catalog is { IsAvailable: true }
       ? [.. catalog.GetAll().Where(e => !string.Equals(e.Kind, PERSPECTIVE_KIND, StringComparison.Ordinal))]
       : [];

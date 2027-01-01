@@ -50,7 +50,8 @@ internal static class DapperPerspectiveAssociations {
       groups.Add((instance.ServiceName, []));
     }
 
-    var renamed = RenamedTypeAssociations.From((IMessageTypeCatalog?)services?.GetService(typeof(IMessageTypeCatalog)));
+    var renamed = RenamedTypeAssociations.From(
+      (IMessageTypeCatalog?)services?.GetService(typeof(IMessageTypeCatalog)), (EventUpcasterPipeline?)services?.GetService(typeof(EventUpcasterPipeline)));
     var batches = new List<DapperAssociationBatch>(groups.Count);
     foreach (var (serviceName, servicePerspectives) in groups) {
       batches.Add(_buildBatch(serviceName, servicePerspectives, handledCollective, fanOutEventTypes, renamed));

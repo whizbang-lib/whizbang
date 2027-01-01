@@ -31,6 +31,7 @@ public sealed class EventSubscriptionDiscovery {
   private readonly IRuntimeEventSubscription[] _runtimeSubscriptions;
   private readonly IConsumerRegistry? _consumers;
   private readonly IMessageTypeCatalog? _catalog;
+  private readonly EventUpcasterPipeline? _upcasters;
 
   /// <summary>
   /// Creates a new event subscription discovery service with no events consumed through receptors
@@ -78,7 +79,8 @@ public sealed class EventSubscriptionDiscovery {
       IEventNamespaceRegistry registry,
       IEnumerable<IRuntimeEventSubscription> runtimeSubscriptions,
       IConsumerRegistry? consumers,
-      IMessageTypeCatalog? catalog) {
+      IMessageTypeCatalog? catalog,
+      EventUpcasterPipeline? upcasters = null) {
     ArgumentNullException.ThrowIfNull(routingOptions);
     ArgumentNullException.ThrowIfNull(runtimeSubscriptions);
     _routingOptions = routingOptions.Value;
@@ -86,6 +88,7 @@ public sealed class EventSubscriptionDiscovery {
     _runtimeSubscriptions = [.. runtimeSubscriptions];
     _consumers = consumers;
     _catalog = catalog;
+    _upcasters = upcasters;
   }
 
   /// <summary>
@@ -151,7 +154,7 @@ public sealed class EventSubscriptionDiscovery {
   }
 
   private IEnumerable<string> _otherNamespacesOfConsumedEvents() {
-    var renamed = RenamedTypeAssociations.From(_catalog);
+    var renamed = RenamedTypeAssociations.From(_catalog, _upcasters);
     if (renamed.Count == 0) {
       return [];
     }

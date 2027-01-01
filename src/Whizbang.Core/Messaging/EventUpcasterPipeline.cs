@@ -74,23 +74,8 @@ public sealed class EventUpcasterPipeline {
   /// of any type-change upcaster whose <see cref="IEventUpcaster.TargetTypes"/> intersect the request
   /// (and that aren't already requested). Empty when nothing applies — the common case.
   /// </summary>
-  public IReadOnlyList<Type> ExtraInputTypesFor(IReadOnlyList<Type> requestedTypes) {
-    if (_typeChanges.Length == 0) {
-      return [];
-    }
-    var requested = new HashSet<Type>(requestedTypes);
-    List<Type>? extra = null;
-    foreach (var c in _typeChanges) {
-      if (!c.TargetTypes.Any(requested.Contains)) {
-        continue;
-      }
-      foreach (var s in c.SourceTypes.Where(s => !requested.Contains(s))) {
-        extra ??= [];
-        extra.Add(s);
-      }
-    }
-    return extra is null ? Array.Empty<Type>() : [.. extra.Distinct()];
-  }
+  public IReadOnlyList<Type> ExtraInputTypesFor(IReadOnlyList<Type> requestedTypes) =>
+    _reach(requestedTypes, static c => c.TargetTypes, static c => c.SourceTypes);
 
   /// <summary>
   /// The <see cref="TypeNameFormatter.Format"/> names of the extra stored input types to include
@@ -98,22 +83,37 @@ public sealed class EventUpcasterPipeline {
   /// <paramref name="requestedTypeNames"/>. The name-based twin of <see cref="ExtraInputTypesFor"/>,
   /// for callers that match against the event store's <c>EventType</c> string column.
   /// </summary>
-  public IReadOnlyList<string> ExtraInputTypeNamesFor(IReadOnlyList<string> requestedTypeNames) {
+  public IReadOnlyList<string> ExtraInputTypeNamesFor(IReadOnlyList<string> requestedTypeNames) =>
+    _reach(requestedTypeNames, static c => c.TargetTypeNames, static c => c.SourceTypeNames);
+
+  /// <summary>Every type a declared type change makes, in no particular order.</summary>
+  internal IReadOnlyList<Type> ChangedTypes => [.. _typeChanges.SelectMany(static c => c.TargetTypes).Distinct()];
+
+  /// <summary>
+  /// The stored names of the types the event <paramref name="storedTypeName"/> names can become, through as many upcasters as
+  /// it takes; empty when none reads it. The receive gate keeps an event when something here consumes one of them (#2837).
+  /// </summary>
+  /// <param name="storedTypeName">The event's type name, as <see cref="TypeNameFormatter.Format(Type)"/> writes it.</param>
+  internal IReadOnlyList<string> TypeNamesMadeFrom(string storedTypeName) =>
+    _typeChanges.Length == 0 ? [] : _reach([storedTypeName], static c => c.SourceTypeNames, static c => c.TargetTypeNames);
+
+  // What the type changes lead to from a set of types, step by step, without that set. A type is added once, so upcasters
+  // that undo each other end.
+  private List<T> _reach<T>(
+      IReadOnlyList<T> from, Func<TypeChangeContribution, IReadOnlyCollection<T>> entry, Func<TypeChangeContribution, IReadOnlyCollection<T>> exit) {
+    var reached = new List<T>();
     if (_typeChanges.Length == 0) {
-      return [];
+      return reached;
     }
-    var requested = new HashSet<string>(requestedTypeNames, StringComparer.Ordinal);
-    List<string>? extra = null;
-    foreach (var c in _typeChanges) {
-      if (!c.TargetTypeNames.Overlaps(requested)) {
-        continue;
+    var known = new HashSet<T>(from);
+    int before;
+    do {
+      before = known.Count;
+      foreach (var change in _typeChanges.Where(c => entry(c).Any(known.Contains))) {
+        reached.AddRange(exit(change).Where(known.Add));
       }
-      foreach (var s in c.SourceTypeNames.Where(s => !requested.Contains(s))) {
-        extra ??= [];
-        extra.Add(s);
-      }
-    }
-    return extra is null ? Array.Empty<string>() : [.. extra.Distinct()];
+    } while (known.Count > before);
+    return reached;
   }
 
   /// <summary>
