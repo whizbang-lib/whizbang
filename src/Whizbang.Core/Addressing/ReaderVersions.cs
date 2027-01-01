@@ -3,6 +3,7 @@
 
 using System.Globalization;
 using Whizbang.Core.Messaging;
+using Whizbang.Core.Perspectives;
 
 namespace Whizbang.Core.Addressing;
 
@@ -25,8 +26,13 @@ internal static class ReaderVersions {
   /// </summary>
   /// <param name="entries">What the services known here consume, this one's other instances included.</param>
   /// <param name="contracts">This build's messages that are past version 1, by type.</param>
-  public static bool IsAnyBehind(IEnumerable<ConsumerDirectoryEntry> entries, IEnumerable<KeyValuePair<Type, MessageContract>> contracts) {
-    var sent = contracts.Select(static c => (Name: TypeNameFormatter.Format(c.Key), c.Value.Key, c.Value.Version)).ToList();
+  /// <param name="formerNames">The names this build's messages had: a service can still list one of those.</param>
+  public static bool IsAnyBehind(
+      IEnumerable<ConsumerDirectoryEntry> entries, IEnumerable<KeyValuePair<Type, MessageContract>> contracts,
+      IReadOnlyList<RenamedMessageType>? formerNames = null) {
+    var former = (formerNames ?? []).ToLookup(static r => r.CurrentName, static r => r.FormerNames, StringComparer.Ordinal);
+    var sent = contracts.SelectMany(c => former[TypeNameFormatter.Format(c.Key)].SelectMany(static names => names).Append(TypeNameFormatter.Format(c.Key))
+      .Select(name => (Name: name, c.Value.Key, c.Value.Version))).ToList();
     return sent.Count > 0 && entries.Where(static e => e.Kind == ConsumerDirectoryKinds.CONSUMED).Any(entry => _isBehind(entry, sent));
   }
 
