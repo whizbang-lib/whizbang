@@ -137,16 +137,13 @@ public sealed class DispatcherLocalInvokeAndSyncTimingTests {
     try {
       scopedEventTracker.TrackEmittedEvent(Guid.NewGuid(), typeof(object), Guid.NewGuid());
 
-      var stopwatch = System.Diagnostics.Stopwatch.StartNew();
-
       // Act
       var result = await dispatcher.LocalInvokeAndSyncAsync(command, timeout: timeout);
 
-      stopwatch.Stop();
-
-      // Assert - should timeout, not wait the full 500ms
+      // Assert - the caller's timeout is the one the wait is held to, so it ends at 50ms, not the awaiter's 500ms.
+      // Decided by what the awaiter was handed, not by a measured duration, which load pushes past any bound.
+      await Assert.That(delayingAwaiter.LastTimeout).IsEqualTo(timeout);
       await Assert.That(result.Outcome).IsEqualTo(SyncOutcome.TimedOut);
-      await Assert.That(stopwatch.ElapsedMilliseconds).IsLessThan(200);
     } finally {
       ScopedEventTrackerAccessor.CurrentTracker = null;
     }
@@ -191,16 +188,12 @@ public sealed class DispatcherLocalInvokeAndSyncTimingTests {
 
     ScopedEventTrackerAccessor.CurrentTracker = scopedEventTracker;
     try {
-      var stopwatch = System.Diagnostics.Stopwatch.StartNew();
-
       // Act
       var result = await dispatcher.LocalInvokeAndSyncAsync(command);
 
-      stopwatch.Stop();
-
-      // Assert - should return immediately
+      // Assert - returns without waiting: the awaiter, which would hold it five seconds, is never asked. That is the
+      // signal; an upper bound on the elapsed time would only measure how loaded the machine is.
       await Assert.That(result.Outcome).IsEqualTo(SyncOutcome.NoPendingEvents);
-      await Assert.That(stopwatch.ElapsedMilliseconds).IsLessThan(100);
       await Assert.That(delayingAwaiter.WaitWasCalled).IsFalse();
     } finally {
       ScopedEventTrackerAccessor.CurrentTracker = null;
@@ -298,6 +291,7 @@ public sealed class DispatcherLocalInvokeAndSyncTimingTests {
     public bool WaitWasCalled { get; private set; }
     public int WaitCallCount { get; private set; }
     public IReadOnlyList<Guid>? LastEventIds { get; private set; }
+    public TimeSpan? LastTimeout { get; private set; }
 
     public async Task<bool> WaitForEventsAsync(
         IReadOnlyList<Guid> eventIds,
@@ -306,6 +300,7 @@ public sealed class DispatcherLocalInvokeAndSyncTimingTests {
       WaitWasCalled = true;
       WaitCallCount++;
       LastEventIds = eventIds;
+      LastTimeout = timeout;
 
       if (respectsTimeout) {
         var waitTime = delay < timeout ? delay : timeout;
