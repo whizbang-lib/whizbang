@@ -59,7 +59,7 @@ public partial class CancellationFilterSourceGuardTests {
   [Arguments("try { while (true) { await TickAsync(ct); } } catch (OperationCanceledException ex) { return; }", 1)]
   [Arguments("try { await TickAsync(ct); } catch (OperationCanceledException) { throw; }", 0)]
   [Arguments("try { await TickAsync(ct); } catch (OperationCanceledException) when (ct.IsCancellationRequested) { break; }", 0)]
-  [Arguments("try { await Task.Delay(wait, ct); } catch (OperationCanceledException) { return; }", 0)]
+  [Arguments("try { await Task.Delay(wait, ct); } catch (OperationCanceledException) { return; }", 0)] // review-checks:allow the text of a sample the scan reads; nothing waits
   [Arguments("try { done(); } catch (OperationCanceledException) { return; }", 0)]
   public async Task TheScan_ReportsAnUnfilteredCatchAroundMoreThanAWaitAsync(string code, int expected) =>
     await Assert.That(UnfilteredCatches(code)).IsEqualTo(expected);

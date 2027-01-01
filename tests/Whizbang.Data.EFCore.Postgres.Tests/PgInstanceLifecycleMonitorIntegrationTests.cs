@@ -221,7 +221,7 @@ public class PgInstanceLifecycleMonitorIntegrationTests : EFCoreTestBase {
     await monitor.ExecuteTask!.WaitAsync(cancellationToken).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
 
     await Assert.That(monitor.ExecuteTask.IsFaulted).IsFalse()
-      .Because("shutdown is an orderly exit, not a crash — the cancellation must not escape the loop as a fault the host reports");
+      .Because("shutdown is an orderly exit, not a crash: the cancellation must not escape the loop as a fault the host reports");
     await Assert.That(bus.Attempts).IsEqualTo(1)
       .Because("the loop stops at the first canceled publish instead of coming back around for another scan");
   }

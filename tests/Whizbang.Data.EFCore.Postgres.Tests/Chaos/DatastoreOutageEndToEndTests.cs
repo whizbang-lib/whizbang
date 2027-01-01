@@ -240,7 +240,7 @@ public class DatastoreOutageEndToEndTests {
         Payload = new ConsumerFanoutEvent { StreamId = stream, Title = "outage", ConditionLabels = ["a"] },
         Hops = [new MessageHop {
           Type = HopType.Current,
-          Timestamp = DateTimeOffset.UtcNow,
+          Timestamp = DateTimeOffset.UtcNow, // review-checks:allow a stamp on the message; nothing waits on it or compares it
           Metadata = new Dictionary<string, JsonElement> { ["AggregateId"] = JsonSerializer.SerializeToElement(stream.ToString()) },
           ServiceInstance = new ServiceInstanceInfo { ServiceName = "upstream-svc", InstanceId = TrackedGuid.New().Value, HostName = "host", ProcessId = 1 },
         }],

@@ -97,7 +97,7 @@ public class SchemaInitializationRunnersTests {
       gate,
       Options.Create(new ClaimWorkerOptions()),
       Options.Create(new SchemaInitializationOptions { NonBlockingSchemaInit = true, InitRetryDelay = TimeSpan.Zero }),
-      TimeProvider.System,
+      new FakeTimeProvider(),
       NullLogger<WhizbangDatabaseInitializerService>.Instance,
       [new FailingObserver(canceled ? new OperationCanceledException("given up on") : new InvalidOperationException("no store"))]);
 
