@@ -353,8 +353,15 @@ internal static class SqueezeScenarios {
 
     await Assert.That(index.BlankEntries).IsEqualTo(5L);
     await Assert.That(index.DuplicateKeys).IsEqualTo(3L);
+    await _executeAsync(host, """
+      CREATE TABLE reindexes (at timestamptz);
+      CREATE FUNCTION note_reindex() RETURNS event_trigger LANGUAGE plpgsql AS $$ BEGIN INSERT INTO reindexes VALUES (now()); END $$;
+      CREATE EVENT TRIGGER note_reindex ON ddl_command_start WHEN TAG IN ('REINDEX') EXECUTE FUNCTION note_reindex();
+      """);
     await Assert.That((await host.Coordinator.RebuildDamagedIndexAsync(index, TimeSpan.FromMinutes(1))).SizeAfterBytes).IsNull();
     await Assert.That(await _scalarAsync<long>(host, $"SELECT count(*) FROM {TABLE}")).IsEqualTo(8L).Because("nothing is removed to rebuild it");
+    await Assert.That(await _scalarAsync<long>(host, "SELECT count(*) FROM reindexes")).IsEqualTo(0L)
+      .Because("a whole copy of the index is not built only to be refused");
 
     var first = await host.Coordinator.GetDuplicatedStreamsAsync(index, Guid.Empty, 2);
     var rest = await host.Coordinator.GetDuplicatedStreamsAsync(index, first[^1], 2);
