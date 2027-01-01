@@ -1,6 +1,8 @@
 // Copyright (c) whizbang-lib contributors.
 // SPDX-License-Identifier: MIT
 
+using System;
+using System.Linq;
 using Whizbang.Generators.Shared.Utilities;
 
 namespace Whizbang.Generators.Contracts;
@@ -26,6 +28,7 @@ public sealed record ContractAnchor(string Type, string? PinnedId, EquatableArra
 /// Whether the reasons were all given for this version. When not, one of them was rewritten for a later version, and the
 /// version's own is in its lock.
 /// </param>
+/// <param name="Retired">The JSON names of the members this version has and the type's latest doesn't, or null for none.</param>
 public sealed record DeclaredContract(
   ContractAnchor Self,
   string? Key,
@@ -34,4 +37,24 @@ public sealed record DeclaredContract(
   EquatableArray<string> Reasons,
   MessageContractShape Shape,
   bool IsMade = true,
-  bool HasItsOwnReasons = true);
+  bool HasItsOwnReasons = true,
+  EquatableArray<string>? Retired = null) {
+
+  /// <summary>
+  /// <see cref="Shape"/>, to compare with the one <paramref name="locked"/> for the same version. Once a member is retired,
+  /// messages without it are read into the same class, so a member they all had to have can't stay required there. That is how
+  /// the class reads the later versions and no change to this one, so such a member counts as it was locked.
+  /// </summary>
+  /// <param name="locked">The shape this version was locked with.</param>
+  public MessageContractShape ShapeAgainst(MessageContractShape locked) {
+    if (Retired is not { Length: > 0 } retired) {
+      return Shape;
+    }
+    var before = locked.Fields.Where(f => f.Required && retired.Contains(f.Name)).ToDictionary(static f => f.Name, StringComparer.Ordinal);
+    return Shape with { Fields = [.. Shape.Fields.Select(f => before.TryGetValue(f.Name, out var was) ? _asRequired(f, was) : f)] };
+  }
+
+  // Every document of the version has the member, so what it holds without one says nothing about them.
+  private static ContractField _asRequired(ContractField now, ContractField was) =>
+    now with { Required = true, Nullable = now.Nullable && was.Nullable, Default = was.Default };
+}

@@ -67,8 +67,9 @@ public static class MessageContractCheck {
       IdentifiedContract contract, List<MessageContractLock> locks, List<IdentifiedContract> types, bool requireReason) {
     var version = contract.Contract.Version;
     if (locks.Find(l => l.Version == version) is { } locked) {
-      if (locked.Shape.Hash != contract.Contract.Shape.Hash) {
-        yield return _on(contract, ContractFindingKind.Changed, _inWords(MessageContractDifferences.Between(locked.Shape, contract.Contract.Shape)));
+      var shape = contract.Contract.ShapeAgainst(locked.Shape);
+      if (locked.Shape.Hash != shape.Hash) {
+        yield return _on(contract, ContractFindingKind.Changed, _inWords(MessageContractDifferences.Between(locked.Shape, shape)));
       }
     } else if (!contract.Contract.IsMade) {
       yield break; // The later version that passes over this one is what is wrong.

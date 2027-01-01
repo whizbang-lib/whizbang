@@ -59,7 +59,7 @@ public sealed record MessageContractLockPlan(IReadOnlyList<LockWrite> Writes, IR
       var locked = set.Locks.FirstOrDefault(l => l.Message == contract.Message && l.Version == version);
       var current = new MessageContractLock(
         contract.Message, version, contract.Contract.Self.Type, contract.Contract.Self.PinnedId,
-        _reasonsOf(contract.Contract, locked), contract.Contract.Shape);
+        _reasonsOf(contract.Contract, locked), locked is null ? contract.Contract.Shape : contract.Contract.ShapeAgainst(locked.Shape));
       if (_kindOf(mode, locked, current) is { } kind) {
         var folder = MessageContractPaths.FolderFor(contract.Message, folders);
         folders[contract.Message] = folder;
