@@ -7,6 +7,8 @@
 -- Constants: the double-underscore tokens in this file (for example __SCHEMA__) are substituted at apply time (README rule 12).
 
 SELECT __SCHEMA__.drop_all_overloads('register_message_associations');
+-- <docs>fundamentals/events/message-contract-versions</docs>
+-- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/Migrations/MigrationReversalTests.cs</tests>
 CREATE OR REPLACE FUNCTION __SCHEMA__.register_message_associations(
   p_associations JSONB,
   p_service_name VARCHAR(500)
@@ -108,7 +110,7 @@ BEGIN
   USING __SCHEMA__.wh_event_store es, temp_deleted_associations tda
   WHERE pe.event_id = es.event_id
     AND pe.status = 0
-    AND tda.association_type = 'perspective'
+    AND tda.association_type = __CATEGORY_PERSPECTIVE__
     AND pe.perspective_name = tda.target_name
     AND es.event_type = tda.normalized_message_type;
 

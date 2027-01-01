@@ -9,6 +9,7 @@ using TUnit.Assertions.Extensions;
 using TUnit.Core;
 using Whizbang.Core;
 using Whizbang.Core.Attributes;
+using Whizbang.Core.Data;
 using Whizbang.Core.Dispatch;
 using Whizbang.Core.Messaging;
 using Whizbang.Core.Observability;
@@ -16,7 +17,6 @@ using Whizbang.Core.Policies;
 using Whizbang.Core.Serialization;
 using Whizbang.Core.ValueObjects;
 using Whizbang.Data.Dapper.Custom;
-using Whizbang.Core.Data;
 
 namespace Whizbang.Data.Dapper.Postgres.Tests;
 

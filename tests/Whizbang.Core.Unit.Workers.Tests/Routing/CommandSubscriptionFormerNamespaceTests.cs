@@ -6,9 +6,9 @@ using Microsoft.Extensions.Options;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
 using TUnit.Core;
+using WbRenamedCmd.Orders.Commands;
 using Whizbang.Core.Messaging;
 using Whizbang.Core.Routing;
-using WbRenamedCmd.Orders.Commands;
 
 namespace WbRenamedCmd.Orders.Commands {
   /// <summary>A handled command a rename moved here from another namespace.</summary>

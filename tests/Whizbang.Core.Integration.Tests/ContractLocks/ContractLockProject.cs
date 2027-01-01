@@ -5,6 +5,16 @@ using Whizbang.Testing.Containers;
 
 namespace Whizbang.Core.Integration.Tests.ContractLocks;
 
+/// <summary>One build of a <see cref="ContractLockProject"/>.</summary>
+/// <param name="Built">Whether it built.</param>
+/// <param name="Output">What the build said.</param>
+internal sealed record ContractLockBuild(bool Built, string Output);
+
+/// <summary>One run of <c>whizbang contracts</c> on a <see cref="ContractLockProject"/>.</summary>
+/// <param name="Exit">Its exit code.</param>
+/// <param name="Output">What it said, errors included.</param>
+internal sealed record ContractLockCliRun(int Exit, string Output);
+
 /// <summary>
 /// A real project in a temporary Git repository, built by a real <c>dotnet build</c> with the generators package's own
 /// analyzer and build files, as an application that references the package would be.
@@ -68,10 +78,10 @@ internal sealed class ContractLockProject : IDisposable {
       """);
 
   /// <summary>Builds the project, and returns whether it built and what the build said.</summary>
-  public async Task<(bool Built, string Output)> BuildAsync(string? mode = null, string arguments = "") {
+  public async Task<ContractLockBuild> BuildAsync(string? mode = null, string arguments = "") {
     var asked = mode is null ? "" : $"-p:WhizbangLockContracts={mode}";
     var result = await _runAsync(_dotnet, $"build \"{Folder}\" --no-restore -nodeReuse:false -tl:off {asked} {arguments}", mustSucceed: false);
-    return (result.ExitCode == 0, result.StandardOutput + result.StandardError);
+    return new(result.ExitCode == 0, result.StandardOutput + result.StandardError);
   }
 
   /// <summary>Adds properties and items to the project file, and restores it again.</summary>
@@ -92,10 +102,10 @@ internal sealed class ContractLockProject : IDisposable {
   }
 
   /// <summary>Runs <c>whizbang contracts</c> on the project, with no terminal.</summary>
-  public async Task<(int Exit, string Output)> RunCliAsync(string arguments) {
+  public async Task<ContractLockCliRun> RunCliAsync(string arguments) {
     var cli = Path.Combine(AppContext.BaseDirectory, "Whizbang.CLI.dll");
     var result = await _runAsync(_dotnet, $"\"{cli}\" contracts {arguments} --project \"{Folder}\"", mustSucceed: false);
-    return (result.ExitCode, result.StandardOutput + result.StandardError);
+    return new(result.ExitCode, result.StandardOutput + result.StandardError);
   }
 
   /// <summary>Every lock file, by its path under the contracts folder, with its text.</summary>

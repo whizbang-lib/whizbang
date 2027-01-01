@@ -112,6 +112,6 @@ public class ContractRestoreCommandTests {
     await Assert.That((await _runAsync(args)).Exit).IsEqualTo(ContractsCommand.EXIT_USAGE);
   }
 
-  private Task<(int Exit, string Output, string Error, List<string> Builds, List<string> Asked, string Checked)> _runAsync(params string[] args) =>
+  private Task<ContractsCommandRun> _runAsync(params string[] args) =>
     ContractsCommandRunner.RunAsync(args, [], folder: _folder);
 }

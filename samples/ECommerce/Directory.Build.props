@@ -20,6 +20,11 @@
          Directory.Build.props, so the suppression cannot be inherited. -->
     <NoWarn>$(NoWarn);WHIZ500</NoWarn>
 
+    <!-- Message contract locking (#3372) is on by default for a service that is deployed: lock your messages once and commit
+         the files. Off here as in the other samples, whose messages nobody has stored. The parent file that turns it off
+         there is not imported. -->
+    <WhizbangContractLocks>false</WhizbangContractLocks>
+
     <!-- Enable source generator output to file system -->
     <EmitCompilerGeneratedFiles>true</EmitCompilerGeneratedFiles>
     <CompilerGeneratedFilesOutputPath>$(MSBuildProjectDirectory)/.whizbang/cache</CompilerGeneratedFilesOutputPath>

@@ -95,7 +95,7 @@ public class ContractRemoveCommandTests {
     await Assert.That(status.Output).Contains("Shop.Cart        event    v2  removed: Nobody sends it");
   }
 
-  private Task<(int Exit, string Output, string Error, List<string> Builds, List<string> Asked, string Checked)> _runAsync(params string[] args) =>
+  private Task<ContractsCommandRun> _runAsync(params string[] args) =>
     ContractsCommandRunner.RunAsync(args, [], folder: _folder);
 
   private void _lock(string message, int version, string kind = "event", string? type = null) {

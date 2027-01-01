@@ -7,4 +7,5 @@
 -- Constants: none.
 
 DROP FUNCTION IF EXISTS __SCHEMA__.wh_record_message_contracts(UUID, TEXT);
+-- RECLAIM: not needed. The table has one row an instance, which goes with the instance.
 ALTER TABLE __SCHEMA__.wh_service_instances DROP COLUMN IF EXISTS message_contracts;

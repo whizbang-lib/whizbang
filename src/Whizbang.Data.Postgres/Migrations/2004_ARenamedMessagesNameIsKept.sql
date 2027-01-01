@@ -199,7 +199,7 @@ BEGIN
   USING __SCHEMA__.wh_event_store es, temp_deleted_associations tda
   WHERE pe.event_id = es.event_id
     AND pe.status = 0
-    AND tda.association_type = 'perspective'
+    AND tda.association_type = __CATEGORY_PERSPECTIVE__
     AND pe.perspective_name = tda.target_name
     AND es.event_type = tda.normalized_message_type;
 
