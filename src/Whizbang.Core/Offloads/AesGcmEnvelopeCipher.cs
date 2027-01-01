@@ -248,32 +248,30 @@ public sealed class AesGcmEnvelopeCipher : IMessageBodyCipher {
 public sealed class AesGcmEnvelopeCipherOptions {
   /// <summary>
   /// The descriptor format every seal uses when <see cref="SealFormatVersion"/> is not set: format 2, which authenticates
-  /// the algorithms a descriptor names and lets data keys be re-wrapped under a newer key. While
-  /// <see cref="RELEASE_COMPATIBILITY_SEAL_FORMAT_PIN"/> is set, it is not yet effective.
+  /// the algorithms a descriptor names and lets data keys be re-wrapped under a newer key.
   /// </summary>
   public const int DEFAULT_SEAL_FORMAT_VERSION = MessageBodyCipherDescriptor.FORMAT_VERSION_2;
 
   /// <summary>
-  /// RELEASE-COMPATIBILITY PIN: the format an unset <see cref="SealFormatVersion"/> seals in this release, so a rolling
-  /// deploy never sends format 2 to a receiver on an earlier release, which cannot open it. The next release sets this to
-  /// null, and <see cref="DEFAULT_SEAL_FORMAT_VERSION"/> becomes effective. An explicit <see cref="SealFormatVersion"/> is
-  /// never pinned.
+  /// RELEASE-COMPATIBILITY PIN: the format an unset <see cref="SealFormatVersion"/> seals while receivers on the previous
+  /// release cannot open the declared default. Null: no pin, so <see cref="DEFAULT_SEAL_FORMAT_VERSION"/> is effective.
+  /// Release 0.8901.0, the first that reads format 2, pinned it to 1 (#2804). An explicit <see cref="SealFormatVersion"/>
+  /// is never pinned.
   /// </summary>
-  internal static readonly int? RELEASE_COMPATIBILITY_SEAL_FORMAT_PIN = MessageBodyCipherDescriptor.FORMAT_VERSION_1;
+  internal static readonly int? RELEASE_COMPATIBILITY_SEAL_FORMAT_PIN;
 
   /// <summary>
   /// The descriptor format new seals use: <see cref="MessageBodyCipherDescriptor.FORMAT_VERSION_1"/>, which every
   /// receiver opens including releases that predate format 2, or <see cref="MessageBodyCipherDescriptor.FORMAT_VERSION_2"/>,
   /// which authenticates the algorithms a descriptor names and allows re-wrap. DEFAULT: null, meaning
-  /// <see cref="DEFAULT_SEAL_FORMAT_VERSION"/> (2), which this release still seals as format 1; see
-  /// <see cref="EffectiveSealFormatVersion"/>. Set 2 explicitly once every receiver of this sender runs a release that
-  /// reads it: a receiver that predates it fails closed on a format 2 body and dead-letters it as an integrity failure.
+  /// <see cref="DEFAULT_SEAL_FORMAT_VERSION"/> (2). Set 1 while any receiver of this sender runs a release before
+  /// 0.8901.0: it fails closed on a format 2 body and dead-letters it as an integrity failure.
   /// </summary>
   public int? SealFormatVersion { get; init; }
 
   /// <summary>
-  /// The format a seal actually uses: <see cref="SealFormatVersion"/> when set; otherwise the release-compatibility pin
-  /// (format 1 in this release); otherwise <see cref="DEFAULT_SEAL_FORMAT_VERSION"/>.
+  /// The format a seal actually uses: <see cref="SealFormatVersion"/> when set; otherwise the release-compatibility pin,
+  /// when a release has one; otherwise <see cref="DEFAULT_SEAL_FORMAT_VERSION"/>.
   /// </summary>
   public int EffectiveSealFormatVersion => ResolveSealFormatVersion(SealFormatVersion, RELEASE_COMPATIBILITY_SEAL_FORMAT_PIN);
 

@@ -182,7 +182,9 @@ public class AesGcmEnvelopeCipherTests {
 
   [Test]
   public async Task Open_ZeroesTheBufferTheWrapperReturnedAsync() {
-    var sealingCipher = _cipher();
+    // Format 1, whose wrapped key binds no associated data, so the data key can be unwrapped by hand below.
+    var sealingCipher = new AesGcmEnvelopeCipher("kv-test", new LocalAesKeyWrapper("kek-1", _kek),
+      new AesGcmEnvelopeCipherOptions { SealFormatVersion = MessageBodyCipherDescriptor.FORMAT_VERSION_1 });
     var sealedBody = await sealingCipher.SealAsync("body"u8.ToArray());
     var dataKey = (await new LocalAesKeyWrapper("kek-1", _kek).UnwrapAsync(sealedBody.Descriptor.WrappedKey, "kek-1", ReadOnlyMemory<byte>.Empty)).ToArray();
     var wrapper = new FixedKeyWrapper("kek-1", dataKey);

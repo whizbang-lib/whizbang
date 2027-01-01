@@ -102,8 +102,8 @@ public class MessageBodyKeyringTests {
 
     await Assert.That((await cipher.OpenAsync(sealedUnderK1.Bytes, sealedUnderK1.Descriptor)).ToArray()).IsEquivalentTo("one"u8.ToArray());
     await Assert.That((await cipher.OpenAsync(sealedUnderK2.Bytes, sealedUnderK2.Descriptor)).ToArray()).IsEquivalentTo("two"u8.ToArray());
-    await Assert.That((await cipher.SealAsync("x"u8.ToArray())).Descriptor.FormatVersion).IsEqualTo(1)
-      .Because("the settings default seals format 1, which every receiver opens");
+    await Assert.That((await cipher.SealAsync("x"u8.ToArray())).Descriptor.FormatVersion).IsEqualTo(2)
+      .Because("settings that name no format seal the declared default (#2804)");
   }
 
   [Test]
