@@ -119,6 +119,7 @@ public sealed class StartupHostedServiceAuditTests {
     "RegistrationCollisionStartupValidator",
     // Refuses a host that declares a perspective fan-out it could not apply, from its registrations alone (#2620).
     "PerspectiveFanOutWiringValidator",
+    "ReplacedEventValidator",
     // Refuses a host where a strict perspective has a collective applied to its model, from its registrations alone (#2788).
     "StrictPerspectiveCollectiveValidator",
     // Logs at Debug which assemblies the host's service scope included and excluded, from the anchors (#2243).

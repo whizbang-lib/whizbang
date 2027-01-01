@@ -4,6 +4,7 @@
 using System.Diagnostics.CodeAnalysis;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
+using Microsoft.Extensions.Hosting;
 
 namespace Whizbang.Core.Messaging;
 
@@ -37,6 +38,7 @@ public static class EventUpcasterServiceCollectionExtensions {
 
     // One pipeline, built from whatever upcasters are registered (in order).
     services.TryAddSingleton(sp => new EventUpcasterPipeline(sp.GetServices<IEventUpcaster>(), sp.GetServices<ICommandUpcaster>()));
+    services.TryAddEnumerable(ServiceDescriptor.Singleton<IHostedService, ReplacedEventValidator>(static sp => new ReplacedEventValidator(sp)));
 
     return services;
   }

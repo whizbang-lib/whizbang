@@ -244,6 +244,7 @@ internal static class IntegrityEntryPoints {
     ["OffloadedBodyKeyRewrapReceptorRegistrar"] = EntryPointClass.NotIntegrity(HOST),
     ["PartitionAssignmentSubscriber"] = EntryPointClass.NotIntegrity(HOST),
     ["PerspectiveFanOutWiringValidator"] = EntryPointClass.NotIntegrity(HOST),
+    ["ReplacedEventValidator"] = EntryPointClass.NotIntegrity(HOST),
     ["PerspectiveRowRetentionConfigurator"] = EntryPointClass.NotIntegrity(HOST),
     ["PgWorkNotificationListener"] = EntryPointClass.NotIntegrity(HOST),
     ["RebuildCommandReceptorRegistrar"] = EntryPointClass.NotIntegrity(HOST),
