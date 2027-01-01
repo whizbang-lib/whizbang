@@ -43,6 +43,10 @@ public sealed class WhizbangReceptorRegistryQueryAdapter(
        || _anyStandIn(messageType, stage, static (query, at, name) => query._hasReceptors(at, name));
 
   private bool _hasReceptors(LifecycleStage stage, string messageType)
+    => _declaresReceptors(stage, messageType)
+       || (_upcasters is not null && _madeFrom(_upcasters, messageType).Any(made => _declaresReceptors(stage, made)));
+
+  private bool _declaresReceptors(LifecycleStage stage, string messageType)
     => _scoped?.HasReceptors(stage, messageType) ?? Whizbang.Core.Generated.WhizbangReceptorRegistryQuery.HasReceptors(stage, messageType);
 
   /// <inheritdoc />
@@ -54,6 +58,9 @@ public sealed class WhizbangReceptorRegistryQueryAdapter(
        || _anyStandIn(messageType, default, static (query, _, name) => query._hasInboxHandler(name));
 
   private bool _hasInboxHandler(string messageType)
+    => _declaresInboxHandler(messageType) || (_upcasters is not null && _madeFrom(_upcasters, messageType).Any(_declaresInboxHandler));
+
+  private bool _declaresInboxHandler(string messageType)
     => _scoped?.HasInboxHandler(messageType) ?? Whizbang.Core.Generated.WhizbangReceptorRegistryQuery.HasInboxHandler(messageType);
 
   /// <inheritdoc />

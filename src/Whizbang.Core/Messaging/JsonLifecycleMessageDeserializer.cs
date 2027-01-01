@@ -20,8 +20,13 @@ namespace Whizbang.Core.Messaging;
 /// <param name="jsonOptions">The host's JSON serializer options. Every read uses them with every registered
 /// context behind their resolver (see <c>JsonContextRegistry.WithCompleteChain</c>), so a host whose
 /// options chain only some contexts still reads what the transport stored. If null, the registry alone.</param>
+/// <param name="protectedPayloads">The keys protected payloads are read under, or null.</param>
+/// <param name="upcasters">The registered converters, or null: every message read here goes through them (#2837).</param>
 public sealed class JsonLifecycleMessageDeserializer(
-    JsonSerializerOptions? jsonOptions = null, DataProtection.ProtectedPayloadLeases? protectedPayloads = null) : ILifecycleMessageDeserializer {
+    JsonSerializerOptions? jsonOptions = null, DataProtection.ProtectedPayloadLeases? protectedPayloads = null,
+    EventUpcasterPipeline? upcasters = null) : ILifecycleMessageDeserializer {
+  // Null without one, so a service that converts nothing pays one check.
+  private readonly EventUpcasterPipeline? _upcasters = upcasters is { HasAny: true } ? upcasters : null;
   private readonly DataProtection.ProtectedPayloadLeases _protectedPayloads = protectedPayloads ?? DataProtection.ProtectedPayloadLeases.None;
   private readonly JsonSerializerOptions? _hostOptions = jsonOptions;
 
@@ -105,7 +110,13 @@ public sealed class JsonLifecycleMessageDeserializer(
     return _deserialize(envelope.Payload, messageTypeName, envelope.Contract);
   }
 
+  // Every stage's handlers get what is read here, so a message is converted here and nowhere after.
   private object _deserialize(JsonElement jsonElement, string messageTypeName, MessageContractStamp? contract) {
+    var stored = _read(jsonElement, messageTypeName, contract);
+    return _upcasters is not null && stored is IEvent @event ? _upcasters.Apply(@event, contract) : stored;
+  }
+
+  private object _read(JsonElement jsonElement, string messageTypeName, MessageContractStamp? contract) {
     if (string.IsNullOrWhiteSpace(messageTypeName)) {
       throw new ArgumentException("Message type name cannot be null or whitespace.", nameof(messageTypeName));
     }

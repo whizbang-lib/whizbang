@@ -184,7 +184,7 @@ public sealed partial class ReceptorInvoker : IReceptorInvoker {
     var messageType = message.GetType();
     var receptorTypes = new List<Type>();
     foreach (var stage in stages) {
-      foreach (var receptor in _registry.GetReceptorsFor(messageType, stage)) {
+      foreach (var receptor in _receptorsFor(message, messageType, stage)) {
         if (_receptorTypeOf(receptor) is { } receptorType && !receptorTypes.Contains(receptorType)) {
           receptorTypes.Add(receptorType);
         }
@@ -305,7 +305,7 @@ public sealed partial class ReceptorInvoker : IReceptorInvoker {
     await _endLocksAsync(stage, message, envelope, cancellationToken).ConfigureAwait(false);
 
     // Registry already has categorized receptors at compile time
-    var receptors = _registry.GetReceptorsFor(messageType, stage);
+    var receptors = _receptorsFor(message, messageType, stage);
 
     // #2273: a repaired event this service never handled runs only the receptors declared [RunOnRepair]; for every other
     // receptor it is state only. Nothing else runs for it either, tag hooks included, since they react like receptors.
@@ -633,6 +633,10 @@ public sealed partial class ReceptorInvoker : IReceptorInvoker {
   /// </summary>
   private static object? _messageToHandle(IMessageEnvelope envelope) =>
     CommandRefusal.IsRefused(envelope) ? null : _extractMessage(envelope);
+
+  // Its own type's handlers, and those a converter kept of what it was (#2837).
+  private IReadOnlyList<ReceptorInfo> _receptorsFor(object message, Type messageType, LifecycleStage stage) =>
+    ConvertedOriginals.WithKept(message, _registry.GetReceptorsFor(messageType, stage), _registry, stage);
 
   private static object? _extractMessage(IMessageEnvelope envelope) {
     var message = envelope.Payload;

@@ -47,7 +47,8 @@ public static class WhizbangDefaultsServiceCollectionExtensions {
     services.TryAddSingleton<Messaging.IEnvelopeSerializer>(sp =>
       new Messaging.EnvelopeSerializer(sp.GetService<System.Text.Json.JsonSerializerOptions>(), sp.GetService<DataProtection.ProtectedPayloadLeases>()));
     services.TryAddSingleton<Messaging.ILifecycleMessageDeserializer>(sp =>
-      new Messaging.JsonLifecycleMessageDeserializer(sp.GetService<System.Text.Json.JsonSerializerOptions>(), sp.GetService<DataProtection.ProtectedPayloadLeases>()));
+      new Messaging.JsonLifecycleMessageDeserializer(sp.GetService<System.Text.Json.JsonSerializerOptions>(), sp.GetService<DataProtection.ProtectedPayloadLeases>(),
+        sp.GetService<Messaging.EventUpcasterPipeline>()));
     // The perspective worker's completion default is the batched strategy sized from its retry
     // options, not the instant one: the instant strategy exists for tests and is never the default.
     services.TryAddSingleton<Workers.IPerspectiveCompletionStrategy>(sp => {

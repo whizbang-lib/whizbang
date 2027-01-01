@@ -134,12 +134,20 @@ public sealed class EventUpcasterPipeline {
 
     var current = @event;
     var version = contract;
+    List<ConvertedOriginal>? originals = null;
     // Where is lazy, so each upcaster is asked about the event as it stands after the ones before it.
     foreach (var upcaster in _upcasters.Where(u => u.CanUpcast(current, version))) {
-      current = upcaster.Upcast(current);
+      var original = current;
+      current = upcaster.Upcast(original);
       ArgumentNullException.ThrowIfNull(current);
+      if (current.GetType() != original.GetType()) {
+        (originals ??= []).Add(new(original, upcaster.KeepsHandler));
+      }
       // What an upcaster makes is what this build's type is, so the next one isn't told of the version it replaced.
       version = MessageContracts.Registered.StampOf(current.GetType());
+    }
+    if (originals is not null) {
+      ConvertedOriginals.Record(current, originals);
     }
     return current;
   }
