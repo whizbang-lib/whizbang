@@ -4276,7 +4276,7 @@ public interface IWorkCoordinator {
   /// The CHUNK-BOUNDED local fold for stream-level manifest COMPARISON: digests for exactly
   /// <paramref name="streamIds"/> on the origin's received lane, optionally limited to the
   /// half-open window <c>[sinceSequence, untilSequence)</c> (both null = full history). The local
-  /// side of a chunk comparison only ever needs the streams the chunk names — observed live,
+  /// side of a chunk comparison only ever needs the streams the chunk names: observed live,
   /// folding the whole lane (or the whole window) to check one 500-stream chunk OOM-crashlooped
   /// an entire fleet within seconds of each audit. Memory is bounded by the chunk size no matter
   /// how large the lane is. Null return = unsupported (callers fall back to the legacy paths). #2978: a window also counts
