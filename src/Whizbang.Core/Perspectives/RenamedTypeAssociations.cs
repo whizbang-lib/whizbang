@@ -11,7 +11,8 @@ namespace Whizbang.Core.Perspectives;
 /// <summary>A message type and the other names its messages are stored under.</summary>
 /// <param name="CurrentName">The type's stored name now (<c>Ns.Type, Assembly</c>).</param>
 /// <param name="FormerNames">
-/// The names it had before it was renamed, and those of the messages it represents (<c>[RepresentsMessage]</c>), ordered.
+/// The names it had before it was renamed, those of the messages it represents (<c>[RepresentsMessage]</c>), and those another
+/// service gave its message since (<see cref="LearnedMessageNames"/>), ordered.
 /// </param>
 /// <docs>fundamentals/identity/pinned-type-ledger</docs>
 public sealed record RenamedMessageType(string CurrentName, IReadOnlyList<string> FormerNames);
@@ -39,7 +40,8 @@ public static class RenamedTypeAssociations {
   /// </summary>
   /// <param name="catalog">The application's message types, or null.</param>
   /// <returns>One entry per type with another name, ordered by name; empty when there is none.</returns>
-  public static IReadOnlyList<RenamedMessageType> From(IMessageTypeCatalog? catalog) => From(catalog, MessageRepresentations.Registered);
+  public static IReadOnlyList<RenamedMessageType> From(IMessageTypeCatalog? catalog) =>
+    From(catalog, MessageRepresentations.Registered, learned: LearnedMessageNames.Registered);
 
   /// <summary>
   /// <see cref="From(IMessageTypeCatalog?)"/>, and the event types a converter turns into each type (#2837): a perspective
@@ -49,16 +51,18 @@ public static class RenamedTypeAssociations {
   /// <param name="upcasters">The registered converters, or null.</param>
   /// <returns>One entry per type with another name, ordered by name; empty when there is none.</returns>
   public static IReadOnlyList<RenamedMessageType> From(IMessageTypeCatalog? catalog, MessageUpcasterPipeline? upcasters) =>
-    From(catalog, MessageRepresentations.Registered, upcasters);
+    From(catalog, MessageRepresentations.Registered, upcasters, LearnedMessageNames.Registered);
 
   /// <summary><see cref="From(IMessageTypeCatalog?, MessageUpcasterPipeline?)"/>, with the representations to read.</summary>
   /// <param name="catalog">The application's message types, or null.</param>
   /// <param name="representations">The local types that stand for other services' messages.</param>
   /// <param name="upcasters">The registered converters, or null.</param>
+  /// <param name="learned">The names other services gave messages of this one, or null.</param>
   internal static IReadOnlyList<RenamedMessageType> From(
-      IMessageTypeCatalog? catalog, MessageRepresentations representations, MessageUpcasterPipeline? upcasters = null) {
+      IMessageTypeCatalog? catalog, MessageRepresentations representations, MessageUpcasterPipeline? upcasters = null,
+      LearnedMessageNames? learned = null) {
     ArgumentNullException.ThrowIfNull(representations);
-    var named = _named(catalog, representations);
+    var named = _named(catalog, representations, learned?.All ?? []);
     return upcasters is { HasTypeChanges: true } ? _withConverted(named, upcasters) : named;
   }
 
@@ -76,11 +80,12 @@ public static class RenamedTypeAssociations {
       .OrderBy(r => r.CurrentName, StringComparer.Ordinal)];
   }
 
-  private static List<RenamedMessageType> _named(IMessageTypeCatalog? catalog, MessageRepresentations representations) {
+  private static List<RenamedMessageType> _named(
+      IMessageTypeCatalog? catalog, MessageRepresentations representations, IReadOnlyCollection<KeyValuePair<string, Type>> learned) {
     List<MessageTypeCatalogEntry> messages = catalog is { IsAvailable: true }
       ? [.. catalog.GetAll().Where(e => !string.Equals(e.Kind, PERSPECTIVE_KIND, StringComparison.Ordinal))]
       : [];
-    if (representations.IsEmpty && messages.TrueForAll(e => e.FormerNames.Count == 0)) {
+    if (representations.IsEmpty && learned.Count == 0 && messages.TrueForAll(e => e.FormerNames.Count == 0)) {
       return [];
     }
     var living = messages.Select(e => TypeNameFormatter.Format(e.Type)).ToHashSet(StringComparer.Ordinal);
@@ -88,7 +93,7 @@ public static class RenamedTypeAssociations {
       .Select(n => (e.Type, Name: TypeNameFormatter.FormatFormerName(e.Type, n))));
     // One this service has a type for is read as that type, so it is no stand-in's.
     var represented = representations.All.Where(static r => !StoredTypeResolver.TryResolve(r.Message, out _)).Select(static r => (r.Type, Name: r.Message));
-    return [.. former.Concat(represented)
+    return [.. former.Concat(represented).Concat(learned.Select(static l => (Type: l.Value, Name: l.Key)))
       .GroupBy(e => TypeNameFormatter.Format(e.Type), StringComparer.Ordinal)
       .Select(g => new RenamedMessageType(g.Key, [.. g.Select(e => e.Name)
         .Where(n => !living.Contains(n))

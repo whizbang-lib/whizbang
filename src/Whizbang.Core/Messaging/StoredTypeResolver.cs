@@ -12,7 +12,8 @@ namespace Whizbang.Core.Messaging;
 /// <summary>
 /// The one place a stored or received type name becomes the type it is read as: transports, inbox, outbox, event store
 /// and offloaded bodies all ask here (WHIZ617). It answers for the names a type has now and the names it had before a
-/// rename, from generated registrations only, with no reflection and no assembly scan.
+/// rename, from generated registrations only, with no reflection and no assembly scan; and for the names another service
+/// gave a message since, once learned (<see cref="LearnedMessageNames"/>).
 /// </summary>
 /// <remarks>
 /// A message handled in the process that made it already has its type and never asks. The stored name itself is never
@@ -31,7 +32,7 @@ public static class StoredTypeResolver {
   /// <param name="options">The options to build the type info against.</param>
   /// <returns>The type info, or null.</returns>
   public static JsonTypeInfo? TypeInfoOf(string storedName, JsonSerializerOptions options) =>
-    JsonContextRegistry.GetTypeInfoByName(storedName, options) ?? _envelopeOfARepresentedMessage(storedName, options);
+    JsonContextRegistry.GetTypeInfoByName(storedName, options) ?? _ofALearnedName(storedName, options) ?? _envelopeOfARepresentedMessage(storedName, options);
 
   /// <summary>The JSON type info a message of <paramref name="type"/> is written with, or null when it is not registered.</summary>
   /// <param name="type">The message's own type.</param>
@@ -39,6 +40,18 @@ public static class StoredTypeResolver {
   /// <returns>The type info, or null.</returns>
   public static JsonTypeInfo? TypeInfoOf(Type type, JsonSerializerOptions options) =>
     TypeInfoOf(TypeNameFormatter.Format(type), options);
+
+  private static JsonTypeInfo? _ofALearnedName(string storedName, JsonSerializerOptions options) {
+    if (LearnedMessageNames.Registered.IsEmpty || string.IsNullOrEmpty(storedName)) {
+      return null;
+    }
+    var message = EnvelopeTypeNameHelper.ExtractInnerTypeName(storedName);
+    if (!LearnedMessageNames.Registered.TryGet(message ?? storedName, out var type)) {
+      return null;
+    }
+    var name = TypeNameFormatter.Format(type);
+    return JsonContextRegistry.GetTypeInfoByName(message is null ? name : EnvelopeTypeNameHelper.Format(name), options);
+  }
 
   private static JsonTypeInfo? _envelopeOfARepresentedMessage(string storedName, JsonSerializerOptions options) =>
     !MessageRepresentations.Registered.IsEmpty
@@ -51,9 +64,9 @@ public static class StoredTypeResolver {
   /// <summary>The type <paramref name="storedName"/> is read as.</summary>
   /// <param name="storedName">The name as stored or sent.</param>
   /// <param name="type">The type, when this returns true.</param>
-  /// <returns>True when a type is registered under the name.</returns>
+  /// <returns>True when a type is registered under the name, or the name was learned.</returns>
   internal static bool TryResolve(string storedName, [NotNullWhen(true)] out Type? type) =>
-    JsonContextRegistry.TryGetTypeByName(storedName, out type);
+    JsonContextRegistry.TryGetTypeByName(storedName, out type) || LearnedMessageNames.Registered.TryGet(storedName, out type);
 
   /// <summary>The one type registered under <paramref name="fullName"/> in any assembly, for a sender whose assembly was renamed.</summary>
   /// <param name="fullName">The full name, without an assembly.</param>
@@ -92,6 +105,11 @@ public static class StoredTypeResolver {
   /// <returns>The representing types, the newest version first.</returns>
   internal static IReadOnlyList<MessageRepresentation> StandInsOf(string storedName) =>
     MessageRepresentations.Registered.IsEmpty || TryResolve(storedName, out _) ? [] : MessageRepresentations.Registered.Of(storedName);
+
+  /// <summary>Whether the type <paramref name="storedName"/> is read as is an event, whatever it was called where it was sent.</summary>
+  /// <param name="storedName">The name as stored or sent.</param>
+  /// <returns>True for an event; false for another message, and for a name nothing is registered under.</returns>
+  internal static bool IsEvent(string storedName) => TryResolve(storedName, out var type) && typeof(IEvent).IsAssignableFrom(type);
 
   /// <summary>Whether a local type that stands for the message <paramref name="storedName"/> names is an event.</summary>
   /// <param name="storedName">The name as stored or sent.</param>

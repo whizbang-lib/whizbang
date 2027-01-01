@@ -67,6 +67,15 @@ public class LearnedMessageNamesTests {
   }
 
   [Test]
+  public async Task NoName_IsNoMessages_OnceNamesAreLearnedAsync() {
+    _ = LearnedMessageNames.Registered.Learn(_newName(), _keyOfSent());
+
+    await Assert.That(StoredTypeResolver.TryResolve(null!, out _)).IsFalse();
+    await Assert.That(StoredTypeResolver.TryResolve("", out _)).IsFalse();
+    await Assert.That(LearnedMessageNames.Registered.Find(null!)).IsNull();
+  }
+
+  [Test]
   public async Task ANameIsNotLearned_WhenItSaysNothingUsefulAsync() {
     var name = _newName();
     var learned = LearnedMessageNames.Registered;
@@ -129,6 +138,21 @@ public class LearnedMessageNamesTests {
     await Assert.That(learned.Learn("Shop.OneMore, Shop", _keyOfSent())).IsFalse();
     await Assert.That(learned.All.Count).IsEqualTo(LearnedMessageNames.LIMIT);
     await Assert.That(learned.TryGet("Shop.Flood0, Shop", out _)).IsTrue();
+  }
+
+  /// <summary>Messages arrive on many threads, and each can teach a name while another lists them.</summary>
+  [Test]
+  public async Task TheNamesCanBeListed_WhileOthersAreLearnedAsync() {
+    var learned = new LearnedMessageNames();
+    var learning = Task.Run(() => Parallel.For(0, LearnedMessageNames.LIMIT, i => learned.Learn($"Shop.Busy{i}, Shop", _keyOfSent())));
+    var listed = 0;
+    while (!learning.IsCompleted) {
+      listed = Math.Max(listed, learned.All.Count);
+    }
+    await learning;
+
+    await Assert.That(listed).IsLessThanOrEqualTo(LearnedMessageNames.LIMIT);
+    await Assert.That(learned.All.Count).IsEqualTo(LearnedMessageNames.LIMIT);
   }
 
   /// <summary>Associations, subscriptions, the keep set and rebuilds all take a type's former names from here.</summary>

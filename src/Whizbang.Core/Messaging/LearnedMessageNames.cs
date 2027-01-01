@@ -29,13 +29,13 @@ internal sealed class LearnedMessageNames {
   public static LearnedMessageNames Registered { get; } = new();
 
   private readonly Lock _gate = new();
-  private readonly ConcurrentDictionary<string, Type> _types = new(StringComparer.Ordinal);
+  private readonly ConcurrentDictionary<string, (Type Type, string Key)> _types = new(StringComparer.Ordinal);
 
   /// <summary>Whether none was learned, as in a process whose senders renamed nothing.</summary>
   public bool IsEmpty => _types.IsEmpty;
 
-  /// <summary>Each learned name, with the type it is read as.</summary>
-  public IReadOnlyCollection<KeyValuePair<string, Type>> All => [.. _types];
+  /// <summary>Each learned name, with the type it is read as: a copy, since another message can teach one meanwhile.</summary>
+  public IReadOnlyCollection<KeyValuePair<string, Type>> All => [.. _types.ToArray().Select(static name => KeyValuePair.Create(name.Key, name.Value.Type))];
 
   /// <summary>Learns <paramref name="storedName"/>, when <paramref name="contract"/> says it is a message this service has.</summary>
   /// <param name="storedName">The name as stored or sent.</param>
@@ -52,17 +52,35 @@ internal sealed class LearnedMessageNames {
     }
     var type = types.FirstOrDefault(type => _versionOf(type) == contract.Version) ?? types[0];
     lock (_gate) {
-      return _types.Count <= LIMIT && _types.TryAdd(EventTypeMatchingHelper.NormalizeTypeName(storedName), type);
+      return _types.Count < LIMIT && _types.TryAdd(EventTypeMatchingHelper.NormalizeTypeName(storedName), (type, key));
     }
+  }
+
+  /// <summary>Learns a name kept before (<see cref="IWorkCoordinator.GetLearnedMessageNamesAsync"/>), as the type it was read as then.</summary>
+  /// <param name="kept">The kept name.</param>
+  /// <returns>True when the name was learned now; false when this build has it, or has no type for its message any more.</returns>
+  public bool Learn(LearnedMessageName kept) {
+    ArgumentNullException.ThrowIfNull(kept);
+    var version = JsonContextRegistry.TryGetTypeByName(kept.CurrentName, out var type) ? _versionOf(type) : int.MaxValue;
+    return Learn(kept.Name, new MessageContractStamp { Key = kept.Key, Version = version });
   }
 
   /// <summary>The type a learned name is read as.</summary>
   /// <param name="storedName">The name as stored or sent.</param>
   /// <param name="type">The type, when this returns true.</param>
   public bool TryGet(string storedName, [NotNullWhen(true)] out Type? type) {
-    type = null;
-    return !_types.IsEmpty && storedName.Length > 0 && _types.TryGetValue(EventTypeMatchingHelper.NormalizeTypeName(storedName), out type);
+    type = _find(storedName)?.Type;
+    return type is not null;
   }
+
+  /// <summary>A learned name as a store keeps it, or null for any other.</summary>
+  /// <param name="storedName">The name as stored or sent.</param>
+  public LearnedMessageName? Find(string storedName) => _find(storedName) is { } found
+    ? new(EventTypeMatchingHelper.NormalizeTypeName(storedName), found.Key, TypeNameFormatter.Format(found.Type))
+    : null;
+
+  private (Type Type, string Key)? _find(string? storedName) =>
+    !_types.IsEmpty && !string.IsNullOrEmpty(storedName) && _types.TryGetValue(EventTypeMatchingHelper.NormalizeTypeName(storedName), out var found) ? found : null;
 
   /// <summary>
   /// Whether a message says it is another message here than the one of its name. Two messages of this service swapped names in
@@ -73,7 +91,15 @@ internal sealed class LearnedMessageNames {
   public static bool IsAnothersName(string storedName, MessageContractStamp? contract) =>
     contract?.Key is { Length: > 0 } key
     && JsonContextRegistry.TryGetTypeByName(storedName, out var named)
-    && _typesOf(key).Contains(named);
+    && _typesOf(key) is { Count: > 0 } types
+    && !types.Contains(named);
+
+  /// <summary>Why a message <see cref="IsAnothersName"/> is true for isn't handled here.</summary>
+  /// <param name="storedName">The name as stored or sent.</param>
+  /// <param name="contract">What the sender said of the message.</param>
+  public static string RefusalOf(string storedName, MessageContractStamp contract) =>
+    $"The message is named '{storedName}', which is another message here than the one it says it is ('{contract.Key}'). "
+    + "The sender's build gave that name to it, and this one doesn't have the change yet";
 
   // The newest version first. A message nothing was declared for is version 1 of one named after its type.
   private static IReadOnlyList<Type> _typesOf(string key) {

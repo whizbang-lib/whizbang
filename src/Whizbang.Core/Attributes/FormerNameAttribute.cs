@@ -7,7 +7,8 @@ namespace Whizbang.Core.Attributes;
 
 /// <summary>
 /// A JSON name a member had before it was renamed, on a type that messages carry (an address, a line of an order). Messages
-/// written before the rename are read into the member under it. It is never written again.
+/// written before the rename are read into the member under it. A message sent or stored has the value under both names for as
+/// long as a service that reads it may not have the new one.
 /// </summary>
 /// <remarks>
 /// A carried type has no versions of its own: each message that carries it has, and a rename inside it needs a new version of

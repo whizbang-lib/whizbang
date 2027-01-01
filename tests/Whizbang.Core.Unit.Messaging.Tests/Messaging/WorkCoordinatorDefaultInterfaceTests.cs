@@ -329,6 +329,13 @@ public class WorkCoordinatorDefaultInterfaceTests {
   }
 
   [Test]
+  public async Task LearnedMessageNames_DefaultImplementation_KeepsNoneAsync() {
+    await _coordinator.KeepLearnedMessageNamesAsync([new LearnedMessageName("New.Name, App", "key", "Old.Name, App")]);
+
+    await Assert.That(await _coordinator.GetLearnedMessageNamesAsync()).IsEmpty();
+  }
+
+  [Test]
   public async Task SettleEmptyRewindAsync_DefaultImplementation_SettlesNothingAsync() {
     var settled = await _coordinator.SettleEmptyRewindAsync(new EmptyRewind(Guid.NewGuid(), "P", Guid.NewGuid(), [Guid.NewGuid()], Generation: 1));
 

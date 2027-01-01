@@ -5312,6 +5312,29 @@ public interface IWorkCoordinator {
     CancellationToken cancellationToken = default) => Task.FromResult(0);
 
   /// <summary>
+  /// Keeps the names other services gave messages of this one (#3375), before the first message under each is stored: with
+  /// them, what handles the message under the name its type has here is registered for the new name, so an event under it is
+  /// queued for the perspectives that apply it. A name already kept changes nothing. The default keeps none.
+  /// </summary>
+  /// <param name="names">The names.</param>
+  /// <param name="cancellationToken">Cancellation token.</param>
+  /// <docs>fundamentals/events/message-contract-versions</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/LearnedMessageNamesSqlTests.cs</tests>
+  Task KeepLearnedMessageNamesAsync(IReadOnlyCollection<LearnedMessageName> names, CancellationToken cancellationToken = default) =>
+    Task.CompletedTask;
+
+  /// <summary>
+  /// The names <see cref="KeepLearnedMessageNamesAsync"/> kept, by this instance or another (#3375). A start reads them before
+  /// it reads a message: what is stored under one is of a type this service has.
+  /// </summary>
+  /// <param name="cancellationToken">Cancellation token.</param>
+  /// <returns>The names; the default has none.</returns>
+  /// <docs>fundamentals/events/message-contract-versions</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/LearnedMessageNamesSqlTests.cs</tests>
+  Task<IReadOnlyList<LearnedMessageName>> GetLearnedMessageNamesAsync(CancellationToken cancellationToken = default) =>
+    Task.FromResult<IReadOnlyList<LearnedMessageName>>([]);
+
+  /// <summary>
   /// Slice 26.6b — returns the local service's stable identity from
   /// <c>wh_service_config</c>. Cached by callers (publish path) at startup; queried
   /// once per process. Default implementation returns <see cref="Guid.Empty"/> for
@@ -5914,6 +5937,14 @@ public record RewindCursorInfo(Guid StreamId, string PerspectiveName, Guid? Last
 /// <docs>fundamentals/perspectives/rewind#a-flag-with-no-queued-work</docs>
 /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/FlaggedRewindCarrySqlTests.cs</tests>
 public readonly record struct FlaggedRewindCarry(int Carried, int Cleared);
+
+/// <summary>A name another service gave a message of this one (#3375).</summary>
+/// <param name="Name">The name, as it is stored (<c>Ns.Type, Assembly</c>).</param>
+/// <param name="Key">The message's key, by which it was recognized.</param>
+/// <param name="CurrentName">The stored name the message's type has here.</param>
+/// <docs>fundamentals/events/message-contract-versions</docs>
+/// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/LearnedMessageNamesSqlTests.cs</tests>
+public sealed record LearnedMessageName(string Name, string Key, string CurrentName);
 
 /// <summary>A flagged rewind whose replay found nothing to apply (#3464).</summary>
 /// <param name="StreamId">The stream that was replayed.</param>
