@@ -203,8 +203,7 @@ public class PerspectiveRunnerGenerator : IIncrementalGenerator {
     var orderGuarantee = ResolveOrderGuarantee(classSymbol);
 
     // Find StreamId property on model
-    var streamKeyPropertyName = _findModelStreamIdProperty(modelType);
-    if (streamKeyPropertyName is null) {
+    if (ModelStreamId.Find(modelType) is not { } streamKeyProperty) {
       // Return warning instead of silently skipping (WHIZ033)
       return _missingStreamIdWarning(classDeclaration, classSymbol, modelType);
     }
@@ -216,7 +215,7 @@ public class PerspectiveRunnerGenerator : IIncrementalGenerator {
 
     // Build the CreateEmptyModel object initializer at generation time so the
     // runner constructs the model directly (no Activator, no reflection).
-    var emptyModelInitializer = _buildEmptyModelInitializer(modelType, streamKeyPropertyName);
+    var emptyModelInitializer = _buildEmptyModelInitializer(modelType, streamKeyProperty);
 
     // Extract StreamId properties from event types
     var eventStreamIds = _extractEventStreamIdsFromTypes(eventTypes, eventTypeSymbols);
@@ -1185,17 +1184,14 @@ public class PerspectiveRunnerGenerator : IIncrementalGenerator {
   /// id with a static From(Guid) factory) and initializes any other required
   /// members to default! so the generated code compiles. No reflection.
   /// </summary>
-  private static string _buildEmptyModelInitializer(ITypeSymbol modelType, string streamKeyPropertyName) {
+  private static string _buildEmptyModelInitializer(ITypeSymbol modelType, IPropertySymbol streamKeyProperty) {
     var assignments = new List<string>();
 
-    var properties = modelType.GetMembers().OfType<IPropertySymbol>().ToArray();
-    var streamKeyProperty = properties.FirstOrDefault(p => p.Name == streamKeyPropertyName);
-
     var streamKeyAssigned = false;
-    if (streamKeyProperty is { SetMethod: not null }) {
+    if (streamKeyProperty.SetMethod is not null) {
       var expression = _buildStreamKeyInitExpression(streamKeyProperty.Type);
       if (expression is not null) {
-        assignments.Add($"{streamKeyPropertyName} = {expression}");
+        assignments.Add($"{streamKeyProperty.Name} = {expression}");
         streamKeyAssigned = true;
       }
     }
@@ -1203,11 +1199,9 @@ public class PerspectiveRunnerGenerator : IIncrementalGenerator {
     // Required members must appear in the object initializer or the generated
     // runner will not compile. default! matches the previous behavior of
     // leaving them unset on the empty model.
-    foreach (var property in properties) {
-      var isUnassignedStreamKey = property.Name == streamKeyPropertyName && !streamKeyAssigned;
-      if (property.IsRequired
-          && property.SetMethod is not null
-          && (property.Name != streamKeyPropertyName || isUnassignedStreamKey)) {
+    foreach (var property in ModelStreamId.PropertiesOf(modelType)) {
+      var isAssignedStreamKey = streamKeyAssigned && property.Name == streamKeyProperty.Name;
+      if (property.IsRequired && !isAssignedStreamKey) {
         assignments.Add($"{property.Name} = default!");
       }
     }
@@ -1245,20 +1239,6 @@ public class PerspectiveRunnerGenerator : IIncrementalGenerator {
       return $"{TypeNameUtilities.FullyQualified(propertyType)}.From(streamId)";
     }
 
-    return null;
-  }
-
-  private static string? _findModelStreamIdProperty(ITypeSymbol modelType) {
-    foreach (var member in modelType.GetMembers()) {
-      if (member is IPropertySymbol property) {
-        var hasStreamIdAttribute = property.GetAttributes()
-            .Any(a => TypeNameUtilities.IsNamed(a.AttributeClass, "Whizbang.Core.StreamIdAttribute"));
-
-        if (hasStreamIdAttribute) {
-          return property.Name;
-        }
-      }
-    }
     return null;
   }
 

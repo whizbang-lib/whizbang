@@ -150,6 +150,8 @@ public class RabbitMQTransportTests {
     // Assert - RabbitMQ supports PublishSubscribe and Reliable (NOT Ordered in multi-consumer scenarios)
     await Assert.That((capabilities & TransportCapabilities.PublishSubscribe) != 0).IsTrue();
     await Assert.That((capabilities & TransportCapabilities.Reliable) != 0).IsTrue();
+    await Assert.That((capabilities & TransportCapabilities.MultiStreamBatch) != 0).IsTrue()
+      .Because("a channel sends a batch in the given order, and one call per stream would wait for one confirm per stream (#3369)");
   }
 
   [Test]

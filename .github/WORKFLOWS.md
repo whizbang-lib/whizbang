@@ -54,6 +54,7 @@ names, the version rules, and recovery. This file is only a map of the workflow 
 | `.github/actions/verify-packages` | Exactly the packages in `.github/nuget-packages.txt`, at exactly one version |
 | `.github/actions/sync-develop` | The one merge-back into `develop` (Release, CI); the calling job declares `release-app` and mints the app token, since a reusable workflow's job cannot read that environment's secrets unless its caller passes them (#1796) |
 | `.github/actions/use-ci-image-mirror` | Pull Docker Hub images from the GHCR mirror when it is complete; record the baseline for the pull check |
+| `.github/actions/download-artifact-retry` | Downloads an artifact in up to four short attempts, each limited (`Limit-ArtifactDownload.ps1`) and named in the log (#3431); every reusable workflow downloads through it |
 | `.github/actions/setup-dotnet-retry`, `notify-pushover` | Setup and notification helpers |
 
 Shared data: `.github/nuget-packages.txt` (the packages every full publish ships), `.github/ci-images.txt`

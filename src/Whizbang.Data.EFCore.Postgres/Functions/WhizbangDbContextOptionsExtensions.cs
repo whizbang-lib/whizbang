@@ -283,6 +283,9 @@ internal sealed class WhizbangOptionsExtension : IDbContextOptionsExtension {
     // Entity Framework converts is decided by the model it built and not by a generator's partial
     // discovery of it. Every generated perspective context carries this extension.
     services.AddSingleton<IConventionSetPlugin, CanonicalTemporalConventionSetPlugin>();
+    // #3210: a JsonElement member of a document is read as the JSON value it holds. Before the protected members, whose
+    // reader a member that has one keeps.
+    services.AddSingleton<IConventionSetPlugin, JsonElementMemberConventionSetPlugin>();
     // #2918: after the temporal convention, which would otherwise put its own reader back on a protected date or time.
     services.AddSingleton<IConventionSetPlugin, ProtectedDocumentMembersConventionSetPlugin>();
     // #3139: a perspective document whose two writers (Entity Framework and the atomic upsert) would store a member

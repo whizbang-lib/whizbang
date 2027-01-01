@@ -19,8 +19,9 @@ public partial class PerspectiveWorker {
   /// <summary>
   /// Rewinds every (stream, perspective) whose fetched rows hold no event its perspective applies and whose stored cursor
   /// is flagged RewindRequired, from the stored trigger, and completes those rows when the rewind completes. A rewind that
-  /// throws fails the rows (the bounded retry and the dead-letter bound apply); one that does not complete leaves them for
-  /// the next lease. A perspective with no runner here is left to the unregistered-perspective cleanup.
+  /// throws fails the rows (the bounded retry and the dead-letter bound apply); one that finds nothing to apply is settled at
+  /// the store (#3464); one that did not run leaves them for the next lease. A perspective with no runner here is left to
+  /// the unregistered-perspective cleanup.
   /// </summary>
   /// <remarks>
   /// The common case costs one lookup per row: rows whose perspective applies their event are skipped, and only the rest
@@ -111,7 +112,10 @@ public partial class PerspectiveWorker {
     }
   }
 
-  /// <summary>One flagged pair's rewind under its affinity gate, holding a repair rewind slot.</summary>
+  /// <summary>
+  /// One flagged pair's rewind under its affinity gate, holding a repair rewind slot. A replay that found nothing to apply
+  /// is finished by the store, which clears the flag and completes the rows together (<see cref="_settleEmptyRewindAsync"/>).
+  /// </summary>
   private async Task _rewindFlaggedPairUnderGateAsync(AsyncServiceScope scope, IPerspectiveRunner runner, IWorkCoordinator workCoordinator,
       (Guid StreamId, string PerspectiveName, Guid Trigger, long? Generation, long? CursorBefore) flag, Guid[] workIds, CancellationToken ct) {
     var (streamId, perspectiveName, trigger, generation, cursorBefore) = flag;
@@ -127,7 +131,7 @@ public partial class PerspectiveWorker {
         result = await _rewindAndCountAsync(
           runner,
           new RewindRequest(streamId, perspectiveName, trigger, TriggerCommitSequence: null, EventsBehind: null,
-            scope.ServiceProvider.GetService<IEventStore>()),
+            scope.ServiceProvider.GetService<IEventStore>()) { RowsHoldNothingItApplies = true },
           _tracingOptions.CurrentValue.IsEnabled(TraceComponents.Perspectives),
           ct).ConfigureAwait(false);
       } catch (PerspectiveCursorMovedException) {
@@ -137,6 +141,10 @@ public partial class PerspectiveWorker {
       } catch (Exception ex) when (ex is not OperationCanceledException) {
         LogRewindFailed(_logger, ex, perspectiveName, streamId, trigger);
         await _parkLeasedRowsAsync(workIds, ex.Message, MessageFailureReason.Unknown, ct).ConfigureAwait(false);
+        return;
+      }
+      if (result.NothingToReplay) {
+        await _settleEmptyRewindAsync(workCoordinator, new EmptyRewind(streamId, perspectiveName, trigger, workIds, generation), ct).ConfigureAwait(false);
         return;
       }
       // #2788: the completion names the cursor generation this rewind was read under.
@@ -149,5 +157,23 @@ public partial class PerspectiveWorker {
         }
       }
     }, ct).ConfigureAwait(false);
+  }
+
+  /// <summary>
+  /// Finishes a flagged rewind that found nothing to apply (#3464): the store clears the flag and completes the rows in one
+  /// transaction, so a flag raised meanwhile keeps the row that carries it. No position is reported: none was reached. When
+  /// the store does not settle it (a newer flag, or an event the perspective reads after all: one stored during the replay,
+  /// or one only a newer instance registers), the rows stay for the next lease, which asks again without replaying a
+  /// stream that has not changed.
+  /// </summary>
+  /// <docs>fundamentals/perspectives/rewind#a-replay-with-nothing-to-apply</docs>
+  /// <tests>tests/Whizbang.Core.Component.Tests/Workers/PerspectiveWorkerDeepPathDrainTests.EmptyReplay.cs</tests>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/ReapedBodyBatchIsolationTests.EmptyReplayLoop.cs:AFlaggedStreamAPerspectiveReadsNothingOf_IsReplayedAtMostOnce_AndIsFinishedAsync</tests>
+  private async Task _settleEmptyRewindAsync(IWorkCoordinator workCoordinator, EmptyRewind rewind, CancellationToken ct) {
+    if (await workCoordinator.SettleEmptyRewindAsync(rewind, ct).ConfigureAwait(false)) {
+      LogEmptyRewindSettled(_logger, rewind.PerspectiveName, rewind.StreamId, rewind.TriggerEventId, rewind.EventWorkIds.Count);
+    } else {
+      LogEmptyRewindNotSettled(_logger, rewind.PerspectiveName, rewind.StreamId, rewind.TriggerEventId);
+    }
   }
 }

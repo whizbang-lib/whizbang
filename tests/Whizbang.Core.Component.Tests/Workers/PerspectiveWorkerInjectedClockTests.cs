@@ -627,12 +627,6 @@ public partial class PerspectiveWorkerInjectedClockTests {
       Task.FromResult(new List<StreamEventData>());
     public Task<WorkCoordinatorStatistics> GatherStatisticsAsync(CancellationToken cancellationToken = default) =>
       Task.FromResult(new WorkCoordinatorStatistics());
-    public Task<IReadOnlyList<OrphanedLifecycleEvent>> GetOrphanedLifecycleEventsAsync(
-        Dictionary<string, IReadOnlyList<string>> perspectivesPerEventType,
-        TimeSpan lookbackWindow,
-        int maxOrphans = 100,
-        CancellationToken cancellationToken = default) =>
-      Task.FromResult<IReadOnlyList<OrphanedLifecycleEvent>>([]);
     public Task RecordLifecycleCompletionAsync(Guid eventId, CancellationToken cancellationToken = default) => Task.CompletedTask;
   }
 }

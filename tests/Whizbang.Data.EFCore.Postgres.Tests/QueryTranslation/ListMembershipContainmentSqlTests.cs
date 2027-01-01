@@ -199,24 +199,45 @@ public class ListMembershipContainmentSqlTests {
     await Assert.That(sql).DoesNotContain(PROVIDER_FORM).Because(sql);
   }
 
-  // ========================================
-  // Left as the provider compiles it
-  // ========================================
-
   /// <summary>
-  /// A value that is null keeps the provider's form, and the command is built for the value it runs with: the provider's
-  /// <c>to_jsonb(NULL)</c> matches no row, while a document holding a JSON null would match a list that holds one.
+  /// A null value, captured or written into the query: the root document holds the list with one JSON null (#3322). The
+  /// provider's <c>to_jsonb(NULL)</c> has no type, and the database refuses it.
   /// </summary>
   [Test]
   [MethodDataSource(nameof(RewritingModes))]
-  public async Task ANullValue_KeepsTheProvidersFormAsync(ContainmentMode mode) {
+  public async Task ANullValue_IsRootContainmentOfAJsonNullAsync(ContainmentMode mode) {
     string? tag = null;
 
-    var sql = _sql(mode, rows => rows.Where(r => r.Data.Tags.Contains(tag!)));
+    var captured = _sql(mode, rows => rows.Where(r => r.Data.Tags.Contains(tag!)));
+    var literal = _sql(mode, rows => rows.Where(r => r.Data.Tags.Contains(null!)));
 
-    await Assert.That(sql).Contains(PROVIDER_FORM).Because(sql);
-    await Assert.That(sql).DoesNotContain("jsonb_build_array").Because(sql);
+    await Assert.That(captured).Contains("WHERE w.data @> jsonb_build_object('Tags', jsonb_build_array(NULL))").Because(captured);
+    await Assert.That(literal).Contains("WHERE w.data @> jsonb_build_object('Tags', jsonb_build_array(NULL))").Because(literal);
   }
+
+  /// <summary>
+  /// Where the test is not reshaped, a null is asked for inside the extracted list, <c>list @&gt; [null]</c>, which a list
+  /// that is itself a JSON null does not hold: negated, projected, in a collection element, or with the rewrite off.
+  /// </summary>
+  [Test]
+  public async Task ANullValue_WhereTheTestIsNotReshaped_IsAskedForInsideTheListAsync() {
+    string? tag = null;
+    await using var db = _context(ContainmentMode.ExpressionTree);
+
+    var negated = _sql(ContainmentMode.ExpressionTree, rows => rows.Where(r => !r.Data.Tags.Contains(tag!)));
+    var projected = db.Set<PerspectiveRow<ListModel>>().Select(r => r.Data.Tags.Contains(tag!)).ToQueryString();
+    var element = _sql(ContainmentMode.ExpressionTree, rows => rows.Where(r => r.Data.Items.Any(i => i.Labels.Contains(tag!))));
+    var off = _sql(ContainmentMode.Off, rows => rows.Where(r => r.Data.Tags.Contains(tag!)));
+
+    foreach (var sql in (string[])[negated, projected, element, off]) {
+      await Assert.That(sql).Contains("@> jsonb_build_array(NULL)").Because(sql);
+      await Assert.That(sql).DoesNotContain("to_jsonb(NULL").Because(sql);
+    }
+  }
+
+  // ========================================
+  // Left as the provider compiles it
+  // ========================================
 
   /// <summary>
   /// Under negation: an absent list is null in the provider's form and excludes the row, and false in root containment,

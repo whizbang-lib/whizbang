@@ -26,6 +26,7 @@ public partial class RoleDeclarationGuardTests {
   private static readonly Dictionary<string, string> _constants = new(StringComparer.Ordinal) {
     ["StartupDuties.MIGRATOR"] = StartupDuties.MIGRATOR,
     ["StartupDuties.MAINTAINER"] = StartupDuties.MAINTAINER,
+    ["StartupDuties.LIFECYCLE_REPLAY"] = StartupDuties.LIFECYCLE_REPLAY,
     ["PartitionAssignerOptions.ROLE"] = PartitionAssignerOptions.ROLE,
     ["CommitOrderStamperOptions.ROLE"] = CommitOrderStamperOptions.ROLE,
   };

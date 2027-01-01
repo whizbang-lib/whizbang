@@ -40,6 +40,11 @@
      a transport. The earlier signature is gone: code that builds the worker by hand passes the strategy, and a host
      that registers its workers with AddWhizbang is unaffected, since the framework registers a strategy for every
      host. -->
+<!-- #3335 (2026-12-31, pre-1.0 break under the owner's standing rule): GetOrphanedLifecycleEventsAsync takes a window and a
+     position and returns a page, in place of a look-back span and a limit, so a start can replay a day of unfinished
+     events in batches. Upgrade note in changelog.d/3335.md. -->
+<!-- #3369 (2026-12-31, additive): TransportCapabilities gains MultiStreamBatch, so All, which is every flag, has a new value.
+     Changelog entry in changelog.d/3369.md. -->
 <Suppressions xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xmlns:xsd="http://www.w3.org/2001/XMLSchema">
   <Suppression>
     <DiagnosticId>CP0001</DiagnosticId>
@@ -1801,6 +1806,34 @@
   <Suppression>
     <DiagnosticId>CP0002</DiagnosticId>
     <Target>M:Whizbang.Core.Workers.ServiceBusConsumerWorker.#ctor(Whizbang.Core.Transports.ITransport,Microsoft.Extensions.DependencyInjection.IServiceScopeFactory,Microsoft.Extensions.Logging.ILogger{Whizbang.Core.Workers.ServiceBusConsumerWorker},Whizbang.Core.Messaging.OrderedStreamProcessor,Whizbang.Core.Messaging.ILifecycleMessageDeserializer,Whizbang.Core.Messaging.IEnvelopeSerializer,Whizbang.Core.Messaging.IReceptorRegistryQuery,Whizbang.Core.Messaging.IReceptorRegistry,Whizbang.Core.IEventMarkerResolver,Whizbang.Core.IEphemeralModeResolver,Whizbang.Core.Workers.ServiceBusConsumerOptions,Whizbang.Core.Workers.MessageProcessingOptions,Whizbang.Core.RunControl.WhizbangRunPermit)</Target>
+    <Left>lib/net11.0/Whizbang.Core.dll</Left>
+    <Right>lib/net11.0/Whizbang.Core.dll</Right>
+    <IsBaselineSuppression>true</IsBaselineSuppression>
+  </Suppression>
+  <Suppression>
+    <DiagnosticId>CP0011</DiagnosticId>
+    <Target>F:Whizbang.Core.Transports.TransportCapabilities.All</Target>
+    <Left>lib/net10.0/Whizbang.Core.dll</Left>
+    <Right>lib/net10.0/Whizbang.Core.dll</Right>
+    <IsBaselineSuppression>true</IsBaselineSuppression>
+  </Suppression>
+  <Suppression>
+    <DiagnosticId>CP0011</DiagnosticId>
+    <Target>F:Whizbang.Core.Transports.TransportCapabilities.All</Target>
+    <Left>lib/net11.0/Whizbang.Core.dll</Left>
+    <Right>lib/net11.0/Whizbang.Core.dll</Right>
+    <IsBaselineSuppression>true</IsBaselineSuppression>
+  </Suppression>
+  <Suppression>
+    <DiagnosticId>CP0002</DiagnosticId>
+    <Target>M:Whizbang.Core.Messaging.IWorkCoordinator.GetOrphanedLifecycleEventsAsync(System.Collections.Generic.Dictionary{System.String,System.Collections.Generic.IReadOnlyList{System.String}},System.TimeSpan,System.Int32,System.Threading.CancellationToken)</Target>
+    <Left>lib/net10.0/Whizbang.Core.dll</Left>
+    <Right>lib/net10.0/Whizbang.Core.dll</Right>
+    <IsBaselineSuppression>true</IsBaselineSuppression>
+  </Suppression>
+  <Suppression>
+    <DiagnosticId>CP0002</DiagnosticId>
+    <Target>M:Whizbang.Core.Messaging.IWorkCoordinator.GetOrphanedLifecycleEventsAsync(System.Collections.Generic.Dictionary{System.String,System.Collections.Generic.IReadOnlyList{System.String}},System.TimeSpan,System.Int32,System.Threading.CancellationToken)</Target>
     <Left>lib/net11.0/Whizbang.Core.dll</Left>
     <Right>lib/net11.0/Whizbang.Core.dll</Right>
     <IsBaselineSuppression>true</IsBaselineSuppression>

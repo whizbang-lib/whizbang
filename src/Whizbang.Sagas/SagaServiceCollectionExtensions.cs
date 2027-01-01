@@ -6,7 +6,9 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
+using Whizbang.Core;
 using Whizbang.Core.Dispatch;
+using Whizbang.Core.Messaging;
 using Whizbang.Core.Observability;
 using Whizbang.Core.Routing;
 using Whizbang.Sagas.Observability;
@@ -138,7 +140,7 @@ public static class SagaServiceCollectionExtensions {
     // Derives under the options this container serves, so the deriver and the saga services agree on the namespace.
     services.TryAddSingleton<ISagaItemStreamIdDeriver>(sp => new SagaItemStreamIdDeriver(sp.GetRequiredService<SagaOptions>()));
     // The default: a consumer that registered its own emitter first keeps it.
-    services.TryAddScoped<ISagaEventEmitter, DispatcherSagaEventEmitter>();
+    services.TryAddScoped<ISagaEventEmitter>(_dispatcherEmitterOrNone);
 
     // Every saga started through BaseSagaService arms a completion watchdog tick and an abandon deadline. A saga
     // declared with [Saga] gets generated receivers for them; a hand-written one relies on these routers, which route
@@ -165,6 +167,19 @@ public static class SagaServiceCollectionExtensions {
     }
     return infrastructure;
   }
+
+  /// <summary>
+  /// The default emitter, or none in a host with no dispatcher: it has nothing to publish through there, and code that
+  /// asks whether the host has an emitter (the stranded-saga sweep) must be told no rather than fail (#3441). Asked when
+  /// the emitter resolves, so the dispatcher may be registered before the sagas or after.
+  /// </summary>
+  /// <docs>fundamentals/sagas/whizbang-sagas#registering-a-saga</docs>
+  /// <tests>tests/Whizbang.Sagas.Tests/SagaServiceCollectionExtensionsTests.cs:AddWhizbangSagas_NoDispatcher_HasNoEmitter_AndOneRegisteredLaterBringsItAsync</tests>
+  /// <tests>tests/Whizbang.Sagas.Tests/Services/StrandedSagaSweepStepTests.cs:Step_SagasRegisteredAndNoDispatcher_SweepsWithNothingLoggedAsync</tests>
+  private static ISagaEventEmitter _dispatcherEmitterOrNone(IServiceProvider services) =>
+    services.GetService<IDispatcher>() is { } dispatcher
+      ? new DispatcherSagaEventEmitter(dispatcher, services.GetService<IClaimedEmissionStore>(), services.GetService<IClosedRunReclaimer>())
+      : null!;   // the container answers GetService with null, as it does for a service nobody registered
 
   /// <summary>
   /// Registers a hand-written saga service, with how long a run of it may go without an outcome before it is

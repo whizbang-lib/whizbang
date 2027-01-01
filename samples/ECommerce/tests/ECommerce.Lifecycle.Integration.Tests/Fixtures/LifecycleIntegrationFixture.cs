@@ -1,8 +1,6 @@
 // Copyright (c) whizbang-lib contributors.
 // SPDX-License-Identifier: MIT
 
-using System.Net.Http.Headers;
-using System.Text;
 using System.Text.Json;
 using ECommerce.Integration.Tests.Fixtures;
 using ECommerce.Integration.TestUtilities.Fixtures;
@@ -42,13 +40,19 @@ namespace ECommerce.Lifecycle.Integration.Tests.Fixtures;
 /// Creates a single host that handles commands AND runs perspectives.
 /// Isolated from ECommerce.BFF.API and ECommerce.InventoryWorker module initializers.
 /// </summary>
-public sealed class LifecycleIntegrationFixture : IAsyncDisposable {
-  private readonly string _rabbitMqConnection;
-  private readonly string _virtualHost;
-  private readonly string _postgresConnection;
-  private readonly Uri _managementApiUri;
-  private readonly string _testId;
-  private readonly HttpClient _managementClient;
+public sealed class LifecycleIntegrationFixture(
+  string rabbitMqConnection,
+  string postgresConnection,
+  Uri managementApiUri,
+  string testId) : IAsyncDisposable {
+  // A virtual host of this fixture's own on the shared broker, which outlives every test process: its default virtual
+  // host carries what other suites left there, and an operating-mode fleet request another suite broadcast lands in the
+  // durable queue an earlier run of this fixture bound, so the next run's host starts with its messaging held.
+  private RabbitMqTestVirtualHost? _virtualHost;
+  private readonly Uri _broker = new(rabbitMqConnection);
+  private readonly string _postgresConnection = postgresConnection;
+  private readonly Uri _managementApiUri = managementApiUri;
+  private readonly string _testId = testId;
 
   private IHost? _host;
   private IServiceScope? _scope;
@@ -59,30 +63,11 @@ public sealed class LifecycleIntegrationFixture : IAsyncDisposable {
   public IHost Host => _host
     ?? throw new InvalidOperationException("Fixture not initialized");
 
-  public LifecycleIntegrationFixture(
-    string rabbitMqConnection,
-    string postgresConnection,
-    Uri managementApiUri,
-    string testId) {
-    // A virtual host of this fixture's own on the shared broker, which outlives every test process: its default virtual
-    // host carries what other suites left there, and an operating-mode fleet request another suite broadcast lands in the
-    // durable queue an earlier run of this fixture bound, so the next run's host starts with its messaging held.
-    _virtualHost = $"lifecycle-{testId}";
-    _rabbitMqConnection = new UriBuilder(rabbitMqConnection) { Path = "/" + Uri.EscapeDataString(_virtualHost) }.Uri.ToString();
-    _postgresConnection = postgresConnection;
-    _managementApiUri = managementApiUri;
-    _testId = testId;
-
-    _managementClient = new HttpClient { BaseAddress = managementApiUri };
-    _managementClient.DefaultRequestHeaders.Authorization =
-      new AuthenticationHeaderValue("Basic", Convert.ToBase64String(
-        Encoding.ASCII.GetBytes("guest:guest")));
-  }
-
   public async Task InitializeAsync(CancellationToken ct = default) {
     Console.WriteLine($"[LifecycleFixture] InitializeAsync START (testId={_testId})");
 
-    await _createVirtualHostAsync(ct);
+    // Created here, and deleted with every queue and exchange in it when the fixture is disposed (#2973).
+    _virtualHost = await RabbitMqTestVirtualHost.CreateAsync(_managementApiUri, _broker, "lifecycle", cancellationToken: ct);
     _host = _createHost();
 
     await _initializeDatabaseSchemaAsync(ct);
@@ -125,12 +110,13 @@ public sealed class LifecycleIntegrationFixture : IAsyncDisposable {
     }
 
     // Cleanup RabbitMQ resources: the fixture's virtual host goes, with every queue and exchange its host declared in it.
-    await VirtualHostCleanup.DeleteAsync(_managementClient, _virtualHost, "LifecycleFixture");
+    if (_virtualHost is not null) {
+      await _virtualHost.DisposeAsync();
+    }
 
     // Cleanup database
     await _dropDatabaseAsync();
 
-    _managementClient.Dispose();
     Console.WriteLine("[LifecycleFixture] Disposed");
   }
 
@@ -151,7 +137,7 @@ public sealed class LifecycleIntegrationFixture : IAsyncDisposable {
     builder.Services.AddSingleton(jsonOptions);
 
     // RabbitMQ transport
-    builder.Services.AddRabbitMQTransport(_rabbitMqConnection);
+    builder.Services.AddRabbitMQTransport(_virtualHost!.ConnectionString);
 
     // Trace store
     builder.Services.AddSingleton<ITraceStore, InMemoryTraceStore>();
@@ -330,20 +316,6 @@ public sealed class LifecycleIntegrationFixture : IAsyncDisposable {
     } catch (Exception ex) {
       Console.WriteLine($"[LifecycleFixture] Warning: Failed to drop database: {ex.Message}");
     }
-  }
-
-  /// <summary>The fixture's virtual host as the management API's paths name it.</summary>
-  private string _virtualHostPath => Uri.EscapeDataString(_virtualHost);
-
-  /// <summary>Creates the fixture's virtual host and grants the fixture's user everything in it. A failure is fatal: a
-  /// fixture that fell back to the shared default virtual host would inherit what other suites left there.</summary>
-  private async Task _createVirtualHostAsync(CancellationToken ct) {
-    using (var created = await _managementClient.PutAsync($"/api/vhosts/{_virtualHostPath}", content: null, ct)) {
-      created.EnsureSuccessStatusCode();
-    }
-    using var permissions = new StringContent("""{"configure":".*","write":".*","read":".*"}""", Encoding.UTF8, "application/json");
-    using var granted = await _managementClient.PutAsync($"/api/permissions/{_virtualHostPath}/guest", permissions, ct);
-    granted.EnsureSuccessStatusCode();
   }
 
   private static void _registerPerspectiveStore<TModel>(IServiceCollection services, string tableName)

@@ -12,8 +12,14 @@ namespace Whizbang.Testing.Tests.Containers;
 /// keeps every command, so a test can say which run touched which container.
 /// </summary>
 internal sealed partial class StandInDockerDaemon {
+  /// <summary>The time on this daemon's machine, which stands still; a host under test reads the same.</summary>
+  internal static readonly DateTimeOffset Now = new(2026, 1, 1, 12, 0, 0, TimeSpan.Zero);
+
   internal sealed record Container(string Project, string Image, string Labels, int Id) {
     public string Status { get; set; } = "running";
+
+    /// <summary>When it started, as docker writes it.</summary>
+    public string StartedAt { get; init; } = Now.ToString("yyyy-MM-ddTHH:mm:ss.fffffff'00Z'", System.Globalization.CultureInfo.InvariantCulture);
   }
 
   private int _created;
@@ -55,9 +61,17 @@ internal sealed partial class StandInDockerDaemon {
     return words[0] switch {
       "logs" => new(0, "", EmulatorLog(++_logReads)),
       "port" => new(0, $"0.0.0.0:{49_000 + container.Id}\n[::]:{49_000 + container.Id}\n", ""),
-      _ => new(0, $"{container.Status} {(arguments.Contains("Labels", StringComparison.Ordinal) ? container.Labels : container.Image)}\n", ""),
+      _ => new(0, _inspect(arguments, container) + "\n", ""),
     };
   }
+
+  /// <summary>The fields the format asks for, in the order the host asks for them.</summary>
+  private static string _inspect(string arguments, Container container) => string.Join(' ', new (string Field, string Value)[] {
+    (".State.Status", container.Status),
+    (".State.StartedAt", container.StartedAt),
+    (".Config.Labels", container.Labels),
+    (".Config.Image", container.Image),
+  }.Where(asked => arguments.Contains(asked.Field, StringComparison.Ordinal)).Select(asked => asked.Value));
 
   private ProcessRunner.Result _up(string project, string composeFile) {
     foreach (var service in _service().Matches(composeFile).Select(match => match.Groups)) {

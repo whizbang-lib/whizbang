@@ -41,7 +41,7 @@ public class SharedRabbitMqContainerIntegrationTests {
     await SharedRabbitMqContainer.InitializeAsync(cancellationToken);
 
     // Act
-    var connectionString = SharedRabbitMqContainer.ConnectionString;
+    var connectionString = SharedRabbitMqContainer.DefaultVirtualHostConnectionString;
 
     // Assert
     await Assert.That(connectionString).IsNotNull();
@@ -69,13 +69,13 @@ public class SharedRabbitMqContainerIntegrationTests {
   public async Task InitializeAsync_CalledMultipleTimes_ReusesContainerAsync(CancellationToken cancellationToken) {
     // Act - Call initialize multiple times
     await SharedRabbitMqContainer.InitializeAsync(cancellationToken);
-    var firstConnectionString = SharedRabbitMqContainer.ConnectionString;
+    var firstConnectionString = SharedRabbitMqContainer.DefaultVirtualHostConnectionString;
 
     await SharedRabbitMqContainer.InitializeAsync(cancellationToken);
-    var secondConnectionString = SharedRabbitMqContainer.ConnectionString;
+    var secondConnectionString = SharedRabbitMqContainer.DefaultVirtualHostConnectionString;
 
     await SharedRabbitMqContainer.InitializeAsync(cancellationToken);
-    var thirdConnectionString = SharedRabbitMqContainer.ConnectionString;
+    var thirdConnectionString = SharedRabbitMqContainer.DefaultVirtualHostConnectionString;
 
     // Assert - All connection strings should be the same (same container)
     await Assert.That(secondConnectionString).IsEqualTo(firstConnectionString);
@@ -124,7 +124,7 @@ public class SharedRabbitMqContainerIntegrationTests {
   public async Task DisposeAsync_ResetsState_AllowsReinitializationAsync(CancellationToken cancellationToken) {
     // Arrange
     await SharedRabbitMqContainer.InitializeAsync(cancellationToken);
-    _ = SharedRabbitMqContainer.ConnectionString; // Access to verify it's available
+    _ = SharedRabbitMqContainer.DefaultVirtualHostConnectionString; // Access to verify it's available
 
     // Act
     await SharedRabbitMqContainer.DisposeAsync();
@@ -137,7 +137,7 @@ public class SharedRabbitMqContainerIntegrationTests {
 
     // Should be initialized again
     await Assert.That(SharedRabbitMqContainer.IsInitialized).IsTrue();
-    await Assert.That(SharedRabbitMqContainer.ConnectionString).IsNotNull();
+    await Assert.That(SharedRabbitMqContainer.DefaultVirtualHostConnectionString).IsNotNull();
   }
 
   [Test]
@@ -156,7 +156,7 @@ public class SharedRabbitMqContainerIntegrationTests {
 
     // Assert - Should be initialized and have valid connection string
     await Assert.That(SharedRabbitMqContainer.IsInitialized).IsTrue();
-    await Assert.That(SharedRabbitMqContainer.ConnectionString).IsNotNull();
+    await Assert.That(SharedRabbitMqContainer.DefaultVirtualHostConnectionString).IsNotNull();
   }
 
   [Test]
@@ -176,7 +176,7 @@ public class SharedRabbitMqContainerIntegrationTests {
 
     // Verify we can actually connect
     var factory = new global::RabbitMQ.Client.ConnectionFactory {
-      Uri = new Uri(SharedRabbitMqContainer.ConnectionString)
+      Uri = new Uri(SharedRabbitMqContainer.DefaultVirtualHostConnectionString)
     };
     await using var connection = await factory.CreateConnectionAsync(cancellationToken);
     await Assert.That(connection.IsOpen).IsTrue();

@@ -1208,6 +1208,17 @@ public partial class PerspectiveWorkerDeepPathDrainTests {
       return Task.CompletedTask;
     }
 
+    /// <summary>#3464: what the store answers each empty rewind it is asked to settle, in order; true past the last.</summary>
+    public ConcurrentQueue<bool> SettleAnswers { get; init; } = new();
+
+    /// <summary>#3464: the empty rewinds the store was asked to settle.</summary>
+    public ConcurrentQueue<EmptyRewind> EmptyRewinds { get; } = new();
+
+    public Task<bool> SettleEmptyRewindAsync(EmptyRewind rewind, CancellationToken cancellationToken = default) {
+      EmptyRewinds.Enqueue(rewind);
+      return Task.FromResult(!SettleAnswers.TryDequeue(out var answer) || answer);
+    }
+
     private readonly ConcurrentDictionary<int, TaskCompletionSource> _completionWaiters = new();
 
     /// <summary>Completes once <paramref name="count"/> completions have been reported.</summary>
@@ -1280,7 +1291,9 @@ public partial class PerspectiveWorkerDeepPathDrainTests {
     }
     public Task<List<MessageEnvelope<TMessage>>> GetEventsBetweenAsync<TMessage>(Guid streamId, Guid? afterEventId, Guid upToEventId, CancellationToken cancellationToken = default) =>
       Task.FromResult(new List<MessageEnvelope<TMessage>>());
-    public Task<long> GetLastSequenceAsync(Guid streamId, CancellationToken cancellationToken = default) => Task.FromResult(-1L);
+    /// <summary>The last version of every stream; -1 when the store does not say.</summary>
+    public long LastSequence { get; init; } = -1;
+    public Task<long> GetLastSequenceAsync(Guid streamId, CancellationToken cancellationToken = default) => Task.FromResult(LastSequence);
   }
 
   /// <summary>A runner registry over the given runners, every one of them applying <paramref name="readTypes"/>.</summary>
@@ -1480,9 +1493,21 @@ public partial class PerspectiveWorkerDeepPathDrainTests {
       if (RewindException is not null) {
         return Task.FromException<PerspectiveCursorCompletion>(RewindException);
       }
+      if (RewindsThatReplayNothing.Contains(triggeringEventId)) {
+        return Task.FromResult(new PerspectiveCursorCompletion {
+          StreamId = streamId,
+          PerspectiveName = perspectiveName,
+          LastEventId = Guid.Empty,
+          Status = PerspectiveProcessingStatus.None,
+          NothingToReplay = true,
+        });
+      }
       var rewound = _rewound(streamId, perspectiveName, triggeringEventId);
       return Task.FromResult(rewound.DroppedStragglers.Length > 0 ? rewound : rewound with { Status = RewindCompletionStatus });
     }
+
+    /// <summary>#3464: a rewind from one of these reads the stream and finds no event to apply.</summary>
+    public HashSet<Guid> RewindsThatReplayNothing { get; init; } = [];
 
     /// <summary>When set, every rewind throws it.</summary>
     public Exception? RewindException { get; init; }

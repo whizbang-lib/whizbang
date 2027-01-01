@@ -9,10 +9,13 @@ namespace Whizbang.Transports.RabbitMQ;
 /// <summary>
 /// Thread-safe channel pool for RabbitMQ channels.
 /// RabbitMQ channels are NOT thread-safe, so pooling is required for concurrent operations.
+/// A pooled channel confirms its publishes: a publish on it completes once the broker has stored the message, and fails
+/// when the broker refuses it or the channel closes first (#3369).
 /// </summary>
 /// <param name="connection">The RabbitMQ connection (should be a singleton).</param>
 /// <param name="maxChannels">Maximum number of channels in the pool.</param>
 /// <docs>messaging/transports/rabbitmq</docs>
+/// <tests>tests/Whizbang.Transports.RabbitMQ.Component.Tests/RabbitMQPublisherConfirmTests.cs:RentedChannel_IsOpenedWithTrackedConfirmsAndNoThrottleAsync</tests>
 public sealed class RabbitMQChannelPool(IConnection connection, int maxChannels) : IDisposable {
   private readonly IConnection _connection = connection ?? throw new ArgumentNullException(nameof(connection));
   private readonly ConcurrentBag<IChannel> _availableChannels = [];
@@ -51,7 +54,7 @@ public sealed class RabbitMQChannelPool(IConnection connection, int maxChannels)
       }
 
       // No available channel, create a new one
-      channel = await _connection.CreateChannelAsync(cancellationToken: cancellationToken);
+      channel = await _connection.CreateChannelAsync(_confirmedPublishes(), cancellationToken);
       lock (_lock) {
         _allChannels.Add(channel);
       }
@@ -63,6 +66,15 @@ public sealed class RabbitMQChannelPool(IConnection connection, int maxChannels)
       throw;
     }
   }
+
+  /// <summary>
+  /// Confirms on, tracked per publish, and without the client's limiter: it delays a publish by up to a second once 64 are
+  /// pending on the channel and refuses one past 256, which a bulk publish reaches. A batch bounds what is pending instead.
+  /// </summary>
+  private static CreateChannelOptions _confirmedPublishes() => new(
+    publisherConfirmationsEnabled: true,
+    publisherConfirmationTrackingEnabled: true,
+    outstandingPublisherConfirmationsRateLimiter: null);
 
   /// <summary>
   /// Opens a channel outside the pool, owned and disposed by the caller. Used where a broker refusal closes the channel

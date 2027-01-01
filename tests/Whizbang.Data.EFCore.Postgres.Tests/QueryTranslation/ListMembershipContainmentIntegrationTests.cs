@@ -45,6 +45,7 @@ public class ListMembershipContainmentIntegrationTests {
     public string Title { get; init; } = string.Empty;
     public List<string> Tags { get; init; } = [];
     public int[] Ranks { get; init; } = [];
+    public List<int?> Scores { get; init; } = [];
     public TaggedAddress Address { get; init; } = new();
   }
 
@@ -113,6 +114,7 @@ public class ListMembershipContainmentIntegrationTests {
             Title = "item-" + n,
             Tags = ["tag-" + n, "common"],
             Ranks = [i],
+            Scores = i % 100 == 0 ? [i, null] : [i],
             Address = new TaggedAddress { Zones = ["zone-" + n] },
           },
           Metadata = new PerspectiveMetadata { EventType = "Seeded" },
@@ -226,19 +228,73 @@ public class ListMembershipContainmentIntegrationTests {
   }
 
   /// <summary>
-  /// A null value keeps the provider's form, so it is answered as before: the database refuses the provider's
-  /// <c>to_jsonb(NULL)</c> over an untyped parameter. A document built from the value would instead hold <c>[null]</c> and
-  /// quietly match the list that holds one.
+  /// A null value returns the rows whose list holds a JSON null, from the document index (#3322): never the row without
+  /// the list, nor the row whose list is itself a JSON null. The provider's <c>to_jsonb(NULL)</c> was refused with 42804.
   /// </summary>
   [Test]
   [Timeout(120000)]
-  public async Task ANullValue_IsAnsweredAsTheProvidersFormIsAsync(CancellationToken cancellationToken) {
+  public async Task ANullValue_ReturnsTheRowsWhoseListHoldsANullAsync(CancellationToken cancellationToken) {
+    string? tag = null;
+    var holdsANull = await _holdingANullAsync(cancellationToken);
+
+    var captured = await _runAsync(r => r.Data.Tags.Contains(tag!), cancellationToken);
+    var literal = await _runAsync(r => r.Data.Tags.Contains(null!), cancellationToken);
+
+    await Assert.That(holdsANull).Count().IsEqualTo(1);
+    await Assert.That(captured.Ids).IsEquivalentTo(holdsANull).Because(captured.Sql);
+    await Assert.That(captured.Plan).Contains(INDEX).Because(captured.Sql + "\n" + captured.Plan);
+    await Assert.That(literal.Ids).IsEquivalentTo(holdsANull).Because(literal.Sql);
+  }
+
+  /// <summary>
+  /// The positions the filter is not reshaped in answer a null too: negated, it returns every row whose list holds no
+  /// null; projected, it is the row's own answer.
+  /// </summary>
+  [Test]
+  [Timeout(120000)]
+  public async Task ANullValue_NegatedOrProjected_IsAnsweredAsync(CancellationToken cancellationToken) {
     string? tag = null;
 
-    await Assert.That(async () => await _runAsync(r => r.Data.Tags.Contains(tag!), cancellationToken))
-      .Throws<PostgresException>().WithMessageContaining("42804");
-    await Assert.That(await _countAsync($"SELECT count(*) FROM {TABLE} WHERE data @> '{{\"Tags\":[null]}}'", cancellationToken))
-      .IsEqualTo(1).Because("the trap is real: a document holding a null matches the list that holds one");
+    var negated = await _runAsync(r => !r.Data.Tags.Contains(tag!), cancellationToken);
+    await using var db = _context();
+    var projected = await db.Set<PerspectiveRow<TaggedModel>>()
+      .Where(r => r.Data.Title == "holds-a-null" || r.Data.Title == "item-7")
+      .Select(r => new { r.Data.Title, HoldsANull = r.Data.Tags.Contains(tag!) })
+      .ToDictionaryAsync(r => r.Title, r => r.HoldsANull, cancellationToken);
+
+    await Assert.That(negated.Ids.Count).IsEqualTo(await _countAsync(
+      $"SELECT count(*) FROM {TABLE} WHERE NOT ((data -> 'Tags') @> '[null]')", cancellationToken)).Because(negated.Sql);
+    await Assert.That(negated.Ids.Count).IsGreaterThanOrEqualTo(ROWS);
+    await Assert.That(projected["holds-a-null"]).IsTrue();
+    await Assert.That(projected["item-7"]).IsFalse();
+  }
+
+  /// <summary>A null in a list of nullable numbers, a value written through Entity Framework itself.</summary>
+  [Test]
+  [Timeout(120000)]
+  public async Task ANullNumber_ReturnsTheRowsWhoseListHoldsANullAsync(CancellationToken cancellationToken) {
+    int? score = null;
+
+    var (ids, sql, _) = await _runAsync(r => r.Data.Scores.Contains(score), cancellationToken);
+
+    await Assert.That(ids).IsEquivalentTo(await _idsAsync("data @> '{\"Scores\":[null]}'", cancellationToken)).Because(sql);
+    await Assert.That(ids).Count().IsEqualTo(ROWS / 100);
+  }
+
+  private static Task<List<Guid>> _holdingANullAsync(CancellationToken cancellationToken) =>
+    _idsAsync("data ->> 'Title' = 'holds-a-null'", cancellationToken);
+
+  private static async Task<List<Guid>> _idsAsync(string where, CancellationToken cancellationToken) {
+    await using var db = new NpgsqlConnection(_connectionString);
+    await db.OpenAsync(cancellationToken);
+    await using var command = new NpgsqlCommand($"SELECT id FROM {TABLE} WHERE {where}", db);
+    var ids = new List<Guid>();
+    await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+    while (await reader.ReadAsync(cancellationToken)) {
+      ids.Add(reader.GetGuid(0));
+    }
+
+    return ids;
   }
 
   /// <summary>

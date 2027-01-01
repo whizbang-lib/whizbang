@@ -107,7 +107,6 @@ public class EFCoreWorkCoordinator<TDbContext>(
   // Unqualified object names; every use goes through BuildSchemaQualifiedName so the
   // caller's schema is applied and escaped.
   private const string EVENT_STORE_TABLE = "wh_event_store";
-  private const string EVENT_BODY_TABLE = "wh_event_body";
   private const string SETTINGS_TABLE = "wh_settings";
   private const string NORMALIZE_EVENT_TYPE_FUNCTION = "normalize_event_type";
 
@@ -3498,7 +3497,7 @@ public class EFCoreWorkCoordinator<TDbContext>(
   /// <remarks>
   /// Degrades to the empty reading rather than throwing: a metrics refresh that cannot reach the
   /// ledger must never take down the caller. It is logged, because a gauge silently pinned at zero
-  /// reads exactly like a healthy system — the failure mode this whole change exists to avoid.
+  /// reads exactly like a healthy system, the failure mode this whole change exists to avoid.
   /// </remarks>
   public async Task<Whizbang.Core.Observability.LedgerGaugeSnapshot> GetIntegrityLedgerSummaryAsync(
       int maxRepairAttempts, CancellationToken cancellationToken = default) {
@@ -3533,7 +3532,7 @@ public class EFCoreWorkCoordinator<TDbContext>(
         UnknownKindBuckets = reader.GetInt64(12),
       };
       await reader.DisposeAsync().ConfigureAwait(false);
-      // Per-origin verified watermarks for the sealed_through gauge — a handful of rows read in
+      // Per-origin verified watermarks for the sealed_through gauge: a handful of rows read in
       // the same breath (same connection scope, same cadence) as the ledger summary.
       var sealsSchema = BuildSchemaQualifiedName(schema, "wh_integrity_seals");
       await using var sealsCmd = __scope.Connection.CreateCoordinatorCommand();
@@ -3666,7 +3665,7 @@ public class EFCoreWorkCoordinator<TDbContext>(
   }
 
   /// <summary>
-  /// Calls a ledger function. On failure the caller's prior behaviour is preserved via
+  /// Calls a ledger function. On failure the caller's prior behavior is preserved via
   /// <paramref name="failOpen"/>: reporting proceeds (over-reporting is recoverable), repair does
   /// not (an unbounded repair request against real data is not).
   /// </summary>
@@ -3683,7 +3682,7 @@ public class EFCoreWorkCoordinator<TDbContext>(
       // Bind first, then build the call from the bound names. Positional $n placeholders require
       // POSITIONAL parameters in Npgsql; binding by name against them fails at execute time with
       // "bind message supplies 0 parameters", which the catch below would have turned into a
-      // silent fail-open — reporting unbounded and repair permanently off, i.e. worse than the
+      // silent fail-open: reporting unbounded and repair permanently off, i.e. worse than the
       // in-memory ledger this replaces. Deriving the argument list from the parameters themselves
       // makes the two impossible to disagree.
       bind(cmd);
@@ -4178,7 +4177,7 @@ public class EFCoreWorkCoordinator<TDbContext>(
     return await CoordinatorFleetSql.GetStandbyRequestAsync(cmd, PgIdentifier.QualifyPrefix(schema), cancellationToken).ConfigureAwait(false);
   }
 
-  /// <summary>Executes a schema-qualified scalar function with named parameters — the shared
+  /// <summary>Executes a schema-qualified scalar function with named parameters: the shared
   /// shape of the standby/eviction calls.</summary>
   private async Task<T?> _scalarFunctionAsync<T>(
       string functionName, CancellationToken cancellationToken, params (string Name, object Value)[] args) {
@@ -4592,7 +4591,7 @@ public class EFCoreWorkCoordinator<TDbContext>(
     CancellationToken cancellationToken) =>
     _withCoordinatorCommandAsync(async (cmd, schema) => {
       // Bounded by the chunk: stream_id = ANY(named set). A NULL origin sequence never satisfies
-      // a window comparison, so windowed folds naturally exclude unsequenced rows — matching the
+      // a window comparison, so windowed folds naturally exclude unsequenced rows, matching the
       // answer side; a null window includes them (full history).
       var digestId = DigestRuleSql.DigestIdEs(schema);
       // #2363: an unwindowed (full history) fold adds what cuts carried, as the bucket does. #2978: a window adds the carried
@@ -5288,7 +5287,7 @@ public class EFCoreWorkCoordinator<TDbContext>(
   /// <inheritdoc />
   public Task AdvanceIntegritySealAsync(Guid originServiceId, long through, CancellationToken cancellationToken = default) =>
     _withCoordinatorCommandAsync<int>(async (cmd, schema) => {
-      // GREATEST: monotonic by construction — a late or replayed advance can only move forward.
+      // GREATEST: monotonic by construction: a late or replayed advance can only move forward.
       // 795 (#2666): every held stream the seal now passes is made due at once, so it is retried on the next run rather
       // than after its backoff. It runs only on an advance, and reads only that origin's held streams below the seal.
       // #3024 (migration 1251): and the seal takes every range kept above it that it now reaches.
@@ -8498,69 +8497,71 @@ public class EFCoreWorkCoordinator<TDbContext>(
   }
 
   /// <inheritdoc/>
-  public async Task<IReadOnlyList<OrphanedLifecycleEvent>> GetOrphanedLifecycleEventsAsync(
+  public async Task<bool> IsLifecycleCompletedAsync(Guid eventId, CancellationToken cancellationToken = default) {
+    var completed = false;
+    await _runLifecycleStatementAsync(async (cmd, prefix) =>
+      completed = await OrphanedLifecycleEventsSql.IsCompletedAsync(cmd, prefix, eventId, cancellationToken).ConfigureAwait(false), cancellationToken).ConfigureAwait(false);
+    return completed;
+  }
+
+  /// <inheritdoc/>
+  public async Task<DateTimeOffset> GetDatabaseTimeAsync(CancellationToken cancellationToken = default) {
+    DateTimeOffset now = default;
+    await _runLifecycleStatementAsync(async (cmd, _) =>
+      now = await OrphanedLifecycleEventsSql.DatabaseTimeAsync(cmd, cancellationToken).ConfigureAwait(false), cancellationToken).ConfigureAwait(false);
+    return now;
+  }
+
+  /// <inheritdoc/>
+  /// <remarks>An event whose body cannot be read is logged and left out of its page.</remarks>
+  public async Task<OrphanedLifecyclePage> GetOrphanedLifecycleEventsAsync(
     Dictionary<string, IReadOnlyList<string>> perspectivesPerEventType,
-    TimeSpan lookbackWindow,
+    OrphanedLifecycleWindow window,
+    OrphanedLifecyclePosition? after = null,
     int maxOrphans = 100,
     CancellationToken cancellationToken = default) {
 
-    if (perspectivesPerEventType.Count == 0) {
-      return [];
+    ArgumentNullException.ThrowIfNull(perspectivesPerEventType);
+    var (types, names) = OrphanedLifecycleEventsSql.Pairs(perspectivesPerEventType);
+    if (types.Length == 0) {
+      return OrphanedLifecyclePage.Empty;
     }
 
-    var schema = _resolveSchema(typeof(OutboxRecord));
-    var eventStoreTable = BuildSchemaQualifiedName(schema, EVENT_STORE_TABLE);
-    var bodyTable = BuildSchemaQualifiedName(schema, EVENT_BODY_TABLE);
-    var cursorsTable = BuildSchemaQualifiedName(schema, PERSPECTIVE_CURSORS_TABLE);
-    var completionsTable = BuildSchemaQualifiedName(schema, "wh_lifecycle_completions");
+    var page = await OrphanedLifecycleEventsSql.ReadPageAsync(
+      statement => _runLifecycleStatementAsync(statement, cancellationToken), types, names, window, after, maxOrphans, cancellationToken).ConfigureAwait(false);
+    var log = _logger ?? NullLogger<EFCoreWorkCoordinator<TDbContext>>.Instance;
+    return new OrphanedLifecyclePage(
+      OrphanedLifecycleEventsSql.ToEvents(page.Rows, _jsonOptions,
+        (ex, row) => EFCoreWorkCoordinatorLog.OrphanedLifecycleEventUnreadable(log, ex, row.EventId, row.EventType),
+        ex => EFCoreWorkCoordinatorLog.ReconcileScopeParseFailed(log, ex)),
+      page.Next);
+  }
 
-    var cutoff = DateTimeOffset.UtcNow - lookbackWindow;
-    var orphaned = new List<OrphanedLifecycleEvent>();
+  /// <inheritdoc/>
+  public async Task<long> CountOrphanedLifecycleEventsAsync(
+    Dictionary<string, IReadOnlyList<string>> perspectivesPerEventType,
+    DateTimeOffset? from,
+    DateTimeOffset before,
+    CancellationToken cancellationToken = default) {
 
-    // ONE set-based pass over ALL registered types (the per-type loop ran a query per catalog
-    // entry — over a thousand sequential round-trips on a large consumer, enough sustained DB
-    // work to stall the host past its liveness budget at startup). The expectation pairs ride
-    // as parallel unnest arrays; an event qualifies when every expected perspective for its
-    // type has a cursor at/past it, no completion marker exists, and it is inside the lookback
-    // window. The batch is GLOBALLY capped (oldest first) — the caller loops bounded passes.
-    var (pairTypes, pairNames) = OrphanedLifecycleEventsSql.Pairs(perspectivesPerEventType);
-    if (pairTypes.Length == 0) {
-      return [];
-    }
+    ArgumentNullException.ThrowIfNull(perspectivesPerEventType);
+    var (types, names) = OrphanedLifecycleEventsSql.Pairs(perspectivesPerEventType);
+    return types.Length == 0
+      ? 0
+      : await OrphanedLifecycleEventsSql.CountAsync(
+          statement => _runLifecycleStatementAsync(statement, cancellationToken), types, names, from, before, cancellationToken).ConfigureAwait(false);
+  }
 
-    var sql = OrphanedLifecycleEventsSql.Build(eventStoreTable, bodyTable, cursorsTable, completionsTable);
-
-    try {
-      // Bounded even when the store is degraded: the reconcile may time out a pass and retry
-      // later — it must never hold the host's resources indefinitely.
-      var previousTimeout = _dbContext.Database.GetCommandTimeout();
-      _dbContext.Database.SetCommandTimeout(120);
-      List<OrphanedEventRow> rows;
-      try {
-        rows = await _dbContext.Database
-          .SqlQueryRaw<OrphanedEventRow>(sql, pairTypes, pairNames, cutoff, Math.Max(1, maxOrphans))
-          .ToListAsync(cancellationToken);
-      } finally {
-        _dbContext.Database.SetCommandTimeout(previousTimeout);
-      }
-
-      foreach (var row in rows) {
-        try {
-          var envelope = _deserializeEventEnvelope(row);
-          orphaned.Add(new OrphanedLifecycleEvent(row.EventId, row.StreamId, envelope));
-        } catch (Exception ex) {
-          if (_logger?.IsEnabled(LogLevel.Warning) == true) {
-            _logger.LogWarning(ex, "Failed to deserialize orphaned event {EventId} (type: {EventType}) for reconciliation", row.EventId, row.EventType);
-          }
-        }
-      }
-    } catch (Exception ex) {
-      if (_logger?.IsEnabled(LogLevel.Warning) == true) {
-        _logger.LogWarning(ex, "Failed to query orphaned lifecycle events ({TypeCount} type(s))", perspectivesPerEventType.Count);
-      }
-    }
-
-    return orphaned;
+  /// <summary>Runs one statement of the lifecycle replay under a gate slot and a connection held for that statement alone.</summary>
+  private async Task _runLifecycleStatementAsync(
+    Func<System.Data.Common.DbCommand, string, Task> statement,
+    CancellationToken cancellationToken,
+    [System.Runtime.CompilerServices.CallerMemberName] string caller = "") {
+    using var __ = _gate is null ? default : await _gate.AcquireAsync(cancellationToken, caller).ConfigureAwait(false);
+    await using var __scope = await Whizbang.Data.Postgres.CoordinatorConnectionScope.AcquireForEfCoreAsync(
+        (Npgsql.NpgsqlConnection)_dbContext.Database.GetDbConnection(), cancellationToken).ConfigureAwait(false);
+    await using var cmd = __scope.Connection.CreateCoordinatorCommand();
+    await statement(cmd, PgIdentifier.QualifyPrefix(_resolveSchema(typeof(OutboxRecord)))).ConfigureAwait(false);
   }
 
   /// <inheritdoc/>
@@ -8577,15 +8578,6 @@ public class EFCoreWorkCoordinator<TDbContext>(
     return await CoordinatorRetentionSql.CleanupLifecycleCompletionsAsync(
       () => conn.CreateCoordinatorCommand(), PgIdentifier.QualifyPrefix(schema), cutoff, cancellationToken).ConfigureAwait(false);
   }
-
-  /// <summary>
-  /// Deserializes an orphaned event row from the event store into a MessageEnvelope with JsonElement payload.
-  /// Falls back to JsonElement.Parse when the type resolver returns incompatible type info.
-  /// </summary>
-  /// <docs>fundamentals/lifecycle/lifecycle-coordinator#lifecycle-reconciliation</docs>
-  private MessageEnvelope<JsonElement> _deserializeEventEnvelope(OrphanedEventRow row) =>
-    OrphanedLifecycleEventsSql.ToEnvelope(row.EventId, row.EventData, row.Scope, _jsonOptions,
-      ex => EFCoreWorkCoordinatorLog.ReconcileScopeParseFailed(_logger ?? NullLogger<EFCoreWorkCoordinator<TDbContext>>.Instance, ex));
 
   /// <summary>
   /// Broker DLQ import (migration 118): gives a broker-dead-lettered message durable custody as a
@@ -8654,6 +8646,17 @@ public class EFCoreWorkCoordinator<TDbContext>(
     await using var cmd = __scope.Connection.CreateCoordinatorCommand();
     return await CoordinatorCatalogSql.CarryFlaggedRewindsAsync(cmd, PgIdentifier.QualifyPrefix(schema), maxCursors, retryAfter, cancellationToken)
       .ConfigureAwait(false);
+  }
+
+  /// <inheritdoc />
+  /// <docs>fundamentals/perspectives/rewind#a-replay-with-nothing-to-apply</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/EFCoreWorkCoordinatorLifecycleAndJanitorTests.cs:SettleEmptyRewindAsync_ClearsTheFlagAndCompletesTheRow_UnlessTheGenerationMovedOnAsync</tests>
+  public async Task<bool> SettleEmptyRewindAsync(EmptyRewind rewind, CancellationToken cancellationToken = default) {
+    var schema = _resolveSchema(typeof(OutboxRecord));
+    await using var __scope = await Whizbang.Data.Postgres.CoordinatorConnectionScope.AcquireForEfCoreAsync(
+        (Npgsql.NpgsqlConnection)_dbContext.Database.GetDbConnection(), cancellationToken);
+    await using var cmd = __scope.Connection.CreateCoordinatorCommand();
+    return await CoordinatorCatalogSql.SettleEmptyRewindAsync(cmd, PgIdentifier.QualifyPrefix(schema), rewind, cancellationToken).ConfigureAwait(false);
   }
 
   /// <summary>
@@ -9531,30 +9534,6 @@ internal class CursorQueryResult {
 }
 
 /// <summary>
-/// DTO for querying orphaned lifecycle events.
-/// Used by GetOrphanedLifecycleEventsAsync.
-/// </summary>
-internal class OrphanedEventRow {
-  [Column("event_id")]
-  public Guid EventId { get; set; }
-
-  [Column("stream_id")]
-  public Guid StreamId { get; set; }
-
-  [Column("event_data")]
-  public string EventData { get; set; } = string.Empty;
-
-  [Column("metadata")]
-  public string? Metadata { get; set; }
-
-  [Column("event_type")]
-  public string EventType { get; set; } = string.Empty;
-
-  [Column("scope")]
-  public string? Scope { get; set; }
-}
-
-/// <summary>
 /// Source-generated log messages for <see cref="EFCoreWorkCoordinator{TDbContext}"/>. Kept in a
 /// non-generic class because the <c>[LoggerMessage]</c> source generator does not emit into generic
 /// containing types.
@@ -9564,6 +9543,9 @@ internal static partial class EFCoreWorkCoordinatorLog {
     Level = LogLevel.Warning,
     Message = "Failed to parse reconciliation scope JSON; the replayed lifecycle event will run without its stored scope.")]
   public static partial void ReconcileScopeParseFailed(ILogger logger, Exception ex);
+
+  [LoggerMessage(Level = LogLevel.Warning, Message = "Failed to deserialize orphaned event {EventId} (type: {EventType}) for reconciliation")]
+  public static partial void OrphanedLifecycleEventUnreadable(ILogger logger, Exception ex, Guid eventId, string eventType);
 
   [LoggerMessage(EventId = 74, Level = LogLevel.Warning,
     Message = "Handler-commit batch of {HandlerCount} fell back from the bulk tier to per-handler savepoints: {BulkError} — "

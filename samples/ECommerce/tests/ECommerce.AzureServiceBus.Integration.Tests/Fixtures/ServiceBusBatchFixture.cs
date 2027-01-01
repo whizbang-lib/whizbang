@@ -22,6 +22,7 @@ public sealed class ServiceBusBatchFixture(int batchIndex) : IAsyncDisposable {
   // Loopback ports 21700 to 21715 hold this suite's slots; the transport tests' are 21720 to 21735.
   private const int FIRST_SLOT_PORT = 21_700;
   private ServiceBusEmulatorHost? _emulator;
+  private ServiceBusThrottleGuard? _throttling;
   private readonly int _batchIndex = batchIndex;
   private ServiceBusClient? _externalSharedClient;  // Client provided externally (not owned by this fixture)
   private string? _sharedConnectionString;  // Connection string when reusing shared emulator
@@ -87,8 +88,28 @@ public sealed class ServiceBusBatchFixture(int batchIndex) : IAsyncDisposable {
     await _warmupAsync(cancellationToken);
     // Only an emulator that carried a message is left for the next run.
     _emulator.KeepForReuse();
+    _throttling = new(_emulator.Name, _checkTopicAnswersAsync, _emulator.RemoveAfterUse);
 
     Console.WriteLine($"[Batch {_batchIndex}] Ready! Emulator warmed up.");
+  }
+
+  /// <summary>Fails the calling test at once when the emulator has started to refuse everything (#3381).</summary>
+  /// <param name="cancellationToken">Cancellation token.</param>
+  public Task EnsureUsableAsync(CancellationToken cancellationToken) =>
+    _throttling?.EnsureUsableAsync(cancellationToken) ?? Task.CompletedTask;
+
+  /// <summary>One send and receive on a topic no test uses, by a client of its own: a client that was refused holds its
+  /// next requests back for ten seconds, whatever the emulator would answer.</summary>
+  private async Task _checkTopicAnswersAsync(CancellationToken cancellationToken) {
+    await using var client = new ServiceBusClient(ConnectionString, new ServiceBusClientOptions {
+      RetryOptions = new ServiceBusRetryOptions { MaxRetries = 0, TryTimeout = TimeSpan.FromSeconds(15) }
+    });
+    await using var sender = client.CreateSender("emulator-check");
+    await sender.SendMessageAsync(new ServiceBusMessage("{}"), cancellationToken);
+    await using var receiver = client.CreateReceiver("emulator-check", "sub-emulator-check",
+      new ServiceBusReceiverOptions { ReceiveMode = ServiceBusReceiveMode.ReceiveAndDelete });
+    _ = await receiver.ReceiveMessageAsync(TimeSpan.FromSeconds(15), cancellationToken)
+      ?? throw new TimeoutException("The emulator took a message and did not deliver it within 15 seconds.");
   }
 
   /// <summary>
@@ -227,6 +248,8 @@ public sealed class ServiceBusBatchFixture(int batchIndex) : IAsyncDisposable {
   /// Disposes the emulator instance. Does NOT dispose the external shared client (not owned by this fixture).
   /// </summary>
   public async ValueTask DisposeAsync() {
+    _throttling?.Dispose();
+    _throttling = null;
     // Note: We don't dispose _externalSharedClient because we don't own it
     // It will be disposed by SharedFixtureSource
 

@@ -19,7 +19,13 @@ namespace Whizbang.Transports.RabbitMQ.Tests;
 internal sealed class FakeConnection(Func<Task<IChannel>> channelFactory, bool isOpen = true) : IConnection {
   private readonly Func<Task<IChannel>> _channelFactory = channelFactory;
 
+  /// <summary>The options each channel was opened with, in order; null where the caller gave none.</summary>
+  public List<CreateChannelOptions?> ChannelOptions { get; } = [];
+
   public Task<IChannel> CreateChannelAsync(CreateChannelOptions? options = null, CancellationToken cancellationToken = default) {
+    lock (ChannelOptions) {
+      ChannelOptions.Add(options);
+    }
     return _channelFactory();
   }
 
