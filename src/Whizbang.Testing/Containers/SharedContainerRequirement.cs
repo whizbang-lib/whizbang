@@ -7,6 +7,7 @@ namespace Whizbang.Testing.Containers;
 
 /// <summary>What a test that needs a shared container does when it cannot have one (#3458).</summary>
 /// <tests>tests/Whizbang.Testing.Tests/Containers/SharedContainerRequirementTests.cs</tests>
+/// <tests>tests/Whizbang.Testing.Integration.Tests/Containers/SharedContainerReadinessTests.cs</tests>
 internal static class SharedContainerRequirement {
   /// <summary>Whether this process runs on CI, which sets <c>CI</c>.</summary>
   internal static bool IsCi => IsCiValue(Environment.GetEnvironmentVariable("CI"));

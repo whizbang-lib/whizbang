@@ -142,7 +142,7 @@ public static class SharedRabbitMqContainer {
   /// <param name="cancellationToken">Cancellation token.</param>
   /// <exception cref="SkipTestException">Docker is not there, and this is not a CI run.</exception>
   /// <exception cref="InvalidOperationException">Docker is not there on CI, or the container did not become ready.</exception>
-  /// <tests>tests/Whizbang.Testing.Tests/Containers/SharedContainerRequirementTests.cs:InitializeOrSkip_DockerIsThereAndTheContainerNeverBecomesReady_FailsAndSaysWhyAsync</tests>
+  /// <tests>tests/Whizbang.Testing.Integration.Tests/Containers/SharedContainerReadinessTests.cs:InitializeOrSkip_DockerIsThereAndTheContainerNeverBecomesReady_FailsAndSaysWhyAsync</tests>
   public static Task InitializeOrSkipAsync(CancellationToken cancellationToken = default) =>
     InitializeOrSkipAsync(IsDockerAvailableAsync, InitializeAsync, SharedContainerRequirement.IsCi, cancellationToken);
 
