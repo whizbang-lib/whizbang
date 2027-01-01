@@ -166,10 +166,11 @@ public sealed partial class PerspectiveLifeKeyMigrationStep : IMaintenanceStep {
 
   private static async Task<PerspectiveLifeKeyStage> _addColumnsAsync(
       NpgsqlConnection connection, string qualified, CancellationToken cancellationToken) {
-    // A constant default: adding the key column rewrites nothing, and every existing record is live.
+    // A constant default: adding the key column rewrites nothing, and every existing record is live. The guard runs in the
+    // same transaction, under the lock already held, because pg_squeeze indexes such a default as empty (#3442).
     await _executeAsync(connection,
       $"ALTER TABLE {qualified} ADD COLUMN IF NOT EXISTS deleted_id UUID NOT NULL DEFAULT {PerspectiveLifeKeys.LiveKeyLiteral}, "
-      + "ADD COLUMN IF NOT EXISTS deleted_at TIMESTAMPTZ", cancellationToken).ConfigureAwait(false);
+      + $"ADD COLUMN IF NOT EXISTS deleted_at TIMESTAMPTZ; {UnwrittenDefaultIndexes.GuardSql(qualified)}", cancellationToken).ConfigureAwait(false);
     await _ensureChecksAsync(connection, qualified, cancellationToken).ConfigureAwait(false);
     return PerspectiveLifeKeyStage.ColumnsAdded;
   }

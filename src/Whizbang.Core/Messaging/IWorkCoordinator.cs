@@ -2350,6 +2350,26 @@ public interface IWorkCoordinator {
     Task.FromResult<double?>(null);
 
   /// <summary>
+  /// Rewrites a table through pg_squeeze as <see cref="SqueezeTableAsync(string, CancellationToken)"/> does, waiting at most
+  /// <paramref name="lockTimeouts"/> for the locks it needs itself (#3442).
+  /// </summary>
+  /// <remarks>
+  /// pg_squeeze leaves blank index entries for rows that rely on a column default PostgreSQL never wrote into them. A table
+  /// with such a column is made safe first, which takes a brief exclusive lock once per table; when that lock is not had in
+  /// time nothing is squeezed and the table waits for a later cycle. Its indexes are read afterwards; one with blank
+  /// entries is rebuilt, and the table is not squeezed again. Default: the squeeze without the timeouts.
+  /// </remarks>
+  /// <param name="tableName">A framework table offered by <see cref="GetTablesNeedingRewriteAsync"/>.</param>
+  /// <param name="lockTimeouts">The longest the squeeze waits for each kind of lock.</param>
+  /// <param name="cancellationToken">Cancellation token.</param>
+  /// <returns>The re-measured bloat ratio, or null when nothing was rewritten or the rewrite left a damaged index.</returns>
+  /// <docs>operations/infrastructure/storage-maintenance#blank-index-entries</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/Squeeze/UnwrittenDefaultIndexTests.cs</tests>
+  /// <tests>tests/Whizbang.Data.Dapper.Postgres.Tests/DapperUnwrittenDefaultIndexTests.cs</tests>
+  Task<double?> SqueezeTableAsync(string tableName, SqueezeLockTimeouts lockTimeouts, CancellationToken cancellationToken = default) =>
+    SqueezeTableAsync(tableName, cancellationToken);
+
+  /// <summary>
   /// Measures one table's bloat ratio by <paramref name="method"/>, on the same scale as the estimate
   /// <see cref="GetTablesNeedingRewriteAsync"/> reports.
   /// </summary>
@@ -2520,6 +2540,55 @@ public interface IWorkCoordinator {
   async Task<QueueIndexRebuild> RebuildQueueIndexAsync(
       string indexName, TimeSpan lockTimeout, CancellationToken cancellationToken = default) =>
     new(await ReindexQueueIndexAsync(indexName, cancellationToken).ConfigureAwait(false));
+
+  /// <summary>
+  /// The indexes on framework tables a table rewrite left with blank entries, and those it may have where reading them
+  /// cannot tell (#3442), the damaged ones first. An index is read once after each rewrite.
+  /// </summary>
+  /// <param name="cancellationToken">Cancellation token.</param>
+  /// <returns>One entry per index owed a repair; empty when the backend has none (the default).</returns>
+  /// <docs>operations/infrastructure/storage-maintenance#blank-index-entries</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/Squeeze/UnwrittenDefaultIndexTests.cs</tests>
+  /// <tests>tests/Whizbang.Data.Dapper.Postgres.Tests/DapperUnwrittenDefaultIndexTests.cs</tests>
+  Task<IReadOnlyList<DamagedIndex>> GetDamagedIndexesAsync(CancellationToken cancellationToken = default) =>
+    Task.FromResult<IReadOnlyList<DamagedIndex>>([]);
+
+  /// <summary>
+  /// Rebuilds a damaged index with <c>REINDEX CONCURRENTLY</c>, unless two rows still hold one of its keys (#3442).
+  /// </summary>
+  /// <param name="index">An index <see cref="GetDamagedIndexesAsync"/> reported.</param>
+  /// <param name="lockTimeout">The longest the rebuild waits for any one lock.</param>
+  /// <param name="cancellationToken">Cancellation token.</param>
+  /// <returns>What the rebuild did; no size when nothing was rebuilt, or by default.</returns>
+  /// <docs>operations/infrastructure/storage-maintenance#blank-index-entries</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/Squeeze/UnwrittenDefaultIndexTests.cs</tests>
+  Task<QueueIndexRebuild> RebuildDamagedIndexAsync(DamagedIndex index, TimeSpan lockTimeout, CancellationToken cancellationToken = default) =>
+    Task.FromResult(new QueueIndexRebuild(null));
+
+  /// <summary>The streams that hold two or more rows under one key of a damaged index, in id order (#3442).</summary>
+  /// <param name="index">An index <see cref="GetDamagedIndexesAsync"/> reported as <see cref="DamagedIndex.KeyedByStream"/>.</param>
+  /// <param name="after">Only streams after this one; the empty id starts from the first.</param>
+  /// <param name="limit">The most streams to return.</param>
+  /// <param name="cancellationToken">Cancellation token.</param>
+  /// <returns>The streams; none by default.</returns>
+  /// <docs>operations/infrastructure/storage-maintenance#blank-index-entries</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/Squeeze/UnwrittenDefaultIndexTests.cs</tests>
+  Task<IReadOnlyList<Guid>> GetDuplicatedStreamsAsync(
+      DamagedIndex index, Guid after, int limit, CancellationToken cancellationToken = default) =>
+    Task.FromResult<IReadOnlyList<Guid>>([]);
+
+  /// <summary>
+  /// Leaves one row, the one written last, for each key of the index a stream holds twice (#3442). Call only once the
+  /// stream has just been rebuilt from its events: the rows removed are not kept anywhere.
+  /// </summary>
+  /// <param name="index">An index <see cref="GetDamagedIndexesAsync"/> reported as <see cref="DamagedIndex.KeyedByStream"/>.</param>
+  /// <param name="streamId">The stream.</param>
+  /// <param name="cancellationToken">Cancellation token.</param>
+  /// <returns>The rows removed; none by default.</returns>
+  /// <docs>operations/infrastructure/storage-maintenance#blank-index-entries</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/Squeeze/UnwrittenDefaultIndexTests.cs</tests>
+  Task<int> RemoveDuplicateRowsAsync(DamagedIndex index, Guid streamId, CancellationToken cancellationToken = default) =>
+    Task.FromResult(0);
 
   /// <summary>
   /// Records one transition on this instance's own row (#1636): the stage, what it is doing, the lifecycle phase and
@@ -4245,7 +4314,7 @@ public interface IWorkCoordinator {
   /// The CHUNK-BOUNDED local fold for stream-level manifest COMPARISON: digests for exactly
   /// <paramref name="streamIds"/> on the origin's received lane, optionally limited to the
   /// half-open window <c>[sinceSequence, untilSequence)</c> (both null = full history). The local
-  /// side of a chunk comparison only ever needs the streams the chunk names — observed live,
+  /// side of a chunk comparison only ever needs the streams the chunk names: observed live,
   /// folding the whole lane (or the whole window) to check one 500-stream chunk OOM-crashlooped
   /// an entire fleet within seconds of each audit. Memory is bounded by the chunk size no matter
   /// how large the lane is. Null return = unsupported (callers fall back to the legacy paths). #2978: a window also counts

@@ -72,6 +72,20 @@ public class PgBouncerPoolerTests : EFCoreTestBase {
   public async Task ThePoolersStart_HasTheStandardDeadlineAsync() =>
     await Assert.That(PgBouncerPooler.StartDeadline).IsEqualTo(ReaperFreeContainers.DefaultStartDeadline);
 
+  /// <summary>
+  /// The readiness query has no limit of its own either. The client's default of 15 seconds to connect ran out on a
+  /// loaded build server and failed the start while most of its deadline was left.
+  /// </summary>
+  [Test]
+  public async Task TheReadinessQuery_IsBoundedOnlyByTheStartsDeadlineAsync() {
+    var readiness = new NpgsqlConnectionStringBuilder(
+      PgBouncerPooler.ReadinessConnectionString("Host=pooler;Database=alias;Timeout=15;Command Timeout=30"));
+
+    await Assert.That(readiness.Timeout).IsEqualTo(0).Because("zero waits until the start's deadline cancels it");
+    await Assert.That(readiness.CommandTimeout).IsEqualTo(0).Because("and so does the query itself");
+    await Assert.That(readiness.Pooling).IsFalse();
+  }
+
   private async Task<int> _selectOneThroughAsync(IContainer pooler, CancellationToken cancellationToken) {
     await using var connection = new NpgsqlConnection(PgBouncerPooler.AliasedConnectionString(ConnectionString, pooler, ALIAS));
     await connection.OpenAsync(cancellationToken);

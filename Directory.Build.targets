@@ -246,7 +246,7 @@
        the check would report that as an assembly identity change (CP0003) in every package. -->
   <PropertyGroup Condition="'$(IsPackable)' == 'true' and '$(IncludeBuildOutput)' != 'false' and '$(PackAsTool)' != 'true' and ('$(CI)' == 'true' or '$(WhizbangApiCheck)' == 'true')">
     <EnablePackageValidation>true</EnablePackageValidation>
-    <PackageValidationBaselineVersion Condition="'$(WhizbangUnreleasedPackage)' != 'true'">0.4521.0</PackageValidationBaselineVersion>
+    <PackageValidationBaselineVersion Condition="'$(WhizbangUnreleasedPackage)' != 'true'">0.8901.0</PackageValidationBaselineVersion>
   </PropertyGroup>
   <!-- A package with no stable release yet (WhizbangUnreleasedPackage=true in its project file) has no baseline on
        nuget.org to download, so restore would fail (NU1101). It is still validated, against itself; after its first
@@ -276,6 +276,17 @@
     <ItemGroup>
       <Analyzer Remove="@(Analyzer)" Condition="$([System.String]::Copy('%(Analyzer.Identity)').Replace('\', '/').ToLowerInvariant().Contains('/dapper.aot/'))" />
     </ItemGroup>
+  </Target>
+
+  <!-- A package names the commit it was built from, never the branch: NuGet's pack in the .NET 11 SDK writes the checkout's
+       branch into the nuspec, so a build from a branch and one from a detached checkout of the same commit packed
+       different bytes (#2484). Cleared as the nuspec is written, after the SDK has read it from the checkout.
+       .github/scripts/tests/ReproducibleBuildSettings.Tests.ps1 fails if this goes. -->
+  <Target Name="WhizbangPackagesNameNoBranch" BeforeTargets="GenerateNuspec">
+    <PropertyGroup>
+      <RepositoryBranch />
+      <SourceBranchName />
+    </PropertyGroup>
   </Target>
 
 </Project>
