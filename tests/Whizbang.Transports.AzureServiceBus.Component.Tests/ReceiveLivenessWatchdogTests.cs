@@ -24,6 +24,7 @@ public class ReceiveLivenessWatchdogTests {
   private static readonly TimeSpan _threshold = TimeSpan.FromMinutes(5);
   private static readonly TimeSpan _interval = TimeSpan.FromMinutes(1);
   private static readonly TimeSpan _confirmation = TimeSpan.FromMinutes(10);
+  private static readonly TimeSpan _busyCheck = TimeSpan.FromMinutes(5);
   private static readonly TimeSpan _pastThreshold = _threshold + TimeSpan.FromSeconds(1);
 
   // ===== The three outcomes a silent subscription with a backlog can have (#3331) =====
@@ -41,7 +42,7 @@ public class ReceiveLivenessWatchdogTests {
 
     await fixture.Watchdog.ProbeAsync();
     fixture.Broker("topic-a", "sub-a").Clear();
-    fixture.Watchdog.RecordActivity("topic-a", "sub-a");
+    fixture.Watchdog.RecordActivity("topic-a", "sub-a", 100);
     fixture.Time.Advance(_interval);
     await fixture.Watchdog.ProbeAsync();
     // Long after, the same subscription is quiet again: the old suspicion must not count toward a new one.
@@ -186,7 +187,7 @@ public class ReceiveLivenessWatchdogTests {
     await Assert.That(fixture.Logger.Count(LogLevel.Information, "suspected")).IsEqualTo(0);
   }
 
-  /// <summary>A message received while the sweep was reading the broker wins over what the sweep read.</summary>
+  /// <summary>The suspected message received while the sweep was reading the broker wins over what the sweep read.</summary>
   [Test]
   public async Task ProbeAsync_MessageReceivedWhileTheBrokerIsRead_DoesNotRecoverAsync() {
     var fixture = new WatchdogFixture();
@@ -195,7 +196,7 @@ public class ReceiveLivenessWatchdogTests {
     fixture.Time.Advance(_pastThreshold);
     await fixture.Watchdog.ProbeAsync();
     fixture.Time.Advance(_confirmation);
-    fixture.OnPeek = () => fixture.Watchdog.RecordActivity("topic-a", "sub-a");
+    fixture.OnPeek = () => fixture.Watchdog.RecordActivity("topic-a", "sub-a", 100);
 
     await fixture.Watchdog.ProbeAsync();
 
@@ -216,6 +217,187 @@ public class ReceiveLivenessWatchdogTests {
     await fixture.Watchdog.ProbeAsync();
 
     await Assert.That(fixture.Recovered).IsEmpty();
+  }
+
+  // ===== A message stuck while its subscription keeps receiving others (#3462) =====
+
+  /// <summary>
+  /// The confirmation follows the message: receives of other messages say nothing about it, so the stall is confirmed
+  /// once the same message has been the oldest for the confirmation time, counted from when it was first seen.
+  /// </summary>
+  [Test]
+  public async Task ProbeAsync_SameMessageStaysTheOldestWhileOthersAreReceived_RecoversOnceConfirmedAsync() {
+    var fixture = new WatchdogFixture();
+    fixture.Broker("topic-a", "sub-a").Add(100);
+    fixture.Watchdog.Track("topic-a", "sub-a");
+    fixture.Time.Advance(_pastThreshold);
+    await fixture.Watchdog.ProbeAsync();
+    var suspectedAt = fixture.Time.GetUtcNow();
+
+    for (var next = 101; fixture.Recovered.Count == 0 && next < 161; next++) {
+      await fixture.ReceiveThenSweepAsync("topic-a", "sub-a", next);
+    }
+
+    await Assert.That(fixture.Recovered).IsEquivalentTo(["topic-a/sub-a"])
+      .Because("no receiver can hold a message past the confirmation time, whatever else the subscription receives");
+    await Assert.That(fixture.Time.GetUtcNow() - suspectedAt).IsEqualTo(_confirmation)
+      .Because("receives of other messages must not restart the count");
+  }
+
+  /// <summary>
+  /// A subscription that is never silent for a full window is covered too, at a delay the options document: the busy
+  /// check finds the message, and the confirmation time runs from there.
+  /// </summary>
+  [Test]
+  public async Task ProbeAsync_NeverSilentWithAStuckMessage_RecoversAtTheDocumentedDelayAsync() {
+    var fixture = new WatchdogFixture();
+    fixture.Broker("topic-a", "sub-a").Add(100);
+    fixture.Watchdog.Track("topic-a", "sub-a");
+    var trackedAt = fixture.Time.GetUtcNow();
+
+    for (var next = 101; fixture.Recovered.Count == 0 && next < 161; next++) {
+      await fixture.ReceiveThenSweepAsync("topic-a", "sub-a", next);
+    }
+
+    await Assert.That(fixture.Recovered).IsEquivalentTo(["topic-a/sub-a"]);
+    await Assert.That(fixture.Time.GetUtcNow() - trackedAt).IsEqualTo(_busyCheck + _confirmation)
+      .Because("the delay is the busy check interval plus the confirmation time when sweeps land on both");
+    await Assert.That(fixture.Logger.Contains(LogLevel.Warning, "stall detected on topic-a/sub-a")).IsTrue();
+  }
+
+  /// <summary>A busy subscription whose backlog moves is never recovered, and its routine checks are not reported as suspicions.</summary>
+  [Test]
+  public async Task ProbeAsync_OldestMessageChangesWhileOthersAreReceived_DoesNotRecoverAsync() {
+    var fixture = new WatchdogFixture();
+    var waiting = fixture.Broker("topic-a", "sub-a");
+    waiting.AddRange([100, 101, 102]);
+    fixture.Watchdog.Track("topic-a", "sub-a");
+
+    for (var next = 103; next < 223; next++) {
+      // The oldest is received by another instance, and this one receives the one after it.
+      waiting.RemoveAt(0);
+      waiting.Add(next);
+      await fixture.ReceiveThenSweepAsync("topic-a", "sub-a", waiting[0] + 1);
+    }
+
+    await Assert.That(fixture.Recovered).IsEmpty()
+      .Because("two hours of a constant count is a backlog that moves when the oldest message keeps changing");
+    await Assert.That(fixture.Logger.Count(LogLevel.Information, "suspected")).IsEqualTo(0)
+      .Because("checking a subscription that is receiving is routine, so nothing tells an operator it is suspected");
+  }
+
+  /// <summary>
+  /// A busy, healthy subscription costs one read of the broker per busy check interval, not one per sweep.
+  /// </summary>
+  [Test]
+  public async Task ProbeAsync_BusyHealthySubscription_ReadsTheBrokerOncePerBusyCheckIntervalAsync() {
+    var fixture = new WatchdogFixture();
+    var waiting = fixture.Broker("topic-a", "sub-a");
+    waiting.Add(100);
+    fixture.Watchdog.Track("topic-a", "sub-a");
+
+    for (var next = 101; next <= 160; next++) {
+      waiting[0] = next;
+      await fixture.ReceiveThenSweepAsync("topic-a", "sub-a", next - 1);
+    }
+
+    await Assert.That(fixture.BacklogProbeCalls).IsEqualTo(12)
+      .Because("an hour of one-minute sweeps checks a receiving subscription every five minutes");
+    await Assert.That(fixture.PeekedFrom).Count().IsEqualTo(12);
+  }
+
+  /// <summary>The interval between checks of a receiving subscription is the host's to set.</summary>
+  [Test]
+  public async Task ProbeAsync_BusyCheckIntervalSet_ChecksAReceivingSubscriptionThatOftenAsync() {
+    var fixture = new WatchdogFixture(busyCheckInterval: TimeSpan.FromMinutes(20));
+    fixture.Watchdog.Track("topic-a", "sub-a");
+
+    for (var next = 101; next <= 160; next++) {
+      await fixture.ReceiveThenSweepAsync("topic-a", "sub-a", next);
+    }
+
+    await Assert.That(fixture.BacklogProbeCalls).IsEqualTo(3);
+  }
+
+  /// <summary>
+  /// The suspected message received by this instance is being handled, so it is not stuck: a message that fails and is
+  /// delivered again keeps its place as the oldest, and each delivery starts the count again.
+  /// </summary>
+  [Test]
+  public async Task ProbeAsync_OldestMessageIsDeliveredHereAgainAndAgain_DoesNotRecoverAsync() {
+    var fixture = new WatchdogFixture();
+    fixture.Broker("topic-a", "sub-a").Add(100);
+    fixture.Watchdog.Track("topic-a", "sub-a");
+
+    for (var minute = 1; minute <= 60; minute++) {
+      await fixture.ReceiveThenSweepAsync("topic-a", "sub-a", minute % 8 == 0 ? 100 : 1000 + minute);
+    }
+
+    await Assert.That(fixture.Recovered).IsEmpty()
+      .Because("a message this instance was given within the confirmation time is not one nobody receives");
+  }
+
+  /// <summary>
+  /// On a receiving subscription the next oldest message is followed as soon as it is seen, so a message that sticks
+  /// behind a healthy one is confirmed within the documented delay.
+  /// </summary>
+  [Test]
+  public async Task ProbeAsync_NextOldestMessageSticksOnABusySubscription_IsConfirmedFromTheCheckThatFoundItAsync() {
+    var fixture = new WatchdogFixture();
+    var waiting = fixture.Broker("topic-a", "sub-a");
+    waiting.AddRange([100, 101]);
+    fixture.Watchdog.Track("topic-a", "sub-a");
+    var trackedAt = fixture.Time.GetUtcNow();
+
+    for (var minute = 1; fixture.Recovered.Count == 0 && minute < 60; minute++) {
+      if (minute == 6) {
+        waiting.RemoveAt(0);   // handled by another instance, one sweep after the check that saw it
+      }
+      await fixture.ReceiveThenSweepAsync("topic-a", "sub-a", 1000 + minute);
+    }
+
+    await Assert.That(fixture.Recovered).IsEquivalentTo(["topic-a/sub-a"]);
+    await Assert.That(fixture.Time.GetUtcNow() - trackedAt).IsEqualTo(_busyCheck + _busyCheck + _confirmation)
+      .Because("the second check finds the new oldest message and its confirmation time starts there");
+  }
+
+  /// <summary>Another message received while the broker is read does not hide the stuck one: on a busy subscription one always is.</summary>
+  [Test]
+  public async Task ProbeAsync_AnotherMessageReceivedWhileTheBrokerIsRead_StillRecoversAsync() {
+    var fixture = new WatchdogFixture();
+    fixture.Broker("topic-a", "sub-a").Add(100);
+    fixture.Watchdog.Track("topic-a", "sub-a");
+    fixture.Time.Advance(_pastThreshold);
+    await fixture.Watchdog.ProbeAsync();
+    fixture.Time.Advance(_confirmation);
+    fixture.OnPeek = () => fixture.Watchdog.RecordActivity("topic-a", "sub-a", 101);
+
+    await fixture.Watchdog.ProbeAsync();
+
+    await Assert.That(fixture.Recovered).IsEquivalentTo(["topic-a/sub-a"]);
+  }
+
+  /// <summary>A broker that cannot be read is not asked again on every sweep while the subscription is receiving.</summary>
+  [Test]
+  public async Task ProbeAsync_BrokerReadFailsOnABusySubscription_WaitsForTheNextBusyCheckAsync() {
+    var fixture = new WatchdogFixture { FailingTopic = "topic-a" };
+    fixture.Watchdog.Track("topic-a", "sub-a");
+
+    for (var next = 101; next <= 110; next++) {
+      await fixture.ReceiveThenSweepAsync("topic-a", "sub-a", next);
+    }
+
+    await Assert.That(fixture.BacklogProbeCalls).IsEqualTo(2);
+  }
+
+  /// <summary>An interval of zero would read the broker on every sweep and a negative one is no interval, so both are refused.</summary>
+  [Test]
+  [Arguments(0)]
+  [Arguments(-1)]
+  public async Task Constructor_BusyCheckIntervalNotPositive_ThrowsNamingTheOptionAsync(int seconds) {
+    await Assert.That(() => new WatchdogFixture(busyCheckInterval: TimeSpan.FromSeconds(seconds)))
+      .Throws<ArgumentOutOfRangeException>()
+      .WithMessageContaining(nameof(AzureServiceBusOptions.ReceiveLivenessBusyCheckInterval));
   }
 
   // ===== The confirmation time =====
@@ -302,16 +484,17 @@ public class ReceiveLivenessWatchdogTests {
 
   [Test]
   public async Task RecordActivity_ResetsSilenceWindowAsync() {
-    var fixture = new WatchdogFixture();
+    // The check of a subscription that keeps receiving is parked, so only the silence window decides here.
+    var fixture = new WatchdogFixture(busyCheckInterval: TimeSpan.FromHours(24));
     fixture.Broker("topic-a", "sub-a").Add(100);
     fixture.Watchdog.Track("topic-a", "sub-a");
     fixture.Time.Advance(_threshold + TimeSpan.FromMinutes(30));
 
-    fixture.Watchdog.RecordActivity("topic-a", "sub-a");
+    fixture.Watchdog.RecordActivity("topic-a", "sub-a", 99);
     await fixture.Watchdog.ProbeAsync();
 
     await Assert.That(fixture.BacklogProbeCalls).IsEqualTo(0)
-      .Because("a received message proves the receiver is alive regardless of how long it was previously silent");
+      .Because("a received message ends the silence regardless of how long it lasted");
   }
 
   [Test]
@@ -505,12 +688,13 @@ public class ReceiveLivenessWatchdogTests {
   private sealed class WatchdogFixture {
     private readonly Dictionary<(string, string), List<long>> _broker = [];
 
-    public WatchdogFixture(TimeSpan? silenceThreshold = null, TimeSpan? confirmation = null) {
+    public WatchdogFixture(TimeSpan? silenceThreshold = null, TimeSpan? confirmation = null, TimeSpan? busyCheckInterval = null) {
       Watchdog = new ReceiveLivenessWatchdog(
         new AzureServiceBusOptions {
           ReceiveLivenessSilenceThreshold = silenceThreshold ?? _threshold,
           ReceiveLivenessProbeInterval = _interval,
-          ReceiveLivenessStallConfirmation = confirmation ?? _confirmation
+          ReceiveLivenessStallConfirmation = confirmation ?? _confirmation,
+          ReceiveLivenessBusyCheckInterval = busyCheckInterval ?? _busyCheck
         },
         (topic, subscription, _) => {
           BacklogProbeCalls++;
@@ -542,6 +726,16 @@ public class ReceiveLivenessWatchdogTests {
     public string? FailingTopic { get; set; }
     public Action? OnPeek { get; set; }
     public Action? OnRecover { get; set; }
+
+    /// <summary>
+    /// One interval on a subscription that keeps receiving: a message (<paramref name="received"/>) arrives, this
+    /// instance receives it and settles it, and the sweep that ends the interval runs.
+    /// </summary>
+    public async Task ReceiveThenSweepAsync(string topic, string subscription, long received) {
+      Time.Advance(_interval);
+      Watchdog.RecordActivity(topic, subscription, received);
+      await Watchdog.ProbeAsync();
+    }
 
     public List<long> Broker(string topic, string subscription) {
       if (!_broker.TryGetValue((topic, subscription), out var waiting)) {

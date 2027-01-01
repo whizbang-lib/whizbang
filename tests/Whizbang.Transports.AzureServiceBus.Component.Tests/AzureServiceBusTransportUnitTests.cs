@@ -337,6 +337,14 @@ public class AzureServiceBusTransportUnitTests {
   }
 
   [Test]
+  public async Task ReceiveLivenessBusyCheckInterval_DefaultsToFiveMinutesAsync() {
+    var options = new AzureServiceBusOptions();
+
+    await Assert.That(options.ReceiveLivenessBusyCheckInterval).IsEqualTo(TimeSpan.FromMinutes(5))
+      .Because("a receiving subscription is then read as often as an idle one, and a stuck message on it is found as soon");
+  }
+
+  [Test]
   public async Task Capabilities_WithoutEnableSessions_ExcludesOrderedAsync() {
     // Arrange
     var options = new AzureServiceBusOptions { EnableSessions = false };

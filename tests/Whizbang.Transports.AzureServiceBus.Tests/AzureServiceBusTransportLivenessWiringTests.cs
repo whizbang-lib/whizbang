@@ -142,6 +142,85 @@ public class AzureServiceBusTransportLivenessWiringTests {
       .Because("Track-on-subscribe is the baseline: a subscription that never receives while backlog exists is stalled from birth");
   }
 
+  // ===== A message stuck while its subscription keeps receiving others (#3462) =====
+
+  /// <summary>
+  /// Every receive path says which message it received: receiving the suspected one ends the suspicion, and receiving
+  /// another one does not.
+  /// </summary>
+  [Test]
+  [Arguments(true, true)]
+  [Arguments(true, false)]
+  [Arguments(false, true)]
+  [Arguments(false, false)]
+  public async Task EveryReceivePath_OnlyTheSuspectedMessageEndsTheSuspicionAsync(bool enableSessions, bool batch) {
+    await Assert.That(await _recoveriesAfterReceivingAsync(enableSessions, batch, sequenceNumber: 1)).IsEqualTo(0)
+      .Because("the suspected message was received here, so it is being handled");
+    await Assert.That(await _recoveriesAfterReceivingAsync(enableSessions, batch, sequenceNumber: 2)).IsEqualTo(1)
+      .Because("another message received says nothing about the one that is stuck");
+  }
+
+  /// <summary>
+  /// A subscription recovered while it is receiving is reported for replacement once, and nothing is settled on the
+  /// message it is handling: the handler finishes and completes it.
+  /// </summary>
+  [Test]
+  public async Task StalledSubscription_StillHandlingAnotherMessage_IsReportedOnceAndTheMessageCompletesAsync() {
+    var (transport, client, time, recoveryCalls) = _createTransport(enableSessions: true);
+    var handling = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+    var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+    var subscription = await transport.SubscribeBatchAsync(
+      (_, _) => { handling.TrySetResult(); return release.Task; }, _destination(), new TransportBatchOptions());
+    var reported = 0;
+    subscription.OnDisconnected += (_, _) => reported++;
+    time.Advance(_pastThreshold);
+    await transport.LivenessWatchdog!.ProbeAsync();
+    time.Advance(_confirmation);
+    var receiver = new RecordingTransportSessionReceiver();
+    var delivery = client.LastSessionProcessor!.RaiseSessionMessageAsync(
+      AsbTransportTestData.SessionArgs(
+        AsbTransportTestData.EnvelopeMessage(AsbTransportTestData.CreateEnvelope(), sequenceNumber: 2), receiver));
+    await handling.Task;
+
+    await transport.LivenessWatchdog.ProbeAsync();
+    await transport.LivenessWatchdog.ProbeAsync();
+    release.SetResult();
+    await delivery;
+
+    await Assert.That(reported).IsEqualTo(1);
+    await Assert.That(recoveryCalls).IsEmpty();
+    await Assert.That(receiver.Completed).Count().IsEqualTo(1);
+    await Assert.That(receiver.Abandoned).IsEmpty();
+    await Assert.That(receiver.DeadLettered).IsEmpty();
+  }
+
+  /// <summary>
+  /// Suspects message 1, receives <paramref name="sequenceNumber"/> through the given path, lets the confirmation time
+  /// pass and returns how many recoveries the next sweep made.
+  /// </summary>
+  private static async Task<int> _recoveriesAfterReceivingAsync(bool enableSessions, bool batch, long sequenceNumber) {
+    var (transport, client, time, recoveryCalls) = _createTransport(enableSessions);
+    if (batch) {
+      await transport.SubscribeBatchAsync((_, _) => Task.CompletedTask, _destination(), new TransportBatchOptions());
+    } else {
+      await transport.SubscribeAsync((_, _, _) => Task.CompletedTask, _destination());
+    }
+    time.Advance(_pastThreshold);
+    await transport.LivenessWatchdog!.ProbeAsync();
+    time.Advance(_confirmation);
+
+    var message = AsbTransportTestData.EnvelopeMessage(AsbTransportTestData.CreateEnvelope(), sequenceNumber: sequenceNumber);
+    if (enableSessions) {
+      await client.LastSessionProcessor!.RaiseSessionMessageAsync(
+        AsbTransportTestData.SessionArgs(message, new RecordingTransportSessionReceiver()));
+    } else {
+      await client.LastProcessor!.RaiseMessageAsync(
+        AsbTransportTestData.MessageArgs(message, new RecordingTransportReceiver()));
+    }
+    await transport.LivenessWatchdog.ProbeAsync();
+    return recoveryCalls.Count;
+  }
+
   // ===== A paused subscription is not a stall (#2406) =====
 
   /// <summary>
@@ -243,9 +322,10 @@ public class AzureServiceBusTransportLivenessWiringTests {
     time.Advance(_pastThreshold);
     await transport.LivenessWatchdog!.ProbeAsync();
     time.Advance(_confirmation);
+    // The fake broker has the same oldest message on both; the busy subscription is the one that receives it.
     await busyProcessor.RaiseSessionMessageAsync(
       AsbTransportTestData.SessionArgs(
-        AsbTransportTestData.EnvelopeMessage(AsbTransportTestData.CreateEnvelope()),
+        AsbTransportTestData.EnvelopeMessage(AsbTransportTestData.CreateEnvelope(), sequenceNumber: 1),
         new RecordingTransportSessionReceiver()));
     await transport.LivenessWatchdog.ProbeAsync();
 

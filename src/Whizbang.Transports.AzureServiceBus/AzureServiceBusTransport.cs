@@ -435,9 +435,16 @@ public partial class AzureServiceBusTransport : ITransport, ITransportWithRecove
   /// handling alone. A caller that does not listen for disconnects can only be told through the recovery handler, which
   /// re-establishes everything. A subscription the application has disposed is left as it is.
   /// </summary>
+  /// <remarks>
+  /// The subscription may still be receiving other messages (#3462). It is replaced whole all the same: the SDK gives no
+  /// way to close one session from outside its handler, and the broker does not say which session is stuck. Nothing in
+  /// flight is lost: the processor is stopped first, which waits for its handlers, and a message they could not complete
+  /// is delivered again.
+  /// </remarks>
   /// <docs>messaging/transports/azure-service-bus#receive-liveness</docs>
   /// <tests>tests/Whizbang.Transports.AzureServiceBus.Tests/AzureServiceBusTransportLivenessWiringTests.cs:StalledSubscription_WithADisconnectListener_IsTheOnlyOneReportedAsync</tests>
   /// <tests>tests/Whizbang.Transports.AzureServiceBus.Tests/AzureServiceBusTransportLivenessWiringTests.cs:DisposedSubscription_SilentWithABacklog_IsNotRecoveredAsync</tests>
+  /// <tests>tests/Whizbang.Transports.AzureServiceBus.Tests/AzureServiceBusTransportLivenessWiringTests.cs:StalledSubscription_StillHandlingAnotherMessage_IsReportedOnceAndTheMessageCompletesAsync</tests>
   private Task _recoverStalledSubscriptionAsync(string topicName, string subscriptionName) {
     if (_watchedSubscriptions.TryGetValue((topicName, subscriptionName), out var subscription)) {
       if (!subscription.IsActive) {
@@ -445,7 +452,7 @@ public partial class AzureServiceBusTransport : ITransport, ITransportWithRecove
       }
       if (subscription.HasDisconnectListener) {
         subscription.RaiseDisconnected(
-          $"Service Bus processor for {topicName}/{subscriptionName} stopped receiving without an error while messages are waiting",
+          $"Service Bus processor for {topicName}/{subscriptionName} left a waiting message unreceived and reported no error",
           exception: null);
         return Task.CompletedTask;
       }
@@ -1286,7 +1293,7 @@ public partial class AzureServiceBusTransport : ITransport, ITransportWithRecove
     AzureServiceBusSubscription subscription = null!;
     (var sessionProcessor, subscription) = _createGovernedSessionProcessor(topicName, subscriptionName, destination, processor => {
       processor.ProcessMessageAsync += args => {
-        LivenessWatchdog?.RecordActivity(topicName, subscriptionName);
+        LivenessWatchdog?.RecordActivity(topicName, subscriptionName, args.Message.SequenceNumber);
         _recordArrival(args.Message, destination, topicName, subscriptionName);
         return _handleSessionBatchMessageAsync(args, batchHandler, destination, subscription);
       };
@@ -1743,7 +1750,7 @@ public partial class AzureServiceBusTransport : ITransport, ITransportWithRecove
 
     // Non-blocking: enqueue to collector, return immediately
     processor.ProcessMessageAsync += args => {
-      LivenessWatchdog?.RecordActivity(topicName, subscriptionName);
+      LivenessWatchdog?.RecordActivity(topicName, subscriptionName, args.Message.SequenceNumber);
       _recordArrival(args.Message, destination, topicName, subscriptionName);
       if (!subscription.IsActive) {
         _logReturnedUnsettled(args.Message, destination, AsbReceiveLog.PAUSED_OR_DISPOSED);
@@ -1911,7 +1918,7 @@ public partial class AzureServiceBusTransport : ITransport, ITransportWithRecove
         AzureServiceBusSubscription sessionSubscription = null!;
         (var sessionProcessor, sessionSubscription) = _createGovernedSessionProcessor(topicName, subscriptionName, destination, processor => {
           processor.ProcessMessageAsync += async args => {
-            LivenessWatchdog?.RecordActivity(topicName, subscriptionName);
+            LivenessWatchdog?.RecordActivity(topicName, subscriptionName, args.Message.SequenceNumber);
             _recordArrival(args.Message, destination, topicName, subscriptionName);
             if (!sessionSubscription.IsActive) {
               _logReturnedUnsettled(args.Message, destination, AsbReceiveLog.PAUSED_OR_DISPOSED);
@@ -1954,7 +1961,7 @@ public partial class AzureServiceBusTransport : ITransport, ITransportWithRecove
         _watchWhileActive(subscription, topicName, subscriptionName);
 
         processor.ProcessMessageAsync += async args => {
-          LivenessWatchdog?.RecordActivity(topicName, subscriptionName);
+          LivenessWatchdog?.RecordActivity(topicName, subscriptionName, args.Message.SequenceNumber);
           _recordArrival(args.Message, destination, topicName, subscriptionName);
           if (!subscription.IsActive) {
             _logReturnedUnsettled(args.Message, destination, AsbReceiveLog.PAUSED_OR_DISPOSED);

@@ -424,8 +424,9 @@ public class AzureServiceBusOptions {
   /// </para>
   /// <para>
   /// <b>Detection:</b> every <see cref="ReceiveLivenessProbeInterval"/>, subscriptions that
-  /// have not received a message for <see cref="ReceiveLivenessSilenceThreshold"/> are checked
-  /// against the admin plane. Silence with an empty backlog is healthy idle. Silence with messages
+  /// have not received a message for <see cref="ReceiveLivenessSilenceThreshold"/>, and the others
+  /// once per <see cref="ReceiveLivenessBusyCheckInterval"/>, are checked
+  /// against the admin plane. An empty backlog is healthy. A message that is
   /// waiting is suspected, because the message may have just arrived or another instance may be
   /// handling it; it is a stall when the same message is still the oldest one waiting after
   /// <see cref="ReceiveLivenessStallConfirmation"/>. The transport then replaces that subscription
@@ -465,7 +466,7 @@ public class AzureServiceBusOptions {
   public TimeSpan ReceiveLivenessSilenceThreshold { get; set; } = TimeSpan.FromMinutes(5);
 
   /// <summary>
-  /// How long the same message must stay the oldest one waiting on a silent subscription before the watchdog judges the
+  /// How long the same message must stay the oldest one waiting on a subscription before the watchdog judges the
   /// subscription stalled and replaces it.
   /// Default: not set, which uses the longest a receiver can hold a message:
   /// <see cref="MaxAutoLockRenewalDuration"/> + <see cref="SubscriptionLockDuration"/>, 10 minutes with their defaults.
@@ -492,6 +493,32 @@ public class AzureServiceBusOptions {
   /// <tests>tests/Whizbang.Transports.AzureServiceBus.Component.Tests/AzureServiceBusTransportUnitTests.cs:ReceiveLivenessStallConfirmation_DefaultsToTheLongestHoldAsync</tests>
   /// <tests>tests/Whizbang.Transports.AzureServiceBus.Component.Tests/ReceiveLivenessWatchdogTests.cs:ProbeAsync_BacklogStaysPastTheConfirmationTime_RecoversAtTheDocumentedDelayAsync</tests>
   public TimeSpan? ReceiveLivenessStallConfirmation { get; set; }
+
+  /// <summary>
+  /// How often the watchdog checks the oldest waiting message of a subscription that keeps receiving, so a message that
+  /// is stuck while others are received is found too.
+  /// Default: 5 minutes
+  /// </summary>
+  /// <remarks>
+  /// <para>
+  /// A subscription that is never silent for <see cref="ReceiveLivenessSilenceThreshold"/> would otherwise never be
+  /// checked. Each check costs one admin-plane count and one peek. It is made by the first sweep
+  /// (<see cref="ReceiveLivenessProbeInterval"/>) after this interval, so a busy, healthy subscription is read about 12
+  /// times an hour with the defaults, as an idle one is.
+  /// </para>
+  /// <para>
+  /// <b>Detection delay:</b> a message that is stuck while others are received has its subscription replaced at the latest
+  /// this interval plus <see cref="ReceiveLivenessStallConfirmation"/>, and two probe intervals, after it became the
+  /// oldest one waiting: 17 minutes with the defaults.
+  /// </para>
+  /// <para>Must be more than zero. To check receiving subscriptions less often, set a longer time.</para>
+  /// </remarks>
+  /// <docs>messaging/transports/azure-service-bus#receive-liveness</docs>
+  /// <tests>tests/Whizbang.Transports.AzureServiceBus.Component.Tests/AzureServiceBusTransportUnitTests.cs:ReceiveLivenessBusyCheckInterval_DefaultsToFiveMinutesAsync</tests>
+  /// <tests>tests/Whizbang.Transports.AzureServiceBus.Component.Tests/ReceiveLivenessWatchdogTests.cs:ProbeAsync_NeverSilentWithAStuckMessage_RecoversAtTheDocumentedDelayAsync</tests>
+  /// <tests>tests/Whizbang.Transports.AzureServiceBus.Component.Tests/ReceiveLivenessWatchdogTests.cs:ProbeAsync_BusyHealthySubscription_ReadsTheBrokerOncePerBusyCheckIntervalAsync</tests>
+  /// <tests>tests/Whizbang.Transports.AzureServiceBus.Component.Tests/ReceiveLivenessWatchdogTests.cs:Constructor_BusyCheckIntervalNotPositive_ThrowsNamingTheOptionAsync</tests>
+  public TimeSpan ReceiveLivenessBusyCheckInterval { get; set; } = TimeSpan.FromMinutes(5);
 
   #endregion
 

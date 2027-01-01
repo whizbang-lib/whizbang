@@ -487,6 +487,7 @@ Whizbang:Transports:AzureServiceBus:MaxRetryDelay=00:02:00
 Whizbang:Transports:AzureServiceBus:OpsRateWarningThresholdPerSecond=100
 Whizbang:Transports:AzureServiceBus:PrefetchCount=50
 Whizbang:Transports:AzureServiceBus:PublishMaxConcurrency=200
+Whizbang:Transports:AzureServiceBus:ReceiveLivenessBusyCheckInterval=00:05:00
 Whizbang:Transports:AzureServiceBus:ReceiveLivenessProbeInterval=00:01:00
 Whizbang:Transports:AzureServiceBus:ReceiveLivenessSilenceThreshold=00:05:00
 Whizbang:Transports:AzureServiceBus:RetryIndefinitely=true
