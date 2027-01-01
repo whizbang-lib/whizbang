@@ -26,7 +26,7 @@ namespace Whizbang.Core.Messaging;
 /// <item><description>Route.Local() - invokes in-process receptors only</description></item>
 /// <item><description>Route.Outbox() - writes to outbox for cross-service delivery only</description></item>
 /// <item><description>Route.Both() - does both local invocation and outbox write</description></item>
-/// <item><description>Unwrapped messages - uses [DefaultRouting] attribute or system default (Outbox)</description></item>
+/// <item><description>Unwrapped messages - uses [DefaultRouting] attribute or system default (Both: local receptors and the outbox)</description></item>
 /// </list>
 /// <para>
 /// <b>Note:</b> The dispatcher is resolved lazily to avoid circular dependency issues since
