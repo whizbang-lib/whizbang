@@ -289,6 +289,7 @@ internal static class ThreadAllocationMeter {
 /// <param name="RunsAlone">Whether the current test runs alone, with no other test running at the same time.</param>
 /// <param name="ResolverCompilationOff">Whether the dependency injection container's dynamic engine is off.</param>
 /// <param name="TieredCompilationOff">Whether the process runs with tiered compilation off.</param>
+/// <param name="BackgroundCollectionsOff">Whether the process never collects in the background.</param>
 /// <param name="AllocatedBytes">The bytes allocated so far on the measuring thread.</param>
 /// <param name="CompiledMethods">The methods compiled so far on the measuring thread.</param>
 /// <param name="Collect">Runs a full, blocking collection, confirmed to have collected.</param>
@@ -301,6 +302,7 @@ internal sealed record MeterRuntime(
     Func<bool> RunsAlone,
     Func<bool> ResolverCompilationOff,
     Func<bool> TieredCompilationOff,
+    Func<bool> BackgroundCollectionsOff,
     Func<long> AllocatedBytes,
     Func<long> CompiledMethods,
     Action Collect,
@@ -323,6 +325,7 @@ internal sealed record MeterRuntime(
     static () => RunsAloneIn(TestContext.Current),
     static () => AppContext.TryGetSwitch("Microsoft.Extensions.DependencyInjection.DisableDynamicEngine", out var off) && off,
     static () => AppContext.TryGetSwitch("System.Runtime.TieredCompilation", out var tiered) && !tiered,
+    static () => AppContext.TryGetSwitch("System.GC.Concurrent", out var concurrent) && !concurrent,
     GC.GetAllocatedBytesForCurrentThread,
     static () => System.Runtime.JitInfo.GetCompiledMethodCount(currentThread: true),
     static () => CollectConfirmed(GC.Collect),
