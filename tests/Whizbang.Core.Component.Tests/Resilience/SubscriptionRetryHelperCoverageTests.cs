@@ -29,7 +29,8 @@ public class SubscriptionRetryHelperCoverageTests {
   // transport that is going away, instead of unwinding immediately.
   [Test]
   public async Task SubscribeWithRetryAsync_TransportThrowsOperationCanceled_PropagatesWithoutRetryingAsync() {
-    var transport = new ThrowingTransport(new OperationCanceledException("simulated shutdown"));
+    using var stopping = new CancellationTokenSource();
+    var transport = new ThrowingTransport(new OperationCanceledException("simulated shutdown"), stopping.Cancel);
     var destination = new TransportDestination("coverage-topic");
     var state = new SubscriptionState(destination);
     var options = new SubscriptionResilienceOptions {
@@ -40,12 +41,33 @@ public class SubscriptionRetryHelperCoverageTests {
 
     await Assert.That(() => SubscriptionRetryHelper.SubscribeWithRetryAsync(
         transport, destination, _noOpHandler(), new TransportBatchOptions(), state, options,
-        NullLogger.Instance, CancellationToken.None))
+        NullLogger.Instance, stopping.Token))
       .Throws<OperationCanceledException>()
       .Because("cancellation must propagate immediately out of the catch that rethrows it, not fall into the retry catch below it");
 
     await Assert.That(transport.SubscribeCallCount).IsEqualTo(1)
       .Because("a canceled attempt must not be retried — exactly one call means the catch rethrew instead of looping back to subscribe again");
+  }
+
+  /// <summary>
+  /// #3445: a subscribe that ends canceled while nobody is stopping (an attempt the transport gave up on) is a failed
+  /// attempt. Taken for the stop, it ended the retries, and after a disconnect the subscription was never made again.
+  /// </summary>
+  [Test]
+  public async Task SubscribeWithRetryAsync_TransportCancelsWithoutAStop_TriesAgainAsync() {
+    var transport = new ThrowingTransport(new OperationCanceledException("the attempt was given up on"));
+    var state = new SubscriptionState(new TransportDestination("coverage-topic"));
+    var options = new SubscriptionResilienceOptions {
+      InitialRetryAttempts = 3,
+      InitialRetryDelay = TimeSpan.FromMilliseconds(1),
+      RetryIndefinitely = false
+    };
+
+    await SubscriptionRetryHelper.SubscribeWithRetryAsync(
+      transport, state.Destination, _noOpHandler(), new TransportBatchOptions(), state, options, NullLogger.Instance, CancellationToken.None);
+
+    await Assert.That(transport.SubscribeCallCount).IsEqualTo(3);
+    await Assert.That(state.Status).IsEqualTo(SubscriptionStatus.Failed).Because("its attempts ran out, as any failure's would");
   }
 
   // If a reconnection attempt's own failure were swallowed instead of logged, an operator watching
@@ -78,7 +100,7 @@ public class SubscriptionRetryHelperCoverageTests {
     await Assert.That(Message).Contains(destination.Address);
   }
 
-  private sealed class ThrowingTransport(Exception exceptionToThrow) : ITransport {
+  private sealed class ThrowingTransport(Exception exceptionToThrow, Action? onSubscribe = null) : ITransport {
     public int SubscribeCallCount { get; private set; }
     public bool IsInitialized => true;
     public TransportCapabilities Capabilities => TransportCapabilities.PublishSubscribe;
@@ -97,6 +119,7 @@ public class SubscriptionRetryHelperCoverageTests {
         TransportBatchOptions batchOptions,
         CancellationToken cancellationToken = default) {
       SubscribeCallCount++;
+      onSubscribe?.Invoke();
       throw exceptionToThrow;
     }
 

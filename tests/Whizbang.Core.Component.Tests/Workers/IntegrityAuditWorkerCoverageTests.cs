@@ -48,16 +48,6 @@ public class IntegrityAuditWorkerCoverageTests {
     }
   }
 
-  /// <summary>A coordinator whose claim always throws <see cref="OperationCanceledException"/>.</summary>
-  private sealed class CanceledMidCycleCoordinator : NoOpWorkCoordinator, IWorkCoordinator {
-    public int ClaimCalls { get; private set; }
-
-    public Task<bool> TryClaimIntegrityAuditCycleAsync(TimeSpan claimWindow, CancellationToken cancellationToken = default) {
-      ClaimCalls++;
-      throw new OperationCanceledException("audit cycle canceled mid-claim");
-    }
-  }
-
   /// <summary>A coordinator whose claim always throws a non-cancellation exception, signaling
   /// once it has been called a second time (proof the loop survived the first failure).</summary>
   private sealed class RepeatedlyFailingCoordinator(TaskCompletionSource secondCallSignal) : NoOpWorkCoordinator, IWorkCoordinator {
@@ -75,35 +65,6 @@ public class IntegrityAuditWorkerCoverageTests {
   // ── ExecuteAsync lifecycle: the schema-gate exit ────────────────────────
 
   // ── ExecuteAsync's main loop: the two exception exits ───────────────────
-
-  /// <summary>
-  /// If this regressed to swallowing a mid-cycle cancellation and looping again instead of
-  /// breaking, a shutdown in progress would keep firing audit cycles instead of winding down.
-  /// </summary>
-  [Test]
-  [Timeout(30000)]
-  public async Task ExecuteAsync_AuditCoreCanceledMidCycle_BreaksTheLoopWithoutFaultingAsync(CancellationToken testToken) {
-    var coordinator = new CanceledMidCycleCoordinator();
-    var worker = _buildWorker(coordinator, new StreamIntegrityOptions {
-      AuditEnabled = true,
-      AuditOnStartup = false,
-      AuditIntervalMinutes = 0,
-    });
-
-    using var cts = new CancellationTokenSource();
-    await worker.StartAsync(cts.Token);
-    var executeTask = worker.ExecuteTask;
-    await executeTask!.WaitAsync(TimeSpan.FromSeconds(5), testToken).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
-    await worker.StopAsync(CancellationToken.None);
-
-    await Assert.That(executeTask.IsCompleted).IsTrue()
-      .Because("a mid-cycle cancellation must let the loop exit promptly");
-    await Assert.That(executeTask.IsFaulted).IsFalse()
-      .Because("a canceled cycle ending ExecuteAsync as a fault would read as a crash on an ordinary shutdown");
-    await Assert.That(coordinator.ClaimCalls).IsEqualTo(1)
-      .Because("the cancellation must break the loop immediately rather than retrying — a canceled "
-             + "cycle is shutdown in progress, not a transient failure to retry past");
-  }
 
   /// <summary>
   /// If this regressed to letting a single cycle's failure end the loop, a transient store error

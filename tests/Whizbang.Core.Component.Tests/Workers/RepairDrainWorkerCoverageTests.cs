@@ -79,40 +79,6 @@ public class RepairDrainWorkerCoverageTests {
   // ── ExecuteAsync: the tick loop's two catches ──────────────────────────────
 
   [Test]
-  public async Task ExecuteAsync_TickThrowsOperationCanceled_EndsTheLoopWithoutFaultingAsync() {
-    // A cancellation surfaced from inside the tick (not necessarily the host's own shutdown
-    // token -- e.g. a downstream call with its own timeout-linked token) must end the loop
-    // quietly. If this catch/break were ever removed, the exception would escape ExecuteAsync
-    // and, under the host's default StopHost behavior, take the whole process down over what
-    // should have been a routine, contained condition.
-    var origin = TrackedGuid.New().Value;
-    var clock = new FakeTimeProvider(new DateTimeOffset(2026, 07, 13, 12, 00, 00, TimeSpan.Zero));
-    var (worker, coordinator, _) = _buildLoop(
-      new StreamIntegrityOptions { RepairMode = IntegrityRepairMode.AutoRepairCapped, RepairDrainEnabled = true, RepairDrainRatePerSecond = 10 },
-      clock, origin);
-    coordinator.ThrowOnClaim.Enqueue(new OperationCanceledException("simulated"));
-    coordinator.Eligible.Add(
-      new IntegrityRepairDrainItem(origin, "tenant-a", "Contracts.TypeA", TrackedGuid.New().Value, 1, 10));
-
-    await worker.StartAsync(CancellationToken.None);
-    for (var attempt = 0; attempt < 50 && coordinator.ClaimCalls.Count == 0; attempt++) {
-      clock.Advance(TimeSpan.FromSeconds(1));
-      await Task.Delay(10);
-    }
-    await Assert.That(coordinator.ClaimCalls.Count).IsGreaterThanOrEqualTo(1)
-      .Because("the loop must actually reach the tick for the thrown cancellation to matter");
-
-    await worker.ExecuteTask!.WaitAsync(TimeSpan.FromSeconds(10))
-      .ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
-    await Assert.That(worker.ExecuteTask.IsCompleted).IsTrue()
-      .Because("the loop must end on its own once the tick raises a cancellation, without needing an external stop");
-    await Assert.That(worker.ExecuteTask.IsFaulted).IsFalse()
-      .Because("the cancellation ends the loop cleanly rather than escaping as a fault");
-
-    await worker.StopAsync(CancellationToken.None);
-  }
-
-  [Test]
   public async Task ExecuteAsync_TickThrowsGenericException_LogsAndStillDispatchesNextTickAsync() {
     // Observed live: an unguarded per-tick exception would permanently stop the paced drain
     // until the process restarted, silently reverting to whatever discovery-side repair path
