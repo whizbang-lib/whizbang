@@ -119,6 +119,27 @@ public class LaterVersionReleaseSqlTests : EFCoreTestBase {
     await Assert.That(await _service(ctx).ReleaseReadableAsync("third", [], 0)).IsEqualTo(0);
   }
 
+  /// <summary>What waits is counted for the service's health, by what its release would look at.</summary>
+  [Test]
+  public async Task WhatWaits_IsCounted_WithTheOldestAndItsMessageAsync() {
+    await using var ctx = CreateDbContext();
+    var conn = await _openAsync(ctx);
+    await Assert.That(await _service(ctx).GetWaitingForAVersionAsync()).IsNull();
+    var oldest = new DateTimeOffset(2026, 12, 30, 8, 0, 0, TimeSpan.Zero);
+    const string HELD_AT = "UPDATE wh_dead_letters SET dead_lettered_at = @at WHERE dead_letter_id = @id";
+    await _executeAsync(conn, HELD_AT, ("id", await _seedAsync(conn, "wh_inbox", """{"v": 3}""")), ("at", oldest.AddHours(1)));
+    await _executeAsync(conn, HELD_AT, ("id", await _seedAsync(conn, "wh_perspective_events", """{"v": 3}""")), ("at", oldest));
+    foreach (var notWaiting in new[] {
+      "failure_reason = 36", "held_by_operator = TRUE", "operator_disposition = 2", "operator_disposition = 3", "recovery_status = 0",
+      "recovery_status = 3, recovered_at = NOW()",
+    }) {
+      await _executeAsync(conn, $"UPDATE wh_dead_letters SET {notWaiting}, dead_lettered_at = @at WHERE dead_letter_id = @id",
+        ("id", await _seedAsync(conn, "wh_inbox", """{"v": 3}""")), ("at", oldest.AddDays(-1)));
+    }
+
+    await Assert.That(await _service(ctx).GetWaitingForAVersionAsync()).IsEqualTo(new MessagesWaitingForAVersion(2, oldest, TYPE));
+  }
+
   // Through the interface, as the recovery worker calls it.
   private static IDeadLetterRecoveryService _service(WorkCoordinationDbContext ctx) =>
     new EFCoreDeadLetterRecoveryService<WorkCoordinationDbContext>(ctx, null);

@@ -47,7 +47,8 @@ public partial class DeadLetterRecoveryWorker(
   DeadLetterMetrics? metrics = null,
   HousekeepingCoordinator? housekeeping = null,
   Whizbang.Core.Observability.HousekeepingMetrics? metricsRollup = null,
-  TimeProvider? timeProvider = null
+  TimeProvider? timeProvider = null,
+  Whizbang.Core.Health.WaitingForAVersionState? waitingForAVersion = null
 ) : BackgroundService {
 #pragma warning restore S107
   private readonly IServiceScopeFactory _scopeFactory = ArgumentGuard.NotNull(scopeFactory);
@@ -66,6 +67,8 @@ public partial class DeadLetterRecoveryWorker(
   private readonly HousekeepingCoordinator? _housekeeping = housekeeping;
   private readonly Whizbang.Core.Observability.HousekeepingMetrics? _metricsRollup = metricsRollup;
   private readonly DeadLetterMetrics? _metrics = metrics;
+  // #3375: for the health source. Null where no health is reported, and then nothing is counted.
+  private readonly Whizbang.Core.Health.WaitingForAVersionState? _waitingForAVersion = waitingForAVersion;
   private readonly Whizbang.Core.Notifications.IWorkNotificationListener _notificationListener = notificationListener;
   // The scan backstop delay runs on this provider so tests can drive idle cycles without waiting.
   private readonly TimeProvider _timeProvider = timeProvider ?? TimeProvider.System;
@@ -545,6 +548,9 @@ public partial class DeadLetterRecoveryWorker(
       // verdicts land (probes recovered = nothing due = empty batch).
       var probes = await _evaluateCampaignsAsync(svc, ct).ConfigureAwait(false);
       await _evaluateTricklesAsync(svc, ct).ConfigureAwait(false);
+      if (_waitingForAVersion is not null) {
+        _waitingForAVersion.Waiting = await svc.GetWaitingForAVersionAsync(ct).ConfigureAwait(false);
+      }
 
       // Stack backfill: the async half of the stack contract. Bounded per scan, and the
       // C# normalizer is the SAME implementation the inline metric uses, so both halves

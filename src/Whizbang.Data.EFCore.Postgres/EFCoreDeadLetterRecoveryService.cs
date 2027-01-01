@@ -166,4 +166,8 @@ public sealed class EFCoreDeadLetterRecoveryService<TDbContext>(
   public Task<int> ReleaseReadableAsync(
       string currentGeneration, IReadOnlyCollection<MessageContract> reads, int staggerMinutes, CancellationToken ct = default) =>
     _recovery.ReleaseReadableAsync(currentGeneration, reads, staggerMinutes, ct);
+
+  /// <inheritdoc />
+  public Task<MessagesWaitingForAVersion?> GetWaitingForAVersionAsync(CancellationToken ct = default) =>
+    _recovery.GetWaitingForAVersionAsync(ct);
 }

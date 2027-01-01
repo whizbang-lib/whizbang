@@ -127,6 +127,14 @@ public interface IDeadLetterRecoveryService {
       string currentGeneration, IReadOnlyCollection<MessageContract> reads, int staggerMinutes, CancellationToken ct = default)
     => Task.FromResult(0);
 
+  /// <summary>
+  /// The messages that wait for a version this service doesn't have yet (#3375), which <see cref="ReleaseReadableAsync"/> will
+  /// release. What an operator holds isn't counted. The default, for a service that can't tell, reports none.
+  /// </summary>
+  /// <param name="ct">Cancellation token.</param>
+  /// <returns>How many wait and since when, or null when none does.</returns>
+  Task<MessagesWaitingForAVersion?> GetWaitingForAVersionAsync(CancellationToken ct = default) => Task.FromResult<MessagesWaitingForAVersion?>(null);
+
   // -------------------- Held-cohort campaign surface (P1) --------------------
   // Backing for DeadLetterRecoveryOptions.RetryHeldOnStartup. Campaigns operate on
   // HELD rows grouped by error_fingerprint; the worker orchestrates, this surface
@@ -261,6 +269,13 @@ public interface IDeadLetterRecoveryService {
   /// </summary>
   Task<int> PruneStackHistoryAsync(int retentionDays, CancellationToken ct = default);
 }
+
+/// <summary>Messages held until a build that has their version starts (#3375).</summary>
+/// <param name="Count">How many.</param>
+/// <param name="Oldest">When the first of them was held.</param>
+/// <param name="OldestMessage">The stored type name of that one.</param>
+/// <docs>operations/dead-letter-queue/recovery#a-later-version-waits-for-the-build-that-has-it</docs>
+public sealed record MessagesWaitingForAVersion(long Count, DateTimeOffset Oldest, string OldestMessage);
 
 /// <summary>A dead letter awaiting stack normalization.</summary>
 /// <docs>operations/dead-letter-queue/canary-recovery</docs>

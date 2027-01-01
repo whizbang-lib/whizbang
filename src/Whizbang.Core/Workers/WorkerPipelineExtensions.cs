@@ -137,6 +137,9 @@ public static class WorkerPipelineExtensions {
     // database, so this is what the process knows, not the state of the queue.
     services.TryAddSingleton<Whizbang.Core.Perspectives.StoredFormFailureRegistry>();
     services.AddWhizbangHealthSource<Health.StoredFormHealthSource>();
+    // #3375: what waits for a version this service doesn't have, as the recovery worker last found it.
+    services.TryAddSingleton<Health.WaitingForAVersionState>();
+    services.AddWhizbangHealthSource<Health.WaitingForAVersionHealthSource>();
 
     // Transport managed-resource health: a REAL probe when a transport is registered — the driver's
     // ITransport.CheckConnectivityAsync (RabbitMQ IConnection.IsOpen / Service Bus !IsClosed) detects a

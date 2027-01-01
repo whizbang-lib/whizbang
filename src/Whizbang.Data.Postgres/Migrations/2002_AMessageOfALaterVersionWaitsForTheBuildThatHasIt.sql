@@ -18,17 +18,21 @@
 --                                 metadata for a perspective's row. A contract without a key is that of the message's type
 --                                 name. A row that an operator holds, or that says no version, is left.
 --
+--                wh_messages_waiting_for_a_version  new: how many held rows of p_reason wait, since when, and the message of the
+--                                 oldest, for the health of the service. What an operator holds or gave up isn't counted.
+--
 --              Nothing loops: a row released is readable by its version, so a second failure is another reason's.
 --
---              Cost: called once per recovery worker start, never on a hot path. The held rows of the reason are found through
+--              Cost: the release is called once per recovery worker start and the count once per recovery scan (every ten
+--              minutes by default), never on a hot path. The held rows of the reason are found through
 --              wh_dead_letters_reason_status_idx (failure_reason, recovery_status).
 --
---              Rolling deploys: a new function, so an instance on an earlier release never calls it. That release has no rule
+--              Rolling deploys: new functions, so an instance on an earlier release never calls them. That release has no rule
 --              for reason 37 and recovers such a row under its Unknown rule.
 --
--- Reversal: reversible (the down file drops the function)
+-- Reversal: reversible (the down file drops the functions)
 -- Dependencies: 050 (wh_dead_letters), 971 (held_by_operator), 2001 (the contract in a stored event's metadata)
--- Objects: wh_release_readable_dead_letters
+-- Objects: wh_release_readable_dead_letters, wh_messages_waiting_for_a_version
 -- Constants: the double-underscore tokens in this file (for example __SCHEMA__) are substituted at apply time (README rule 12).
 
 SELECT __SCHEMA__.drop_all_overloads('wh_release_readable_dead_letters');
@@ -89,3 +93,37 @@ COMMENT ON FUNCTION __SCHEMA__.wh_release_readable_dead_letters(TEXT, INTEGER, T
   'p_reason whose stored contract (cv) names a message in p_keys at no later a version than its entry in p_versions, '
   'attempts cleared and due time staggered. Operator holds are never touched. Returns the rows released. Called on '
   'recovery worker startup beside wh_replay_held_dead_letters_for_generation.';
+
+SELECT __SCHEMA__.drop_all_overloads('wh_messages_waiting_for_a_version');
+
+-- wh_messages_waiting_for_a_version: new in 2002 (#3375).
+-- <docs>operations/dead-letter-queue/recovery#a-later-version-waits-for-the-build-that-has-it</docs>
+-- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/LaterVersionReleaseSqlTests.cs</tests>
+CREATE OR REPLACE FUNCTION __SCHEMA__.wh_messages_waiting_for_a_version(
+  p_reason INTEGER
+) RETURNS TABLE (waiting BIGINT, oldest TIMESTAMPTZ, oldest_message TEXT) AS $$
+BEGIN
+  RETURN QUERY
+  WITH held AS (
+    SELECT dl.dead_lettered_at, dl.dead_letter_id, dl.source_table, dl.message_type, dl.envelope
+    FROM __SCHEMA__.wh_dead_letters dl
+    WHERE dl.failure_reason = p_reason
+      AND dl.recovery_status = 2  -- HoldForReview
+      AND dl.recovered_at IS NULL
+      AND dl.operator_disposition NOT IN (2, 3)  -- HoldIndefinitely, MarkPermanentlyFailed
+      AND NOT dl.held_by_operator
+  ),
+  first AS (
+    SELECT h.* FROM held h ORDER BY h.dead_lettered_at, h.dead_letter_id LIMIT 1
+  )
+  SELECT (SELECT count(*) FROM held), f.dead_lettered_at, COALESCE(es.event_type, f.message_type)::TEXT
+  FROM first f
+  -- A perspective's row names only its event.
+  LEFT JOIN __SCHEMA__.wh_event_store es
+    ON f.source_table = 'wh_perspective_events' AND es.event_id = (f.envelope ->> 'event_id')::uuid;
+END;
+$$ LANGUAGE plpgsql STABLE;
+
+COMMENT ON FUNCTION __SCHEMA__.wh_messages_waiting_for_a_version(INTEGER) IS
+  'The held dead letters of p_reason that wait for a version of their message (2002, #3375): how many, since when, and the '
+  'message of the oldest. No row when none waits. What an operator holds or gave up is not counted.';
