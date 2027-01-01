@@ -4,7 +4,7 @@
 using TUnit.Core.Exceptions;
 using Whizbang.Testing.Containers;
 
-namespace Whizbang.Testing.Integration.Tests.Containers;
+namespace Whizbang.Testing.Tests.Containers;
 
 /// <summary>
 /// A suite that needs a shared container fails when Docker is there and the container does not become ready, and skips only
