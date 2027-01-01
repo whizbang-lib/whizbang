@@ -57,6 +57,7 @@ public partial class ServiceBusConsumerWorker(
   Whizbang.Core.Startup.IStartAbandonedObserver, Whizbang.Core.RunControl.IObeysRunPermit {
 #pragma warning restore S107
   private readonly ITransport _transport = ArgumentGuard.NotNull(transport);
+  private readonly LearnedNameKeeper _learnedNames = new();   // #3375
   private readonly TaskCompletionSource _subscriptionsReady = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
   /// <summary>
@@ -311,6 +312,7 @@ public partial class ServiceBusConsumerWorker(
     try { // semaphore is released in finally block
       await using var scope = _scopeFactory.CreateAsyncScope();
       var scopedProvider = scope.ServiceProvider;
+      _learnItsName(envelope, envelopeType);
       // #2091: framework control or minted traffic this service cannot use is discarded on receipt, before any work.
       if (_frameworkDiscardOnReceipt(envelope, envelopeType, scopedProvider)) {
         return;
@@ -468,6 +470,22 @@ public partial class ServiceBusConsumerWorker(
   }
 
   /// <summary>
+  /// Learns the name a service deployed first gave a message of this one (#3375), before anything asks by name. A message
+  /// under another message's name is refused: stored, it would be handled as that one, so it stays with the transport, whose
+  /// dead-letter queue has it until a build that has the names as its sender does.
+  /// </summary>
+  /// <exception cref="InvalidOperationException">The name is another message's here than the one the message says it is.</exception>
+  private static void _learnItsName(IMessageEnvelope envelope, string? envelopeType) {
+    if (envelope.Contract is null || envelopeType is null || EnvelopeTypeNameHelper.ExtractInnerTypeName(envelopeType) is not { } name) {
+      return;
+    }
+    if (LearnedMessageNames.IsAnothersName(name, envelope.Contract)) {
+      throw new InvalidOperationException(LearnedMessageNames.RefusalOf(name, envelope.Contract));
+    }
+    LearnedMessageNames.Registered.Learn(name, envelope.Contract);
+  }
+
+  /// <summary>
   /// Serializes envelope to InboxMessage and flushes through work coordinator for deduplication.
   /// </summary>
   private async Task<List<InboxWork>> _serializeAndDeduplicateAsync(
@@ -481,6 +499,10 @@ public partial class ServiceBusConsumerWorker(
       scopedProvider.GetService<TransportMetrics>()?.InboxMessagesDiscarded.Add(1,
         new KeyValuePair<string, object?>("reason", discardedOnReceive),
         new KeyValuePair<string, object?>("message_type", newInboxMessage.MessageType));
+    }
+    // #3375: a renamed message's name first, so what applies the message is queued for it.
+    if (scopedProvider.GetService<IWorkCoordinator>() is { } store) {
+      await _learnedNames.KeepAsync([newInboxMessage], store, ct).ConfigureAwait(false);
     }
     strategy.QueueInboxMessage(newInboxMessage);
     LogBeforeFlush(_logger, newInboxMessage.MessageId, newInboxMessage.IsEvent, newInboxMessage.StreamId);

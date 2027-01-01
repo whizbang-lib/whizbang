@@ -418,6 +418,13 @@ public static partial class CompositeInboxFanout {
           $"Raw composite '{compositeTypeName}' carries an empty payload or type name at position {i} — the pairing cannot be preserved.",
           compositeTypeName);
       }
+      // #3375: the service that answers can have renamed the event since. Learned before anything asks by name.
+      var contract = identityContracts?[i];
+      LearnedMessageNames.Registered.Learn(wireTypeName, contract);
+      if (LearnedMessageNames.IsAnothersName(wireTypeName, contract)) {
+        return new FanoutResult(
+          FanoutOutcome.Refused, [], $"Composite '{compositeTypeName}', event {i}: {LearnedMessageNames.RefusalOf(wireTypeName, contract!)}", compositeTypeName);
+      }
       if (hasConsumer is not null && !hasConsumer(wireTypeName)) {
         unsubscribed++;   // dropped before any allocation; the ordinal (i) stays the producer's position
         continue;
@@ -453,7 +460,7 @@ public static partial class CompositeInboxFanout {
         MessageId = new MessageId(childId),
         DerivationFingerprint = childFingerprint,
         Payload = payloads[i],
-        Contract = identityContracts?[i],   // #3372: its own or unknown, and never the composite's
+        Contract = contract,   // #3372: its own or unknown, and never the composite's
         Hops = childHops,
         SourceServiceId = sourceServiceId,
         SourceCommitSequence = sourceCommitSequence,

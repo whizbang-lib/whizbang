@@ -64,6 +64,7 @@ public sealed partial class InboxDispatchWorker : BackgroundService {
   internal DetachedLifecycleWork DetachedWork { get; } = new();
 
   private readonly IServiceScopeFactory _scopeFactory;
+  private readonly LearnedNameKeeper _learnedNames = new();   // #3375
   private readonly IServiceInstanceProvider _instanceProvider;
   private readonly IInboxChannelWriter _inboxChannelWriter;
   private readonly Whizbang.Core.Messaging.StreamIntegrityOptions _integrityOptions;
@@ -1257,6 +1258,10 @@ public sealed partial class InboxDispatchWorker : BackgroundService {
     var commitRequest = _buildCommitRequest(
       work, status: (int)MessageProcessingStatus.EventStored,
       newInboxMessages: children, newOutboxMessages: preFanoutOutbox);
+    // #3375: the name its origin gave an event since, before the event is stored under it.
+    if (scopeProvider.GetService<IWorkCoordinator>() is { } store) {
+      await _learnedNames.KeepAsync(children, store, ct).ConfigureAwait(false);
+    }
     var committed = await _commitCompositeAsync(commitRequest, children.Count, scopeProvider, ct).ConfigureAwait(false);
     if (committed && composite is RedeliveryComposite redelivery) {
       // #2116: a child stored under its type's true owner is not the bundle origin's to reconcile: a held copy of it

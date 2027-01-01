@@ -67,6 +67,7 @@ public partial class TransportConsumerWorker : BackgroundService, Whizbang.Core.
   private readonly LogLevel _deadLetterLevel;
 
   private readonly HashSet<string> _ownedDomains;
+  private readonly LearnedNameKeeper _learnedNames = new();   // #3375
   private readonly string? _serviceName;
   private readonly IReceptorRegistryQuery _receptorRegistry;
   private readonly IReceptorRegistry _runtimeReceptorRegistry;
@@ -789,6 +790,9 @@ public partial class TransportConsumerWorker : BackgroundService, Whizbang.Core.
       // consumer, so the claim copies it into the event store for a perspective added later to rebuild from. The shared
       // discard policy owns that decision; ReceiveConsumerGate asks it, for this worker and ServiceBusConsumerWorker alike.
       string? discardedOnReceive = null;
+      // #3375: a name nothing here has can be one a service deployed first gave a message of this one. Asked first, since
+      // every question below is asked by name.
+      _learnItsName(msg.Envelope, msg.EnvelopeType);
       var unconsumed = ReceiveConsumerGate.UnconsumedMessageType(
         msg.EnvelopeType, _receptorRegistry, _runtimeReceptorRegistry, _eventMarkerResolver, discardPolicy) is not null;
       // #2091: framework control or minted traffic this service cannot use (addressed elsewhere, or consumed by
@@ -881,6 +885,9 @@ public partial class TransportConsumerWorker : BackgroundService, Whizbang.Core.
       IServiceProvider scopedProvider,
       IWorkCoordinator workCoordinator,
       CancellationToken cancellationToken) {
+
+    // #3375: a renamed message's name first, so what applies the message is queued for it.
+    await _learnedNames.KeepAsync(inboxMessages, workCoordinator, cancellationToken).ConfigureAwait(false);
 
     // Direct INSERT into wh_inbox via store_inbox_messages; nothing else runs in the call.
     // Event storage + perspective creation happen when ClaimWorker's claim_work claims the
@@ -1203,11 +1210,27 @@ public partial class TransportConsumerWorker : BackgroundService, Whizbang.Core.
       }
       envelopeType = rehydrate.EnvelopeType;
       cleanupClaim = rehydrate.PendingCleanupClaim;
-      // Refresh the message-type tag now that we know the rehydrated identity.
+      if (rehydrate.WasRehydrated) {
+        _learnItsName(envelope, envelopeType);   // #3375: the claim named no message
+      }
+      // The message's own name, now that the claim is its body again.
       if (rehydrate.WasRehydrated && envelopeType is not null) {
         messageType = TypeNameFormatter.GetSimpleName(envelopeType);
-        messageTypeTag = new KeyValuePair<string, object?>("message_type", messageType);
       }
+    }
+
+    var (inboxMessage, unstorable) = _buildInboxRow(envelope, receivedPayload, envelopeType, messageType, discardedOnReceive, scopedProvider);
+    return (inboxMessage, inboxMessage is null ? null : cleanupClaim, unstorable);
+  }
+
+  /// <summary>The row a received message is stored as, or what makes it impossible to store, for dead-letter custody.</summary>
+  private (InboxMessage? InboxMessage, UnstorableMessage? Unstorable) _buildInboxRow(
+      IMessageEnvelope envelope, JsonElement? receivedPayload, string? envelopeType, string messageType, string? discardedOnReceive,
+      IServiceProvider scopedProvider) {
+    var failed = new KeyValuePair<string, object?>("message_type", messageType);
+    if (discardedOnReceive is null && _asAnothersName(envelope, receivedPayload, envelopeType) is { } refused) {
+      _metrics?.InboxMessagesFailed.Add(1, failed);
+      return (null, refused);
     }
 
     var inboxActivity = StartInboxActivity(envelope, messageType);
@@ -1219,7 +1242,7 @@ public partial class TransportConsumerWorker : BackgroundService, Whizbang.Core.
         LogStoredSettledOnReceive(_logger, envelope.MessageId.Value, messageType, discardedOnReceive);
         inboxMessage = inboxMessage with { DiscardedOnReceive = discardedOnReceive };
       }
-      return (inboxMessage, cleanupClaim, null);
+      return (inboxMessage, null);
     } catch (Exception ex) {
       // Never a silent skip (#915): a message that cannot become an inbox row is dead-lettered with
       // its body by the batch handler; the reflective serializer call wraps the real cause.
@@ -1227,9 +1250,9 @@ public partial class TransportConsumerWorker : BackgroundService, Whizbang.Core.
       var description = $"{TypeNameFormatter.ForLog(cause.GetType())}: {cause.Message}";
       // Not logged here: the dead-letter record logged when the message is given custody carries this exception and is
       // its one terminal record, at the configured level (#1901); a custody failure is logged with the cause instead.
-      _metrics?.InboxMessagesFailed.Add(1, messageTypeTag);
+      _metrics?.InboxMessagesFailed.Add(1, failed);
       inboxActivity?.SetStatus(ActivityStatusCode.Error, ex.Message);
-      return (null, null, new UnstorableMessage(
+      return (null, new UnstorableMessage(
         envelope.MessageId.Value, envelopeType, _custodyBody(envelope, receivedPayload, envelopeType, description),
         MessageFailureReason.SerializationError, description) { Cause = cause });
     } finally {
@@ -1317,6 +1340,27 @@ public partial class TransportConsumerWorker : BackgroundService, Whizbang.Core.
           + "loop remains unbounded for this message", observation.MessageId);
       }
     }
+  }
+
+  private static void _learnItsName(IMessageEnvelope envelope, string? envelopeType) {
+    if (envelope.Contract?.Key is not null && envelopeType is not null && EnvelopeTypeNameHelper.ExtractInnerTypeName(envelopeType) is { } name) {
+      LearnedMessageNames.Registered.Learn(name, envelope.Contract);
+    }
+  }
+
+  /// <summary>
+  /// A message under the name of one message here that says, by its key, it is another (#3375): the sender's build swapped
+  /// them. Stored, it would be handled as the one it is named after, so it is given custody instead, for a build that has
+  /// the names as the sender does.
+  /// </summary>
+  private static UnstorableMessage? _asAnothersName(IMessageEnvelope envelope, JsonElement? receivedPayload, string? envelopeType) {
+    if (envelope.Contract is null || envelopeType is null
+        || EnvelopeTypeNameHelper.ExtractInnerTypeName(envelopeType) is not { } name || !LearnedMessageNames.IsAnothersName(name, envelope.Contract)) {
+      return null;
+    }
+    var description = LearnedMessageNames.RefusalOf(name, envelope.Contract);
+    return new UnstorableMessage(envelope.MessageId.Value, envelopeType, _custodyBody(envelope, receivedPayload, envelopeType, description),
+      MessageFailureReason.WrittenByALaterVersion, description);
   }
 
   /// <summary>

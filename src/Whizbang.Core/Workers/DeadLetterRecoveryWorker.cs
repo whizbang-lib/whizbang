@@ -51,6 +51,7 @@ public partial class DeadLetterRecoveryWorker(
 ) : BackgroundService {
 #pragma warning restore S107
   private readonly IServiceScopeFactory _scopeFactory = ArgumentGuard.NotNull(scopeFactory);
+  private readonly LearnedNameKeeper _learnedNames = new();   // #3375
   private readonly DeadLetterRecoveryOptions _options = options?.Value ?? throw new ArgumentNullException(nameof(options));
   // #684: the disabled-subsystem discard must run in THIS worker too — quarantine policies
   // like PoisonRedeliveryLoop (MaxAttempts=0) hold before any dispatch, so the inbox-gate
@@ -815,6 +816,7 @@ public partial class DeadLetterRecoveryWorker(
     // The partition count every arrival is stored with: ClaimWorkerOptions is its one source (see the consumers).
     var claimOptions = scope.GetService<IOptions<ClaimWorkerOptions>>();
     var partitionCount = claimOptions is null ? new ClaimWorkerOptions().PartitionCount : claimOptions.Value.PartitionCount;
+    await _learnedNames.KeepAsync([message], coordinator, ct).ConfigureAwait(false);   // #3375
     await coordinator.StoreInboxMessagesAsync([message], partitionCount, ct).ConfigureAwait(false);
     return true;
   }
