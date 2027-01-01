@@ -23,6 +23,7 @@ namespace Whizbang.Data.Dapper.Postgres.Tests;
 /// </summary>
 /// <docs>fundamentals/work-coordinator/partition-assignment#the-intake-owner</docs>
 /// <code-under-test>src/Whizbang.Data.Postgres/Migrations/1960_AFlipStaysOpenUntilASweepHasReStampedIt.sql</code-under-test>
+/// <code-under-test>src/Whizbang.Data.Postgres/CoalesceSql.cs</code-under-test>
 [Category("Integration")]
 [System.Diagnostics.CodeAnalysis.SuppressMessage("Security", "S2077:Formatting SQL queries is security-sensitive", Justification = "Only the table, its key column and the store function vary, each one of this class's constants. Every value is a bound parameter.")]
 public class DapperIntakeRestampTests : PostgresTestBase {
@@ -82,6 +83,28 @@ public class DapperIntakeRestampTests : PostgresTestBase {
     _ = await _coordinator().ReleaseLapsedLeasesAsync(TimeSpan.FromMinutes(10));
 
     await Assert.That(await _ownerAsync(conn, table, stranded)).IsEqualTo(_b);
+  }
+
+  [Test]
+  public async Task ReleaseMatured_OfASingleWhosePartitionMovedWhileItWasParked_LeavesItToThePartitionsOwnerAsync() {
+    await using var conn = await _openAsync();
+    await _buildIntakeIndexesAsync(conn);
+    var role = await _mapModeAsync(conn);
+    var single = await _storeAsync(conn, OUTBOX, null);
+    await conn.ExecuteAsync("UPDATE wh_outbox SET coalesce_group = 'group-moved', scheduled_for = NOW() - INTERVAL '1 second' WHERE message_id = @single", new { single });
+    await _publishAsync(conn, role, [_a, _b]);
+    await _handOverAsync(conn);
+
+    var whileParked = await _ownerAsync(conn, OUTBOX, single);
+
+    var released = await _coordinator().ReleaseMaturedCoalesceAsync("group-moved");
+    var afterwards = await _ownerAsync(conn, OUTBOX, single);
+    await _claimAsync(conn, _b);
+
+    await Assert.That(whileParked).IsEqualTo(_a).Because("the flip passes over a parked single");
+    await Assert.That(released).IsEqualTo(1);
+    await Assert.That(afterwards).IsNull().Because("every claimer reads a row that names no owner");
+    await Assert.That(await _holderAsync(conn, OUTBOX, single)).IsEqualTo(_b);
   }
 
   [System.Diagnostics.CodeAnalysis.SuppressMessage("Performance", "CA1859:Use concrete types when possible for improved performance", Justification = "Deliberate: the interface is what the maintenance worker calls through, so an unimplemented member reaches its default here as it does there.")]

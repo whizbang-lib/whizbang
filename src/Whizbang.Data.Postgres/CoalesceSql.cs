@@ -161,10 +161,17 @@ internal static class CoalesceSql {
   /// The deadline degrade: clears the group and the floor of the group's matured singles, which moves them into the
   /// eligible scan so the normal pump ships them individually. Returns how many were released.
   /// </summary>
+  /// <remarks>
+  /// The intake owner is cleared with them (#3440). A flip's rewrite passes over parked singles, which are in no intake
+  /// index, so the owner stored with one may have lost its partition since, and nobody reads a former owner's range. Every
+  /// claimer reads a row that names none, and the partition's owner alone may take it.
+  /// </remarks>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/CoalesceFoldCoordinatorSqlTests.cs:ReleaseMatured_OfASingleWhosePartitionMovedWhileItWasParked_LeavesItToThePartitionsOwnerAsync</tests>
+  /// <tests>tests/Whizbang.Data.Dapper.Postgres.Tests/DapperIntakeRestampTests.cs:ReleaseMatured_OfASingleWhosePartitionMovedWhileItWasParked_LeavesItToThePartitionsOwnerAsync</tests>
   internal static async Task<int> ReleaseMaturedAsync(DbCommand cmd, string prefix, string group, CancellationToken cancellationToken) {
     cmd.CommandText = $@"
       UPDATE {prefix}wh_outbox
-      SET coalesce_group = NULL, scheduled_for = NULL
+      SET coalesce_group = NULL, scheduled_for = NULL, intake_owner = NULL
       WHERE coalesce_group = @p_group AND scheduled_for <= NOW() AND processed_at IS NULL";
     cmd.Parameters.Add(new NpgsqlParameter("p_group", group));
     return await cmd.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
