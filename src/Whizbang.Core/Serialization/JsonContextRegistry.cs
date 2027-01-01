@@ -1145,6 +1145,11 @@ public static class JsonContextRegistry {
 
   private static void _setTrialConfigure(bool value) => _inTrialConfigure = value;
 
+  // Equal to no other, whatever it wraps.
+  private sealed class TrialResolver(IJsonTypeInfoResolver inner) : IJsonTypeInfoResolver {
+    public JsonTypeInfo? GetTypeInfo(Type type, JsonSerializerOptions options) => inner.GetTypeInfo(type, options);
+  }
+
   private sealed class TrialConfigureScope(bool previous) : IDisposable {
     private readonly bool _previous = previous;
 
@@ -1188,13 +1193,11 @@ public static class JsonContextRegistry {
         // trial vacuously passes. Only the read-only path runs EnsureConfigured, which is exactly
         // the work STJ does when finalizing the real polymorphic typeinfo.
         var scratch = new JsonSerializerOptions(options);
-        // Re-wrapping the resolver is ALSO load-bearing: STJ pools caching contexts keyed by
-        // options EQUALITY, and a plain copy is equal to its source — the trial would share the
-        // REAL options' cache, deadlocking against the in-flight base build on the caller thread
-        // (which is Join-ing this one) and publishing trial placeholders into the real cache. A
-        // fresh Combine wrapper is reference-unequal, so the scratch gets a private context that
-        // dies with the trial.
-        scratch.TypeInfoResolver = JsonTypeInfoResolver.Combine(scratch.TypeInfoResolver!);
+        // A resolver of its own is ALSO load-bearing: STJ pools caching contexts keyed by options EQUALITY, and a plain copy
+        // is equal to its source — the trial would share the REAL options' cache, deadlocking against the in-flight base
+        // build on the caller thread (which is Join-ing this one) and publishing trial placeholders into the real cache.
+        // Combine is not enough: given one resolver, as a chain with a modifier on it is, it returns that one.
+        scratch.TypeInfoResolver = new TrialResolver(scratch.TypeInfoResolver!);
         scratch.MakeReadOnly();
         _ = scratch.GetTypeInfo(derivedType);
       } catch (Exception ex) when (ex is NotSupportedException or InvalidOperationException) {
