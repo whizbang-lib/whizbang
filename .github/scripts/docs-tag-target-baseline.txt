@@ -188,7 +188,6 @@ fundamentals/offloads/providers/azure-blob#emulator | no such heading on v1.0.0/
 fundamentals/perspectives/perspective-sync#callbacks | no such heading on v1.0.0/fundamentals/perspectives/perspective-sync.md
 fundamentals/perspectives/perspective-sync#stream-based | no such heading on v1.0.0/fundamentals/perspectives/perspective-sync.md
 fundamentals/perspectives/perspective-sync#tracked-events | no such heading on v1.0.0/fundamentals/perspectives/perspective-sync.md
-fundamentals/perspectives/perspectives#rebuild-events | no such heading on v1.0.0/fundamentals/perspectives/perspectives.md
 fundamentals/perspectives/perspectives#rewind-events | no such heading on v1.0.0/fundamentals/perspectives/perspectives.md
 fundamentals/perspectives/perspectives#scope-handling | no such heading on v1.0.0/fundamentals/perspectives/perspectives.md
 fundamentals/perspectives/perspectives#status-model | no such heading on v1.0.0/fundamentals/perspectives/perspectives.md
@@ -215,10 +214,6 @@ fundamentals/work-coordinator/handler-commit#bulk-path | no such heading on v1.0
 fundamentals/work-coordinator/notifications-and-pgbouncer#tcp-keepalive | no such heading on v1.0.0/fundamentals/work-coordinator/notifications-and-pgbouncer.md
 fundamentals/work-coordinator/per-stream-drain#cross-stream-parallelism | no such heading on v1.0.0/fundamentals/work-coordinator/per-stream-drain.md
 messaging/inbox-pattern#source-identity | no such heading on v1.0.0/messaging/inbox-pattern.md
-messaging/transports/azure-service-bus#batch-subscribe | no such heading on v1.0.0/messaging/transports/azure-service-bus.md
-messaging/transports/azure-service-bus#dead-lettering | no such heading on v1.0.0/messaging/transports/azure-service-bus.md
-messaging/transports/azure-service-bus#prefetch | no such heading on v1.0.0/messaging/transports/azure-service-bus.md
-messaging/transports/azure-service-bus#publish-concurrency | no such heading on v1.0.0/messaging/transports/azure-service-bus.md
 messaging/transports/azure-service-bus#transport-namespaces | no such heading on v1.0.0/messaging/transports/azure-service-bus.md
 messaging/transports/rabbitmq#batch-receive | no such heading on v1.0.0/messaging/transports/rabbitmq.md
 messaging/transports/rabbitmq#batch-subscribe | no such heading on v1.0.0/messaging/transports/rabbitmq.md

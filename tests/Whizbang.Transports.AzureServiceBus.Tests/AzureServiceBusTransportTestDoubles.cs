@@ -57,11 +57,12 @@ internal static class AsbTransportTestData {
   internal static ServiceBusReceivedMessage EnvelopeMessage(
       MessageEnvelope<TestMessage> envelope,
       int deliveryCount = 1,
-      DateTimeOffset enqueuedTime = default) {
+      DateTimeOffset enqueuedTime = default,
+      long sequenceNumber = -1) {
     var typeInfo = CombinedOptions.GetTypeInfo(typeof(MessageEnvelope<TestMessage>));
     var body = JsonSerializer.Serialize(envelope, typeInfo);
     return RawMessage(
-      body, typeof(MessageEnvelope<TestMessage>).AssemblyQualifiedName, deliveryCount, enqueuedTime);
+      body, typeof(MessageEnvelope<TestMessage>).AssemblyQualifiedName, deliveryCount, enqueuedTime, sequenceNumber);
   }
 
   /// <summary>Builds a broker message with an arbitrary body and optional EnvelopeType property.</summary>
@@ -69,7 +70,8 @@ internal static class AsbTransportTestData {
       string body,
       string? envelopeTypeName,
       int deliveryCount = 1,
-      DateTimeOffset enqueuedTime = default) {
+      DateTimeOffset enqueuedTime = default,
+      long sequenceNumber = -1) {
     var properties = new Dictionary<string, object>();
     if (envelopeTypeName is not null) {
       properties["EnvelopeType"] = envelopeTypeName;
@@ -79,6 +81,7 @@ internal static class AsbTransportTestData {
       messageId: Guid.CreateVersion7().ToString(),
       properties: properties,
       deliveryCount: deliveryCount,
+      sequenceNumber: sequenceNumber,
       enqueuedTime: enqueuedTime);
   }
 
@@ -498,7 +501,10 @@ internal sealed class RecordingTransportSessionReceiver : ServiceBusSessionRecei
   public Exception? AbandonException { get; init; }
   public Exception? DeadLetterException { get; init; }
 
-  public override string SessionId => "unit-test-session";
+  /// <summary>The session this receiver holds.</summary>
+  public string HeldSessionId { get; init; } = "unit-test-session";
+
+  public override string SessionId => HeldSessionId;
 
   public override Task CompleteMessageAsync(
     ServiceBusReceivedMessage message, CancellationToken cancellationToken = default) {

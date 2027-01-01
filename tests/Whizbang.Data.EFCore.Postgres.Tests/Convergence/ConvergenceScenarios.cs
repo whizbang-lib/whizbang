@@ -43,6 +43,10 @@ internal static class ConvergenceScenarios {
       "the held event is escalated to an operator in more than one cycle before it is placed (#3015); since #3014 the seal "
       + "no longer passes it unplaced",
       PurgedBeforePositionsKeptAsync),
+    new(STREAMS_PLACED_BY_VERIFICATION_DUE_FOR_ARCHIVING, "#3416",
+      "the cut of each stream is refused in every cycle it is tried: it waits for the origin position of an event that was "
+      + "placed by verification, which the position walk never asks for again, so the run never reaches a fixed point",
+      StreamsPlacedByVerificationDueForArchivingAsync),
     new("purged-whole-stream-held-unpositioned", "#3071",
       "the consumer holds a stream the origin purged whole before it kept positions, every event without its position, beside "
       + "another such event of the bucket in a later epoch; verified placement needs positioned neighbours and the window "
@@ -230,9 +234,28 @@ internal static class ConvergenceScenarios {
   /// stream that lived across an epoch boundary does, and no placement can be verified for it.
   /// </summary>
   public static async Task<ConvergencePair> PurgedBeforePositionsKeptAsync(
+      string connectionString, DbContextOptions<WorkCoordinationDbContext> options) =>
+    (await _purgedBeforePositionsKeptAsync("purged-before-positions-kept", connectionString, options)).Pair;
+
+  /// <summary>The #3416 scenario's name.</summary>
+  public const string STREAMS_PLACED_BY_VERIFICATION_DUE_FOR_ARCHIVING = "streams-placed-by-verification-due-for-archiving";
+
+  /// <summary>
+  /// #3416: <see cref="PurgedBeforePositionsKeptAsync"/>'s pair, whose consumer ended both item streams: each is sealed and its
+  /// disposition due, under the cut gate a sealing host runs with. Each holds one event without the origin's position, which
+  /// only verification can place, so neither can be archived before it is placed, and both must be once it is.
+  /// </summary>
+  public static async Task<ConvergencePair> StreamsPlacedByVerificationDueForArchivingAsync(
       string connectionString, DbContextOptions<WorkCoordinationDbContext> options) {
+    var (pair, streams) = await _purgedBeforePositionsKeptAsync(STREAMS_PLACED_BY_VERIFICATION_DUE_FOR_ARCHIVING, connectionString, options);
+    await EraFixtures.EndOnConsumerAsync(pair.Harness, streams, pair.Clock.GetUtcNow());
+    return pair;
+  }
+
+  private static async Task<(ConvergencePair Pair, Guid[] Streams)> _purgedBeforePositionsKeptAsync(
+      string name, string connectionString, DbContextOptions<WorkCoordinationDbContext> options) {
     string[] types = [ConvergenceEmit.TypeOf<ItemStarted>(), ConvergenceEmit.TypeOf<ItemCompleted>()];
-    var pair = await ConvergencePair.CreateAsync("purged-before-positions-kept", connectionString, options, types,
+    var pair = await ConvergencePair.CreateAsync(name, connectionString, options, types,
       o => o.MaxAuditWindowSequences = (int)WIDTH);
     var h = pair.Harness;
     await EraFixtures.UseEpochWidthAsync(h, WIDTH);
@@ -261,7 +284,7 @@ internal static class ConvergenceScenarios {
     _ = await h.DeliverAsync(delivered, withStreamVersion: true);
     _ = await h.DeliverAsync(withoutPosition, withSequence: false, withStreamVersion: true);
     await EraFixtures.PurgeBeforePositionsWereKeptAsync(h, [inEpoch, spanning]);
-    return pair;
+    return (pair, [inEpoch, spanning]);
   }
 
   /// <summary>

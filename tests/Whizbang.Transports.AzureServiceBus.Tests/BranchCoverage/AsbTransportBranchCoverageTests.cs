@@ -368,7 +368,8 @@ public class AsbTransportBranchCoverageTests {
       AsbTransportTestData.CombinedOptions,
       new AzureServiceBusOptions {
         ReceiveLivenessSilenceThreshold = TimeSpan.FromSeconds(30),
-        ReceiveLivenessStallConfirmation = TimeSpan.Zero
+        ReceiveLivenessStallConfirmation = TimeSpan.Zero,
+        ReceiveLivenessRecoverySpread = TimeSpan.Zero
       },
       logger,
       adminClient,

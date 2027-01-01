@@ -20,7 +20,7 @@ CREATE TABLE IF NOT EXISTS __STORE_NAME__ (
 );
 -- #3063: a table an earlier release created gains its life columns; the perspective-life-keys maintenance step
 -- validates the checks and swaps its key to (id, deleted_id) once no earlier release is live.
-ALTER TABLE __STORE_NAME__ ADD COLUMN IF NOT EXISTS deleted_id UUID NOT NULL DEFAULT __LIVE_KEY__;
+__ADD_LIFE_KEY_COLUMN__
 ALTER TABLE __STORE_NAME__ ADD COLUMN IF NOT EXISTS deleted_at TIMESTAMPTZ;
 #endregion
 

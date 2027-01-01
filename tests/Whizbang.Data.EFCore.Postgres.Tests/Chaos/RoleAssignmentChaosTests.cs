@@ -131,11 +131,12 @@ public class RoleAssignmentChaosTests : EFCoreTestBase {
       Host = "127.0.0.1",
       Port = proxy.Port,
       Pooling = false,
-      Timeout = 2,
+      Timeout = 0,   // a cut connection is closed at once, so nothing waits it out; a loaded server may take seconds to connect
     }.ConnectionString;
     var partitioned = await _podAsync(cancellationToken, connectionString: throughProxy);
     var other = await _podAsync(cancellationToken);
     await partitioned.PassAsync(cancellationToken);
+    await Assert.That(partitioned.Worker.Holds(ROLE)).IsTrue().Because("the partition must take the database from the role's holder");
     var lostEpoch = (await ChaosPod.EpochAsync(ConnectionString, ROLE, cancellationToken))!.Value;
     await _oweAsync(other, cancellationToken);
 

@@ -198,6 +198,8 @@ internal static class IntegrityEntryPoints {
     ["DocumentKeyRewriteStep"] = EntryPointClass.NotIntegrity(STORAGE),
     ["QueueIndexReindexStep"] = EntryPointClass.NotIntegrity(STORAGE),
     ["OnlineTableRewriteStep"] = EntryPointClass.NotIntegrity(STORAGE),
+    // #3442: repairs the indexes of this service's own tables and removes a read-model row written twice; it moves no history.
+    ["DamagedIndexRepairStep"] = EntryPointClass.NotIntegrity(STORAGE),
     ["ClaimedEmissionPruneStep"] = EntryPointClass.NotIntegrity(WORK),
     ["LockMaintenanceStep"] = EntryPointClass.NotIntegrity(FLEET),
     ["BackupTickCoordinator"] = EntryPointClass.NotIntegrity(WORK),

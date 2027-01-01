@@ -3902,11 +3902,17 @@ public class EFCoreWorkCoordinator<TDbContext>(
   /// name the catalog resolves it to. <c>squeeze_table</c> waits for its background worker, so the call has no timeout.
   /// </remarks>
   /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/OnlineTableRewriteSqlTests.cs</tests>
-  public async Task<double?> SqueezeTableAsync(string tableName, CancellationToken cancellationToken = default) {
+  public Task<double?> SqueezeTableAsync(string tableName, CancellationToken cancellationToken = default) =>
+    SqueezeTableAsync(tableName, SqueezeLockTimeouts.Default, cancellationToken);
+
+  /// <inheritdoc />
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/Squeeze/UnwrittenDefaultIndexTests.cs</tests>
+  public async Task<double?> SqueezeTableAsync(string tableName, SqueezeLockTimeouts lockTimeouts, CancellationToken cancellationToken = default) {
     TableMaintenanceSql.RequireFrameworkTable(tableName);
+    ArgumentNullException.ThrowIfNull(lockTimeouts);
 
     using var __ = _gate is null ? default : await _gate.AcquireAsync(cancellationToken).ConfigureAwait(false);
-    var qualified = BuildSchemaQualifiedName(_resolveSchema(typeof(OutboxRecord)), tableName);
+    var prefix = BuildSchemaQualifiedName(_resolveSchema(typeof(OutboxRecord)), "");
     await using var __scope = await Whizbang.Data.Postgres.CoordinatorConnectionScope.AcquireForEfCoreAsync(
         (Npgsql.NpgsqlConnection)_dbContext.Database.GetDbConnection(), cancellationToken);
     var conn = __scope.Connection;
@@ -3915,17 +3921,17 @@ public class EFCoreWorkCoordinator<TDbContext>(
     if (_schemaInitConnectionString() is { } initConnectionString) {
       await using var initConnection = new Npgsql.NpgsqlConnection(initConnectionString);
       await initConnection.OpenAsync(cancellationToken).ConfigureAwait(false);
-      squeezed = await _squeezeAndAnalyzeAsync(initConnection, qualified, tableName, cancellationToken).ConfigureAwait(false);
+      squeezed = await _squeezeAndAnalyzeAsync(initConnection, prefix, tableName, lockTimeouts, cancellationToken).ConfigureAwait(false);
     } else {
-      squeezed = await _squeezeAndAnalyzeAsync(conn, qualified, tableName, cancellationToken).ConfigureAwait(false);
+      squeezed = await _squeezeAndAnalyzeAsync(conn, prefix, tableName, lockTimeouts, cancellationToken).ConfigureAwait(false);
     }
     return squeezed ? await TableMaintenanceSql.MeasureRatioAsync(conn, tableName, _resolveSchema(typeof(OutboxRecord)), cancellationToken).ConfigureAwait(false) : null;
   }
 
   /// <summary>Checks the prerequisites, then squeezes and analyzes the table; false (and logged) when one is unmet.</summary>
   private async Task<bool> _squeezeAndAnalyzeAsync(
-      System.Data.Common.DbConnection conn, string qualified, string tableName, CancellationToken cancellationToken) {
-    if (await TableMaintenanceSql.SqueezeAndAnalyzeAsync(conn, qualified, tableName, SqueezePrerequisitesUnmet, cancellationToken)
+      System.Data.Common.DbConnection conn, string prefix, string tableName, SqueezeLockTimeouts lockTimeouts, CancellationToken cancellationToken) {
+    if (await TableMaintenanceSql.SqueezeAndAnalyzeAsync(conn, prefix, tableName, lockTimeouts, SqueezePrerequisitesUnmet, cancellationToken)
           .ConfigureAwait(false) is { } unmet) {
       EFCoreWorkCoordinatorLog.TableNotRewritten(_log, tableName, unmet);
       return false;
@@ -4037,6 +4043,58 @@ public class EFCoreWorkCoordinator<TDbContext>(
     await using var initConnection = new Npgsql.NpgsqlConnection(initConnectionString);
     await initConnection.OpenAsync(cancellationToken).ConfigureAwait(false);
     return await work(initConnection, qualified, cancellationToken).ConfigureAwait(false);
+  }
+
+  /// <inheritdoc />
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/Squeeze/UnwrittenDefaultIndexTests.cs</tests>
+  public Task<IReadOnlyList<DamagedIndex>> GetDamagedIndexesAsync(CancellationToken cancellationToken = default) =>
+    _onOwnerConnectionAsync((conn, prefix) => UnwrittenDefaultIndexes.FindAsync(conn, prefix, cancellationToken), cancellationToken);
+
+  /// <inheritdoc />
+  /// <remarks>The rebuild runs only as the table's owner; a table the role does not own is reported and left alone.</remarks>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/Squeeze/UnwrittenDefaultIndexTests.cs</tests>
+  public Task<QueueIndexRebuild> RebuildDamagedIndexAsync(DamagedIndex index, TimeSpan lockTimeout, CancellationToken cancellationToken = default) {
+    ArgumentNullException.ThrowIfNull(index);
+    return _onOwnerConnectionAsync(async (conn, prefix) => {
+      if (await TableMaintenanceSql.NotOwnedReasonAsync(conn, prefix + PgIdentifier.Quote(index.TableName), index.TableName, cancellationToken)
+            .ConfigureAwait(false) is { } notOwned) {
+        EFCoreWorkCoordinatorLog.QueueIndexNotTouched(_log, index.IndexName, QueueIndexSql.REBUILT, notOwned);
+        return new QueueIndexRebuild(null);
+      }
+      return await UnwrittenDefaultIndexes.RebuildAsync(conn, prefix, index, lockTimeout, cancellationToken).ConfigureAwait(false);
+    }, cancellationToken);
+  }
+
+  /// <inheritdoc />
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/Squeeze/UnwrittenDefaultIndexTests.cs</tests>
+  public Task<IReadOnlyList<Guid>> GetDuplicatedStreamsAsync(
+      DamagedIndex index, Guid after, int limit, CancellationToken cancellationToken = default) {
+    ArgumentNullException.ThrowIfNull(index);
+    return _onOwnerConnectionAsync((conn, prefix) => UnwrittenDefaultIndexes.DuplicatedStreamsAsync(conn, prefix, index, after, limit, cancellationToken), cancellationToken);
+  }
+
+  /// <inheritdoc />
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/Squeeze/UnwrittenDefaultIndexTests.cs</tests>
+  public Task<int> RemoveDuplicateRowsAsync(DamagedIndex index, Guid streamId, CancellationToken cancellationToken = default) {
+    ArgumentNullException.ThrowIfNull(index);
+    return _onOwnerConnectionAsync((conn, prefix) => UnwrittenDefaultIndexes.RemoveOlderDuplicatesAsync(conn, prefix, index, streamId, cancellationToken), cancellationToken);
+  }
+
+  /// <summary>
+  /// Runs <paramref name="work"/> on the schema-initialization connection when one is configured (its role owns the
+  /// tables), otherwise on the coordinator's own, with the framework schema's prefix.
+  /// </summary>
+  private async Task<T> _onOwnerConnectionAsync<T>(
+      Func<System.Data.Common.DbConnection, string, Task<T>> work, CancellationToken cancellationToken) {
+    using var __ = _gate is null ? default : await _gate.AcquireAsync(cancellationToken).ConfigureAwait(false);
+    var prefix = BuildSchemaQualifiedName(_resolveSchema(typeof(OutboxRecord)), "");
+    if (_schemaInitConnectionString() is { } initConnectionString) {
+      return await _onSchemaInitConnectionAsync(
+        initConnectionString, prefix, (conn, schemaPrefix, _) => work(conn, schemaPrefix), cancellationToken).ConfigureAwait(false);
+    }
+    await using var __scope = await Whizbang.Data.Postgres.CoordinatorConnectionScope.AcquireForEfCoreAsync(
+        (Npgsql.NpgsqlConnection)_dbContext.Database.GetDbConnection(), cancellationToken);
+    return await work(__scope.Connection, prefix).ConfigureAwait(false);
   }
 
   /// <summary>
@@ -7336,11 +7394,28 @@ public class EFCoreWorkCoordinator<TDbContext>(
   /// <remarks>
   /// A gap is a settled, durable, stamped event, a registered perspective association for its type, no cursor for that
   /// (stream, perspective) and no pending work item: the pipeline is not on it, and never was. Each page takes its own
-  /// connection and gives it back (#3349).
+  /// connection and gives it back (#3349). An eviction record an earlier release stored too low reads as a gap, so the
+  /// records behind the page's gaps are corrected first, and the page read again when one was (#3444). Each correction
+  /// takes a record for good, so the page is read at most once more per page's worth of them.
   /// </remarks>
-  public Task<CoverageWalkPage> ReadCoverageWalkPageAsync(CoverageWalkQuery query, CancellationToken cancellationToken = default) {
+  public async Task<CoverageWalkPage> ReadCoverageWalkPageAsync(CoverageWalkQuery query, CancellationToken cancellationToken = default) {
     ArgumentNullException.ThrowIfNull(query);
-    return _withCoordinatorCommandAsync(async (cmd, schema) => {
+    CoverageWalkPage page;
+    do {
+      page = await _readCoverageWalkPageOnceAsync(query, cancellationToken).ConfigureAwait(false);
+    } while (page.Gaps.Count > 0
+             && await _correctEvictionRecordsAsync(page.Gaps, query.SettleWindow, cancellationToken).ConfigureAwait(false) > 0);
+    return page;
+  }
+
+  /// <summary>Corrects the gaps' eviction records an earlier release stored too low (#3444); returns how many it corrected.</summary>
+  private Task<int> _correctEvictionRecordsAsync(
+      IReadOnlyList<PerspectiveCoverageGap> gaps, TimeSpan settleWindow, CancellationToken cancellationToken) =>
+    _withCoordinatorCommandAsync((cmd, schema) =>
+      PerspectiveEvictionSql.CorrectEarlierRecordsAsync(cmd, schema + ".", gaps, settleWindow, cancellationToken), cancellationToken);
+
+  private Task<CoverageWalkPage> _readCoverageWalkPageOnceAsync(CoverageWalkQuery query, CancellationToken cancellationToken) =>
+    _withCoordinatorCommandAsync(async (cmd, schema) => {
       // The empty uuid, the lowest version and the empty name order before every event and pair: a walk from the beginning.
       var from = query.From
         ?? new CoverageWalkPosition(query.After?.StreamId ?? Guid.Empty, null, query.After?.PerspectiveName ?? string.Empty, []);
@@ -7359,7 +7434,6 @@ public class EFCoreWorkCoordinator<TDbContext>(
       cmd.Parameters.Add(new Npgsql.NpgsqlParameter("p_held_through", from.Held.Select(h => h.FoldsThrough).ToArray()));
       return await _readCoverageWalkPageAsync(cmd, from, cancellationToken).ConfigureAwait(false);
     }, cancellationToken);
-  }
 
   /// <summary>Runs one page of the coverage walk (#3087, #3349) and reads its rows, each a <see cref="PerspectiveCoverageGapSql.RowKind"/>.</summary>
   private static async Task<CoverageWalkPage> _readCoverageWalkPageAsync(
