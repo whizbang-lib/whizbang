@@ -115,7 +115,7 @@ public class MessageContractAnalyzer : DiagnosticAnalyzer {
       _lock(context, errors.Count > 0 || !isWhole ? new([], []) : MessageContractLockPlan.For(identified, set, mode, requireReason), types);
       return;
     }
-    foreach (var finding in MessageContractCheck.Run(identified, set.Locks, requireReason)
+    foreach (var finding in MessageContractCheck.Run(identified, set.Locks, requireReason, set.Removed)
         // A type whose message isn't known may be the one that seems gone.
         .Where(f => (errors.Count == 0 && isWhole) || f.Kind != ContractFindingKind.VersionGone)) {
       context.ReportDiagnostic(_diagnosticOf(finding, types));

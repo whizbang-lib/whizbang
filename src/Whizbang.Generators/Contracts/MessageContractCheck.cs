@@ -22,6 +22,8 @@ public enum ContractFindingKind {
   ReasonMissing = 4,
   /// <summary>The latest locked version of an event has no type any more, so its stored events can't be read.</summary>
   VersionGone = 5,
+  /// <summary>The message is recorded as removed, and a type still is one of the versions it had.</summary>
+  RemovedButThere = 6,
 }
 
 /// <summary>One thing that is wrong.</summary>
@@ -43,8 +45,10 @@ public static class MessageContractCheck {
   /// <param name="contracts">The project's messages.</param>
   /// <param name="locks">Its locks.</param>
   /// <param name="requireReason">Whether a version after the first must say why it exists.</param>
+  /// <param name="removed">The events recorded as removed.</param>
   public static IReadOnlyList<ContractFinding> Run(
-      IReadOnlyList<IdentifiedContract> contracts, IReadOnlyList<MessageContractLock> locks, bool requireReason) {
+      IReadOnlyList<IdentifiedContract> contracts, IReadOnlyList<MessageContractLock> locks, bool requireReason, IReadOnlyList<MessageContractRemoval> removed) {
+    _ = removed;
     if (locks.Count == 0) {
       return contracts.Count == 0
         ? []

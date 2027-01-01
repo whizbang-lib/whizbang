@@ -48,7 +48,7 @@ public sealed record MessageContractLockPlan(IReadOnlyList<LockWrite> Writes, IR
   /// <param name="requireReason">Whether a version after the first must say why it exists.</param>
   public static MessageContractLockPlan For(
       IReadOnlyList<IdentifiedContract> contracts, MessageContractLockSet set, ContractLockMode mode, bool requireReason) {
-    var refused = MessageContractCheck.Run(contracts, set.Locks, requireReason).Where(f => !_putsRight(mode, f.Kind)).ToList();
+    var refused = MessageContractCheck.Run(contracts, set.Locks, requireReason, set.Removed).Where(f => !_putsRight(mode, f.Kind)).ToList();
     if (refused.Count > 0) {
       return new([], refused);
     }

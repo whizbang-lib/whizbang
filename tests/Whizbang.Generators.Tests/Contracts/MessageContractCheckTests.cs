@@ -141,7 +141,7 @@ public class MessageContractCheckTests {
   private static string _run(IdentifiedContract[] contracts, params MessageContractLock[] locks) => _run(contracts, requireReason: true, locks);
 
   private static string _run(IdentifiedContract[] contracts, bool requireReason, MessageContractLock[] locks) =>
-    string.Join("; ", MessageContractCheck.Run(contracts, locks, requireReason).Select(static f => $"{f.Kind} {f.Message} {f.Version}: {f.Detail}"));
+    string.Join("; ", MessageContractCheck.Run(contracts, locks, requireReason, []).Select(static f => $"{f.Kind} {f.Message} {f.Version}: {f.Detail}"));
 
   private static IdentifiedContract _type(
       string message, int version, MessageContractShape shape, string? type = null, string? key = null, string reason = "Coupons were added") {

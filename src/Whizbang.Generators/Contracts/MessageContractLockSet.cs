@@ -18,6 +18,9 @@ public sealed record UnusableLock(string Path, ContractLockProblem Problem);
 /// <tests>tests/Whizbang.Generators.Tests/Contracts/MessageContractLockSetTests.cs</tests>
 public sealed record MessageContractLockSet(
   IReadOnlyList<MessageContractLock> Locks, IReadOnlyList<UnusableLock> Unusable, IReadOnlyDictionary<string, string> Folders) {
+  /// <summary>The events recorded as removed.</summary>
+  public IReadOnlyList<MessageContractRemoval> Removed { get; internal init; } = [];
+
   /// <summary>Reads the lock files among <paramref name="files"/>.</summary>
   /// <param name="files">Paths and texts. A file that isn't a lock file is passed over.</param>
   public static MessageContractLockSet Read(IEnumerable<KeyValuePair<string, string>> files) => Read(files, MessageContractPaths.IsLockPath);

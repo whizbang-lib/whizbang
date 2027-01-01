@@ -170,6 +170,17 @@ public class MessageContractAnalyzerTests {
 
   [Test]
   [RequiresAssemblyFiles]
+  public async Task ADeletedEventRecordedAsRemoved_Builds_AndItsClassIsRefusedWhileTheRecordIsThereAsync() {
+    var removal = ("/repo/.whizbang/contracts/TestApp.Cart/removed.json", new MessageContractRemoval("TestApp.Cart", 1, "Nobody sends it").ToJson());
+
+    await Assert.That(_ids(await _runAsync("public record Other : ICommand;", _locked(CART, "Cart"), _locked("public record Other : ICommand;", "Other", kind: "command"), removal))).IsEqualTo("");
+    var back = await _runAsync(CART, _locked(CART, "Cart"), removal);
+    await Assert.That(_ids(back)).IsEqualTo("WHIZ236");
+    await Assert.That(_text(back[0])).Contains("TestApp.Cart").And.Contains("Nobody sends it").And.Contains("whizbang contracts restore");
+  }
+
+  [Test]
+  [RequiresAssemblyFiles]
   public async Task ALockBuild_CarriesEachFile_InsteadOfTheErrorItPutsRightAsync() {
     var found = await _lockBuildAsync("new", CART + "\npublic record Pay : ICommand;");
 
