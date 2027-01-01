@@ -43,7 +43,7 @@ BeforeAll {
   # A suite that downloads the build and collects coverage from it: the steps that matter, or nothing.
   function Get-CoverageSuite([string]$Path) {
     $steps = Get-WorkflowStep $Path
-    $download = $steps | Where-Object Uses -like 'actions/download-artifact@*' | Select-Object -First 1
+    $download = $steps | Where-Object Uses -match '/download-artifact(-retry$|@)' | Select-Object -First 1
     $firstRun = $steps | Where-Object { ($_.Text -join "`n") -match 'Run-Tests\.ps1[^\n]*-ModuleCoverage' } | Select-Object -First 1
     if (-not $download -or -not $firstRun) { return }
     [pscustomobject]@{
@@ -100,7 +100,7 @@ jobs:
     $script:Download = @'
       - name: Download Build Artifacts
         if: inputs.artifact-name != ''
-        uses: actions/download-artifact@abc
+        uses: ./.github/actions/download-artifact-retry
         with:
           name: x
 '@

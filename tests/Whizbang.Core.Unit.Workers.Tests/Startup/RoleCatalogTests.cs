@@ -28,6 +28,7 @@ public class RoleCatalogTests {
 
     await Assert.That(catalog.Find(StartupDuties.MIGRATOR)?.Kind).IsEqualTo(RoleKind.Episodic);
     await Assert.That(catalog.Find(StartupDuties.MAINTAINER)?.Kind).IsEqualTo(RoleKind.Standing);
+    await Assert.That(catalog.Find(StartupDuties.LIFECYCLE_REPLAY)?.Kind).IsEqualTo(RoleKind.Episodic);
     await Assert.That(catalog.Find(CommitOrderStamperOptions.ROLE)?.Kind).IsEqualTo(RoleKind.Standing);
     await Assert.That(catalog.Find(PartitionAssignerOptions.ROLE)?.Kind).IsEqualTo(RoleKind.Standing);
     await Assert.That(catalog.Find(PerspectiveRebuildDuty.For("orders"))?.Kind).IsEqualTo(RoleKind.Episodic)

@@ -18,11 +18,10 @@ namespace Whizbang.Data.EFCore.Postgres.Tests;
 /// <summary>
 /// Deep-path tests for the envelope rehydration performed by
 /// <c>GetOrphanedLifecycleEventsAsync</c>: the JsonDocument.Parse fallbacks inside
-/// <c>_deserializeEventEnvelope</c> (missing / incompatible JsonElement type info),
+/// <c>OrphanedLifecycleEventsSql.ToEnvelope</c> (missing / incompatible JsonElement type info),
 /// the per-row catch that skips undeserializable events with a warning, the
 /// best-effort scope-to-hop restoration branches (user key, unrecognized keys,
-/// unparseable scope), and the per-event-type query catch when a required table
-/// is missing. Sabotage is injected through a wrapping IJsonTypeInfoResolver so
+/// unparseable scope), and a query that fails because a required table is missing. Sabotage is injected through a wrapping IJsonTypeInfoResolver so
 /// the real combined contexts keep serving every other type.
 /// </summary>
 /// <docs>fundamentals/events/event-store-serialization</docs>
@@ -44,7 +43,7 @@ public class EFCoreWorkCoordinatorEnvelopeFallbackTests : EFCoreTestBase {
 
     var (streamId, eventId) = await _seedOrphanAsync(connection, scope: "{\"u\":\"user-9\"}");
 
-    var orphans = await coordinator.GetOrphanedLifecycleEventsAsync(
+    var orphans = await coordinator.OrphansOfTheLastAsync(
       _orphanMap(), TimeSpan.FromHours(1));
 
     await Assert.That(orphans).Count().IsEqualTo(1);
@@ -68,7 +67,7 @@ public class EFCoreWorkCoordinatorEnvelopeFallbackTests : EFCoreTestBase {
     // events minted with no ambient security context, both land this way.
     var (_, eventId) = await _seedOrphanAsync(connection, scope: null);
 
-    var orphans = await coordinator.GetOrphanedLifecycleEventsAsync(
+    var orphans = await coordinator.OrphansOfTheLastAsync(
       _orphanMap(), TimeSpan.FromHours(1));
 
     // The event being present at all is the point. Rehydration runs inside a per-row catch that
@@ -95,7 +94,7 @@ public class EFCoreWorkCoordinatorEnvelopeFallbackTests : EFCoreTestBase {
 
     var (_, eventId) = await _seedOrphanAsync(connection, scope: "{\"other\":\"value\"}");
 
-    var orphans = await coordinator.GetOrphanedLifecycleEventsAsync(
+    var orphans = await coordinator.OrphansOfTheLastAsync(
       _orphanMap(), TimeSpan.FromHours(1));
 
     await Assert.That(orphans).Count().IsEqualTo(1);
@@ -107,7 +106,7 @@ public class EFCoreWorkCoordinatorEnvelopeFallbackTests : EFCoreTestBase {
   }
 
   // --------------------------------------------------------------------------
-  // _deserializeEventEnvelope fallbacks (sabotaged JsonElement resolution)
+  // Envelope fallbacks (sabotaged JsonElement resolution)
   // --------------------------------------------------------------------------
 
   [Test]
@@ -121,7 +120,7 @@ public class EFCoreWorkCoordinatorEnvelopeFallbackTests : EFCoreTestBase {
     var (_, eventId) = await _seedOrphanAsync(
       connection, scope: "{\"t\":\"tenant-a\"}", eventData: "{\"answer\":7}");
 
-    var orphans = await coordinator.GetOrphanedLifecycleEventsAsync(
+    var orphans = await coordinator.OrphansOfTheLastAsync(
       _orphanMap(), TimeSpan.FromHours(1));
 
     // GetTypeInfo throws NotSupportedException for JsonElement — the direct
@@ -148,7 +147,7 @@ public class EFCoreWorkCoordinatorEnvelopeFallbackTests : EFCoreTestBase {
     // Valid jsonb that is no scope in either stored format.
     var (_, eventId) = await _seedOrphanAsync(connection, scope: "[1]");
 
-    var orphans = await coordinator.GetOrphanedLifecycleEventsAsync(
+    var orphans = await coordinator.OrphansOfTheLastAsync(
       _orphanMap(), TimeSpan.FromHours(1));
 
     await Assert.That(orphans).Count().IsEqualTo(1)
@@ -170,7 +169,7 @@ public class EFCoreWorkCoordinatorEnvelopeFallbackTests : EFCoreTestBase {
 
     var (_, eventId) = await _seedOrphanAsync(connection, eventData: "{\"answer\":42}");
 
-    var orphans = await coordinator.GetOrphanedLifecycleEventsAsync(
+    var orphans = await coordinator.OrphansOfTheLastAsync(
       _orphanMap(), TimeSpan.FromHours(1));
 
     // InvalidOperationException mentioning "incompatible JsonTypeInfo" takes the
@@ -192,7 +191,7 @@ public class EFCoreWorkCoordinatorEnvelopeFallbackTests : EFCoreTestBase {
 
     var (_, eventId) = await _seedOrphanAsync(connection);
 
-    var orphans = await coordinator.GetOrphanedLifecycleEventsAsync(
+    var orphans = await coordinator.OrphansOfTheLastAsync(
       _orphanMap(), TimeSpan.FromHours(1));
 
     // An InvalidOperationException without the incompatible-type marker escapes both
@@ -207,11 +206,11 @@ public class EFCoreWorkCoordinatorEnvelopeFallbackTests : EFCoreTestBase {
   }
 
   // --------------------------------------------------------------------------
-  // Per-event-type query catch
+  // A query that fails
   // --------------------------------------------------------------------------
 
   [Test]
-  public async Task GetOrphanedLifecycleEventsAsync_CompletionsTableMissing_LogsWarningAndReturnsEmptyAsync() {
+  public async Task GetOrphanedLifecycleEventsAsync_CompletionsTableMissing_ThrowsRatherThanAnswerThereAreNoneAsync() {
     await using var dbContext = CreateDbContext();
     var connection = await _openConnectionAsync(dbContext);
     var logger = new CapturingLogger();
@@ -225,11 +224,9 @@ public class EFCoreWorkCoordinatorEnvelopeFallbackTests : EFCoreTestBase {
       await drop.ExecuteNonQueryAsync();
     }
 
-    var orphans = await coordinator.GetOrphanedLifecycleEventsAsync(
-      _orphanMap(), TimeSpan.FromHours(1));
-
-    await Assert.That(orphans).Count().IsEqualTo(0);
-    await Assert.That(logger.MessagesFor(LogLevel.Warning).Any(m => m.Contains("Failed to query orphaned lifecycle events", StringComparison.Ordinal))).IsTrue();
+    await Assert.That(async () => await coordinator.OrphansOfTheLastAsync(_orphanMap(), TimeSpan.FromHours(1)))
+      .Throws<PostgresException>()
+      .Because("an empty page would tell the replay it had read everything; the worker logs the failure and the next start replays");
   }
 
   // --------------------------------------------------------------------------

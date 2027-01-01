@@ -131,6 +131,7 @@ public abstract partial class BaseSagaService<TInit, TItemsDispatched, TItemStar
   /// <exception cref="ArgumentException"><paramref name="sagaName"/> is blank.</exception>
   /// <exception cref="ArgumentNullException"><paramref name="emitter"/>, <paramref name="options"/> or <paramref name="logger"/> is null.</exception>
   /// <docs>fundamentals/sagas/whizbang-sagas#per-item-streams-cross-pod-safe-fan-out</docs>
+  /// <tests>tests/Whizbang.Sagas.Tests/SagaServiceCollectionExtensionsTests.cs:SagaService_NoDispatcherAndNoEmitter_FailsNamingTheDispatcherAsync</tests>
   /// <tests>tests/Whizbang.Sagas.Component.Tests/SagaItemStreamNamespacePerHostTests.cs:TwoHostsWithDifferentNamespaces_EachHostsWatchdogReadsItsOwnItemsAsTerminalAsync</tests>
   /// <tests>tests/Whizbang.Sagas.Tests/BaseSagaServiceOptionsTests.cs:HandWrittenService_WithoutOptions_ThrowsAsync</tests>
   /// <tests>tests/Whizbang.Sagas.Tests/Generators/SagaGeneratedServiceOptionsTests.cs:GeneratedService_FromTheHost_SharesItsRunStateMemoryAndConfiguredTtlAsync</tests>
@@ -143,8 +144,8 @@ public abstract partial class BaseSagaService<TInit, TItemsDispatched, TItemStar
       ILogger logger) {
     ArgumentException.ThrowIfNullOrWhiteSpace(sagaName);
     _sagaName = sagaName;
-    ArgumentNullException.ThrowIfNull(emitter);
-    _emitter = emitter;
+    _emitter = emitter ?? throw new ArgumentNullException(nameof(emitter),
+      $"Saga '{sagaName}' has no {nameof(ISagaEventEmitter)} to publish through. The default one needs an {nameof(Whizbang.Core.IDispatcher)}: register the dispatcher in this host, or an emitter of its own.");
     _itemRepository = itemRepository;
     _terminalReader = terminalReader;
     ArgumentNullException.ThrowIfNull(options);

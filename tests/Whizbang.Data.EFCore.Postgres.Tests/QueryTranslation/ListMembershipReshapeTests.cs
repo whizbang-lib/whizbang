@@ -68,34 +68,36 @@ public class ListMembershipReshapeTests {
   // Reshaped
   // ========================================
 
-  /// <summary>A parameter: both forms behind the null test of the value, so the command keeps the one that answers it.</summary>
+  /// <summary>
+  /// A parameter: one form, whatever its value. A null is a list holding a JSON null, which containment answers itself.
+  /// </summary>
   [Test]
-  public async Task AParameter_IsReshapedBehindTheNullGuardAsync() {
-    var parameter = _parameter();
-    var test = _sql.Contains(_list(), _toJsonb(parameter));
+  public async Task AParameter_IsReshapedWithoutAGuardAsync() {
+    var element = _toJsonb(_parameter());
 
-    var reshaped = _reshape(test);
+    var reshaped = _reshape(_sql.Contains(_list(), element));
 
-    await Assert.That(reshaped).IsTypeOf<SqlBinaryExpression>();
-    var guard = (SqlBinaryExpression)reshaped!;
-    await Assert.That(guard.OperatorType).IsEqualTo(ExpressionType.OrElse);
-    var whenNotNull = (SqlBinaryExpression)guard.Left;
-    await Assert.That(whenNotNull.Left).IsEqualTo(
-      new SqlUnaryExpression(ExpressionType.NotEqual, parameter, typeof(bool), BoolTypeMapping.Default));
-    await Assert.That(whenNotNull.Right).IsEqualTo(_rootContainment(_toJsonb(parameter), "Tags"));
-    await Assert.That(((SqlBinaryExpression)guard.Right).Right).IsSameReferenceAs(test);
+    await Assert.That(reshaped).IsEqualTo(_rootContainment(element, "Tags"));
   }
 
-  /// <summary>A literal, cast to its own type as the provider writes it, needs no guard.</summary>
+  /// <summary>A literal, cast to its own type as the provider writes it.</summary>
   [Test]
-  public async Task ALiteral_IsReshapedWithoutAGuardAsync() {
+  public async Task ALiteral_IsReshapedAsync() {
     var literal = new SqlUnaryExpression(ExpressionType.Convert, new SqlConstantExpression("t7", typeof(string), _text), typeof(string), _text);
 
     var element = _toJsonb(literal);
 
     var reshaped = _reshape(_sql.Contains(_list(), element));
 
-    await Assert.That(reshaped).IsEqualTo(_rootContainment(element, "Tags")).Because("a literal is never null, so no guard");
+    await Assert.That(reshaped).IsEqualTo(_rootContainment(element, "Tags"));
+  }
+
+  /// <summary>A null written into the query is a list holding a JSON null (#3322).</summary>
+  [Test]
+  public async Task ALiteralNull_IsReshapedAsync() {
+    var element = _toJsonb(new SqlConstantExpression(null, typeof(string), _text));
+
+    await Assert.That(_reshape(_sql.Contains(_list(), element))).IsEqualTo(_rootContainment(element, "Tags"));
   }
 
   /// <summary>An element with no type mapping is a scalar of its type.</summary>
@@ -152,14 +154,12 @@ public class ListMembershipReshapeTests {
     await Assert.That(_reshape(_sql.Contains(_list(type: typeof(int[])), _toJsonb(negated)))).IsNull();
   }
 
-  /// <summary>A value read from the row, and a null written into the query.</summary>
+  /// <summary>A value read from the row varies per row, so no one document can be built from it.</summary>
   [Test]
-  public async Task AValueFromTheRowOrALiteralNull_IsLeftAloneAsync() {
+  public async Task AValueFromTheRow_IsLeftAloneAsync() {
     var otherColumn = new ColumnExpression("title", ALIAS, typeof(string), _text, nullable: false);
-    var literalNull = new SqlConstantExpression(null, typeof(string), _text);
 
     await Assert.That(_reshape(_sql.Contains(_list(), _toJsonb(otherColumn)))).IsNull().Because("varies per row");
-    await Assert.That(_reshape(_sql.Contains(_list(), _toJsonb(literalNull)))).IsNull().Because("[null] matches a list holding a null");
   }
 
   /// <summary>An element that is itself a list or a document: inside an array, containment of one is a subset.</summary>

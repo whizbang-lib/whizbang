@@ -25,8 +25,8 @@ public sealed class RabbitMqBindingMarkerIntegrationTests {
   [Test]
   [Timeout(120000)]
   public async Task Fence_UnboundDatabase_BindsTheBroker_AndAnotherBindingIsForeign_OnRabbitMqAsync(CancellationToken cancellationToken) {
-    await SharedRabbitMqContainer.InitializeOrSkipAsync(cancellationToken);
-    var factory = new ConnectionFactory { Uri = new Uri(SharedRabbitMqContainer.ConnectionString) };
+    await using var virtualHost = await SharedRabbitMqContainer.CreateVirtualHostAsync("binding-marker", cancellationToken: cancellationToken);
+    var factory = new ConnectionFactory { Uri = new Uri(virtualHost.ConnectionString) };
     await using var connection = await factory.CreateConnectionAsync(cancellationToken);
     var marker = new RabbitMqBindingMarker(() => connection, "Broker.Example", "svc-" + Guid.CreateVersion7().ToString("N"));
 
@@ -53,8 +53,8 @@ public sealed class RabbitMqBindingMarkerIntegrationTests {
   [Test]
   [Timeout(120000)]
   public async Task Marker_AnEmptyQueueIsNoMarker_AndABodyThatIsNotABindingIsForeignAsync(CancellationToken cancellationToken) {
-    await SharedRabbitMqContainer.InitializeOrSkipAsync(cancellationToken);
-    var factory = new ConnectionFactory { Uri = new Uri(SharedRabbitMqContainer.ConnectionString) };
+    await using var virtualHost = await SharedRabbitMqContainer.CreateVirtualHostAsync("binding-marker", cancellationToken: cancellationToken);
+    var factory = new ConnectionFactory { Uri = new Uri(virtualHost.ConnectionString) };
     await using var connection = await factory.CreateConnectionAsync(cancellationToken);
     var marker = new RabbitMqBindingMarker(() => connection, "broker.example", "svc-" + Guid.CreateVersion7().ToString("N"));
     await using var channel = await connection.CreateChannelAsync(cancellationToken: cancellationToken);

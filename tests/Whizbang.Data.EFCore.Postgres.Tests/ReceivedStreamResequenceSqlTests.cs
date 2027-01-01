@@ -33,6 +33,7 @@ public partial class ReceivedStreamResequenceSqlTests : EFCoreTestBase {
   private const string P2 = "Test.ResequencedPerspectiveTwo";
   private const string COLLECTIVE_SINK = "__collective__";
   private const int REWIND_REQUIRED = 32;
+  private const string SEEDED_TYPE = "Test.Event, Test";
   private static readonly Guid _originA = _newId();
   private static readonly Guid _originB = _newId();
 
@@ -704,10 +705,25 @@ public partial class ReceivedStreamResequenceSqlTests : EFCoreTestBase {
       insert.Parameters.Add(new NpgsqlParameter { Value = (object?)e.Origin ?? DBNull.Value, NpgsqlDbType = NpgsqlDbType.Uuid });
       insert.Parameters.Add(new NpgsqlParameter { Value = (object?)e.Sequence ?? DBNull.Value, NpgsqlDbType = NpgsqlDbType.Bigint });
       await insert.ExecuteNonQueryAsync();
+      // Its body: a rewind starts only from an event that can still be read (1880, #3464).
+      await _executeAsync(conn, "INSERT INTO wh_event_body (event_id, event_data, metadata) VALUES ($1, '{}'::jsonb, '{}'::jsonb)", e.Id);
     }
   }
 
-  private static Task _cursorAsync(NpgsqlConnection conn, Guid stream, string perspective, Guid lastEventId, long? replayedThrough = null) =>
+  /// <summary>The cursor of a perspective that reads the seeded events' type.</summary>
+  private static async Task _cursorAsync(NpgsqlConnection conn, Guid stream, string perspective, Guid lastEventId, long? replayedThrough = null) {
+    await _readsAsync(conn, perspective, SEEDED_TYPE);
+    await _unreadingCursorAsync(conn, stream, perspective, lastEventId, replayedThrough);
+  }
+
+  /// <summary>Declares that the perspective reads the type, as its service's registration does.</summary>
+  private static Task _readsAsync(NpgsqlConnection conn, string perspective, string type) =>
+    _executeAsync(conn,
+      "INSERT INTO wh_message_associations (id, message_type, association_type, target_name, service_name, normalized_message_type, created_at, updated_at) "
+      + "VALUES (gen_random_uuid(), $1, 'perspective', $2, 'resequence-svc', $1, NOW(), NOW()) ON CONFLICT DO NOTHING",
+      type, perspective);
+
+  private static Task _unreadingCursorAsync(NpgsqlConnection conn, Guid stream, string perspective, Guid lastEventId, long? replayedThrough = null) =>
     _executeAsync(conn,
       "INSERT INTO wh_perspective_cursors (stream_id, perspective_name, last_event_id, status, replayed_through_commit_sequence) VALUES ($1, $2, $3, 2, $4)",
       stream, perspective, lastEventId, (object?)replayedThrough ?? DBNull.Value);

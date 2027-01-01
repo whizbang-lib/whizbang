@@ -24,7 +24,7 @@ namespace Whizbang.Data.EFCore.Postgres.Tests;
 /// Each test seeds real rows via raw SQL, calls the coordinator method, and asserts both
 /// the returned data AND the resulting table state.
 /// </summary>
-/// <docs>fundamentals/lifecycle/lifecycle-reconciliation</docs>
+/// <docs>operations/workers/perspective-worker#startup-sequence</docs>
 [Category("Shard4")]
 public class EFCoreWorkCoordinatorLifecycleAndJanitorTests : EFCoreTestBase {
   private static readonly string[] _twoPerspectives = ["P.One", "P.Two"];
@@ -151,7 +151,7 @@ public class EFCoreWorkCoordinatorLifecycleAndJanitorTests : EFCoreTestBase {
     await _insertCursorAsync(connection, streamId, "P.Two", eventId, status: 1);
 
     var coordinator = _createCoordinator(dbContext);
-    var orphans = await coordinator.GetOrphanedLifecycleEventsAsync(
+    var orphans = await coordinator.OrphansOfTheLastAsync(
       new Dictionary<string, IReadOnlyList<string>> {
         ["Whizbang.Tests.OrphanEvent"] = _twoPerspectives
       },
@@ -186,7 +186,7 @@ public class EFCoreWorkCoordinatorLifecycleAndJanitorTests : EFCoreTestBase {
     await _insertLifecycleCompletionAsync(connection, eventId, DateTimeOffset.UtcNow);
 
     var coordinator = _createCoordinator(dbContext);
-    var orphans = await coordinator.GetOrphanedLifecycleEventsAsync(
+    var orphans = await coordinator.OrphansOfTheLastAsync(
       new Dictionary<string, IReadOnlyList<string>> {
         ["Whizbang.Tests.OrphanEvent"] = _onePerspective
       },
@@ -207,7 +207,7 @@ public class EFCoreWorkCoordinatorLifecycleAndJanitorTests : EFCoreTestBase {
     await _insertCursorAsync(connection, streamId, "P.One", eventId, status: 1);
 
     var coordinator = _createCoordinator(dbContext);
-    var orphans = await coordinator.GetOrphanedLifecycleEventsAsync(
+    var orphans = await coordinator.OrphansOfTheLastAsync(
       new Dictionary<string, IReadOnlyList<string>> {
         ["Whizbang.Tests.OrphanEvent"] = _twoPerspectives
       },
@@ -232,7 +232,7 @@ public class EFCoreWorkCoordinatorLifecycleAndJanitorTests : EFCoreTestBase {
     await _insertEventStoreRowAsync(connection, later, streamId, "Whizbang.Tests.OtherEvent", version: 2);
     await _insertCursorAsync(connection, streamId, "P.One", later, status: 1);
 
-    var orphans = await _createCoordinator(dbContext).GetOrphanedLifecycleEventsAsync(
+    var orphans = await _createCoordinator(dbContext).OrphansOfTheLastAsync(
       new Dictionary<string, IReadOnlyList<string>> { ["Whizbang.Tests.OrphanEvent"] = _onePerspective },
       TimeSpan.FromHours(1));
 
@@ -267,8 +267,8 @@ public class EFCoreWorkCoordinatorLifecycleAndJanitorTests : EFCoreTestBase {
     };
 
     var coordinator = _createCoordinator(dbContext);
-    var capped = await coordinator.GetOrphanedLifecycleEventsAsync(map, TimeSpan.FromHours(1), maxOrphans: 2);
-    var all = await coordinator.GetOrphanedLifecycleEventsAsync(map, TimeSpan.FromHours(1));
+    var capped = await coordinator.OrphansOfTheLastAsync(map, TimeSpan.FromHours(1), maxOrphans: 2);
+    var all = await coordinator.OrphansOfTheLastAsync(map, TimeSpan.FromHours(1));
 
     await Assert.That(all.Count).IsEqualTo(3)
       .Because("one set-based pass finds qualifying orphans across EVERY registered type.");
@@ -291,12 +291,12 @@ public class EFCoreWorkCoordinatorLifecycleAndJanitorTests : EFCoreTestBase {
     var coordinator = _createCoordinator(dbContext);
 
     // Branch 1: empty dictionary short-circuits before any SQL.
-    var noTypes = await coordinator.GetOrphanedLifecycleEventsAsync(
+    var noTypes = await coordinator.OrphansOfTheLastAsync(
       [], TimeSpan.FromHours(1));
     await Assert.That(noTypes).IsEmpty();
 
     // Branch 2: event type registered with zero expected perspectives is skipped.
-    var noPerspectives = await coordinator.GetOrphanedLifecycleEventsAsync(
+    var noPerspectives = await coordinator.OrphansOfTheLastAsync(
       new Dictionary<string, IReadOnlyList<string>> {
         ["Whizbang.Tests.OrphanEvent"] = []
       },
@@ -415,11 +415,11 @@ public class EFCoreWorkCoordinatorLifecycleAndJanitorTests : EFCoreTestBase {
     await _partitionCompletionsAsync(connection, "true");
     var coordinator = _createCoordinator(dbContext);
     var perspectives = new Dictionary<string, IReadOnlyList<string>> { ["Whizbang.Tests.OrphanEvent"] = _onePerspective };
-    var before = await coordinator.GetOrphanedLifecycleEventsAsync(perspectives, TimeSpan.FromHours(2));
+    var before = await coordinator.OrphansOfTheLastAsync(perspectives, TimeSpan.FromHours(2));
 
     await coordinator.RecordLifecycleCompletionAsync(eventId);
     await coordinator.RecordLifecycleCompletionAsync(eventId);
-    var after = await coordinator.GetOrphanedLifecycleEventsAsync(perspectives, TimeSpan.FromHours(2));
+    var after = await coordinator.OrphansOfTheLastAsync(perspectives, TimeSpan.FromHours(2));
 
     await Assert.That(before.Count).IsEqualTo(1);
     await Assert.That(after).IsEmpty()
@@ -509,6 +509,57 @@ public class EFCoreWorkCoordinatorLifecycleAndJanitorTests : EFCoreTestBase {
     await Assert.That(await _countAsync(connection,
       "SELECT COUNT(*) FROM wh_perspective_events WHERE stream_id = @s AND event_id = @e AND processed_at IS NULL",
       ("s", streamId), ("e", eventId))).IsEqualTo(1L).Because("the trigger is queued, so a drain pair forms and rewinds the cursor");
+  }
+
+  [Test]
+  public async Task SettleEmptyRewindAsync_ClearsTheFlagAndCompletesTheRow_UnlessTheGenerationMovedOnAsync() {
+    await using var dbContext = CreateDbContext();
+    var connection = await _openConnectionAsync(dbContext);
+    var queued = await _queuedEmptyRewindAsync(connection);
+    var streamId = queued.StreamId;
+    var coordinator = _createCoordinator(dbContext);
+    var generation = (await coordinator.GetPerspectiveCursorAsync(streamId, "A.First"))!.Generation;
+    var rewind = queued with { Generation = generation - 1 };
+
+    await Assert.That(await coordinator.SettleEmptyRewindAsync(rewind)).IsFalse();
+    await Assert.That(await _countAsync(connection, "SELECT COUNT(*) FROM wh_perspective_events WHERE stream_id = @s", ("s", streamId))).IsEqualTo(1L);
+    await Assert.That(await coordinator.SettleEmptyRewindAsync(rewind with { Generation = generation })).IsTrue();
+    await Assert.That(await _countAsync(connection, "SELECT COUNT(*) FROM wh_perspective_events WHERE stream_id = @s", ("s", streamId))).IsEqualTo(0L);
+    await Assert.That(await _countAsync(connection, "SELECT COUNT(*) FROM wh_perspective_cursors WHERE stream_id = @s AND status = 2", ("s", streamId)))
+      .IsEqualTo(1L);
+  }
+
+  [Test]
+  public async Task SettleEmptyRewindAsync_WithNoGeneration_IsNotFencedAsync() {
+    await using var dbContext = CreateDbContext();
+    var connection = await _openConnectionAsync(dbContext);
+    var rewind = await _queuedEmptyRewindAsync(connection);
+
+    await Assert.That(await _createCoordinator(dbContext).SettleEmptyRewindAsync(rewind)).IsTrue()
+      .Because("a reader that tracks no generation names none, and the store then compares none");
+
+    await Assert.That(await _countAsync(connection, "SELECT COUNT(*) FROM wh_perspective_events WHERE stream_id = @s", ("s", rewind.StreamId)))
+      .IsEqualTo(0L);
+    await Assert.That(await _countAsync(connection, "SELECT COUNT(*) FROM wh_perspective_cursors WHERE stream_id = @s AND status = 2",
+      ("s", rewind.StreamId))).IsEqualTo(1L);
+  }
+
+  /// <summary>A flagged cursor with its trigger queued and nothing for the perspective to replay, named with no generation.</summary>
+  private static async Task<Whizbang.Core.Messaging.EmptyRewind> _queuedEmptyRewindAsync(NpgsqlConnection connection) {
+    var streamId = (Guid)TrackedGuid.New();
+    var eventId = (Guid)TrackedGuid.New();
+    var workId = (Guid)TrackedGuid.New();
+    await _insertEventStoreRowAsync(connection, eventId, streamId, "T");
+    await _insertCursorAsync(connection, streamId, "A.First", eventId, status: 2 | 32, rewindTriggerEventId: eventId);
+    await using (var queue = connection.CreateCommand()) {
+      queue.CommandText = "INSERT INTO wh_perspective_events (event_work_id, stream_id, perspective_name, event_id, partition_number, status, attempts, created_at) "
+        + "VALUES (@w, @s, 'A.First', @e, 0, 1, 0, NOW())";
+      queue.Parameters.AddWithValue("w", workId);
+      queue.Parameters.AddWithValue("s", streamId);
+      queue.Parameters.AddWithValue("e", eventId);
+      await queue.ExecuteNonQueryAsync();
+    }
+    return new Whizbang.Core.Messaging.EmptyRewind(streamId, "A.First", eventId, [workId], Generation: null);
   }
 
   [Test]

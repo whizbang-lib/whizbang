@@ -127,33 +127,14 @@ public class EFCoreWorkCoordinatorQuietLoggerTests : EFCoreTestBase {
     var quiet = new CapturingLogger(enabled: false);
 
     var withQuiet = await new EFCoreWorkCoordinator<WorkCoordinationDbContext>(
-      dbContext, _sabotagedOptions(SabotageMode.ThrowUnrelated), quiet).GetOrphanedLifecycleEventsAsync(_orphanMap(), TimeSpan.FromHours(1));
+      dbContext, _sabotagedOptions(SabotageMode.ThrowUnrelated), quiet).OrphansOfTheLastAsync(_orphanMap(), TimeSpan.FromHours(1));
     var withNone = await new EFCoreWorkCoordinator<WorkCoordinationDbContext>(
-      dbContext, _sabotagedOptions(SabotageMode.ThrowUnrelated)).GetOrphanedLifecycleEventsAsync(_orphanMap(), TimeSpan.FromHours(1));
+      dbContext, _sabotagedOptions(SabotageMode.ThrowUnrelated)).OrphansOfTheLastAsync(_orphanMap(), TimeSpan.FromHours(1));
 
     await Assert.That(withQuiet).IsEmpty();
     await Assert.That(withNone).IsEmpty();
     await Assert.That(quiet.Messages).IsEmpty()
       .Because("the warning is guarded by IsEnabled(Warning); a logger with warnings off must receive nothing");
-  }
-
-  [Test]
-  public async Task GetOrphanedLifecycleEvents_QueryFailsWithQuietAndAbsentLoggers_ReturnsEmptyAsync() {
-    await using var dbContext = CreateDbContext();
-    var connection = await _openAsync(dbContext);
-    await _seedOrphanAsync(connection);
-    await using (var drop = connection.CreateCommand()) {
-      drop.CommandText = "DROP TABLE wh_lifecycle_completions CASCADE";
-      await drop.ExecuteNonQueryAsync();
-    }
-    var quiet = new CapturingLogger(enabled: false);
-
-    var withQuiet = await _coordinator(dbContext, quiet).GetOrphanedLifecycleEventsAsync(_orphanMap(), TimeSpan.FromHours(1));
-    var withNone = await _coordinator(dbContext, logger: null).GetOrphanedLifecycleEventsAsync(_orphanMap(), TimeSpan.FromHours(1));
-
-    await Assert.That(withQuiet).IsEmpty();
-    await Assert.That(withNone).IsEmpty();
-    await Assert.That(quiet.Messages).IsEmpty();
   }
 
   [Test]
@@ -167,7 +148,7 @@ public class EFCoreWorkCoordinatorQuietLoggerTests : EFCoreTestBase {
     // With JsonElement unresolvable, the payload falls back to a direct parse, and the scope
     // parse fails into its catch, which logs through the null-logger fallback.
     var orphans = await _coordinator(dbContext, logger: null, _sabotagedOptions(SabotageMode.ReturnNull))
-      .GetOrphanedLifecycleEventsAsync(_orphanMap(), TimeSpan.FromHours(1));
+      .OrphansOfTheLastAsync(_orphanMap(), TimeSpan.FromHours(1));
 
     await Assert.That(orphans).Count().IsEqualTo(1);
     await Assert.That(orphans[0].EventId).IsEqualTo(eventId);

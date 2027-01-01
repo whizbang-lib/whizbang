@@ -73,8 +73,17 @@ public enum TransportCapabilities {
   BulkPublish = 1 << 6,
 
   /// <summary>
+  /// One bulk publish may carry messages of several streams, which the transport sends in the order they are given, so each
+  /// stream keeps its order. The outbox then hands over everything for one address in one call instead of one call per
+  /// stream, which matters to a transport whose call ends with a round trip to the broker (#3369).
+  /// </summary>
+  /// <tests>tests/Whizbang.Transports.Tests/TransportCapabilitiesTests.cs:TransportCapabilities_HasMultiStreamBatchAsync</tests>
+  /// <tests>tests/Whizbang.Core.Unit.Workers.Tests/Workers/TransportPublishStrategyTests.cs:PublishBatchAsync_TransportTakesSeveralStreams_SendsThemInOneBatchInOrderAsync</tests>
+  MultiStreamBatch = 1 << 7,
+
+  /// <summary>
   /// All capabilities combined.
   /// </summary>
   /// <tests>tests/Whizbang.Transports.Tests/TransportCapabilitiesTests.cs:TransportCapabilities_AllFlag_ContainsAllCapabilitiesAsync</tests>
-  All = RequestResponse | PublishSubscribe | Streaming | Reliable | Ordered | ExactlyOnce | BulkPublish
+  All = RequestResponse | PublishSubscribe | Streaming | Reliable | Ordered | ExactlyOnce | BulkPublish | MultiStreamBatch
 }

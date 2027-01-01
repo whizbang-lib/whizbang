@@ -1,6 +1,7 @@
 // Copyright (c) whizbang-lib contributors.
 // SPDX-License-Identifier: MIT
 
+using System.Text.Json;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
@@ -29,7 +30,7 @@ namespace Whizbang.NativeAot.Integration.Tests.EFCore;
 public readonly partial struct NativeInvoiceId;
 
 /// <summary>Raises an invoice.</summary>
-public sealed record NativeInvoiceRaised([property: StreamId] Guid StreamId, NativeInvoiceId Invoice, decimal Amount) : IEvent;
+public sealed record NativeInvoiceRaised([property: StreamId] Guid StreamId, NativeInvoiceId Invoice, decimal Amount, JsonElement Terms) : IEvent;
 
 /// <summary>Pays an invoice.</summary>
 public sealed record NativeInvoicePaid([property: StreamId] Guid StreamId, string Reference) : IEvent;
@@ -41,12 +42,21 @@ public sealed record NativeInvoiceModel {
   public NativeInvoiceId Invoice { get; init; }
   public decimal Amount { get; init; }
   public string? PaidWith { get; init; }
+
+  /// <summary>A JSON value of any shape (#3210), nullable and inside a collection element.</summary>
+  public JsonElement? Terms { get; init; }
+  public List<NativeInvoiceLine> Lines { get; init; } = [];
+}
+
+/// <summary>A line of an invoice whose value's shape varies.</summary>
+public sealed record NativeInvoiceLine {
+  public JsonElement? Value { get; init; }
 }
 
 /// <summary>Folds the invoice events into <see cref="NativeInvoiceModel"/>.</summary>
 public sealed class NativeInvoicePerspective : IPerspectiveFor<NativeInvoiceModel, NativeInvoiceRaised, NativeInvoicePaid> {
   public NativeInvoiceModel Apply(NativeInvoiceModel currentData, NativeInvoiceRaised @event) =>
-    currentData with { StreamId = @event.StreamId, Invoice = @event.Invoice, Amount = @event.Amount };
+    currentData with { StreamId = @event.StreamId, Invoice = @event.Invoice, Amount = @event.Amount, Terms = @event.Terms, Lines = [new NativeInvoiceLine { Value = @event.Terms }] };
 
   public NativeInvoiceModel Apply(NativeInvoiceModel currentData, NativeInvoicePaid @event) =>
     currentData with { PaidWith = @event.Reference };
@@ -72,6 +82,7 @@ public class EFCorePerspectiveTests {
     await host.StartAsync(cancellationToken);
     try {
       await host.Services.GetRequiredService<IStartupReadySignal>().WaitForReadyAsync(cancellationToken);
+      using var terms = JsonDocument.Parse("""{"net":30,"days":[1,2]}""");
       var streamId = Guid.CreateVersion7();
       var invoice = NativeInvoiceId.From(Guid.CreateVersion7());
       var applied = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -79,7 +90,7 @@ public class EFCorePerspectiveTests {
         .Subscribe(typeof(NativeInvoicePerspective), _ => applied.TrySetResult());
 
       var dispatcher = host.Services.GetRequiredService<IDispatcher>();
-      await dispatcher.PublishAsync(new NativeInvoiceRaised(streamId, invoice, 99.95m));
+      await dispatcher.PublishAsync(new NativeInvoiceRaised(streamId, invoice, 99.95m, terms.RootElement.Clone()));
       await dispatcher.PublishAsync(new NativeInvoicePaid(streamId, "ref-1"));
 
       NativeInvoiceModel? row = null;
@@ -98,6 +109,8 @@ public class EFCorePerspectiveTests {
       await Assert.That(row.Invoice).IsEqualTo(invoice);
       await Assert.That(row.Amount).IsEqualTo(99.95m);
       await Assert.That(row.PaidWith).IsEqualTo("ref-1");
+      await Assert.That(JsonElement.DeepEquals(row.Terms!.Value, terms.RootElement)).IsTrue();
+      await Assert.That(JsonElement.DeepEquals(row.Lines[0].Value!.Value, terms.RootElement)).IsTrue();
     } finally {
       await host.StopAsync(CancellationToken.None);
     }

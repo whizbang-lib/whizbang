@@ -84,9 +84,9 @@ public partial class PackedVectorExportInventoryTests {
   private static readonly Dictionary<string, (int Count, Use Use, string Reason)> _sources = new(StringComparer.Ordinal) {
     ["src/Whizbang.Data.Postgres/ArchivedStreamHistorySql.cs"] = (1, Use.InProcess,
       "#3193: reads an archived event's commit sequence by id, never a body"),
-    ["src/Whizbang.Data.EFCore.Postgres/EFCoreWorkCoordinator.cs"] = (8, Use.Export,
+    ["src/Whizbang.Data.EFCore.Postgres/EFCoreWorkCoordinator.cs"] = (7, Use.Export,
       "the redelivery selection sends bodies to a peer (integrity repair) and to the audit rebuild, both onto the "
-      + "transport, so it reads the wire form; its other reads are the orphaned-lifecycle probe, (#3034) the window "
+      + "transport, so it reads the wire form; its other reads are (#3034) the window "
       + "fold that counts archived history, (#3054) its probe for archived rows without a place, (#3200) the "
       + "archived placed-child chunk fold, and (#2977) a backfill window's head, which read ids, flags, and positions, "
       + "never a body"),
@@ -100,7 +100,8 @@ public partial class PackedVectorExportInventoryTests {
     ["src/Whizbang.Data.Postgres/Observability/EventTypeSampleShares.cs"] = (1, Use.InProcess,
       "the catalog's row estimate, to size the event-type sample (#2912)"),
     ["src/Whizbang.Data.Postgres/OperationalTableRegistry.cs"] = (2, Use.InProcess, "names the two tables' roles"),
-    ["src/Whizbang.Data.Postgres/OrphanedLifecycleEventsSql.cs"] = (1, Use.InProcess, "reads metadata to reconcile lifecycle events"),
+    ["src/Whizbang.Data.Postgres/OrphanedLifecycleEventsSql.cs"] = (1, Use.InProcess,
+      "#3335: the lifecycle replay's read of an unfinished event, deserialized in the process that replays it"),
     ["src/Whizbang.Data.Postgres/PostgresFanoutChildRefiler.cs"] = (1, Use.InProcess,
       "deserializes typed only to read the stream id; the body is not passed on"),
     ["src/Whizbang.Data.Postgres/DataProtection/PostgresSubjectErasureStore.cs"] = (2, Use.InProcess,

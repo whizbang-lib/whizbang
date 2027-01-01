@@ -1,6 +1,8 @@
 // Copyright (c) whizbang-lib contributors.
 // SPDX-License-Identifier: MIT
 
+using Whizbang.Core;
+
 namespace Whizbang.Sagas.Models;
 
 /// <summary>
@@ -26,7 +28,28 @@ namespace Whizbang.Sagas.Models;
 /// </remarks>
 public class BaseSagaModel {
 
-  /// <summary>Saga stream id.</summary>
+  /// <summary>
+  /// The run: the saga's stream id, which a run's row is keyed by. A new row has it before any event is applied, so a
+  /// projection neither sets it nor declares an id of its own.
+  /// </summary>
+  /// <remarks>
+  /// <para>
+  /// It is the id of the stream whose events the row was folded from. Read the run's own events with a model of this type.
+  /// Events stored on the items' streams (<see cref="SagaItemStreams"/>) belong to a projection of
+  /// <see cref="SagaItemModel"/>: a run's projection that reads them folds each item's stream onto a row of its own, whose
+  /// <see cref="Id"/> is that item's stream.
+  /// </para>
+  /// <para>
+  /// A model that declares its own <c>[StreamId]</c> under this name (<c>public new Guid Id</c>) keeps it. One that declares
+  /// it under another name keeps it too, and says that it replaces this one with <c>[StreamId(Override = true)]</c>;
+  /// without that, WHIZ006 warns.
+  /// </para>
+  /// </remarks>
+  /// <docs>fundamentals/sagas/whizbang-sagas#per-item-streams-cross-pod-safe-fan-out</docs>
+  /// <tests>tests/Whizbang.Sagas.Tests/Generators/SagaModelStreamIdTests.cs:AModelThatDeclaresNoId_IsKeyedByTheBaseModelsIdAsync</tests>
+  /// <tests>tests/Whizbang.Sagas.Tests/Generators/SagaModelStreamIdTests.cs:ItemsWithAStreamEach_TheRunsRowIsKeyedByTheRunAsync</tests>
+  /// <tests>tests/Whizbang.Sagas.Tests/Generators/SagaModelStreamIdTests.cs:ARunProjectionThatReadsItemStreams_KeepsTheRunsRowApart_AndEveryIdIsItsRowsStreamAsync</tests>
+  [StreamId]
   public Guid Id { get; set; }
 
   /// <summary>Saga name (matches the value passed to <c>[Saga("Name")]</c>).</summary>

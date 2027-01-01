@@ -23,6 +23,7 @@ public sealed class ServiceBusEmulatorFixture : IAsyncDisposable {
   private readonly ContainerSetupReport _report = new("ServiceBusEmulator");
   private bool _isInitialized;
   private ServiceBusClient? _client;
+  private ServiceBusThrottleGuard? _throttling;
 
   /// <summary>
   /// Known topic/subscription pairs configured in Config.json.
@@ -74,6 +75,7 @@ public sealed class ServiceBusEmulatorFixture : IAsyncDisposable {
       await _warmupAsync(cancellationToken);
 
       _emulator.KeepForReuse();
+      _throttling = new(_emulator.Name, _checkTopicAnswersAsync, _emulator.RemoveAfterUse);
       Console.WriteLine($"[ServiceBusEmulator] '{_emulator.Name}' is ready");
       _isInitialized = true;
     } catch (Exception failure) {
@@ -82,6 +84,27 @@ public sealed class ServiceBusEmulatorFixture : IAsyncDisposable {
       await _emulator.DisposeAsync();
       throw;
     }
+  }
+
+  /// <summary>
+  /// Fails the calling test at once when the emulator has started to refuse everything (#3381); returns while it works, and
+  /// before it has started.
+  /// </summary>
+  public Task EnsureUsableAsync(CancellationToken cancellationToken) =>
+    _throttling?.EnsureUsableAsync(cancellationToken) ?? Task.CompletedTask;
+
+  /// <summary>One send and receive on a topic no test uses, by a client of its own: a client that was refused holds its
+  /// next requests back for ten seconds, whatever the emulator would answer.</summary>
+  private async Task _checkTopicAnswersAsync(CancellationToken cancellationToken) {
+    await using var client = new ServiceBusClient(ConnectionString, new ServiceBusClientOptions {
+      RetryOptions = new ServiceBusRetryOptions { MaxRetries = 0, TryTimeout = TimeSpan.FromSeconds(15) }
+    });
+    await using var sender = client.CreateSender("emulator-check");
+    await sender.SendMessageAsync(new ServiceBusMessage("{}"), cancellationToken);
+    await using var receiver = client.CreateReceiver("emulator-check", "sub-emulator-check",
+      new ServiceBusReceiverOptions { ReceiveMode = ServiceBusReceiveMode.ReceiveAndDelete });
+    _ = await receiver.ReceiveMessageAsync(TimeSpan.FromSeconds(15), cancellationToken)
+      ?? throw new TimeoutException("The emulator took a message and did not deliver it within 15 seconds.");
   }
 
   /// <summary>
@@ -123,6 +146,8 @@ public sealed class ServiceBusEmulatorFixture : IAsyncDisposable {
   /// says when it stays for the next run).
   /// </summary>
   public async ValueTask DisposeAsync() {
+    _throttling?.Dispose();
+    _throttling = null;
     if (_client != null) {
       await CheckDeadLetterQueuesAsync();
       await _client.DisposeAsync();

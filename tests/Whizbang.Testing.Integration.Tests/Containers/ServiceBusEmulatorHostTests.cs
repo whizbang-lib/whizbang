@@ -135,6 +135,36 @@ public sealed class ServiceBusEmulatorHostTests : IDisposable {
     await Assert.That(await run.StartOnDaemonAsync(CancellationToken.None)).IsEqualTo(works).Because("a second start says what the first did");
   }
 
+  /// <summary>
+  /// #3381: an emulator up for 43 hours refused everything as throttled and never recovered, so one is not reused for ever.
+  /// </summary>
+  [Test]
+  [Arguments("2020-01-01T00:00:00.123456789Z", false)]
+  [Arguments("not a time", false)]
+  [Arguments(null, true)]
+  public async Task AnEmulatorThatHasRunTooLong_IsReplacedAsync(string? startedAt, bool reused) {
+    var first = await _runToTheEndAsync();
+    var name = "whizbang-test-servicebus-test-0";
+    _daemon.Containers[name] = _daemon.Containers[name] with { StartedAt = startedAt ?? _daemon.Containers[name].StartedAt };
+
+    var second = await _runToTheEndAsync();
+
+    await Assert.That(second.Reused).IsEqualTo(reused);
+    await Assert.That(second.Id == first.Id).IsEqualTo(reused);
+  }
+
+  /// <summary>The next run must not inherit an emulator this one watched stop working.</summary>
+  [Test]
+  public async Task AnEmulatorThatStoppedWorkingDuringTheRun_IsRemovedAsync() {
+    await using (var run = _run()) {
+      _ = await run.StartOnDaemonAsync(CancellationToken.None);
+      run.KeepForReuse();
+      run.RemoveAfterUse();
+    }
+
+    await Assert.That(_daemon.Containers).IsEmpty();
+  }
+
   [Test]
   public async Task ANewEmulator_IsNotAskedWhetherItWorksAsync() {
     await using var run = _run();
@@ -341,9 +371,11 @@ public sealed class ServiceBusEmulatorHostTests : IDisposable {
 
   /// <summary>
   /// A clock on which the pause between two polls or pulls is over as soon as it starts, and the removal's deadline, the
-  /// one longer timer, never passes.
+  /// one longer timer, never passes. It reads the stand-in daemon's time.
   /// </summary>
   private sealed class PausesPassAtOnce : TimeProvider {
+    public override DateTimeOffset GetUtcNow() => StandInDockerDaemon.Now;
+
     public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period) =>
       base.CreateTimer(callback, state, dueTime < ServiceBusEmulatorHost.RemovalDeadline ? TimeSpan.Zero : Timeout.InfiniteTimeSpan, period);
   }

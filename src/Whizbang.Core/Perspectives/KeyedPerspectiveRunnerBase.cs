@@ -140,7 +140,7 @@ public abstract class KeyedPerspectiveRunnerBase<TPerspective, TModel> : IKeyedP
       if (!await _applyAsync(perspective, streamId, ordered, filter: true, outcome, ct).ConfigureAwait(false)) {
         // A row records an event after one of the batch's (an inversion, or a batch replayed after a crash): the
         // stream's rows are derived again from its start, which is right whether or not the row had the event.
-        await _replaceAsync(perspective, streamId, events: null, outcome, ct).ConfigureAwait(false);
+        await _replaceAsync(perspective, streamId, events: null, outcome, keepRowsWhenEmpty: false, ct).ConfigureAwait(false);
       }
     }, cancellationToken).ConfigureAwait(false);
 
@@ -150,17 +150,19 @@ public abstract class KeyedPerspectiveRunnerBase<TPerspective, TModel> : IKeyedP
   /// <summary>
   /// Rewinds the stream: its rows are deleted and the stream is replayed from its start, in one transaction, so readers
   /// see the old rows or the new ones. A keyed perspective keeps no snapshots, so every rewind starts from the stream's
-  /// first event; the triggering event only says why.
+  /// first event; the triggering event only says why. A stream with no event to apply keeps its rows (#3464).
   /// </summary>
   /// <inheritdoc />
   /// <tests>tests/Whizbang.Core.Unit.Perspectives.Tests/Perspectives/Keyed/KeyedPerspectiveRunnerBaseTests.cs:RewindAndRunAsync_DeletesTheStreamsRows_AndReplaysItFromItsStartAsync</tests>
+  /// <tests>tests/Whizbang.Core.Unit.Perspectives.Tests/Perspectives/Keyed/KeyedPerspectiveRunnerBaseTests.cs:RewindAndRunAsync_AStreamWithNoEvents_KeepsItsRows_MovesNoCursor_AndSaysItFoundNothingAsync</tests>
   /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/Perspectives/KeyedPerspectiveRebuildIntegrationTests.cs:ALateEvent_Rewinds_AndTheRowsMatchALiveApplyInStreamOrderAsync</tests>
   public async Task<PerspectiveCursorCompletion> RewindAndRunAsync(
       Guid streamId, string perspectiveName, Guid triggeringEventId, CancellationToken cancellationToken = default) {
     await using IAsyncDisposable? applyLock = _applyCoordinator is null
       ? null
       : await _applyCoordinator.AcquireAsync(streamId, perspectiveName, cancellationToken).ConfigureAwait(false);
-    return await _replaceStreamAsync(streamId, perspectiveName, events: null, cancellationToken).ConfigureAwait(false);
+    var result = await _replaceStreamAsync(streamId, perspectiveName, events: null, keepRowsWhenEmpty: true, cancellationToken).ConfigureAwait(false);
+    return result with { NothingToReplay = result.EventsProcessed == 0 };
   }
 
   /// <summary>Rebuilds the stream: its rows are deleted and the stream is replayed from its start, in one transaction.</summary>
@@ -199,26 +201,31 @@ public abstract class KeyedPerspectiveRunnerBase<TPerspective, TModel> : IKeyedP
     await using IAsyncDisposable? applyLock = _applyCoordinator is null
       ? null
       : await _applyCoordinator.AcquireAsync(streamId, perspectiveName, cancellationToken).ConfigureAwait(false);
-    return await _replaceStreamAsync(streamId, perspectiveName, events, cancellationToken).ConfigureAwait(false);
+    return await _replaceStreamAsync(streamId, perspectiveName, events, keepRowsWhenEmpty: false, cancellationToken).ConfigureAwait(false);
   }
 
   private async Task<PerspectiveCursorCompletion> _replaceStreamAsync(
-      Guid streamId, string perspectiveName, IReadOnlyList<MessageEnvelope<IEvent>>? events, CancellationToken cancellationToken) {
+      Guid streamId, string perspectiveName, IReadOnlyList<MessageEnvelope<IEvent>>? events, bool keepRowsWhenEmpty,
+      CancellationToken cancellationToken) {
     var perspective = _services.GetRequiredService<TPerspective>();
     var outcome = new BatchOutcome([]);
     await _store.RunInTransactionAsync(
-      streamId, ct => _replaceAsync(perspective, streamId, events, outcome, ct), cancellationToken).ConfigureAwait(false);
+      streamId, ct => _replaceAsync(perspective, streamId, events, outcome, keepRowsWhenEmpty, ct), cancellationToken).ConfigureAwait(false);
     return outcome.Applied.Count == 0
       ? _completion(streamId, perspectiveName, Guid.Empty, [], outcome.Wrote)
       : _completion(streamId, perspectiveName, outcome.Applied[^1].MessageId.Value, outcome.Applied, outcome.Wrote);
   }
 
-  // Deletes the stream's rows and applies its events from the start: the given ones, or the stream read whole.
+  // Deletes the stream's rows and applies its events from the start: the given ones, or the stream read whole. A rewind
+  // (keepRowsWhenEmpty) of a stream with no event to apply leaves the rows, as an ordinary perspective's row is left.
   private async Task _replaceAsync(
       TPerspective perspective, Guid streamId, IReadOnlyList<MessageEnvelope<IEvent>>? events, BatchOutcome outcome,
-      CancellationToken cancellationToken) {
+      bool keepRowsWhenEmpty, CancellationToken cancellationToken) {
     var all = StreamOrder.InStreamOrder(
       events ?? (await ReadEventsAsync(streamId, null, cancellationToken).ConfigureAwait(false))!);
+    if (keepRowsWhenEmpty && all.Count == 0) {
+      return;
+    }
     var deleted = await _store.DeleteStreamAsync(streamId, cancellationToken).ConfigureAwait(false);
     outcome.Applied = all;
     outcome.Wrote = deleted > 0;
