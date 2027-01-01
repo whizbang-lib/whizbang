@@ -256,12 +256,14 @@ internal sealed class ContainmentSqlRewriter : ExpressionVisitor {
   /// <item>A list read anywhere but a column of a table in this select: a list inside a collection element is read from
   /// the element's row of a set-returning function, and no document of the row says "some element's list holds this".</item>
   /// <item>A path with a position in it, which containment has no key for.</item>
-  /// <item>A value read from the row, or a null written into the query: the provider's <c>to_jsonb(NULL)</c> matches no row,
-  /// while a document holding a JSON null matches a list that holds one. A null that arrives as a parameter is answered by
-  /// the guard both forms sit behind, as for an equality.</item>
+  /// <item>A value read from the row, which no one document can be built from.</item>
   /// <item>An element that is itself a list or a document, whose containment inside an array means a subset, not an
   /// element.</item>
   /// </list>
+  /// <para>
+  /// A null, written into the query or arriving as a parameter, is a list holding a JSON null, which containment answers
+  /// like any other element (#3322); <see cref="ContainmentParameterProcessor"/> writes it, once the value is known.
+  /// </para>
   /// </remarks>
   /// <param name="sql">The provider's expression factory.</param>
   /// <param name="expression">The filter operand.</param>
@@ -283,16 +285,7 @@ internal sealed class ContainmentSqlRewriter : ExpressionVisitor {
     var value = element is SqlUnaryExpression { OperatorType: ExpressionType.Convert, Operand: SqlConstantExpression constant }
       ? constant
       : element;
-    if (!_isValue(value) || value is SqlConstantExpression { Value: null } || !_isScalar(element)) {
-      return null;
-    }
-
-    var containment = JsonbContainmentSql.TryBuildListMembership(sql, list, wrapped);
-    if (containment is null || value is SqlConstantExpression) {
-      return containment;
-    }
-
-    return _guardedAgainstNull(containment, expression, value);
+    return _isValue(value) && _isScalar(element) ? JsonbContainmentSql.TryBuildListMembership(sql, list, wrapped) : null;
   }
 
   /// <summary>Whether a member's type is a list: any sequence but text.</summary>

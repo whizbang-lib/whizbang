@@ -1,0 +1,142 @@
+# Copyright (c) whizbang-lib contributors.
+# SPDX-License-Identifier: MIT
+
+name: 'Download an artifact with retries'
+description: 'Downloads a workflow artifact in up to four short attempts, each named in the log, and fails when none succeeds'
+
+# A transfer can stall with no error, and has stalled twice on one runner while every other job took seconds (#3431).
+# Four attempts of a few minutes each; nine in ten downloads of a build finish within 35 seconds.
+#
+# A composite action's step has no timeout-minutes, so .github/scripts/Limit-ArtifactDownload.ps1 ends an attempt whose
+# minutes are up. The calling step sets timeout-minutes to more than four attempts take, for the case where that fails.
+# The checkout must come first. ArtifactDownloadRetry.Tests.ps1 checks both, and that the four attempts are the same.
+inputs:
+  name:
+    description: 'The artifact to download. Leave empty to use pattern.'
+    required: false
+    default: ''
+  pattern:
+    description: 'A pattern of artifact names to download, when name is empty.'
+    required: false
+    default: ''
+  path:
+    description: 'Where to extract it. The workspace when empty.'
+    required: false
+    default: ''
+  merge-multiple:
+    description: 'Whether the artifacts of a pattern are extracted into one directory.'
+    required: false
+    default: 'false'
+  run-id:
+    description: 'The run that holds the artifact, with github-token. This run when empty.'
+    required: false
+    default: ''
+  github-token:
+    description: 'A token that may read the artifacts of another run. Not needed for this run.'
+    required: false
+    default: ''
+  attempt-minutes:
+    description: 'The most minutes one attempt may take.'
+    required: false
+    default: '3'
+
+runs:
+  using: 'composite'
+  steps:
+    - name: Limit attempt 1
+      shell: pwsh
+      env:
+        ARTIFACT: ${{ inputs.name || inputs.pattern }}
+        MINUTES: ${{ inputs.attempt-minutes }}
+        LIMIT: ${{ github.action_path }}/../../scripts/Limit-ArtifactDownload.ps1
+      run: '& $env:LIMIT -Attempt 1 -Attempts 4 -Artifact $env:ARTIFACT -Minutes $env:MINUTES'
+
+    - name: Attempt 1
+      id: attempt-1
+      continue-on-error: true
+      uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+      with:
+        name: ${{ inputs.name }}
+        pattern: ${{ inputs.pattern }}
+        path: ${{ inputs.path }}
+        merge-multiple: ${{ inputs.merge-multiple }}
+        run-id: ${{ inputs.run-id || github.run_id }}
+        github-token: ${{ inputs.github-token }}
+
+    - name: Limit attempt 2
+      if: steps.attempt-1.outcome == 'failure'
+      shell: pwsh
+      env:
+        ARTIFACT: ${{ inputs.name || inputs.pattern }}
+        MINUTES: ${{ inputs.attempt-minutes }}
+        LIMIT: ${{ github.action_path }}/../../scripts/Limit-ArtifactDownload.ps1
+      run: '& $env:LIMIT -Attempt 2 -Attempts 4 -Artifact $env:ARTIFACT -Minutes $env:MINUTES'
+
+    - name: Attempt 2
+      if: steps.attempt-1.outcome == 'failure'
+      id: attempt-2
+      continue-on-error: true
+      uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+      with:
+        name: ${{ inputs.name }}
+        pattern: ${{ inputs.pattern }}
+        path: ${{ inputs.path }}
+        merge-multiple: ${{ inputs.merge-multiple }}
+        run-id: ${{ inputs.run-id || github.run_id }}
+        github-token: ${{ inputs.github-token }}
+
+    - name: Limit attempt 3
+      if: steps.attempt-2.outcome == 'failure'
+      shell: pwsh
+      env:
+        ARTIFACT: ${{ inputs.name || inputs.pattern }}
+        MINUTES: ${{ inputs.attempt-minutes }}
+        LIMIT: ${{ github.action_path }}/../../scripts/Limit-ArtifactDownload.ps1
+      run: '& $env:LIMIT -Attempt 3 -Attempts 4 -Artifact $env:ARTIFACT -Minutes $env:MINUTES'
+
+    - name: Attempt 3
+      if: steps.attempt-2.outcome == 'failure'
+      id: attempt-3
+      continue-on-error: true
+      uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+      with:
+        name: ${{ inputs.name }}
+        pattern: ${{ inputs.pattern }}
+        path: ${{ inputs.path }}
+        merge-multiple: ${{ inputs.merge-multiple }}
+        run-id: ${{ inputs.run-id || github.run_id }}
+        github-token: ${{ inputs.github-token }}
+
+    - name: Limit attempt 4
+      if: steps.attempt-3.outcome == 'failure'
+      shell: pwsh
+      env:
+        ARTIFACT: ${{ inputs.name || inputs.pattern }}
+        MINUTES: ${{ inputs.attempt-minutes }}
+        LIMIT: ${{ github.action_path }}/../../scripts/Limit-ArtifactDownload.ps1
+      run: '& $env:LIMIT -Attempt 4 -Attempts 4 -Artifact $env:ARTIFACT -Minutes $env:MINUTES'
+
+    - name: Attempt 4
+      if: steps.attempt-3.outcome == 'failure'
+      id: attempt-4
+      continue-on-error: true
+      uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+      with:
+        name: ${{ inputs.name }}
+        pattern: ${{ inputs.pattern }}
+        path: ${{ inputs.path }}
+        merge-multiple: ${{ inputs.merge-multiple }}
+        run-id: ${{ inputs.run-id || github.run_id }}
+        github-token: ${{ inputs.github-token }}
+
+    - name: Report the download
+      # Whatever happened: it also ends the last attempt's limit, which must not reach a later download of this job.
+      if: always()
+      shell: pwsh
+      env:
+        ARTIFACT: ${{ inputs.name || inputs.pattern }}
+        MINUTES: ${{ inputs.attempt-minutes }}
+        LIMIT: ${{ github.action_path }}/../../scripts/Limit-ArtifactDownload.ps1
+        LAST: ${{ steps.attempt-4.outcome == 'skipped' && (steps.attempt-3.outcome == 'skipped' && (steps.attempt-2.outcome == 'skipped' && 1 || 2) || 3) || 4 }}
+        OUTCOME: ${{ (steps.attempt-1.outcome == 'success' || steps.attempt-2.outcome == 'success' || steps.attempt-3.outcome == 'success' || steps.attempt-4.outcome == 'success') && 'success' || 'failure' }}
+      run: '& $env:LIMIT -Attempt $env:LAST -Attempts 4 -Artifact $env:ARTIFACT -Minutes $env:MINUTES -Outcome $env:OUTCOME'

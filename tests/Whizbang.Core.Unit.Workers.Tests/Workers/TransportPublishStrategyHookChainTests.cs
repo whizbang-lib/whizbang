@@ -173,6 +173,49 @@ public class TransportPublishStrategyHookChainTests {
       .Because("Every item failed pre-flight; bulk-path MUST skip the transport call entirely when no items remain — preserves the invariant 'oversized payloads NEVER reach the wire'.");
   }
 
+  /// <summary>
+  /// A message that cannot be prepared fails alone (#3369). Its exception left the whole call, so messages the broker had
+  /// already confirmed were reported as failed with it, and sent again.
+  /// </summary>
+  [Test]
+  public async Task PublishBatchAsync_AHookThatFailsForOneItem_FailsOnlyThatItemAsync() {
+    var transport = new CaptureTransport(maxMessageSizeBytes: null);
+    OutboxWork[] works = [_buildWork(), _buildWork() with { Destination = "other-topic" }, _buildWork() with { Destination = "other-topic" }];
+    var strategy = _strategy(transport, new FailingHook(works[1].Envelope));
+
+    var results = (await strategy.PublishBatchAsync(works, CancellationToken.None)).ToDictionary(r => r.MessageId);
+
+    await Assert.That(results).Count().IsEqualTo(3);
+    await Assert.That(results[works[0].MessageId].Success).IsTrue().Because("the broker has it");
+    await Assert.That(results[works[2].MessageId].Success).IsTrue();
+    await Assert.That(results[works[1].MessageId].Success).IsFalse();
+    await Assert.That(results[works[1].MessageId].Error).Contains("offload store is down");
+    await Assert.That(results[works[1].MessageId].CompletedStatus).IsEqualTo(works[1].Status);
+  }
+
+  [Test]
+  public async Task PublishBatchAsync_CanceledWhilePreparingAnItem_IsCanceledAsync() {
+    using var canceled = new CancellationTokenSource();
+    await canceled.CancelAsync();
+    var strategy = _strategy(new CaptureTransport(maxMessageSizeBytes: null), new FailingHook(null));
+
+    await Assert.That(async () => await strategy.PublishBatchAsync([_buildWork()], canceled.Token)).Throws<OperationCanceledException>();
+  }
+
+  /// <summary>An item that already failed in preparation is not failed again with its group: each report costs an attempt.</summary>
+  [Test]
+  public async Task PublishBatchAsync_AFailedItemInAGroupThatFails_IsReportedOnceAsync() {
+    var transport = new CaptureTransport(maxMessageSizeBytes: null) { BulkFailure = new InvalidOperationException("broker gone") };
+    OutboxWork[] works = [_buildWork(), _buildWork()];
+    var strategy = _strategy(transport, new FailingHook(works[0].Envelope));
+
+    var results = await strategy.PublishBatchAsync(works, CancellationToken.None);
+
+    await Assert.That(results.Select(r => r.MessageId).SequenceEqual(works.Select(w => w.MessageId))).IsTrue();
+    await Assert.That(results[0].Error).Contains("offload store is down");
+    await Assert.That(results[1].Error).Contains("broker gone");
+  }
+
   [Test]
   public async Task PublishAsync_HookReplacesBody_TransportReceivesReplacementAndUpdatedSizeAsync() {
     var transport = new CaptureTransport(maxMessageSizeBytes: null);
@@ -201,6 +244,15 @@ public class TransportPublishStrategyHookChainTests {
   // ============================================================
   // Helpers
   // ============================================================
+
+  private static TransportPublishStrategy _strategy(ITransport transport, IPostSerializeHook hook) => new(
+    transport: transport,
+    readinessCheck: new AlwaysReadyReadinessCheck(),
+    inboxTopic: "test-inbox",
+    loggerFactory: NullLoggerFactory.Instance,
+    namespaceRouting: NullCommandInboxAddressResolver.Instance,
+    postSerializeHookChain: new PostSerializeHookChain([hook]),
+    jsonOptions: _buildJsonOptions());
 
   private static System.Text.Json.JsonSerializerOptions _buildJsonOptions() =>
     new() { TypeInfoResolver = new DefaultJsonTypeInfoResolver() };
@@ -237,6 +289,9 @@ public class TransportPublishStrategyHookChainTests {
     public IMessageEnvelope? LastEnvelope { get; private set; }
     public IReadOnlyList<BulkPublishItem>? LastBulkItems { get; private set; }
 
+    /// <summary>What a bulk publish fails with as a whole; null lets it succeed.</summary>
+    public Exception? BulkFailure { get; init; }
+
     public Task PublishAsync(
         IMessageEnvelope envelope, TransportDestination destination,
         string? envelopeType = null,
@@ -254,6 +309,9 @@ public class TransportPublishStrategyHookChainTests {
         CancellationToken cancellationToken = default) {
       LastBulkItems = items;
       LastDestination = destination;
+      if (BulkFailure is not null) {
+        return Task.FromException<IReadOnlyList<BulkPublishItemResult>>(BulkFailure);
+      }
       IReadOnlyList<BulkPublishItemResult> results =
         [.. items.Select(i => new BulkPublishItemResult { MessageId = i.MessageId, Success = true })];
       return Task.FromResult(results);
@@ -274,6 +332,20 @@ public class TransportPublishStrategyHookChainTests {
 
   private sealed class AlwaysReadyReadinessCheck : ITransportReadinessCheck {
     public Task<bool> IsReadyAsync(CancellationToken cancellationToken = default) => Task.FromResult(true);
+  }
+
+  /// <summary>Fails for one envelope, as an offload store that is down does, and leaves every other body as it is.</summary>
+  private sealed class FailingHook(IMessageEnvelope? failing) : IPostSerializeHook {
+    private readonly IMessageEnvelope? _failing = failing;
+
+    public int Order => 1000;
+
+    public Task<PostSerializeResult> RunAsync(PostSerializeContext context, CancellationToken cancellationToken) {
+      cancellationToken.ThrowIfCancellationRequested();
+      return ReferenceEquals(context.Envelope, _failing)
+        ? Task.FromException<PostSerializeResult>(new IOException("offload store is down"))
+        : Task.FromResult(new PostSerializeResult());
+    }
   }
 
   private sealed class SubstituteHook(int order, byte[] replacement) : IPostSerializeHook {

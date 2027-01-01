@@ -53,7 +53,7 @@ public static class SharedRabbitMqFixtureSource {
   /// Gets the shared RabbitMQ connection string.
   /// </summary>
   public static string RabbitMqConnectionString =>
-    SharedRabbitMqContainer.ConnectionString;
+    SharedRabbitMqContainer.DefaultVirtualHostConnectionString;
 
   /// <summary>
   /// Gets the shared PostgreSQL connection string (base - tests create unique databases).

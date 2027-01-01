@@ -10,7 +10,7 @@ using Whizbang.Testing.Containers;
 namespace Whizbang.Transports.RabbitMQ.Integration.Tests;
 
 /// <summary>
-/// Reads broker topology through the management HTTP API of the shared test broker. AMQP cannot list a queue's
+/// Reads broker topology through the management HTTP API of one test's virtual host. AMQP cannot list a queue's
 /// bindings or read back a queue's arguments, and dead-letter routing is exactly those two things, so a test that
 /// asserts WHERE a dead-lettered message can go reads them here. Bindings and arguments live in the broker's metadata
 /// store and are written before the AMQP declare or bind returns, so a read after the call is consistent: no polling.
@@ -18,9 +18,9 @@ namespace Whizbang.Transports.RabbitMQ.Integration.Tests;
 internal static class RabbitMqManagementProbe {
   /// <summary>A queue's bindings, excluding the implicit default-exchange binding every queue has.</summary>
   internal static async Task<IReadOnlyList<(string Source, string RoutingKey)>> QueueBindingsAsync(
-      string queue, CancellationToken cancellationToken) {
-    using var client = _client();
-    using var document = await _getAsync(client, $"api/queues/%2F/{Uri.EscapeDataString(queue)}/bindings", cancellationToken);
+      RabbitMqTestVirtualHost host, string queue, CancellationToken cancellationToken) {
+    using var client = _client(host);
+    using var document = await _getAsync(client, $"api/queues/{Uri.EscapeDataString(host.Name)}/{Uri.EscapeDataString(queue)}/bindings", cancellationToken);
     var bindings = new List<(string, string)>();
     foreach (var binding in document!.RootElement.EnumerateArray()) {
       var source = binding.GetProperty("source").GetString()!;
@@ -33,9 +33,9 @@ internal static class RabbitMqManagementProbe {
 
   /// <summary>A queue's declared arguments, as their raw JSON text; null when the queue does not exist.</summary>
   internal static async Task<IReadOnlyDictionary<string, string>?> QueueArgumentsAsync(
-      string queue, CancellationToken cancellationToken) {
-    using var client = _client();
-    using var document = await _getAsync(client, $"api/queues/%2F/{Uri.EscapeDataString(queue)}", cancellationToken);
+      RabbitMqTestVirtualHost host, string queue, CancellationToken cancellationToken) {
+    using var client = _client(host);
+    using var document = await _getAsync(client, $"api/queues/{Uri.EscapeDataString(host.Name)}/{Uri.EscapeDataString(queue)}", cancellationToken);
     if (document is null) {
       return null;
     }
@@ -49,14 +49,15 @@ internal static class RabbitMqManagementProbe {
   }
 
   /// <summary>An exchange's type (<c>direct</c>, <c>fanout</c>, <c>topic</c>); null when it does not exist.</summary>
-  internal static async Task<string?> ExchangeTypeAsync(string exchange, CancellationToken cancellationToken) {
-    using var client = _client();
-    using var document = await _getAsync(client, $"api/exchanges/%2F/{Uri.EscapeDataString(exchange)}", cancellationToken);
+  internal static async Task<string?> ExchangeTypeAsync(
+      RabbitMqTestVirtualHost host, string exchange, CancellationToken cancellationToken) {
+    using var client = _client(host);
+    using var document = await _getAsync(client, $"api/exchanges/{Uri.EscapeDataString(host.Name)}/{Uri.EscapeDataString(exchange)}", cancellationToken);
     return document?.RootElement.GetProperty("type").GetString();
   }
 
-  private static HttpClient _client() {
-    var userInfo = Uri.UnescapeDataString(new Uri(SharedRabbitMqContainer.ConnectionString).UserInfo);
+  private static HttpClient _client(RabbitMqTestVirtualHost host) {
+    var userInfo = Uri.UnescapeDataString(new Uri(host.ConnectionString).UserInfo);
     var client = new HttpClient { BaseAddress = SharedRabbitMqContainer.ManagementApiUri };
     client.DefaultRequestHeaders.Authorization =
       new AuthenticationHeaderValue("Basic", Convert.ToBase64String(Encoding.UTF8.GetBytes(userInfo)));

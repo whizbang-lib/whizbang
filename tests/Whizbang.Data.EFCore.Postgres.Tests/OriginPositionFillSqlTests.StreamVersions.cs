@@ -206,6 +206,7 @@ public partial class OriginPositionFillSqlTests {
     var stream = TrackedGuid.New().Value;
     var update = await _seedAsync(conn, origin, 298_355, minutesAgo: 9, stream: stream, version: 47);
     var created = await _seedAsync(conn, origin, 306_060, minutesAgo: 8, stream: stream, version: 98);
+    await _readsBothTypesAsync(conn, READS_ALL);
     await _cursorAsync(conn, stream, READS_ALL, created);
 
     var result = await _store().FillAsync(new OriginPositionsAnswer {

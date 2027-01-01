@@ -19,7 +19,7 @@ namespace Whizbang.Core.Tests.Perspectives.RunnerBase;
 /// passes, the treatment of each Apply outcome in memory, intermediate snapshots, and the single write that ends it.
 /// </summary>
 /// <code-under-test>src/Whizbang.Core/Perspectives/PerspectiveRunnerBase.cs</code-under-test>
-public class RunnerBaseReplayTests {
+public partial class RunnerBaseReplayTests {
   [Test]
   public async Task ARewind_PublishesItsStartAndCompletion_OnOneRewindStreamAsync() {
     var harness = new RbHarness();

@@ -245,8 +245,10 @@ public class BrinIndexCandidatesTests : EFCoreTestBase {
     var plan = await _orphanedLifecyclePlanAsync(conn);
 
     await Assert.That(plan).Contains($"Bitmap Index Scan on {BRIN_INDEX}", StringComparison.Ordinal)
-      .Because("the window is thirty minutes of a store that keeps every event");
+      .Because("one statement reads one hour of a store that keeps every event");
     await Assert.That(plan).DoesNotContain("Seq Scan on wh_event_store", StringComparison.Ordinal);
+    await Assert.That(plan).DoesNotContain("Anti Join", StringComparison.Ordinal)
+      .Because("a join could hash every completion marker kept, once for each slice; the marker is probed by its key");
   }
 
   /// <summary>
@@ -396,24 +398,21 @@ public class BrinIndexCandidatesTests : EFCoreTestBase {
   }
 
   /// <summary>
-  /// EXPLAIN of the coordinator's own orphaned-lifecycle SQL, its window the last thirty minutes of the seeded store
-  /// (the window the startup reconciliation passes).
+  /// EXPLAIN of the coordinator's own orphaned-lifecycle SQL, its span the last slice of the seeded store, as
+  /// the replay reads a window slice by slice.
   /// </summary>
   private static async Task<string> _orphanedLifecyclePlanAsync(NpgsqlConnection conn) {
-    var sql = OrphanedLifecycleEventsSql.Build(
-        "wh_event_store", "wh_event_body", "wh_perspective_cursors", "wh_lifecycle_completions")
-      .Replace("{0}", "$1", StringComparison.Ordinal)
-      .Replace("{1}", "$2", StringComparison.Ordinal)
-      .Replace("{2}", "$3", StringComparison.Ordinal)
-      .Replace("{3}", "$4", StringComparison.Ordinal);
     await using var cmd = conn.CreateCommand();
-    cmd.CommandText = "EXPLAIN " + sql;
+    cmd.CommandText = "EXPLAIN " + OrphanedLifecycleEventsSql.BuildPage(prefix: "");
     string[] types = [EVENT_TYPE];
     string[] names = [PERSPECTIVE];
-    cmd.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text, Value = types });
-    cmd.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text, Value = names });
-    cmd.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.TimestampTz, Value = _start.AddHours(BATCHES - 1).AddMinutes(-30) });
-    cmd.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Integer, Value = 100 });
+    var until = _start.AddHours(BATCHES - 1);
+    cmd.Parameters.AddWithValue(nameof(types), types);
+    cmd.Parameters.AddWithValue(nameof(names), names);
+    cmd.Parameters.AddWithValue("start", until - OrphanedLifecycleEventsSql.Slice);
+    cmd.Parameters.AddWithValue(nameof(until), until);
+    cmd.Parameters.AddWithValue("after", Guid.Empty);
+    cmd.Parameters.AddWithValue("cap", 100);
     var lines = new List<string>();
     await using var reader = await cmd.ExecuteReaderAsync();
     while (await reader.ReadAsync()) {

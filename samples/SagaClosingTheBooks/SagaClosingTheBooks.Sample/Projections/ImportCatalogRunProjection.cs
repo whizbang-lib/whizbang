@@ -30,10 +30,8 @@ public class ImportCatalogRunProjection
         SagaCommittedEvent,
         SagaRolledBackEvent> {
 
-  /// <summary>The run starts: its identity and how many products it imports.</summary>
+  /// <summary>The run starts: its name and how many products it imports. The row already has its id, the run's stream.</summary>
   public ImportCatalogRun Apply(ImportCatalogRun currentData, ImportCatalogSaga.InitiatedEvent eventData) {
-    currentData.RunId = eventData.SagaId;
-    currentData.Id = eventData.SagaId;
     currentData.SagaName = eventData.SagaName;
     currentData.EntityId = eventData.EntityId;
     currentData.CreatedAt = eventData.OccurredAt;
@@ -96,7 +94,6 @@ public class ImportCatalogRunProjection
   /// <summary>The run's books closed. This event alone rebuilds the closed row once the run's progress is reclaimed.</summary>
   public ImportCatalogRun Apply(ImportCatalogRun currentData, SagaClosedEvent eventData) {
     SagaApplyHelper.TrackClosed(currentData, eventData);
-    currentData.RunId = eventData.StreamId;
     return currentData;
   }
 

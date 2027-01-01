@@ -5,14 +5,22 @@
 
 # An artifact download can stall on blob storage with no error: a merge-queue Pack job's "Download the tested build"
 # hung 19 minutes, the job's 20-minute timeout canceled it, and the queue cycle was lost to one slow transfer (#2784).
-# So every actions/download-artifact step in every workflow is a bounded first attempt followed by one retry:
+# One retry was not enough: both attempts of one job stalled on one runner (#3431). So a download is one of two things.
+#
+# In every reusable workflow, which is where a merge-queue run downloads its build and its coverage, it is one step that
+# uses .github/actions/download-artifact-retry: four short attempts, each named in the log. That step has timeout-minutes,
+# more than its four attempts take, and no continue-on-error.
+#
+# Elsewhere (the release and publish workflows, some of whose jobs have no checkout to find the action in, and ci.yml's own
+# small reports) it may still be a bounded first attempt followed by one retry:
 #
 #   - the first attempt has an id, its own timeout-minutes and continue-on-error: true, so a stall fails fast and the
 #     job carries on;
 #   - the very next step is the retry: the same pinned action with the same inputs, its own timeout-minutes, no
-#     continue-on-error (a second failure fails the job), and an if that runs it only when the first attempt failed;
-#   - every attempt in a job fits inside the job's timeout, so a stall in each attempt still ends in a retry and a
-#     named failure rather than the job being canceled first.
+#     continue-on-error (a second failure fails the job), and an if that runs it only when the first attempt failed.
+#
+# Either way every attempt in a job fits inside the job's timeout, so a stall in each attempt still ends in a named
+# failure rather than the job being canceled first.
 #
 # The rule covers every workflow, not a list, so a new download is checked the moment it is written.
 
@@ -68,9 +76,23 @@ BeforeAll {
   function script:Get-DownloadProblem([string]$Workflow, [string[]]$Lines) {
     $steps = Get-WorkflowStep $Lines
     $isDownload = { param($s) $s.Uses -like 'actions/download-artifact@*' }
+    $isRetrying = { param($s) $s.Uses -like './*/actions/download-artifact-retry' }
     $retries = [System.Collections.Generic.HashSet[int]]::new()
     $budget = @{}
     foreach ($step in $steps) {
+      if (& $isRetrying $step) {
+        $where = "$Workflow/$($step.Job.Name)/$($step.Name)"
+        $minutes = ($step.With | Where-Object { $_ -match '^attempt-minutes:' }) -replace '\D' | Select-Object -First 1
+        $needed = $ActionAttempts * [int]($minutes ? $minutes : $ActionMinutes)
+        if ([int]$step.Timeout -le $needed) { "${where}: its timeout-minutes is $([int]$step.Timeout), not more than the $needed its $ActionAttempts attempts may take" }
+        if ($step.ContinueOnError) { "${where}: it has continue-on-error, so four failures would pass silently" }
+        $budget[$step.Job] = [int]$budget[$step.Job] + [int]$step.Timeout
+        continue
+      }
+      if ((& $isDownload $step) -and $Workflow -like 'reusable-*') {
+        "$Workflow/$($step.Job.Name)/$($step.Name): it downloads by itself; use ./.github/actions/download-artifact-retry"
+        continue
+      }
       if (-not (& $isDownload $step) -or $retries.Contains($step.Index)) { continue }
       $where = "$Workflow/$($step.Job.Name)/$($step.Name)"
       if (-not $step.Id) { "${where}: the first attempt has no id for the retry to test"; continue }
@@ -95,20 +117,72 @@ BeforeAll {
     }
   }
 
+  # The composite action: its lines, its steps that download, and what it promises a caller.
+  $script:ActionLines = [string[]](Get-Content -LiteralPath (Join-Path $Root '.github' 'actions' 'download-artifact-retry' 'action.yml'))
+  $script:ActionAttempts = 4
+  $script:ActionMinutes = 3
+
   $script:Workflows = @(Get-ChildItem -LiteralPath $WorkflowDir -Filter '*.yml' | ForEach-Object {
       [pscustomobject]@{ Name = $_.Name; Lines = [string[]](Get-Content -LiteralPath $_.FullName) }
     })
 }
 
 Describe 'Artifact downloads in the workflows' {
-  It 'finds the Pack job''s download of the tested build, so the rule below is not vacuous' {
-    $pack = $Workflows | Where-Object Name -eq 'reusable-pack.yml'
-    ((Get-WorkflowStep $pack.Lines) | Where-Object Name -like 'Download the tested build*').Count | Should -BeGreaterThan 0
+  It 'finds the downloads of the build in the Pack job and every suite, so the rule below is not vacuous' {
+    $uses = foreach ($workflow in $Workflows | Where-Object Name -match '^reusable-(pack|test-.+)\.yml$') {
+      (Get-WorkflowStep $workflow.Lines).Uses -like './*/actions/download-artifact-retry' | Select-Object -First 1
+    }
+    @($uses).Count | Should -Be 9
   }
 
-  It 'makes every download a bounded first attempt and one guarded retry, within the job timeout' {
+  It 'makes every download the retrying action, or a bounded first attempt and one guarded retry, within the job timeout' {
     $problems = @($Workflows | ForEach-Object { Get-DownloadProblem $_.Name $_.Lines })
     $problems | Should -BeNullOrEmpty -Because ($problems -join '; ')
+  }
+}
+
+Describe 'The retrying download action' {
+  BeforeAll {
+    # The action's steps as text, each from its "- name:" to the next.
+    $script:ActionSteps = @(($ActionLines -join "`n") -split '(?m)^    - ' | Select-Object -Skip 1)
+    $script:Downloads = @($ActionSteps | Where-Object { $_ -match 'uses: actions/download-artifact@' })
+  }
+
+  It 'makes as many attempts, of as many minutes, as the callers are checked against' {
+    $Downloads.Count | Should -Be $ActionAttempts
+    ($ActionLines -join "`n") | Should -Match "(?s)attempt-minutes:.*?default: '$ActionMinutes'"
+  }
+
+  It 'makes every attempt the same download, at one pin' {
+    $same = $Downloads | ForEach-Object { $_.Substring($_.IndexOf('continue-on-error')).Trim() } | Sort-Object -Unique
+    @($same).Count | Should -Be 1
+    $same | Should -Match 'uses: actions/download-artifact@[0-9a-f]{40} # v'
+  }
+
+  It 'lets every attempt fail, and runs each after the first only when the one before it failed' {
+    for ($n = 1; $n -le $ActionAttempts; $n++) {
+      $Downloads[$n - 1] | Should -Match "(?m)^      id: attempt-$n$"
+      $Downloads[$n - 1] | Should -Match '(?m)^      continue-on-error: true$'
+      if ($n -gt 1) { $Downloads[$n - 1] | Should -Match "(?m)^      if: steps\.attempt-$($n - 1)\.outcome == 'failure'$" }
+    }
+  }
+
+  It 'limits each attempt right before it, under the same condition' {
+    foreach ($download in $Downloads) {
+      $limit = $ActionSteps[$ActionSteps.IndexOf($download) - 1]
+      $limit | Should -Match 'Limit-ArtifactDownload\.ps1'
+      ([regex]::Match($limit, '(?m)^      if: .*$').Value) | Should -Be ([regex]::Match($download, '(?m)^      if: .*$').Value)
+    }
+  }
+
+  It 'ends with the report that fails the step when no attempt succeeded' {
+    $ActionSteps[-1] | Should -Match '(?m)^      if: always\(\)$'
+    $ActionSteps[-1] | Should -Match '-Outcome \$env:OUTCOME'
+    $ActionSteps[-1] | Should -Not -Match 'continue-on-error'
+  }
+
+  It 'gives no step timeout-minutes, which a composite action may not have' {
+    $ActionSteps | Should -Not -Match '(?m)^\s+timeout-minutes:'
   }
 }
 
@@ -192,6 +266,28 @@ Describe 'Get-DownloadProblem' {
     $second = New-Attempt -Id 'second' -Name 'y'
     $secondRetry = New-Attempt -Id '' -ContinueOnError $false -If "steps.second.outcome == 'failure'" -Name 'y'
     Get-DownloadProblem 'w.yml' (New-Workflow 20 (New-Attempt), $Retry, $second, $secondRetry) | Should -Match 'total 20 minutes'
+  }
+
+  It 'accepts the retrying action with more minutes than its attempts take' {
+    $step = "      - name: Download x`n        timeout-minutes: 14`n        uses: ./.github/actions/download-artifact-retry`n        with:`n          name: x"
+    Get-DownloadProblem 'w.yml' (New-Workflow 20 $step) | Should -BeNullOrEmpty
+    Get-DownloadProblem 'w.yml' (New-Workflow 14 $step) | Should -Match 'total 14 minutes, not less than the job''s 14'
+  }
+
+  It 'names a retrying action whose attempts do not fit in its own timeout' {
+    $step = "      - name: Download x`n        timeout-minutes: 14`n        uses: ./.github/actions/download-artifact-retry`n        with:`n          name: x`n          attempt-minutes: 5"
+    Get-DownloadProblem 'w.yml' (New-Workflow 60 $step) | Should -Match 'timeout-minutes is 14, not more than the 20'
+    $step = "      - name: Download x`n        uses: ./.github/actions/download-artifact-retry"
+    Get-DownloadProblem 'w.yml' (New-Workflow 60 $step) | Should -Match 'timeout-minutes is 0'
+  }
+
+  It 'names a retrying action that continues on error' {
+    $step = "      - name: Download x`n        timeout-minutes: 14`n        continue-on-error: true`n        uses: ./.github/actions/download-artifact-retry"
+    Get-DownloadProblem 'w.yml' (New-Workflow 60 $step) | Should -Match 'continue-on-error, so four failures'
+  }
+
+  It 'names a reusable workflow that downloads by itself' {
+    Get-DownloadProblem 'reusable-x.yml' (New-Workflow 20 (New-Attempt), $Retry) | Should -Match 'use ./.github/actions/download-artifact-retry'
   }
 
   It 'ignores a workflow with no downloads' {

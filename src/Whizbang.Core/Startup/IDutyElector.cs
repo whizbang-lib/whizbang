@@ -15,6 +15,8 @@ public static class StartupDuties {
   public const string MIGRATOR = "migrator";
   /// <summary>The instance that runs post-ready maintenance (table rewrites).</summary>
   public const string MAINTAINER = "maintainer";
+  /// <summary>The instance replaying, after a start, the terminal lifecycle stages events never finished (#3335).</summary>
+  public const string LIFECYCLE_REPLAY = "lifecycle-replay";
 #pragma warning restore CA1707
 }
 

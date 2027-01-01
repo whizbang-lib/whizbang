@@ -179,6 +179,14 @@ everything docker knows the emulator by is named after the suite and the slot: `
   it lacked waited 30 seconds and then timed out ("Waiting for cache refresh timed out"), so
   `UnroutableFlippedCommand_NoEntityProvisioned_LoudTypedFailureAtPublishAsync` failed in every run that reused it. The
   transport suite's check sends to a missing topic; a healthy emulator says "not found" in half a second, at any age.
+- **An emulator is not reused for ever** (#3381). One that has run longer than `MaxReuseAge` (12 hours) is replaced. An
+  emulator up for 43 hours refused every send and receive as throttled (`ServiceBusy`, error 50002) and never recovered. Why
+  it starts is not known; the age only keeps a run from reaching a state seen on a much older one.
+- **An emulator that starts refusing during a run is named at the next test** (`ServiceBusThrottleGuard`). The client
+  retries a refusal inside the call, so a test sees only its own timeout; the guard listens to the client's event source
+  instead. After a refusal, the next test first makes a round trip on `emulator-check`, a topic no test uses. If that is
+  refused too, that test and every later one fails at once with the cause, and the emulator is removed when the run ends.
+  If it succeeds, the refusal is forgotten, since a healthy emulator may throttle for a moment.
 - **Only slot 0's emulator outlives its run**, and only after it has carried a message (`KeepForReuse`). The others exist
   because runs overlapped and are removed when their run ends, so an idle machine keeps one emulator per suite, as before.
 - **Docker picks the host port**, and the compose file lives beside the test assembly.
@@ -248,3 +256,25 @@ never starts anything in its constructor: implement `IAsyncInitializer` (not `IA
 Fixtures that start containers with a plain `docker run` or `docker compose` (`SharedPostgresContainer`,
 `SharedRabbitMqContainer`, `ServiceBusEmulatorHost`) are outside Testcontainers and keep their own lifecycle; see
 `ci-image-mirror.md` for how they name their images.
+
+## A RabbitMQ fixture runs on a virtual host of its own (#2973)
+
+The shared broker outlives every test process. A durable queue a suite declares on the default virtual host stays there and
+collects what later suites publish: about two weeks of runs left 2,323 queues holding 36,387 messages on one build server,
+and each publish to a shared test exchange was copied into every one of them. So a fixture takes its own:
+
+```csharp
+[Before(Test)]
+public async Task SetupAsync() => _virtualHost = await SharedRabbitMqContainer.CreateVirtualHostAsync("orders");
+
+[After(Test)]
+public async Task CleanupAsync() => await _virtualHost.DisposeAsync();   // awaited: the process may exit on a task left running
+```
+
+- `_virtualHost.ConnectionString` reaches it. Disposing deletes it with every queue and exchange in it.
+- A killed run never disposes. The first virtual host a process creates on a broker first removes the ones left by earlier
+  runs: named `whizbang-test-<purpose>-<created>-<id>`, older than `StaleAfter` (6 hours), and with no connection open. A
+  virtual host with any other name is never touched.
+- A suite that is about the default virtual host opts out with `UseDefaultVirtualHost`, or reads
+  `SharedRabbitMqContainer.DefaultVirtualHostConnectionString`. It then cleans up after itself.
+- A broker of a fixture's own works too: `RabbitMqTestVirtualHost.CreateAsync(managementApi, broker, "orders")`.

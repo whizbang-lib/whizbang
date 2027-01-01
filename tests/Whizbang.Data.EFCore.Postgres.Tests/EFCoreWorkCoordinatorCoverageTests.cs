@@ -288,25 +288,3 @@ public class EFCoreWorkCoordinatorCoverageTests : EFCoreTestBase {
                "crash the lookup every publish depends on");
   }
 }
-
-/// <summary>
-/// <see cref="OrphanedEventRow"/> is the <c>SqlQueryRaw</c> materialization target for
-/// <c>GetOrphanedLifecycleEventsAsync</c>. Its <c>Metadata</c> column is carried on the row but
-/// (as of this writing) never read back out by <c>_deserializeEventEnvelope</c> -- this is a
-/// straightforward property-contract lock, not a deep behavioral test: if the accessor pair ever
-/// stopped round-tripping, forensic metadata for orphaned events would be silently dropped with no
-/// other test in the file positioned to notice, since the deserialization path never reads it.
-/// </summary>
-/// <code-under-test>src/Whizbang.Data.EFCore.Postgres/EFCoreWorkCoordinator.cs</code-under-test>
-[Category("Shard1")]
-public class OrphanedEventRowCoverageTests {
-
-  [Test]
-  public async Task OrphanedEventRow_Metadata_RoundTripsTheAssignedValueAsync() {
-    var row = new OrphanedEventRow { Metadata = "{\"scheduleId\":\"s-1\"}" };
-
-    await Assert.That(row.Metadata).IsEqualTo("{\"scheduleId\":\"s-1\"}")
-      .Because("the row must carry back exactly what was assigned to it -- a silently dropped or " +
-               "defaulted value here corrupts forensic data with no visible symptom elsewhere");
-  }
-}

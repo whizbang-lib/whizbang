@@ -5,6 +5,7 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using Microsoft.CodeAnalysis;
+using Whizbang.Generators.Shared.Models;
 using Whizbang.Generators.Shared.Utilities;
 
 namespace Whizbang.Generators.Analyzers;
@@ -47,9 +48,8 @@ internal static class StreamModelShapes {
       .GroupBy(static i => i.Interface.TypeArguments[0], SymbolEqualityComparer.Default)
       .Select(static g => ((ITypeSymbol)g.Key!, g.Any(static i => i.Global)));
 
-  /// <summary>Whether <paramref name="model"/> declares a [StreamId] property, without which no runner folds it.</summary>
-  public static bool HasStreamId(ITypeSymbol model) =>
-    model.GetMembers().OfType<IPropertySymbol>().Any(_isMarkedStreamId);
+  /// <summary>Whether <paramref name="model"/> has a [StreamId] property, its own or a base class's, without which no runner folds it.</summary>
+  public static bool HasStreamId(ITypeSymbol model) => ModelStreamId.Find(model) is not null;
 
   /// <summary>Whether <paramref name="property"/> is its type's stream id: marked [StreamId], or IHasStreamId's StreamId.</summary>
   public static bool IsStreamId(IPropertySymbol property) =>

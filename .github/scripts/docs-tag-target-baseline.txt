@@ -63,7 +63,6 @@ features/vector-search#auto-config | no page
 fundamentals/dispatcher/projection-sync | no page
 fundamentals/events/event-store-serialization | no page
 fundamentals/hosting/configuration-disposal | no page
-fundamentals/lifecycle/lifecycle-reconciliation | no page
 fundamentals/messages/json-serialization | no page
 fundamentals/messaging/body-offload | no page
 fundamentals/messaging/inbox | no page
