@@ -53,6 +53,38 @@ public partial class PerspectiveWorkerDeepPathDrainTests {
     await Assert.That(lines[0].Message).Contains(PERSPECTIVE, StringComparison.Ordinal);
   }
 
+  /// <summary>
+  /// #2837: the store is told which types are read here as another, and how far the replay read, so events a converter
+  /// declined don't hold the rewind open. Not when one of them could not be read: completed with the rest, it would be lost.
+  /// </summary>
+  [Test]
+  [Timeout(30000)]
+  [Arguments(true)]
+  [Arguments(false)]
+  public async Task DrainMode_AFlaggedRewindOverDeclinedEvents_TellsTheStoreWhatItJudgedAsync(bool isReadable, CancellationToken cancellationToken) {
+    var (streamId, trigger, work) = (Guid.CreateVersion7(), Guid.CreateVersion7(), Guid.CreateVersion7());
+    var replaced = TypeNameFormatter.Format(typeof(ReplacedByDeepEvent));
+    var coordinator = new DrainWorkCoordinator { CursorsBatchToReturn = [_flaggedCursor(streamId, trigger)] };
+    coordinator.EnqueueStreamEvents([_raw(streamId, trigger, work) with { EventType = replaced }]);
+    var eventStore = new DrainEventStore { LastSequence = 4 };
+    eventStore.EnqueueDeserialized([]);
+    eventStore.EnqueueDeserialized(isReadable ? [_envelope(trigger, new ReplacedByDeepEvent())] : []);
+    var (worker, harness, _) = _createWorker(coordinator, eventStore, _registry(new DrainRunner { RewindsThatReplayNothing = [trigger] }),
+      upcasters: new MessageUpcasterPipeline([new DecliningConverter()]));
+
+    using var cts = new CancellationTokenSource();
+    await worker.StartAsync(cts.Token);
+    await harness.EnqueueDrainStreamAsync(streamId, cts.Token);
+    await coordinator.EmptyRewindAsked.WaitAsync(cancellationToken);
+    await cts.CancelAsync();
+    await worker.ExecuteTask!.WaitAsync(cancellationToken).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
+
+    var asked = coordinator.EmptyRewinds.Single();
+    await Assert.That(asked.EventWorkIds).IsEquivalentTo([work]);
+    await Assert.That(asked.ReadAsAnother.Contains(replaced)).IsEqualTo(isReadable);
+    await Assert.That(asked.ReadThroughVersion).IsEqualTo(isReadable ? 4L : null);
+  }
+
   [Test]
   [Timeout(30000)]
   public async Task DrainMode_AnEmptyRewindTheStoreDoesNotSettle_KeepsItsRows_AndIsAskedAgainWithoutReplayingAsync(

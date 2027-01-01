@@ -5924,7 +5924,19 @@ public readonly record struct FlaggedRewindCarry(int Carried, int Cleared);
 /// <docs>fundamentals/perspectives/rewind#a-replay-with-nothing-to-apply</docs>
 /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/EmptyRewindSettleSqlTests.cs</tests>
 public sealed record EmptyRewind(
-  Guid StreamId, string PerspectiveName, Guid TriggerEventId, IReadOnlyList<Guid> EventWorkIds, long? Generation);
+  Guid StreamId, string PerspectiveName, Guid TriggerEventId, IReadOnlyList<Guid> EventWorkIds, long? Generation) {
+  /// <summary>
+  /// The stored type names this instance reads for the perspective as another of its types: a converter's input (#2837), or a
+  /// message a local type stands for (#3374). An event of one can come to nothing here, and is then judged, not unknown. The
+  /// association rows name these types too, so without this the store holds the rewind open for them without end.
+  /// </summary>
+  public IReadOnlyList<string> ReadAsAnother { get; init; } = [];
+
+  /// <summary>
+  /// The stream's last version when the replay began: an event after it was not judged, whatever its type. Null judges none.
+  /// </summary>
+  public long? ReadThroughVersion { get; init; }
+}
 
 /// <summary>
 /// An event where all perspectives completed but PostLifecycle was never fired.

@@ -1220,8 +1220,14 @@ public partial class PerspectiveWorkerDeepPathDrainTests {
     /// <summary>#3464: the empty rewinds the store was asked to settle.</summary>
     public ConcurrentQueue<EmptyRewind> EmptyRewinds { get; } = new();
 
+    private readonly TaskCompletionSource _emptyRewindAsked = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+    /// <summary>Completes once the store was asked to settle one.</summary>
+    public Task EmptyRewindAsked => _emptyRewindAsked.Task;
+
     public Task<bool> SettleEmptyRewindAsync(EmptyRewind rewind, CancellationToken cancellationToken = default) {
       EmptyRewinds.Enqueue(rewind);
+      _emptyRewindAsked.TrySetResult();
       return Task.FromResult(!SettleAnswers.TryDequeue(out var answer) || answer);
     }
 
