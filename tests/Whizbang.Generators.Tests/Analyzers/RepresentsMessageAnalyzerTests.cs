@@ -145,6 +145,13 @@ public class RepresentsMessageAnalyzerTests {
         [RepresentsMessage("Sales.Cart, Sales")]
         public class Mine(string buyer) : IEvent { [InVersions(Through = 1, Name = "Customer", Reason = "Theirs")] public string Buyer { get; } = buyer; }
         """))).IsEqualTo("WHIZ234").Because("its value under the former name would be lost");
+    await Assert.That(_ids(await _runAsync("""
+        [RepresentsMessage("Sales.Cart, Sales")]
+        public record Mine : IEvent {
+          [InVersions(Through = 1, Name = "Total", Reason = "Theirs")] public decimal Net { get; init; }
+          public decimal Total { get; init; }
+        }
+        """))).IsEqualTo("WHIZ228").Because("nothing tells whose an old value is, whichever service sent it");
   }
 
   [Test]

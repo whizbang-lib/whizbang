@@ -257,20 +257,39 @@ public class MessageContractFieldVersionTests {
     await Assert.That(found[0].GetMessage(CultureInfo.InvariantCulture)).Contains(because);
   }
 
+  /// <summary>
+  /// One name belongs to one field for as long as the message exists. A message at version 1 says nothing of its version, so
+  /// where a name changed hands nothing tells whose an old value is, and it would land in the other field (#3375).
+  /// </summary>
   [Test]
   [RequiresAssemblyFiles]
-  public async Task TwoFieldsWithOneNameInAVersion_IsAnError_AndReusingAFreedNameIsNotAsync() {
-    const string source = """
+  [Arguments("2", "Code", "is called 'Code' in version 1, and 'Cart.Code' in version 2")]
+  [Arguments("3", "Code", "is called 'Code' in version 1, and 'Cart.Code' in version 3")]
+  [Arguments("3", "code", "is called 'code' in version 1, and 'Cart.Code' in version 3")]
+  public async Task ANameThatChangesHands_IsAnErrorAsync(string from, string formerName, string because) {
+    var clash = await _runAsync($$"""
         public record Cart : IEvent {
-          [InVersions(Through = 2, Name = "Code", Reason = "Split")] public string? Coupon { get; init; }
-          [InVersions(From = FROM, Reason = "Split")] public string? Code { get; init; }
+          [InVersions(Through = 2, Name = "{{formerName}}", Reason = "Split")] public string? Coupon { get; init; }
+          [InVersions(From = {{from}}, Reason = "Split")] public string? Code { get; init; }
         }
-        """;
-    var clash = await _runAsync(source.Replace("FROM", "2"), _locked(VERSION_1, 1));
+        """, _locked(VERSION_1, 1));
 
     await Assert.That(_ids(clash)).IsEqualTo("WHIZ228");
-    await Assert.That(clash[0].GetMessage(CultureInfo.InvariantCulture)).Contains("'Code' in version 2");
-    await Assert.That((await _runAsync(source.Replace("FROM", "3"), "new")).Select(static d => d.Id).Distinct().ToArray()).IsEquivalentTo(["WHIZ223"]);
+    await Assert.That(clash[0].GetMessage(CultureInfo.InvariantCulture)).Contains(because);
+  }
+
+  [Test]
+  [RequiresAssemblyFiles]
+  public async Task AFormerNameTwoFieldsHad_IsAnErrorToo_AndAFieldMayHaveItsOwnNameBackAsync() {
+    await Assert.That(_ids(await _runAsync("""
+        public record Cart : IEvent {
+          [InVersions(Through = 1, Name = "Code", Reason = "Split")] public string? Coupon { get; init; }
+          [InVersions(From = 2, Through = 2, Name = "Code", Reason = "Split")] public string? Voucher { get; init; }
+        }
+        """, _locked(VERSION_1, 1)))).IsEqualTo("WHIZ228");
+    await Assert.That((await _runAsync("""
+        public record Cart : IEvent { [InVersions(From = 2, Through = 2, Name = "Voucher", Reason = "Tried another word")] public string? Coupon { get; init; } }
+        """, "new")).Select(static d => d.Id).Distinct().ToArray()).IsEquivalentTo(["WHIZ223"]);
   }
 
   /// <summary>
