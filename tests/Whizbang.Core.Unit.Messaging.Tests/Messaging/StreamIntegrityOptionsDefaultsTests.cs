@@ -88,4 +88,15 @@ public class StreamIntegrityOptionsDefaultsTests {
     await Assert.That(options.MaxIntegrityDeliveryAttempts).IsEqualTo(5);
     await Assert.That(options.IntegrityDeliveryRetryBackoffSeconds).IsEqualTo(30);
   }
+
+  /// <summary>#3497: one bound decides when a consumer calls an origin stale and how long a checkpoint waits for it.</summary>
+  /// <docs>resilience/stream-integrity#a-checkpoint-outlives-a-consumers-absence</docs>
+  [Test]
+  public async Task OriginSilenceBound_IsTheHeartbeatPlusTwoIntervals_AndAHeartbeatOfZeroAddsNothingAsync() {
+    await Assert.That(new StreamIntegrityOptions().GetOriginSilenceBound()).IsEqualTo(TimeSpan.FromMinutes(17));
+    await Assert.That(new StreamIntegrityOptions { CheckpointIntervalSeconds = 30, CheckpointHeartbeatMinutes = 5 }.GetOriginSilenceBound())
+      .IsEqualTo(TimeSpan.FromMinutes(6));
+    await Assert.That(new StreamIntegrityOptions { CheckpointHeartbeatMinutes = -1 }.GetOriginSilenceBound()).IsEqualTo(TimeSpan.FromMinutes(2))
+      .Because("0 or less sends every interval, so there is no heartbeat to wait for");
+  }
 }

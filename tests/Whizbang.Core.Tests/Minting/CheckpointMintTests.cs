@@ -83,6 +83,22 @@ public class CheckpointMintTests {
   }
 
   [Test]
+  public async Task Mint_AMinimum_RaisesTheDerivation_AndNeverTheOperatorsOverrideAsync() {
+    // #3497: a checkpoint can be silent longer than its cadence says, so its lifetime must cover the silence.
+    ControlMintRequest<ProbeControlSignal> request(int minimumSeconds) => new() {
+      Payload = new ProbeControlSignal("checkpoint"),
+      Cadence = TimeSpan.FromSeconds(60),
+      MinimumTimeToLive = TimeSpan.FromSeconds(minimumSeconds),
+    };
+
+    await Assert.That(_mint().Mint(request(1020)).TimeToLive).IsEqualTo(TimeSpan.FromSeconds(1020));
+    await Assert.That(_mint().Mint(request(30)).TimeToLive).IsEqualTo(TimeSpan.FromSeconds(120)).Because("it is a minimum, not a lifetime");
+    await Assert.That(_mint(new ControlClassOptions { TimeToLive = TimeSpan.FromSeconds(11) }).Mint(request(1020)).TimeToLive)
+      .IsEqualTo(TimeSpan.FromSeconds(11)).Because("what an operator configured is what runs");
+    await Assert.That(_mint(new ControlClassOptions { Enabled = false }).Mint(request(1020)).TimeToLive).IsNull();
+  }
+
+  [Test]
   public async Task Mint_Disabled_MintsNoTimeToLiveAsync() {
     // The killswitch must yield the pre-phase-9 wire shape exactly: no TTL at all, not a very
     // long one — a long TTL still changes the broker message.

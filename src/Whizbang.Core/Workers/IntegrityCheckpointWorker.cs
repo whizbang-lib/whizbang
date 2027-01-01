@@ -46,6 +46,8 @@ public sealed partial class IntegrityCheckpointWorker(
   private readonly TimeProvider _time = timeProvider ?? TimeProvider.System;
   // #2348: when this instance last sent a checkpoint; null until the first, which always goes.
   private DateTimeOffset? _lastSentAt;
+  // #3497: since when this instance has watched its origins without a break; null until its first cycle on the duty.
+  private DateTimeOffset? _watchingSince;
 
   /// <inheritdoc />
   protected override async Task ExecuteAsync(CancellationToken stoppingToken) {
@@ -87,6 +89,7 @@ public sealed partial class IntegrityCheckpointWorker(
     // #2001: on the maintainer only (every instance when role assignment does not manage that duty; the watermark CAS
     // still picks one winner per window). Never idle-gated: see the type's remarks.
     if (!MaintainerDuty.IsThisInstancesTurn(scope.ServiceProvider)) {
+      _watchingSince = null;
       return;
     }
     var coordinator = scope.ServiceProvider.GetService<IWorkCoordinator>();
@@ -152,15 +155,15 @@ public sealed partial class IntegrityCheckpointWorker(
     // would land a copy on every topic a consumer subscribes to); with no owned domains registered, the window's types
     // UNION the historically-emitted (own-lane digest) types, so quiet periods still heartbeat every covered topic. Falls back to the dispatcher when the transport infrastructure (or any
     // resolvable topic) is absent — in-memory hosts keep the original behavior.
-    // CONTROL CLASS (topology arc phase 9): the checkpoint is the archetypal supersedable control
-    // signal — the next cycle re-derives it from the same watermarks, so a copy that outlives its
-    // successor is pure backlog. mint.Checkpoints owns the lifetime derivation (TTL ≈ 2× cadence) —
-    // the worker supplies only the cadence it actually runs on, so retuning the interval retunes
+    // CONTROL CLASS (topology arc phase 9): mint.Checkpoints owns the lifetime derivation; the worker supplies the cadence
+    // it runs on and the least its checkpoints may live (the silence a consumer allows, #3497), so retuning either retunes
     // the lifetime with it. Absent mint (host built without AddWhizbang) ⇒ no TTL, pre-phase-9.
     var minted = scope.ServiceProvider.GetService<Minting.ICheckpointMint>()?.Mint(
       new Minting.ControlMintRequest<IntegrityCheckpoint> {
         Payload = checkpoint,
         Cadence = TimeSpan.FromSeconds(_options.CheckpointIntervalSeconds),
+        // #3497: the next one may be a heartbeat away, and only this one carries its window's counts.
+        MinimumTimeToLive = _options.GetOriginSilenceBound(),
       });
 
     var topicsPublished = await _tryPublishToOwnEventTopicsAsync(
@@ -188,8 +191,13 @@ public sealed partial class IntegrityCheckpointWorker(
     }
     // #2104: liveness keeps the last-seen times from before a restart.
     await tracker.EnsureHydratedAsync(coordinator, cancellationToken).ConfigureAwait(false);
-    var staleAfter = TimeSpan.FromMinutes(_options.CheckpointHeartbeatMinutes)
-      + TimeSpan.FromSeconds(_options.CheckpointIntervalSeconds * 2L);
+    // #3497: a consumer that just started, or just took the duty, has not yet read the checkpoints that waited for it. It
+    // gives them the two intervals the bound allows any checkpoint to arrive in.
+    _watchingSince ??= now;
+    if (now - _watchingSince <= TimeSpan.FromSeconds(_options.CheckpointIntervalSeconds * 2L)) {
+      return;
+    }
+    var staleAfter = _options.GetOriginSilenceBound();
     // #2001: received checkpoints wait in the integrity delivery queue while the idle gate defers the drain, so a
     // live origin's checkpoint is late by as long as the deferral. Widen the bound by it rather than raise the alarm.
     if (services.GetService<IntegrityDeliveryWorker>()?.DeferredSince is { } deferredSince) {

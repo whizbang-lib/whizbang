@@ -394,6 +394,17 @@ public sealed class StreamIntegrityOptions {
   /// <tests>tests/Whizbang.Core.Component.Tests/Workers/IntegrityCheckpointWorkerTests.cs:RunCheckpointOnce_AnUnmovedWindow_WaitsForTheHeartbeat_AndAMovedOneGoesAtOnceAsync</tests>
   public int CheckpointHeartbeatMinutes { get; set; } = 15;
 
+  /// <summary>
+  /// How long a live origin can be silent: its heartbeat plus two checkpoint intervals (17 minutes with the defaults). The
+  /// one source of two things that must not drift apart (#3497): a consumer calls an origin stale past it, and a checkpoint
+  /// lives at the broker at least as long, so the last one sent still waits for a consumer that was down when it went out.
+  /// </summary>
+  /// <returns>The bound.</returns>
+  /// <docs>resilience/stream-integrity#a-checkpoint-outlives-a-consumers-absence</docs>
+  /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/StreamIntegrityOptionsDefaultsTests.cs:OriginSilenceBound_IsTheHeartbeatPlusTwoIntervals_AndAHeartbeatOfZeroAddsNothingAsync</tests>
+  public TimeSpan GetOriginSilenceBound() =>
+    TimeSpan.FromMinutes(Math.Max(0, CheckpointHeartbeatMinutes)) + TimeSpan.FromSeconds(CheckpointIntervalSeconds * 2L);
+
   /// <summary>Verify received counts against other origins' checkpoints (default true).</summary>
   public bool GapDetectionEnabled { get; set; } = true;
 
