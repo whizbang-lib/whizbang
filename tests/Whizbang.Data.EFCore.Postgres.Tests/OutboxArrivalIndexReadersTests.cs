@@ -92,8 +92,11 @@ public class OutboxArrivalIndexReadersTests : EFCoreTestBase {
     Console.WriteLine($"readers: {string.Join(", ", readers)}");
     await Assert.That(readers).Contains("control: oldest pending row of no intake owner").Because("the measurement must see each index's own read");
     await Assert.That(readers).Contains("control: oldest pending row of B's intake");
-    // The claim's outbox intake window was the arrival index's only reader before the swap, and is the pair's only one after.
-    await Assert.That(readers.Where(r => !r.StartsWith("control", StringComparison.Ordinal) && !r.StartsWith("claim_work", StringComparison.Ordinal)))
+    // The claim's outbox intake window was the arrival index's only reader before the swap, and is the pair's only one by
+    // arrival after. The safety sweep (#3440) never read the arrival index: it steps from owner to owner in the owner-led
+    // one, and only when that is built.
+    await Assert.That(readers.Where(r => !r.StartsWith("control", StringComparison.Ordinal) && !r.StartsWith("claim_work", StringComparison.Ordinal)
+        && r != "wh_release_lapsed_leases"))
       .IsEmpty().Because("a reader outside the claim's window lost its index when the pair replaced the arrival index");
   }
 

@@ -102,6 +102,9 @@ public class IntakeOwnerSqlTests : EFCoreTestBase {
   public async Task TheReStamp_ReadsOnlyRowsReceivedSinceTenMinutesBeforeTheFlipAwayFromTheirOwnerAsync() {
     await using var conn = await OpenAsync(ConnectionString);
     _ = await SplitMapModeAsync(conn);
+    // The bounded check for rows no flip leads to (#3440) reads one row here, the first, which A still owns.
+    await ExecAsync(conn, "INSERT INTO wh_settings (setting_key, setting_value, value_type, description) VALUES ('intake_check_rows', '1', 'integer', 'test')");
+    _ = await StoreAsync(conn, await StreamOnAsync(conn, odd: false));
     var odd = await StreamOnAsync(conn, odd: true);
     var recent = await StoreAsync(conn, odd);
     var old = await StoreAsync(conn, odd);
@@ -116,7 +119,7 @@ public class IntakeOwnerSqlTests : EFCoreTestBase {
 
     await Assert.That(await IntakeOwnerAsync(conn, recent)).IsEqualTo(B);
     await Assert.That(await IntakeOwnerAsync(conn, old)).IsEqualTo(A)
-      .Because("a row committed before the flip was rewritten by it; the re-stamp stays bounded by the batch, never the backlog");
+      .Because("a row committed before the flip was rewritten by it, so the flip's re-stamp does not read back to it; the bounded check finds any other (IntakeRestampSqlTests)");
   }
 
   [Test]
