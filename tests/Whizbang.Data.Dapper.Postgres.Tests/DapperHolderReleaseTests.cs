@@ -149,9 +149,12 @@ public class DapperHolderReleaseTests : PostgresTestBase {
     return (result, heard);
   }
 
+  // Alive however long the test takes: only a live owner is told of released work, and a heartbeat of now ages on a busy host.
   private static async Task _heartbeatAsync(NpgsqlConnection conn, Guid instance) =>
-    await conn.ExecuteAsync("SELECT record_heartbeat(@inst, 'test', 'test-host', 1, @metadata::jsonb, NULL, NULL, NULL, 'pooled')",
-      new { inst = instance, metadata = SUPPORTS_MAP });
+    await conn.ExecuteAsync("""
+      SELECT record_heartbeat(@inst, 'test', 'test-host', 1, @metadata::jsonb, NULL, NULL, NULL, 'pooled');
+      UPDATE wh_service_instances SET last_heartbeat_at = NOW() + INTERVAL '1 hour' WHERE instance_id = @inst;
+      """, new { inst = instance, metadata = SUPPORTS_MAP });
 
   private static async Task<long> _mapModeAsync(NpgsqlConnection conn) {
     await _heartbeatAsync(conn, _a);
