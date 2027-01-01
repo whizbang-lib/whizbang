@@ -359,6 +359,41 @@ public class PerspectiveWorkCanonicalLockOrderSqlTests : EFCoreTestBase {
   }
 
   [Test]
+  public async Task RegisterMessageAssociations_LocksTheRowsOfARemovedTypeInCanonicalOrderAsync() {
+    // #3478: the startup registration deletes the queued rows of the types a service's perspectives no longer read.
+    var instance = TrackedGuid.New().Value;
+    await using var conn = await _openAsync();
+    var (first, second) = (TrackedGuid.New().Value, TrackedGuid.New().Value);
+    var (firstEvents, secondEvents) = (_eventIds(2), _eventIds(2));
+    await _storeEventsAsync(conn, first, firstEvents);
+    await _storeEventsAsync(conn, second, secondEvents);
+    var rows = new List<Guid>();
+    rows.AddRange(await _seedPairAsync(conn, second, Q, 2, instance, secondEvents));
+    rows.AddRange(await _seedPairAsync(conn, first, P, 2, leasedTo: null, firstEvents));
+    rows.AddRange(await _seedPairAsync(conn, second, P, 2, instance, secondEvents));
+    rows.AddRange(await _seedPairAsync(conn, first, Q, 2, leasedTo: null, firstEvents));
+    const string register = "SELECT * FROM register_message_associations(@a::jsonb, 'lock-order-svc')";
+    await using (var seed = new NpgsqlCommand(register, conn)) {
+      seed.Parameters.AddWithValue("a", JsonSerializer.Serialize(new[] { P, Q }.Select(target => new {
+        MessageType = "Test.Event, Test",
+        AssociationType = "perspective",
+        TargetName = target,
+        ServiceName = "lock-order-svc"
+      })));
+      await seed.ExecuteNonQueryAsync();
+    }
+
+    var plans = await WorkTableLockOrder.ExecutedPlansAsync(conn, async () => {
+      await using var cmd = new NpgsqlCommand(register, conn);
+      cmd.Parameters.AddWithValue("a", "[]");
+      await cmd.ExecuteNonQueryAsync();
+    });
+
+    await WorkTableLockOrder.AssertLockedInOrderAsync(plans, TABLE, WorkTableLockOrder.PerspectiveKey, "register_message_associations");
+    await Assert.That(await _countAsync(conn, rows)).IsEqualTo(0).Because("nothing reads the type any more, whoever held the rows");
+  }
+
+  [Test]
   public async Task ClaimAndFetchPendingPerspectiveEvents_LocksItsRowsInCanonicalOrderAsync() {
     var instance = TrackedGuid.New().Value;
     var stream = TrackedGuid.New().Value;
