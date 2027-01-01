@@ -14,7 +14,7 @@ namespace Whizbang.Core.Tests.Observability;
 /// <summary>
 /// Locks the <see cref="EventCategoryMetrics"/> shape and recording
 /// behavior. The class is the cross-cutting metrics seam for
-/// non-regular event categories (collective + composite); changing the
+/// collective events; composites have <see cref="CompositeMetrics"/>. Changing the
 /// instrument names, meter name, or tag keys would break consumer
 /// dashboards.
 /// </summary>
@@ -73,21 +73,33 @@ public class EventCategoryMetricsTests {
   [Test]
   public async Task EventCategoryMetrics_CategoryValues_AreStableAcrossReleasesAsync() {
     var collective = EventCategoryMetrics.Categories.COLLECTIVE;
-    var composite = EventCategoryMetrics.Categories.COMPOSITE;
     await Assert.That(collective).IsEqualTo("collective");
-    await Assert.That(composite).IsEqualTo("composite");
+  }
+
+  /// <summary>
+  /// Only a category that something records exists at zero (#3466). Composite expansion is counted by
+  /// <see cref="CompositeMetrics"/>; a composite series here stayed at zero and read as "no composites, no failures".
+  /// </summary>
+  [Test]
+  public async Task EventCategoryMetrics_AtStart_OnlyTheCollectiveSeriesExistAsync() {
+    using var factory = new TestMeterFactory();
+    _ = new EventCategoryMetrics(new WhizbangMetrics(factory));
+    using var helper = new MetricAssertionHelper(factory.CreatedMeters[0]);
+
+    foreach (var instrument in new[] { "whizbang.event_category.dispatched", "whizbang.event_category.errors" }) {
+      var categories = helper.GetByName(instrument).Where(m => m.Tags.ContainsKey("category")).Select(m => m.Tags["category"]);
+      await Assert.That(categories).IsEquivalentTo(["collective"]);
+    }
   }
 
   [Test]
   public async Task EventCategoryMetrics_ErrorClassValues_AreStableAcrossReleasesAsync() {
     var resolverMissing = EventCategoryMetrics.ErrorClasses.RESOLVER_MISSING;
     var executorMissing = EventCategoryMetrics.ErrorClasses.EXECUTOR_MISSING;
-    var expansionExceeded = EventCategoryMetrics.ErrorClasses.EXPANSION_LIMIT_EXCEEDED;
     var sqlException = EventCategoryMetrics.ErrorClasses.SQL_EXCEPTION;
     var unknown = EventCategoryMetrics.ErrorClasses.UNKNOWN;
     await Assert.That(resolverMissing).IsEqualTo("resolver_missing");
     await Assert.That(executorMissing).IsEqualTo("executor_missing");
-    await Assert.That(expansionExceeded).IsEqualTo("expansion_limit_exceeded");
     await Assert.That(sqlException).IsEqualTo("sql_exception");
     await Assert.That(unknown).IsEqualTo("unknown");
   }

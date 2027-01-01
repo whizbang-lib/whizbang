@@ -149,9 +149,9 @@ internal class AsbReceiveDecisionMaker {
       IMessageTypeBinder? typeBinder) {
     // Body-offload claim detection: when the producer's post-serialize hook
     // substituted the wire body, the bytes are MessageEnvelope<BodyClaimEnvelopePayload>
-    // while ENVELOPE_TYPE_PROPERTY still names the original type (so transport-level
-    // SqlFilter / routing keeps working). The receive-side worker rehydrates from
-    // the claim by downloading the original body via the registered IMessageBodyStore.
+    // and ENVELOPE_TYPE_PROPERTY names that claim envelope. The original type is in the
+    // whizbang.original-type property and in the claim. The receive-side worker rehydrates
+    // from the claim by downloading the original body via the registered IMessageBodyStore.
     var isClaimHeader = applicationProperties.TryGetValue(
       Whizbang.Core.Offloads.BodyOffloadPostSerializeHook.IS_CLAIM_METADATA_KEY,
       out var isClaimObj) ? isClaimObj?.ToString() : null;

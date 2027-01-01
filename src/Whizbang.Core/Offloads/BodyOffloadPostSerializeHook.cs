@@ -112,19 +112,7 @@ public sealed partial class BodyOffloadPostSerializeHook(
     // store mints the key during upload, so the insert cannot precede the PUT: a crash in the gap between
     // them orphans one blob into the provider-side backstop's territory, which is recoverable.
     // Bookkeeping must never block dispatch: a failed insert is logged and the offload proceeds.
-    var coordinator = _serviceProvider.GetService<Whizbang.Core.Messaging.IWorkCoordinator>();
-    if (coordinator is not null) {
-      try {
-        await coordinator.RecordOffloadClaimAsync(claim.StorageKey, claim.ProviderName, cancellationToken);
-      } catch (OperationCanceledException) {
-        throw;
-      } catch (Exception ex) {
-        var logger = _serviceProvider.GetService<ILogger<BodyOffloadPostSerializeHook>>();
-        if (logger is not null) {
-          LogLedgerInsertFailed(logger, ex, claim.StorageKey, claim.ProviderName);
-        }
-      }
-    }
+    await _recordClaimAsync(claim, cancellationToken);
 
     // Observe the offload (bounded dimensions: message type + namespace — never message IDs).
     var metrics = _serviceProvider.GetService<TransportMetrics>();
@@ -159,6 +147,30 @@ public sealed partial class BodyOffloadPostSerializeHook(
       NewContentType = context.ContentType,
       AdditionalDestinationMetadata = addedMetadata,
     };
+  }
+
+  /// <summary>
+  /// Writes the ledger row through a coordinator from a scope of its own. This hook is a singleton and a driver may
+  /// register the coordinator scoped, so one taken from the root provider throws under scope validation, or is shared by
+  /// every publish without it (#3468). The body is already uploaded, so nothing but cancellation leaves this method.
+  /// </summary>
+  /// <tests>tests/Whizbang.Core.Tests/Offloads/BodyOffloadPostSerializeHookTests.cs:RunAsync_ScopedCoordinator_EachOffloadUsesItsOwnScopeAndEndsItAsync</tests>
+  /// <tests>tests/Whizbang.Core.Tests/Offloads/BodyOffloadPostSerializeHookTests.cs:RunAsync_CoordinatorCannotBeBuilt_OffloadStillProceedsAsync</tests>
+  private async Task _recordClaimAsync(MessageBodyClaim claim, CancellationToken cancellationToken) {
+    try {
+      await using var scope = _serviceProvider.CreateAsyncScope();
+      var coordinator = scope.ServiceProvider.GetService<Whizbang.Core.Messaging.IWorkCoordinator>();
+      if (coordinator is not null) {
+        await coordinator.RecordOffloadClaimAsync(claim.StorageKey, claim.ProviderName, cancellationToken);
+      }
+    } catch (OperationCanceledException) {
+      throw;
+    } catch (Exception ex) {
+      var logger = _serviceProvider.GetService<ILogger<BodyOffloadPostSerializeHook>>();
+      if (logger is not null) {
+        LogLedgerInsertFailed(logger, ex, claim.StorageKey, claim.ProviderName);
+      }
+    }
   }
 
   /// <summary>

@@ -46,11 +46,14 @@ public sealed class MessageBodyOffloadOptions {
   public long SizeThresholdBytes { get; set; } = 64L * 1024L;
 
   /// <summary>
-  /// When <c>true</c>, the PostInbox lifecycle hook explicitly deletes the
-  /// body via <see cref="IMessageBodyStore.DeleteAsync"/> after the inbox
-  /// row is fully acked. When <c>false</c> (default), rely on the
-  /// provider's TTL / lifecycle rule to clean up — simpler and avoids
-  /// cleanup races in fan-out subscriber topologies.
+  /// When <c>true</c>, the transport consumer deletes the body via
+  /// <see cref="IMessageBodyStore.DeleteAsync"/> in the background as soon as
+  /// the inbox insert commits, before the message is processed. Use it only
+  /// when a message has one subscriber: the first subscriber to store the
+  /// message deletes the body, and another that has not downloaded it yet can
+  /// no longer read it. When <c>false</c> (default), the passive sweep
+  /// (<see cref="PassiveExpiry"/>) deletes the body, which is safe with any
+  /// number of subscribers.
   /// </summary>
   public bool ActiveCleanup { get; set; }
 
