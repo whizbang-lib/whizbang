@@ -887,7 +887,7 @@ public partial class TransportConsumerWorker : BackgroundService, Whizbang.Core.
       CancellationToken cancellationToken) {
 
     // #3375: a renamed message's name first, so what applies the message is queued for it.
-    await _learnedNames.KeepAsync(inboxMessages, workCoordinator, cancellationToken).ConfigureAwait(false);
+    await _learnedNames.KeepAsync(inboxMessages, workCoordinator, _logger, cancellationToken).ConfigureAwait(false);
 
     // Direct INSERT into wh_inbox via store_inbox_messages; nothing else runs in the call.
     // Event storage + perspective creation happen when ClaimWorker's claim_work claims the

@@ -172,13 +172,29 @@ public class LearnedMessageNamesTests {
   }
 
   [Test]
-  public async Task ThereIsALimitAsync() {
+  [NotInParallel("LearnedNamesLimit")]
+  public async Task ThereIsALimit_AndReachingItIsSaidAndCountedAsync() {
+    var refused = 0L;
+    using var listener = new System.Diagnostics.Metrics.MeterListener {
+      InstrumentPublished = static (instrument, listener) => {
+        if (instrument.Name == LearnedMessageNames.REFUSED) {
+          listener.EnableMeasurementEvents(instrument);
+        }
+      },
+    };
+    listener.SetMeasurementEventCallback<long>((_, count, _, _) => Interlocked.Add(ref refused, count));
+    listener.Start();
     var learned = new LearnedMessageNames();
     for (var i = 0; i < LearnedMessageNames.LIMIT; i++) {
       await Assert.That(learned.Learn($"Shop.Flood{i}, Shop", _keyOfSent())).IsTrue();
     }
 
+    await Assert.That(learned.TakeIsFull()).IsTrue();
+    await Assert.That(learned.TakeIsFull()).IsFalse().Because("it is said once");
+    await Assert.That(learned.Learn("Shop.Flood0, Shop", _keyOfSent())).IsFalse().Because("that one is known");
+    await Assert.That(refused).IsEqualTo(0L);
     await Assert.That(learned.Learn("Shop.OneMore, Shop", _keyOfSent())).IsFalse();
+    await Assert.That(refused).IsEqualTo(1L);
     await Assert.That(learned.All.Count).IsEqualTo(LearnedMessageNames.LIMIT);
     await Assert.That(learned.TryGet("Shop.Flood0, Shop", out _)).IsTrue();
   }

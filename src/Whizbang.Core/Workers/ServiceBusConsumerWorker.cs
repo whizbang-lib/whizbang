@@ -502,7 +502,7 @@ public partial class ServiceBusConsumerWorker(
     }
     // #3375: a renamed message's name first, so what applies the message is queued for it.
     if (scopedProvider.GetService<IWorkCoordinator>() is { } store) {
-      await _learnedNames.KeepAsync([newInboxMessage], store, ct).ConfigureAwait(false);
+      await _learnedNames.KeepAsync([newInboxMessage], store, _logger, ct).ConfigureAwait(false);
     }
     strategy.QueueInboxMessage(newInboxMessage);
     LogBeforeFlush(_logger, newInboxMessage.MessageId, newInboxMessage.IsEvent, newInboxMessage.StreamId);

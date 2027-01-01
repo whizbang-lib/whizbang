@@ -822,7 +822,7 @@ public partial class DeadLetterRecoveryWorker(
     // The partition count every arrival is stored with: ClaimWorkerOptions is its one source (see the consumers).
     var claimOptions = scope.GetService<IOptions<ClaimWorkerOptions>>();
     var partitionCount = claimOptions is null ? new ClaimWorkerOptions().PartitionCount : claimOptions.Value.PartitionCount;
-    await _learnedNames.KeepAsync([message], coordinator, ct).ConfigureAwait(false);   // #3375
+    await _learnedNames.KeepAsync([message], coordinator, _logger, ct).ConfigureAwait(false);   // #3375
     await coordinator.StoreInboxMessagesAsync([message], partitionCount, ct).ConfigureAwait(false);
     return true;
   }

@@ -1260,7 +1260,7 @@ public sealed partial class InboxDispatchWorker : BackgroundService {
       newInboxMessages: children, newOutboxMessages: preFanoutOutbox);
     // #3375: the name its origin gave an event since, before the event is stored under it.
     if (scopeProvider.GetService<IWorkCoordinator>() is { } store) {
-      await _learnedNames.KeepAsync(children, store, ct).ConfigureAwait(false);
+      await _learnedNames.KeepAsync(children, store, _logger, ct).ConfigureAwait(false);
     }
     var committed = await _commitCompositeAsync(commitRequest, children.Count, scopeProvider, ct).ConfigureAwait(false);
     if (committed && composite is RedeliveryComposite redelivery) {

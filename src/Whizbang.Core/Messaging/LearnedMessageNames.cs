@@ -3,6 +3,7 @@
 
 using System.Collections.Concurrent;
 using System.Diagnostics.CodeAnalysis;
+using System.Diagnostics.Metrics;
 using Whizbang.Core.Observability;
 using Whizbang.Core.Serialization;
 
@@ -29,6 +30,14 @@ internal sealed class LearnedMessageNames {
   /// <summary>What this process has learned.</summary>
   public static LearnedMessageNames Registered { get; } = new();
 
+  /// <summary>The counter of names refused because there were too many already.</summary>
+  public const string REFUSED = "whizbang.messages.learned_names_refused";
+
+  private static readonly Meter _meter = new("Whizbang.LearnedMessageNames");
+  private static readonly Counter<long> _refused = _meter.CreateCounter<long>(
+    REFUSED, description: "Messages whose new name was not learned because the limit of learned names was reached; they are not recognized");
+
+  private bool _isFullUnsaid;
   private readonly Lock _gate = new();
   private readonly ConcurrentDictionary<string, Learned> _types = new(StringComparer.Ordinal);
 
@@ -41,6 +50,15 @@ internal sealed class LearnedMessageNames {
   /// <summary>Each learned name, with each type it can be read as: a copy, since another message can teach one meanwhile.</summary>
   public IReadOnlyCollection<KeyValuePair<string, Type>> All => [.. _types.ToArray()
     .SelectMany(static name => (name.Value.Type is { } type ? [type] : name.Value.StandIns).Select(type => KeyValuePair.Create(name.Key, type)))];
+
+  /// <summary>
+  /// Raised when a name was learned, on the thread that is receiving the message: what follows is only signaled here. Events lost
+  /// under the name before are then asked for (<see cref="Workers.SubscriptionExpansionWorker"/>).
+  /// </summary>
+  public event Action? NewNameLearned;
+
+  /// <summary>Whether the limit was reached and nobody said so yet: true once, for the worker that logs it.</summary>
+  public bool TakeIsFull() => Volatile.Read(ref _isFullUnsaid) && Interlocked.Exchange(ref _isFullUnsaid, false);
 
   /// <summary>Learns <paramref name="storedName"/>, when <paramref name="contract"/> says it is a message this service has.</summary>
   /// <param name="storedName">The name as stored or sent.</param>
@@ -55,8 +73,21 @@ internal sealed class LearnedMessageNames {
       return false;
     }
     lock (_gate) {
-      return _types.Count < LIMIT && _types.TryAdd(EventTypeMatchingHelper.NormalizeTypeName(storedName), learned);
+      var name = EventTypeMatchingHelper.NormalizeTypeName(storedName);
+      if (_types.ContainsKey(name)) {
+        return false;
+      }
+      if (_types.Count >= LIMIT) {
+        _refused.Add(1);
+        return false;
+      }
+      _types[name] = learned;
+      if (_types.Count == LIMIT) {
+        Volatile.Write(ref _isFullUnsaid, true);
+      }
     }
+    NewNameLearned?.Invoke();
+    return true;
   }
 
   /// <summary>Learns a name kept before (<see cref="IWorkCoordinator.GetLearnedMessageNamesAsync"/>), as the type it was read as then.</summary>
