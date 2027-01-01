@@ -278,4 +278,5 @@ SELECT __SCHEMA__.drop_all_overloads('_wh_verified_place');
 
 -- RECLAIM: not required. Only the rows of events cut with a verified placement hold a value, and they are few.
 ALTER TABLE __SCHEMA__.wh_unplaced_carried_events DROP COLUMN IF EXISTS placement_request_id;
+-- RECLAIM: not required, as above.
 ALTER TABLE __SCHEMA__.wh_unplaced_carried_events DROP COLUMN IF EXISTS placement_reason;
