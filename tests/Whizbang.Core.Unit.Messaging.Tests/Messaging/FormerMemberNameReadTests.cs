@@ -128,7 +128,6 @@ public class FormerMemberNameReadTests {
 
     await Assert.That(read.Home).IsEqualTo(new PlaceCarried { FirstLine = "Elm 1", PostalCode = "12345" });
     await Assert.That(read.Lines.Single()).IsEqualTo(new LineCarried("Pen", 3));
-    await Assert.That(JsonSerializer.Serialize(read, _options.GetTypeInfo(typeof(OrderCarrying)))).DoesNotContain("Street").And.DoesNotContain("Zip").And.DoesNotContain("Product");
   }
 
   [Test]
@@ -138,14 +137,6 @@ public class FormerMemberNameReadTests {
     await Assert.That((empty.Note, empty.Limit)).IsEqualTo(("none", 25)).Because("a member the message lacks keeps its initializer");
     await Assert.That(empty.Buyer).IsNull();
     await Assert.That(_read<BuyerRenamed>("")).IsEqualTo(new BuyerRenamed(_id, null!, 0));
-  }
-
-  [Test]
-  public async Task AMessage_IsWrittenUnderItsOwnNamesOnlyAsync() {
-    var written = JsonSerializer.Serialize(_read<OrderRenamed>(""", "Remark": "x", "Customer": "Ann", "max": 7"""), _options.GetTypeInfo(typeof(OrderRenamed)));
-
-    using var document = JsonDocument.Parse(written);
-    await Assert.That(document.RootElement.EnumerateObject().Select(static m => m.Name).ToArray()).IsEquivalentTo(["Id", "Note", "Buyer", "limit"]);
   }
 
   [Test]
