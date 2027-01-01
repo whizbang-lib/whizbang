@@ -74,13 +74,28 @@ public class SharedContainerRequirementTests {
   [Test]
   public async Task IsDockerAvailable_TheCheckIsCanceled_IsNotReadAsNoDockerAsync() {
     // A canceled check says nothing about Docker; read as "no Docker", it would skip the test.
-    if (DockerExecutable.Path is null) {
-      throw new SkipTestException("The Docker CLI is not installed here.");
-    }
-
-    var thrown = await _thrownByAsync(() => SharedRabbitMqContainer.IsDockerAvailableAsync(new CancellationToken(canceled: true)));
+    var thrown = await _thrownByAsync(() => SharedRabbitMqContainer.IsDockerAvailableAsync(
+      "/docker", (_, ct) => Task.FromCanceled<ProcessRunner.Result>(ct), new CancellationToken(canceled: true)));
 
     await Assert.That(thrown).IsAssignableTo<OperationCanceledException>();
+  }
+
+  [Test]
+  [Arguments(0, true)]
+  [Arguments(1, false)]
+  public async Task IsDockerAvailable_ReadsTheExitCodeOfDockerInfoAsync(int exitCode, bool expected) {
+    var available = await SharedRabbitMqContainer.IsDockerAvailableAsync(
+      "/docker", (_, _) => Task.FromResult(new ProcessRunner.Result(exitCode, "", "")), CancellationToken.None);
+
+    await Assert.That(available).IsEqualTo(expected);
+  }
+
+  [Test]
+  public async Task IsDockerAvailable_NoCliOrOneThatCannotStart_IsNoDockerAsync() {
+    static Task<ProcessRunner.Result> cannotStartAsync(string _, CancellationToken ct) => throw new InvalidOperationException("No such file.");
+
+    await Assert.That(await SharedRabbitMqContainer.IsDockerAvailableAsync(null, cannotStartAsync, CancellationToken.None)).IsFalse();
+    await Assert.That(await SharedRabbitMqContainer.IsDockerAvailableAsync("/docker", cannotStartAsync, CancellationToken.None)).IsFalse();
   }
 
   [Test]
