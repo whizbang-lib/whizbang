@@ -40,4 +40,21 @@ public static class EventUpcasterServiceCollectionExtensions {
 
     return services;
   }
+
+  /// <summary>
+  /// Registers <typeparamref name="TUpcaster"/> as an <see cref="ICommandUpcaster"/>, in the same pipeline. Command
+  /// upcasters apply in the order this is called.
+  /// </summary>
+  /// <typeparam name="TUpcaster">The upcaster implementation to register.</typeparam>
+  /// <param name="services">The service collection.</param>
+  /// <returns>The same <see cref="IServiceCollection"/> for chaining.</returns>
+  public static IServiceCollection AddCommandUpcaster<
+      [DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicConstructors)] TUpcaster>(
+      this IServiceCollection services)
+      where TUpcaster : class, ICommandUpcaster {
+    ArgumentNullException.ThrowIfNull(services);
+    services.AddSingleton<ICommandUpcaster, TUpcaster>();
+    services.TryAddSingleton(sp => new EventUpcasterPipeline(sp.GetServices<IEventUpcaster>()));
+    return services;
+  }
 }

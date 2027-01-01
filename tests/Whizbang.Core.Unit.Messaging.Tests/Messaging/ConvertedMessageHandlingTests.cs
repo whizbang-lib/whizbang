@@ -31,6 +31,18 @@ public sealed record PaymentReceived : IEvent {
   public decimal Amount { get; init; }
 }
 
+/// <summary>An order to refund, as an older service still sends it.</summary>
+public sealed record RefundPayment : ICommand {
+  /// <summary>In cents.</summary>
+  public int Cents { get; init; }
+}
+
+/// <summary>An order to refund, as this service handles it.</summary>
+public sealed record ReturnPayment : ICommand {
+  /// <summary>In whole units.</summary>
+  public decimal Amount { get; init; }
+}
+
 /// <summary>
 /// #2837: a received message is converted before its handlers run, as a stored one is before a perspective applies it. Each
 /// handler gets its exact type, and the converter decides which of the original's still run.
@@ -99,6 +111,41 @@ public class ConvertedMessageHandlingTests {
   public async Task AStageOnlyTheOriginalHasAHandlerFor_StillRunsItAsync() {
     await Assert.That(await _handledAsync(500, LifecycleStage.PreInboxInline, new PaymentUpcaster(typeof(OldMail)))).IsEquivalentTo(["OldMail 500c"]);
     await Assert.That(await _handledAsync(500, LifecycleStage.PreInboxInline, new PaymentUpcaster())).IsEmpty();
+  }
+
+  private sealed class RefundUpcaster : ICommandUpcaster {
+    public IReadOnlyList<Type> SourceTypes => [typeof(RefundPayment)];
+    public IReadOnlyList<Type> TargetTypes => [typeof(ReturnPayment)];
+    public bool CanUpcast(ICommand received, MessageContractStamp? contract) => received is RefundPayment && contract is not { Version: 9 };
+    public ICommand Upcast(ICommand received) => new ReturnPayment { Amount = ((RefundPayment)received).Cents / 100m };
+  }
+
+  /// <summary>A command converts like an event, through the one registered pipeline, whatever else is registered.</summary>
+  [Test]
+  [Arguments(null, true)]
+  [Arguments(9, false)]
+  public async Task AReceivedCommand_IsConvertedToTheOneHandledHereAsync(int? version, bool converted) {
+    var services = new ServiceCollection();
+    services.AddEventUpcaster<UnrelatedUpcaster>();
+    services.AddCommandUpcaster<RefundUpcaster>();
+    services.TryAddWhizbangDefaults();
+    await using var provider = services.BuildServiceProvider();
+    var stored = new MessageEnvelope<JsonElement> {
+      MessageId = MessageId.New(),
+      Payload = JsonSerializer.SerializeToElement(new RefundPayment { Cents = 700 }, JsonContextRegistry.CreateCombinedOptions().GetTypeInfo(typeof(RefundPayment))),
+      Hops = [],
+      DispatchContext = new MessageDispatchContext { Mode = DispatchModes.Outbox, Source = MessageSource.Inbox },
+      Contract = version is { } number ? new MessageContractStamp { Version = number } : null,
+    };
+
+    var read = provider.GetRequiredService<ILifecycleMessageDeserializer>().DeserializePayload(stored, TypeNameFormatter.Format(typeof(RefundPayment)));
+
+    await Assert.That(read).IsEqualTo(converted ? new ReturnPayment { Amount = 7m } : new RefundPayment { Cents = 700 });
+  }
+
+  private sealed class UnrelatedUpcaster : IEventUpcaster {
+    public bool CanUpcast(IEvent storedEvent) => false;
+    public IEvent Upcast(IEvent storedEvent) => storedEvent;
   }
 
   /// <summary>#3372: an envelope's version describes the payload beside it, and a converted payload is this build's own.</summary>

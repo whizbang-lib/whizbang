@@ -7,6 +7,7 @@ using TUnit.Core;
 using Whizbang.Core.Generated;
 using Whizbang.Core.Messaging;
 using Whizbang.Core.Registry;
+using Whizbang.Core.Routing;
 using Whizbang.Core.Serialization;
 using Whizbang.Core.Tests.Helpers;
 
@@ -120,6 +121,42 @@ public class WhizbangReceptorRegistryQueryRepresentedTests {
       await Assert.That(sut.HasInboxHandler(replaced)).IsTrue();
       await Assert.That(sut.HasReceptors(STAGE, other)).IsFalse();
       await Assert.That(sut.HasInboxHandler(other)).IsFalse();
+    }
+  }
+
+  private sealed record OldCommand : ICommand;
+  private sealed record NewCommand : ICommand;
+
+  private sealed class CommandConverter : ICommandUpcaster {
+    public IReadOnlyList<Type> SourceTypes => [typeof(OldCommand)];
+    public IReadOnlyList<Type> TargetTypes => [typeof(NewCommand)];
+    public bool CanUpcast(ICommand received, Whizbang.Core.Observability.MessageContractStamp? contract) => false;
+    public ICommand Upcast(ICommand received) => received;
+  }
+
+  /// <summary>
+  /// A command is sent to the inbox of its own namespace, and subscriptions are made from what this lists as handled. It is
+  /// consumed as a command: listed as an event it would be audited and asked for again as one.
+  /// </summary>
+  [Test]
+  public async Task ACommandAConverterReads_IsHandled_AndConsumedAsACommandAsync() {
+    var (sent, handled) = (TypeNameFormatter.Format(typeof(OldCommand)), TypeNameFormatter.Format(typeof(NewCommand)));
+    AssemblyRegistry<ReceptorRegistryContribution>.Register(new ReceptorRegistryContribution {
+      AnyConsumerTypes = [WhizbangReceptorRegistryQuery.NormalizeTypeName(handled)],
+      InboxHandlerTypes = [],
+      StageTypes = new Dictionary<LifecycleStage, IReadOnlyCollection<string>>(),
+      HandledMessages = [new HandledMessageInfo(WhizbangReceptorRegistryQuery.NormalizeTypeName(handled), "elsewhere", MessageKind.Command)],
+      ConsumedMessages = [new ConsumedMessageInfo(handled, IsEvent: false)],
+    });
+    WhizbangReceptorRegistryQuery.ClearCacheForTesting();
+    var sut = new WhizbangReceptorRegistryQueryAdapter(NullReceptorRegistry.Instance, upcasters: new EventUpcasterPipeline([], [new CommandConverter()]));
+
+    using (Assert.Multiple()) {
+      await Assert.That(sut.GetHandledMessages()).Contains(
+        new HandledMessageInfo(WhizbangReceptorRegistryQuery.NormalizeTypeName(sent), typeof(OldCommand).Namespace!.ToLowerInvariant(), MessageKind.Command));
+      await Assert.That(sut.HasAnyConsumer(sent)).IsTrue();
+      await Assert.That(sut.GetConsumedMessages()).Contains(new ConsumedMessageInfo(sent, IsEvent: false));
+      await Assert.That(sut.FindConsumedMessage(sent)).IsEqualTo(new ConsumedMessageInfo(sent, IsEvent: false));
     }
   }
 

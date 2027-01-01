@@ -43,7 +43,14 @@ public sealed class EventUpcasterPipeline {
   /// Creates a pipeline from the registered upcasters, preserving their order.
   /// </summary>
   /// <param name="upcasters">The upcasters in registration order (oldest-shape first).</param>
-  public EventUpcasterPipeline(IEnumerable<IEventUpcaster> upcasters) {
+  public EventUpcasterPipeline(IEnumerable<IEventUpcaster> upcasters) : this(upcasters, []) {
+  }
+
+  /// <summary>Builds the pipeline of events and of commands, each in registration order.</summary>
+  /// <param name="upcasters">The event upcasters.</param>
+  /// <param name="commandUpcasters">The command upcasters.</param>
+  public EventUpcasterPipeline(IEnumerable<IEventUpcaster> upcasters, IEnumerable<ICommandUpcaster> commandUpcasters) {
+    ArgumentNullException.ThrowIfNull(commandUpcasters);
     ArgumentNullException.ThrowIfNull(upcasters);
     _upcasters = [.. upcasters];
     _typeChanges = [.. _upcasters
