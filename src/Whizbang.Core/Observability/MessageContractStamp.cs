@@ -47,7 +47,8 @@ public sealed record MessageContractStamp {
   /// reads the metadata for itself says so.
   /// </summary>
   /// <param name="metadataJson">The metadata's text, or null.</param>
-  internal static MessageContractStamp? InText(string? metadataJson) {
+  [System.ComponentModel.EditorBrowsable(System.ComponentModel.EditorBrowsableState.Never)]
+  public static MessageContractStamp? InText(string? metadataJson) {
     // Looked for before it is parsed: hardly any event has one.
     if (metadataJson?.Contains("\"" + NAME + "\"", StringComparison.Ordinal) != true) {
       return null;

@@ -1278,7 +1278,7 @@ public sealed partial class OutboxDrainWorker : BackgroundService {
   /// </summary>
   private IMessageEnvelope? _tryResolveTypedEnvelope(OutboxWork work) {
     try {
-      var message = _lifecycleMessageDeserializer.DeserializeFromJsonElement(work.Envelope.Payload, work.MessageType);
+      var message = _lifecycleMessageDeserializer.DeserializePayload(work.Envelope, work.MessageType);
       MessageParseDiagnostics.Record(work.MessageId, MessageParseSource.LifecycleStage, MessageParseKind.Payload);
       return work.Envelope.ReconstructWithPayload(message);
     } catch (Exception ex) {

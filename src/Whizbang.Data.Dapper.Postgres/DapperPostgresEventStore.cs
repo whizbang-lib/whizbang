@@ -105,7 +105,7 @@ public partial class DapperPostgresEventStore(
     }
 
     // Another type's event in the same stream is not this read's.
-    foreach (var row in rows.Where(r => EventTypeMatchingHelper.IsReadAs<TMessage>(r.EventType, r.EventData, JsonOptions, ProtectedPayloads))) {
+    foreach (var row in rows.Where(r => EventTypeMatchingHelper.IsReadAs<TMessage>(r.EventType, r.EventData, MessageContractStamp.InText(r.Metadata), JsonOptions, ProtectedPayloads))) {
       yield return _deserializeRow<TMessage>(row);
     }
   }
@@ -131,7 +131,7 @@ public partial class DapperPostgresEventStore(
     }
 
     // Another type's event in the same stream is not this read's.
-    foreach (var row in rows.Where(r => EventTypeMatchingHelper.IsReadAs<TMessage>(r.EventType, r.EventData, JsonOptions, ProtectedPayloads))) {
+    foreach (var row in rows.Where(r => EventTypeMatchingHelper.IsReadAs<TMessage>(r.EventType, r.EventData, MessageContractStamp.InText(r.Metadata), JsonOptions, ProtectedPayloads))) {
       yield return _deserializeRow<TMessage>(row);
     }
   }
@@ -579,7 +579,7 @@ public partial class DapperPostgresEventStore(
     var results = new List<MessageEnvelope<IEvent>>(streamEvents.Count);
     foreach (var raw in streamEvents) {
       try {
-        if (!EventTypeMatchingHelper.TryResolveReadType(typeMap, raw.EventType, raw.EventData, JsonOptions, ProtectedPayloads, out var concreteType)) {
+        if (!EventTypeMatchingHelper.TryResolveReadType(typeMap, raw.EventType, raw.EventData, MessageContractStamp.InText(raw.Metadata), JsonOptions, ProtectedPayloads, out var concreteType)) {
           continue;
         }
         // #2323: a row whose metadata left out its message id has it from its event id; a row with no metadata at all
@@ -641,7 +641,7 @@ public partial class DapperPostgresEventStore(
     Dictionary<string, Type> typeMap,
     Guid streamId) {
 
-    if (EventTypeMatchingHelper.TryResolveReadType(typeMap, row.EventType, row.EventData, JsonOptions, ProtectedPayloads, out var concreteType)) {
+    if (EventTypeMatchingHelper.TryResolveReadType(typeMap, row.EventType, row.EventData, MessageContractStamp.InText(row.Metadata), JsonOptions, ProtectedPayloads, out var concreteType)) {
       return concreteType;
     }
 

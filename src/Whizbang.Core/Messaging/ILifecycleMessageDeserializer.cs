@@ -74,4 +74,17 @@ public interface ILifecycleMessageDeserializer {
   /// <returns>The deserialized message object.</returns>
   /// <exception cref="InvalidOperationException">Thrown if the message type cannot be resolved or deserialization fails.</exception>
   object DeserializeFromJsonElement(JsonElement jsonElement, string messageTypeName);
+
+  /// <summary>
+  /// Deserializes an envelope's payload as the version its envelope says it was written as (#3372). Use this wherever there
+  /// is an envelope: the payload alone doesn't say.
+  /// </summary>
+  /// <param name="envelope">The envelope.</param>
+  /// <param name="messageTypeName">The payload's stored type name.</param>
+  /// <returns>The deserialized message object.</returns>
+  /// <exception cref="InvalidOperationException">Thrown if the message type cannot be resolved or deserialization fails.</exception>
+  object DeserializePayload(IMessageEnvelope<JsonElement> envelope, string messageTypeName) {
+    ArgumentNullException.ThrowIfNull(envelope);
+    return DeserializeFromJsonElement(envelope.Payload, messageTypeName);
+  }
 }

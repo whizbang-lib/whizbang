@@ -46,7 +46,7 @@ public sealed class JsonLifecycleMessageDeserializer(
     var messageTypeName = _extractMessageTypeFromEnvelopeType(envelopeTypeName);
 
     // Deserialize the JsonElement payload to the message type
-    return DeserializeFromJsonElement(envelope.Payload, messageTypeName);
+    return _deserialize(envelope.Payload, messageTypeName, envelope.Contract);
   }
 
   /// <inheritdoc />
@@ -97,7 +97,15 @@ public sealed class JsonLifecycleMessageDeserializer(
   }
 
   /// <inheritdoc />
-  public object DeserializeFromJsonElement(JsonElement jsonElement, string messageTypeName) {
+  public object DeserializeFromJsonElement(JsonElement jsonElement, string messageTypeName) => _deserialize(jsonElement, messageTypeName, contract: null);
+
+  /// <inheritdoc />
+  public object DeserializePayload(IMessageEnvelope<JsonElement> envelope, string messageTypeName) {
+    ArgumentNullException.ThrowIfNull(envelope);
+    return _deserialize(envelope.Payload, messageTypeName, envelope.Contract);
+  }
+
+  private object _deserialize(JsonElement jsonElement, string messageTypeName, MessageContractStamp? contract) {
     if (string.IsNullOrWhiteSpace(messageTypeName)) {
       throw new ArgumentException("Message type name cannot be null or whitespace.", nameof(messageTypeName));
     }
@@ -116,7 +124,7 @@ public sealed class JsonLifecycleMessageDeserializer(
     var jsonTypeInfo = StoredTypeResolver.TypeInfoOf(messageTypeName, options);
     if (jsonTypeInfo is null) {
       // Another service's message: read as the local type that represents it, when there is one (#3373).
-      return RepresentedMessageReader.Read(messageTypeName, jsonElement, options, _protectedPayloads)
+      return RepresentedMessageReader.Read(messageTypeName, jsonElement, contract, options, _protectedPayloads)
         ?? throw new InvalidOperationException(
           $"Failed to resolve message type '{messageTypeName}'. " +
           "Ensure the assembly containing this type is loaded and registered via [ModuleInitializer]."

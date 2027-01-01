@@ -862,7 +862,7 @@ public sealed partial class InboxDispatchWorker : BackgroundService {
       return (work.Envelope.ReconstructWithPayload(cached, work.HandlerName, work.DerivationScheme), null);
     }
     try {
-      var message = _lifecycleMessageDeserializer.DeserializeFromJsonElement(work.Envelope.Payload, work.MessageType);
+      var message = _lifecycleMessageDeserializer.DeserializePayload(work.Envelope, work.MessageType);
       MessageParseDiagnostics.Record(work.MessageId, MessageParseSource.ReceptorDispatch, MessageParseKind.Payload);
       _deserializeCache?.Set(work.MessageId, message, InboxPayload.Bytes(work.Envelope.Payload));
       return (work.Envelope.ReconstructWithPayload(message, work.HandlerName, work.DerivationScheme), null);

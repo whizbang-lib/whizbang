@@ -6,6 +6,7 @@ using System.Diagnostics.Metrics;
 using System.Globalization;
 using System.Text.Json;
 using Whizbang.Core.DataProtection;
+using Whizbang.Core.Observability;
 using Whizbang.Core.Serialization;
 
 namespace Whizbang.Core.Messaging;
@@ -39,17 +40,19 @@ internal static class RepresentedMessageReader {
   /// <summary>Reads <paramref name="payload"/>, or returns null when nothing represents the message.</summary>
   /// <param name="storedName">The message's name, as stored.</param>
   /// <param name="payload">The payload, as its sender wrote it.</param>
+  /// <param name="contract">Which version it was written as, or null when that isn't known.</param>
   /// <param name="options">The options to read with.</param>
   /// <param name="protectedPayloads">The keys of protected members.</param>
   /// <exception cref="MessageRepresentationRefusedException">Every type that represents the message refuses it.</exception>
-  public static object? Read(string storedName, JsonElement payload, JsonSerializerOptions options, ProtectedPayloadLeases protectedPayloads) {
+  public static object? Read(
+      string storedName, JsonElement payload, MessageContractStamp? contract, JsonSerializerOptions options, ProtectedPayloadLeases protectedPayloads) {
     var representations = MessageRepresentations.Registered.Of(storedName);
     if (representations.Count == 0) {
       return null;
     }
     var reasons = new List<string>();
     JsonException? unreadable = null;
-    foreach (var representation in representations) {
+    foreach (var representation in _inOrder(representations, contract)) {
       var missing = representation.RequiredMembers.Where(member => !_isGiven(representation.Type, payload, member)).ToList();
       if (missing.Count > 0) {
         reasons.Add($"{_named(representation)} requires {string.Join(", ", missing)}");
@@ -71,6 +74,10 @@ internal static class RepresentedMessageReader {
     throw new MessageRepresentationRefusedException(storedName, reasons, unreadable);
   }
 
+  // In what order the types are asked.
+  private static IEnumerable<MessageRepresentation> _inOrder(IReadOnlyList<MessageRepresentation> representations, MessageContractStamp? contract) =>
+    contract?.Version == 0 ? [] : representations;
+
   /// <summary>Whether one of <paramref name="candidates"/> represents the message <paramref name="storedName"/> names.</summary>
   public static bool IsRepresentedAmong(Dictionary<string, Type> candidates, string storedName) {
     ArgumentNullException.ThrowIfNull(candidates);
@@ -86,9 +93,9 @@ internal static class RepresentedMessageReader {
   /// </summary>
   /// <exception cref="MessageRepresentationRefusedException">Every type that represents the message refuses it.</exception>
   public static bool TryFindReadType(
-      Dictionary<string, Type> candidates, string storedName, JsonElement payload, JsonSerializerOptions options,
+      Dictionary<string, Type> candidates, string storedName, JsonElement payload, MessageContractStamp? contract, JsonSerializerOptions options,
       ProtectedPayloadLeases protectedPayloads, [NotNullWhen(true)] out Type? type) {
-    type = Read(storedName, payload, options, protectedPayloads)?.GetType();
+    type = Read(storedName, payload, contract, options, protectedPayloads)?.GetType();
     if (type is not null && _isAmong(candidates, type)) {
       return true;
     }

@@ -52,7 +52,7 @@ internal static class PendingStreamEvents {
           continue;
         }
         _deserializer ??= services.GetRequiredService<ILifecycleMessageDeserializer>();
-        if (_deserializer.DeserializeFromJsonElement(message.Envelope.Payload, message.MessageType) is IEvent @event) {
+        if (_deserializer.DeserializePayload(message.Envelope, message.MessageType) is IEvent @event) {
           // #2674: with the scope it was emitted under, which a scoped read folds into the scope the row would take
           (Pending ??= []).Add(new PendingStreamEvent(message.MessageId, @event) { Scope = message.Scope });
         }

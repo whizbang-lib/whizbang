@@ -200,7 +200,7 @@ public abstract class DapperEventStoreBase : IEventStore {
     var eventTypeInfo = JsonOptions.GetTypeInfo(typeof(TMessage));
 
     // Another type's event in the same stream is not this read's.
-    foreach (var row in rows.Where(r => EventTypeMatchingHelper.IsReadAs<TMessage>(r.EventType, r.EventData, JsonOptions, ProtectedPayloads))) {
+    foreach (var row in rows.Where(r => EventTypeMatchingHelper.IsReadAs<TMessage>(r.EventType, r.EventData, MessageContractStamp.InText(r.Metadata), JsonOptions, ProtectedPayloads))) {
       object? read;
       // #2850: a protected payload is read under its keys.
       using (ProtectedPayloads.EnterForRead(typeof(TMessage), row.EventData)) {
@@ -335,7 +335,7 @@ public abstract class DapperEventStoreBase : IEventStore {
       EventRow row,
       Dictionary<string, Type> typeMap) {
     // Skip events that aren't in the perspective's list (canonical resolver).
-    if (!EventTypeMatchingHelper.TryResolveReadType(typeMap, row.EventType, row.EventData, JsonOptions, ProtectedPayloads, out var concreteType)) {
+    if (!EventTypeMatchingHelper.TryResolveReadType(typeMap, row.EventType, row.EventData, MessageContractStamp.InText(row.Metadata), JsonOptions, ProtectedPayloads, out var concreteType)) {
       return null;
     }
 

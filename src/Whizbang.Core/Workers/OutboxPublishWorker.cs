@@ -567,7 +567,7 @@ public sealed partial class OutboxPublishWorker(
       return (null, null);
     }
 
-    var message = _lifecycleMessageDeserializer.DeserializeFromJsonElement(work.Envelope.Payload, work.MessageType);
+    var message = _lifecycleMessageDeserializer.DeserializePayload(work.Envelope, work.MessageType);
     MessageParseDiagnostics.Record(work.MessageId, MessageParseSource.LifecycleStage, MessageParseKind.Payload);
     var typedEnvelope = work.Envelope.ReconstructWithPayload(message);
     var coordinator = scope.ServiceProvider.GetService<ILifecycleCoordinator>();

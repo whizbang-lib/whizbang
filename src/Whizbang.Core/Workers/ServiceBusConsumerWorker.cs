@@ -508,7 +508,7 @@ public partial class ServiceBusConsumerWorker(
     }
     var admitted = new List<InboxWork>(myWork.Count);
     foreach (var work in myWork) {
-      var message = _lifecycleMessageDeserializer.DeserializeFromJsonElement(work.Envelope.Payload, work.MessageType);
+      var message = _lifecycleMessageDeserializer.DeserializePayload(work.Envelope, work.MessageType);
       var denial = await receptorInvoker.EvaluateAdmissionAsync(
         work.Envelope.ReconstructWithPayload(message), ReceptorDenial.InboxHandlingStages, ct);
       if (denial.Allow) {
@@ -578,7 +578,7 @@ public partial class ServiceBusConsumerWorker(
     if (typedEnvelopes.TryGetValue(work.MessageId, out var typed)) {
       return typed;
     }
-    var message = _lifecycleMessageDeserializer.DeserializeFromJsonElement(work.Envelope.Payload, work.MessageType);
+    var message = _lifecycleMessageDeserializer.DeserializePayload(work.Envelope, work.MessageType);
     MessageParseDiagnostics.Record(work.MessageId, MessageParseSource.LifecycleStage, MessageParseKind.Payload);
     typed = work.Envelope.ReconstructWithPayload(message);
     typedEnvelopes[work.MessageId] = typed;

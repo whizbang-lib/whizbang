@@ -72,6 +72,43 @@ public class RepresentedMessageReadTests {
     await Assert.That(new EnvelopeSerializer(_options).DeserializeMessage(envelope, STORED_NAME)).IsEqualTo(new CartForShipping(_id) { Coupon = "TEN" });
   }
 
+  /// <summary>
+  /// #3372: both types can hold the payload, and only the version it was written as says which is meant. Without one, the
+  /// newest that fits reads it, as before versions were carried.
+  /// </summary>
+  [Test]
+  [Arguments(2, typeof(CartForShipping))]
+  [Arguments(1, typeof(AnyCartForShipping))]
+  [Arguments(3, typeof(AnyCartForShipping))]
+  [Arguments(null, typeof(CartForShipping))]
+  public async Task AKnownVersion_IsReadByTheTypeMadeForIt_OrTheOneForAnyAsync(int? version, Type expected) {
+    var payload = $$"""{ "Id": "{{_id}}", "Customer": "Ann", "Coupon": "TEN" }""";
+    var contract = version is { } number ? new MessageContractStamp { Version = number } : null;
+    var envelope = new MessageEnvelope<JsonElement> { MessageId = MessageId.New(), Payload = _json(payload), Hops = [], DispatchContext = _context, Contract = contract };
+    var lookup = EventTypeMatchingHelper.BuildTypeLookup([typeof(CartForShipping), typeof(AnyCartForShipping)]);
+    _ = EventTypeMatchingHelper.TryResolveReadType(lookup, STORED_NAME, payload, contract, _options, Whizbang.Core.DataProtection.ProtectedPayloadLeases.None, out var stored);
+    var deserializer = new JsonLifecycleMessageDeserializer(_options);
+
+    await Assert.That(deserializer.DeserializePayload(envelope, STORED_NAME).GetType()).IsEqualTo(expected);
+    await Assert.That(deserializer.DeserializeFromEnvelope(envelope, EnvelopeTypeNameHelper.Format(STORED_NAME)).GetType()).IsEqualTo(expected);
+    await Assert.That(new EnvelopeSerializer(_options).DeserializeMessage(envelope, STORED_NAME).GetType()).IsEqualTo(expected);
+    await Assert.That(stored).IsEqualTo(expected);
+  }
+
+  [Test]
+  public async Task AKnownVersionItsTypeCanNotHold_IsStillReadByOneThatCanAsync() {
+    // Its sender broke its own version: what can be read still is, as it always was.
+    var envelope = new MessageEnvelope<JsonElement> {
+      MessageId = MessageId.New(),
+      Payload = _json($$"""{ "Id": "{{_id}}", "Coupon": "TEN" }"""),
+      Hops = [],
+      DispatchContext = _context,
+      Contract = new MessageContractStamp { Version = 1 },
+    };
+
+    await Assert.That(new JsonLifecycleMessageDeserializer(_options).DeserializePayload(envelope, STORED_NAME)).IsTypeOf<CartForShipping>();
+  }
+
   [Test]
   public async Task AMessageNoneCanHold_IsRefused_WithWhatEachIsMissing_AndCountedAsync() {
     long counted = 0;
@@ -184,8 +221,8 @@ public class RepresentedMessageReadTests {
   private static Type? _readType(string payload, params Type[] candidates) {
     var lookup = EventTypeMatchingHelper.BuildTypeLookup(candidates);
     var keys = Whizbang.Core.DataProtection.ProtectedPayloadLeases.None;
-    _ = EventTypeMatchingHelper.TryResolveReadType(lookup, STORED_NAME, _json(payload), _options, keys, out var fromJson);
-    _ = EventTypeMatchingHelper.TryResolveReadType(lookup, STORED_NAME, payload, _options, keys, out var fromText);
+    _ = EventTypeMatchingHelper.TryResolveReadType(lookup, STORED_NAME, _json(payload), contract: null, _options, keys, out var fromJson);
+    _ = EventTypeMatchingHelper.TryResolveReadType(lookup, STORED_NAME, payload, contract: null, _options, keys, out var fromText);
     return fromJson == fromText ? fromJson : throw new InvalidOperationException($"{fromJson} and {fromText}");
   }
 
