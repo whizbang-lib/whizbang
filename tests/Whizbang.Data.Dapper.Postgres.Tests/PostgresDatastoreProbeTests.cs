@@ -73,7 +73,7 @@ public class PostgresDatastoreProbeTests : PostgresTestBase {
     if (schemaSqlOverload) {
       services.AddWhizbangPostgres(ConnectionString, new JsonSerializerOptions(), initializeSchema: false, perspectiveSchemaSql: null, configureOptions: null);
     } else {
-      services.AddWhizbangPostgres(ConnectionString, new JsonSerializerOptions(), initializeSchema: false, Array.Empty<KeyValuePair<string, string>>());
+      services.AddWhizbangPostgres(ConnectionString, new JsonSerializerOptions(), initializeSchema: false, []);
     }
     await using var provider = services.BuildServiceProvider();
 
