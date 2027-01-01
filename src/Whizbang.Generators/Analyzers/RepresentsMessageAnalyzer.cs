@@ -32,6 +32,7 @@ public class RepresentsMessageAnalyzer : DiagnosticAnalyzer {
     DiagnosticDescriptors.RepresentationIncompatible,
     DiagnosticDescriptors.MessageContractLockUnusable,
     DiagnosticDescriptors.FormerNameUnreadable,
+    DiagnosticDescriptors.MessageMemberNameUsedTwice,
   ];
 
   /// <inheritdoc/>
@@ -58,8 +59,9 @@ public class RepresentsMessageAnalyzer : DiagnosticAnalyzer {
         context.ReportDiagnostic(_on(DiagnosticDescriptors.RepresentsMessageInvalid, type, problem));
       } else {
         claims.AddRange(represented.Select(claim => (type, claim)));
-        foreach (var unreadable in FieldVersionCheck.UnreadableFormerNames(type, MessageContractShapeReader.MembersOf(type).Select(p => MemberVersions.Read(type, p)))) {
-          context.ReportDiagnostic(unreadable);
+        var members = MessageContractShapeReader.MembersOf(type).Select(p => MemberVersions.Read(type, p)).ToList();
+        foreach (var found in FieldVersionCheck.UnreadableFormerNames(type, members).Concat(FieldVersionCheck.NamesWithTwoMembers(type, members))) {
+          context.ReportDiagnostic(found);
         }
       }
     }

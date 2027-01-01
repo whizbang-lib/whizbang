@@ -208,7 +208,7 @@ WHIZ224 | active | Whizbang.Generators | A released message contract version can
 WHIZ225 | active | Whizbang.Generators | The message contracts were not locked
 WHIZ226 | active | Whizbang.Generators | Member Missing From Some Versions Has No Default
 WHIZ227 | active | Whizbang.Generators | Member Versions Can't Be Right
-WHIZ228 | active | Whizbang.Generators | Two Members Have One Name in a Version
+WHIZ228 | active | Whizbang.Generators | Two Members Have One Name
 WHIZ229 | active | Whizbang.Generators | InVersions Outside a Message
 WHIZ230 | active | Whizbang.Generators | Type Can't Represent a Message
 WHIZ231 | active | Whizbang.Generators | Two Types Represent One Message

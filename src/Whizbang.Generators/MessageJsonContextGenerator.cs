@@ -2127,7 +2127,7 @@ public partial class MessageJsonContextGenerator : IIncrementalGenerator {
 
   /// <summary>
   /// The former names a message's members are read under (#3375). A name that is another member's now, or was two members',
-  /// is left out: without the message's version nothing says which of them it means. A read model's own members have none:
+  /// is left out: nothing says which of them it means, and the build refuses it where it checks contracts (WHIZ228). A read model's own members have none:
   /// its rows are rewritten by a rebuild, and a missing required member there is refused.
   /// </summary>
   private static List<(PropertyInfo Member, string Name)> _formerNamesReadBy(JsonMessageTypeInfo message) {

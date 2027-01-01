@@ -1240,18 +1240,18 @@ public static class DiagnosticDescriptors {
   );
 
   /// <summary>
-  /// WHIZ228: Error: two members have one name in a version (#3372).
+  /// WHIZ228: Error: two members have one name (#3372, #3375).
   /// </summary>
   /// <docs>operations/diagnostics/whiz228</docs>
   /// <tests>tests/Whizbang.Generators.Tests/Analyzers/MessageContractFieldVersionTests.cs</tests>
   public static readonly DiagnosticDescriptor MessageMemberNameUsedTwice = new(
       id: "WHIZ228",
-      title: "Two Members Have One Name in a Version",
-      messageFormat: "'{0}.{1}' and '{0}.{2}' are both called '{3}' in version {4}. A document can hold only one of them.",
+      title: "Two Members Have One Name",
+      messageFormat: "'{0}.{1}' is called '{2}' in version {3}, and '{0}.{4}' in version {5}. Nothing tells whose value an older message holds under it: give one of them another name.",
       category: CATEGORY,
       defaultSeverity: DiagnosticSeverity.Error,
       isEnabledByDefault: true,
-      description: "A member's old name can be reused only in versions where the first member no longer has it.",
+      description: "A name belongs to one member for as long as the message exists. A message at version 1 doesn't say its version, so a name that changed hands would put an old value in the wrong member.",
       customTags: WellKnownDiagnosticTags.CompilationEnd
   );
 

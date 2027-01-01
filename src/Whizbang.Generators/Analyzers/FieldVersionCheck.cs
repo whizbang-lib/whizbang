@@ -29,7 +29,7 @@ internal static class FieldVersionCheck {
       problems.AddRange(members
         .Where(m => versions.Exists(v => m.NameIn(v) is null) && !MessageContractShapeReader.CanBeMissing(message, m.Property))
         .Select(m => _on(DiagnosticDescriptors.MessageMemberNotInEveryVersionNeedsDefault, message, m)));
-      problems.AddRange(_namesUsedTwice(message, members, versions));
+      problems.AddRange(NamesWithTwoMembers(message, members));
       problems.AddRange(UnreadableFormerNames(message, members));
     }
     foreach (var problem in problems) {
@@ -62,14 +62,26 @@ internal static class FieldVersionCheck {
     .Where(static m => m.FormerNames.Any() && !JsonMemberRules.CanBeSetAfterConstruction(m.Property))
     .Select(m => _on(DiagnosticDescriptors.FormerNameUnreadable, type, m, string.Join("', '", m.FormerNames)));
 
-  /// <summary>Each pair of members with one name in some version, reported for the first such version.</summary>
-  private static IEnumerable<Diagnostic> _namesUsedTwice(INamedTypeSymbol message, List<MemberVersions> members, List<int> versions) =>
-    versions.SelectMany(version => members.Where(m => m.NameIn(version) is not null)
-        .GroupBy(m => m.NameIn(version)!, StringComparer.Ordinal).Where(static g => g.Count() > 1)
-        .Select(g => (Version: version, Name: g.Key, First: g.First(), Second: g.ElementAt(1))))
-      .GroupBy(static clash => (clash.First.Property.Name, clash.Second.Property.Name)).Select(static same => same.First())
-      .Select(clash => _on(DiagnosticDescriptors.MessageMemberNameUsedTwice, message, clash.First,
-        clash.Second.Property.Name, clash.Name, clash.Version.ToString(CultureInfo.InvariantCulture)));
+  /// <summary>
+  /// Each pair of members that had one name, in one version or in two, reported once. A message at version 1 says nothing of
+  /// its version, so nothing would tell whose an older message's value is. Names are compared as they are read: without
+  /// regard to case.
+  /// </summary>
+  public static IEnumerable<Diagnostic> NamesWithTwoMembers(INamedTypeSymbol type, IReadOnlyList<MemberVersions> members) {
+    var first = DeclaredContractReader.FirstVersionOf(type);
+    var versions = Enumerable.Range(first, Math.Max(1, DeclaredContractReader.CurrentVersionOf(type, members) - first + 1)).ToList();
+    return members
+      .SelectMany(member => versions.Select(version => (Member: member, Version: version, Name: member.NameIn(version))).Where(static had => had.Name is not null)
+        .GroupBy(static had => had.Name!, StringComparer.Ordinal).Select(static names => names.First()))
+      .GroupBy(static had => had.Name!, StringComparer.OrdinalIgnoreCase)
+      .Select(static had => (First: had.First(), Second: had.FirstOrDefault(other => other.Member != had.First().Member)))
+      .Where(static clash => clash.Second.Member is not null)
+      .GroupBy(static clash => (clash.First.Member.Property.Name, clash.Second.Member.Property.Name)).Select(static same => same.First())
+      .Select(clash => _on(DiagnosticDescriptors.MessageMemberNameUsedTwice, type, clash.First.Member, clash.First.Name, _number(clash.First.Version),
+        clash.Second.Member.Property.Name, _number(clash.Second.Version)));
+  }
+
+  private static string _number(int number) => number.ToString(CultureInfo.InvariantCulture);
 
   private static Diagnostic _on(DiagnosticDescriptor rule, INamedTypeSymbol type, MemberVersions member, params object?[] more) =>
     Diagnostic.Create(rule, LocationUtilities.FirstOrNone(member.Property), [TypeNameUtilities.SimpleName(type), member.Property.Name, .. more]);

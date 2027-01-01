@@ -61,7 +61,7 @@ public sealed record CaseRenamed : IEvent {
   [InVersions(Through = 1, Name = "Code", Reason = "Renamed")] public string CountryCode { get; init; } = "";
 }
 
-/// <summary>Uses a former name again for something else, which only the message's version could tell apart.</summary>
+/// <summary>Uses a former name again for something else, which the build refuses where it checks contracts (WHIZ228); it doesn't here.</summary>
 [SchemaVersion(3)]
 public sealed record NameUsedAgain : IEvent {
   /// <summary>The stream.</summary>
@@ -155,6 +155,6 @@ public class FormerMemberNameReadTests {
     var read = _read<NameUsedAgain>(""", "Net": 1, "Total": 2""");
 
     await Assert.That((read.Net, read.Total)).IsEqualTo((1m, 2m));
-    await Assert.That(_read<NameUsedAgain>(""", "Total": 2""").Net).IsEqualTo(0m).Because("without the message's version, the name says what it says today");
+    await Assert.That(_read<NameUsedAgain>(""", "Total": 2""").Net).IsEqualTo(0m).Because("nothing tells whose the value was, so the name says what it says today");
   }
 }
