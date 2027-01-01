@@ -538,6 +538,18 @@ public class WorkCoordinatorDefaultsTests {
   }
 
   [Test]
+  public async Task TheDamagedIndexRepair_WithoutProviderSupport_FindsAndChangesNothingAsync() {
+    IWorkCoordinator coordinator = new MinimalWorkCoordinator();
+    var index = new DamagedIndex("wh_x", "wh_x_key");
+
+    await Assert.That(await coordinator.SqueezeTableAsync("wh_x", SqueezeLockTimeouts.Default)).IsNull();
+    await Assert.That(await coordinator.GetDamagedIndexesAsync()).IsEmpty();
+    await Assert.That(await coordinator.RebuildDamagedIndexAsync(index, TimeSpan.FromMinutes(1))).IsEqualTo(new QueueIndexRebuild(null));
+    await Assert.That(await coordinator.GetDuplicatedStreamsAsync(index, Guid.Empty, 10)).IsEmpty();
+    await Assert.That(await coordinator.RemoveDuplicateRowsAsync(index, Guid.Empty)).IsEqualTo(0);
+  }
+
+  [Test]
   public async Task ClearTableRewriteRequestAsync_WithoutProviderSupport_UsesInheritedDefaultAsync() {
     IWorkCoordinator coordinator = new MinimalWorkCoordinator();
 

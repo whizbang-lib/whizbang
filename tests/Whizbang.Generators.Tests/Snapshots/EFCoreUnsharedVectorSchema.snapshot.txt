@@ -40,7 +40,17 @@ ALTER TABLE ""perspectives"".wh_per_document__store ADD COLUMN IF NOT EXISTS sys
 ALTER TABLE ""perspectives"".wh_per_document__store ADD COLUMN IF NOT EXISTS sys_updated_at TIMESTAMPTZ;
 UPDATE ""perspectives"".wh_per_document__store SET sys_created_at = created_at, sys_updated_at = updated_at
   WHERE sys_created_at IS NULL OR sys_updated_at IS NULL;
-ALTER TABLE ""perspectives"".wh_per_document__store ADD COLUMN IF NOT EXISTS deleted_id UUID NOT NULL DEFAULT '00000000-0000-0000-0000-000000000000';
+DO $wb$
+BEGIN
+  IF NOT EXISTS (SELECT 1 FROM pg_attribute WHERE attrelid = '""perspectives"".wh_per_document__store'::regclass AND attname = 'deleted_id' AND NOT attisdropped) THEN
+    ALTER TABLE ""perspectives"".wh_per_document__store ADD COLUMN deleted_id UUID NOT NULL DEFAULT '00000000-0000-0000-0000-000000000000';
+    IF NOT EXISTS (SELECT 1 FROM pg_attribute WHERE attrelid = '""perspectives"".wh_per_document__store'::regclass AND attnum > 0 AND attisdropped) THEN
+      ALTER TABLE ""perspectives"".wh_per_document__store ADD COLUMN wh_squeeze_guard INT;
+      ALTER TABLE ""perspectives"".wh_per_document__store DROP COLUMN wh_squeeze_guard;
+    END IF;
+  END IF;
+END
+$wb$;
 ALTER TABLE ""perspectives"".wh_per_document__store ADD COLUMN IF NOT EXISTS deleted_at TIMESTAMPTZ;
 DO $wb$
 BEGIN
@@ -98,7 +108,17 @@ SELECT ""perspectives"".wh_define_read_contract('wh_per_document__store', 'wh_pe
       ALTER TABLE ""perspectives"".wh_per_document__store ADD COLUMN IF NOT EXISTS sys_updated_at TIMESTAMPTZ;
       UPDATE ""perspectives"".wh_per_document__store SET sys_created_at = created_at, sys_updated_at = updated_at
         WHERE sys_created_at IS NULL OR sys_updated_at IS NULL;
-      ALTER TABLE ""perspectives"".wh_per_document__store ADD COLUMN IF NOT EXISTS deleted_id UUID NOT NULL DEFAULT '00000000-0000-0000-0000-000000000000';
+      DO $wb$
+      BEGIN
+        IF NOT EXISTS (SELECT 1 FROM pg_attribute WHERE attrelid = '""perspectives"".wh_per_document__store'::regclass AND attname = 'deleted_id' AND NOT attisdropped) THEN
+          ALTER TABLE ""perspectives"".wh_per_document__store ADD COLUMN deleted_id UUID NOT NULL DEFAULT '00000000-0000-0000-0000-000000000000';
+          IF NOT EXISTS (SELECT 1 FROM pg_attribute WHERE attrelid = '""perspectives"".wh_per_document__store'::regclass AND attnum > 0 AND attisdropped) THEN
+            ALTER TABLE ""perspectives"".wh_per_document__store ADD COLUMN wh_squeeze_guard INT;
+            ALTER TABLE ""perspectives"".wh_per_document__store DROP COLUMN wh_squeeze_guard;
+          END IF;
+        END IF;
+      END
+      $wb$;
       ALTER TABLE ""perspectives"".wh_per_document__store ADD COLUMN IF NOT EXISTS deleted_at TIMESTAMPTZ;
       DO $wb$
       BEGIN

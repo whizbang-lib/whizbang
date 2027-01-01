@@ -124,6 +124,10 @@ remaining blocker, so the next layer is found without a deploy.
   A scenario that turns the gate off to archive sooner can, and then reads as an engine defect. Have the origin write one
   more published event (an unpublished one has no commit sequence, so it moves no head), close the epochs, and archive
   under the gate, as `ThreeServiceArchivedEdgeCaseTests` does.
+- **A cut held for good is a missing fixed point** (#3416). The disposition step retries a refused cut every cycle, so the
+  held row's refusals and the stream's due time keep moving and the run ends `NoFixedPoint`, though the pair is sealed.
+  It shows only when a stream is due from the first cycle and the cut gate is on (`EraFixtures.EndOnConsumerAsync`): with
+  the default seven days of grace the pair goes quiet before the stream falls due, and the run ends converged.
 - **No hand-written JSON or type names.** Contracts are real records in `ConvergenceContracts.cs`; names come from
   `TypeNameFormatter`.
 - **A scenario's types must sit in the origin's owned domain** (#3236). The harness origin owns the convergence namespace

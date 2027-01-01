@@ -391,6 +391,31 @@ public class CoalesceFoldCoordinatorSqlTests : EFCoreTestBase {
     await cmd.ExecuteNonQueryAsync();
   }
 
+  /// <summary>
+  /// #3440: a flip's rewrite passes over a parked single (it is in no intake index), so a single released after its
+  /// partition moved still named the former owner, and nobody read it.
+  /// </summary>
+  [Test]
+  public async Task ReleaseMatured_OfASingleWhosePartitionMovedWhileItWasParked_LeavesItToThePartitionsOwnerAsync() {
+    await using var dbContext = CreateDbContext();
+    var connection = await _openAsync(dbContext);
+    // A claim reads by intake owner only once the split intake indexes are built.
+    await IntakeRestampSqlTests.BuildIntakeIndexesAsync(connection);
+    var role = await HolderReleaseFixture.MapModeAsync(connection);
+    var single = await _seedPendingAsync(connection, "group-moved", createdAgoSeconds: 300, scheduledForSql: "NOW() - INTERVAL '1 second'");
+    await HolderReleaseFixture.ExecAsync(connection, "UPDATE wh_outbox SET partition_number = 1, intake_owner = @a WHERE message_id = @id",
+      ("a", HolderReleaseFixture.A), ("id", single));
+    await HolderReleaseFixture.PublishAsync(connection, role, [HolderReleaseFixture.A, HolderReleaseFixture.B]);
+    await HolderReleaseFixture.HandOverAllAsync(connection, HolderReleaseFixture.A);
+
+    var released = await _coordinator(dbContext).ReleaseMaturedCoalesceAsync("group-moved");
+    await HolderReleaseFixture.ClaimAsync(connection, HolderReleaseFixture.B);
+
+    await Assert.That(released).IsEqualTo(1);
+    await Assert.That((await HolderReleaseFixture.OutboxAsync(connection, single)).Holder).IsEqualTo(HolderReleaseFixture.B)
+      .Because("the partition is B's now, and a released single is read by every claimer");
+  }
+
   private static async Task<Guid> _seedPendingAsync(
       NpgsqlConnection connection,
       string group,

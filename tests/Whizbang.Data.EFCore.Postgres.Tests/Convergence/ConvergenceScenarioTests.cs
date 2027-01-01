@@ -50,6 +50,34 @@ public class ConvergenceScenarioTests : EFCoreTestBase {
   }
 
   /// <summary>
+  /// #3416: the consumer's streams whose unpositioned events verification placed are archived once placed, with no operator,
+  /// each event carried into its verified epoch; the pair is sealed to the head across the cut and stays so.
+  /// </summary>
+  [Test]
+  public async Task StreamsPlacedByVerification_DueForArchiving_AreArchived_AndThePairStaysSealedAsync() {
+    await using var pair = await ConvergenceScenarios.StreamsPlacedByVerificationDueForArchivingAsync(ConnectionString, DbContextOptions);
+    var h = pair.Harness;
+    var heldEvents = await TwoServiceHarness.CountAsync(h.Consumer, HELD_WITHOUT_A_POSITION);
+    await Assert.That(heldEvents).IsEqualTo(2L).Because("precondition: each ended stream holds one event without the origin's position");
+
+    var result = await ConvergenceRunner.RunAsync(pair);
+
+    await Assert.That(result.Verdict).IsEqualTo(ConvergenceVerdict.Converges).Because(result.Report);
+    await Assert.That(await TwoServiceHarness.CountAsync(h.Consumer, "SELECT count(*) FROM wh_stream_lifecycle WHERE state = 'Archived'"))
+      .IsEqualTo(2L).Because($"both ended streams are archived\n{result.Report}");
+    await Assert.That(await TwoServiceHarness.CountAsync(h.Consumer, "SELECT count(*) FROM wh_integrity_cuts_awaiting_seal")).IsEqualTo(0L)
+      .Because("no cut is held any more");
+    await Assert.That(await TwoServiceHarness.CountAsync(h.Consumer,
+        "SELECT count(*) FROM wh_unplaced_carried_events WHERE placed_verified AND placed_position IS NOT NULL")).IsEqualTo(heldEvents)
+      .Because("each event was carried with the place verification gave it");
+    await Assert.That(await TwoServiceHarness.CountAsync(h.Consumer, "SELECT count(*) FROM wh_digest_epoch_removed WHERE epoch_id = -1")).IsEqualTo(0L)
+      .Because("nothing is counted where only the open window would add it back");
+  }
+
+  private const string HELD_WITHOUT_A_POSITION =
+    "SELECT count(*) FROM wh_event_store WHERE origin_service_id IS NOT NULL AND origin_commit_sequence IS NULL";
+
+  /// <summary>
   /// Each scenario once the fleet has upgraded (#2994): its shape is written under stream order rule 1, then an instance of
   /// this build is live on each side, so the cycle's gate latches rule 2 (origin stream version first) before the engine
   /// runs to its fixed point. It must converge as under rule 1, and both sides must have switched.

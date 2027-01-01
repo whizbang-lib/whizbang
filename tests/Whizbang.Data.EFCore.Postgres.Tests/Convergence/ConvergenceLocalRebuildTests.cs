@@ -167,6 +167,84 @@ public class ConvergenceLocalRebuildTests {
     }
   }
 
+  /// <summary>
+  /// #3444: accounts whose first version holds the highest commit sequence (it arrived late, and the stream was stored in
+  /// its origin's order), folded whole and evicted by retention. Liveness: the evictions are the fixed point, so audits
+  /// report no gap, queue no catch-up and rebuild no row, and an eviction repeated changes nothing. Recorded at the last
+  /// version's commit sequence, every evicted account was a gap, the catch-up rebuilt them all, and the next eviction
+  /// started it over. An event that arrives then is still owed: one cycle brings its account back.
+  /// </summary>
+  [Test]
+  [Arguments(CATCH_UP_THRESHOLD)]   // past the threshold: the bulk catch-up
+  [Arguments(1000)]                 // under it: the per-audit rebuilds
+  public async Task RowsRetentionEvicted_FromStreamsOutOfCommitOrder_StayEvicted_OverEveryCycleAsync(int threshold) {
+    var options = new StreamIntegrityOptions {
+      RepairMode = IntegrityRepairMode.AutoRepairCapped,
+      MaxAutoRebuildsPerAudit = 100,
+      AuditSettleWindowMinutes = 0,
+      CoverageCatchUpThreshold = threshold,
+      CoverageCatchUpBatchStreams = CATCH_UP_BATCH,
+      CoverageWalkTurnWait = TimeSpan.FromTicks(1),
+    };
+    await using var h = await CollectiveHarness.CreateAsync(services => {
+      _auditServices(services);
+      services.AddSingleton(Microsoft.Extensions.Options.Options.Create(options));
+    });
+    var streams = new List<Guid>();
+    for (var i = 0; i < 12; i++) {
+      var (account, events) = await h.OpenCreditedAsync(i + 1m, 1m);
+      await h.ExecuteAsync("UPDATE wh_event_store SET commit_sequence = nextval('wh_commit_seq') WHERE event_id = @e", ("e", events[0]));
+      await h.RebuildAsync(account);
+      await h.RebuildAsync(account, CollectiveHarness.LEDGERS);   // the host's other perspective of these events owes nothing
+      streams.Add(account);
+    }
+    await h.ExecuteAsync("""
+      INSERT INTO wh_message_associations (message_type, normalized_message_type, association_type, target_name, service_name)
+      SELECT DISTINCT es.event_type, es.event_type, 'perspective', @accounts, 'svc-local-rebuild' FROM wh_event_store es
+      ON CONFLICT DO NOTHING
+      """, ("accounts", CollectiveHarness.ACCOUNTS));
+    var audit = new IntegrityAuditWorker(h.Services.GetRequiredService<IServiceScopeFactory>(),
+      Microsoft.Extensions.Options.Options.Create(options), NullLogger<IntegrityAuditWorker>.Instance);
+    var queue = new RebuildBackgroundWorker(h.Services.GetRequiredService<RebuildBackgroundQueue>(),
+      h.Services.GetRequiredService<IServiceScopeFactory>(), NullLogger<RebuildBackgroundWorker>.Instance,
+      Microsoft.Extensions.Options.Options.Create(new Whizbang.Core.Operations.OperationLedgerOptions()), null, null);
+    async Task cycleAsync() {
+      await h.ExecuteAsync("DELETE FROM wh_settings WHERE setting_key = 'integrity_audit_last_run'");
+      await audit.RunAuditOnceAsync(CancellationToken.None);
+      _ = await queue.RunOnceAsync(CancellationToken.None);
+    }
+    Task<long> rowsAsync() => h.ScalarAsync<long>($"SELECT count(*) FROM {h.AccountTable}");
+    Task<string?> recordsAsync() => h.ScalarAsync<string>(
+      "SELECT string_agg(format('%s %s %s', stream_id, perspective_name, folded_through), '; ' ORDER BY stream_id) FROM wh_perspective_evictions");
+    var folded = await rowsAsync();
+    var operationsBefore = await h.ScalarAsync<long>("SELECT count(*) FROM wh_operations");
+
+    var rows = new List<long>();
+    var records = new List<string?>();
+    for (var cycle = 1; cycle <= 3; cycle++) {
+      foreach (var stream in streams) {
+        await h.EvictAsync(stream);
+      }
+      records.Add(await recordsAsync());
+      await cycleAsync();
+      rows.Add(await rowsAsync());
+    }
+    var reported = h.Services.GetRequiredService<PublishedEventLog>().OfKind<PerspectiveCoverageGapDetected>()
+      .Select(r => $"{r.PerspectiveName} {r.GapStreamId}").ToList();
+    var operations = await h.ScalarAsync<long>("SELECT count(*) FROM wh_operations") - operationsBefore;
+    await h.AppendAsync(streams[0], new StampCredited(streams[0], 5m));
+    await cycleAsync();
+
+    await Assert.That(folded).IsEqualTo(streams.Count).Because("precondition: every account was folded before it was evicted");
+    await Assert.That(string.Join(", ", rows)).IsEqualTo("0, 0, 0")
+      .Because($"the audit leaves every evicted row evicted; {reported.Count} gap report(s), {operations} rebuild operation(s)");
+    await Assert.That(reported).IsEmpty();
+    await Assert.That(operations).IsEqualTo(0L);
+    await Assert.That(records.Distinct().Count()).IsEqualTo(1).Because("evicting again moves no record");
+    await Assert.That(await rowsAsync()).IsEqualTo(1L);
+    await Assert.That(await h.RowAsync(streams[0])).IsNotNull().Because("the event that arrived after the eviction is owed, and folded");
+  }
+
   private const int CATCH_UP_THRESHOLD = 10;
   private const int CATCH_UP_BATCH = 16;
 

@@ -37,7 +37,17 @@ CREATE TABLE IF NOT EXISTS wh_per_document__store (
 );
 -- #3063: a table an earlier release created gains its life columns; the perspective-life-keys maintenance step
 -- validates the checks and swaps its key to (id, deleted_id) once no earlier release is live.
-ALTER TABLE wh_per_document__store ADD COLUMN IF NOT EXISTS deleted_id UUID NOT NULL DEFAULT '00000000-0000-0000-0000-000000000000';
+DO $wb$
+BEGIN
+  IF NOT EXISTS (SELECT 1 FROM pg_attribute WHERE attrelid = 'wh_per_document__store'::regclass AND attname = 'deleted_id' AND NOT attisdropped) THEN
+    ALTER TABLE wh_per_document__store ADD COLUMN deleted_id UUID NOT NULL DEFAULT '00000000-0000-0000-0000-000000000000';
+    IF NOT EXISTS (SELECT 1 FROM pg_attribute WHERE attrelid = 'wh_per_document__store'::regclass AND attnum > 0 AND attisdropped) THEN
+      ALTER TABLE wh_per_document__store ADD COLUMN wh_squeeze_guard INT;
+      ALTER TABLE wh_per_document__store DROP COLUMN wh_squeeze_guard;
+    END IF;
+  END IF;
+END
+$wb$;
 ALTER TABLE wh_per_document__store ADD COLUMN IF NOT EXISTS deleted_at TIMESTAMPTZ;
 
 -- Indexes for wh_per_document (on its store, wh_per_document__store)
@@ -106,7 +116,17 @@ CREATE TABLE IF NOT EXISTS wh_per_document__store (
 );
 -- #3063: a table an earlier release created gains its life columns; the perspective-life-keys maintenance step
 -- validates the checks and swaps its key to (id, deleted_id) once no earlier release is live.
-ALTER TABLE wh_per_document__store ADD COLUMN IF NOT EXISTS deleted_id UUID NOT NULL DEFAULT '00000000-0000-0000-0000-000000000000';
+DO $wb$
+BEGIN
+  IF NOT EXISTS (SELECT 1 FROM pg_attribute WHERE attrelid = 'wh_per_document__store'::regclass AND attname = 'deleted_id' AND NOT attisdropped) THEN
+    ALTER TABLE wh_per_document__store ADD COLUMN deleted_id UUID NOT NULL DEFAULT '00000000-0000-0000-0000-000000000000';
+    IF NOT EXISTS (SELECT 1 FROM pg_attribute WHERE attrelid = 'wh_per_document__store'::regclass AND attnum > 0 AND attisdropped) THEN
+      ALTER TABLE wh_per_document__store ADD COLUMN wh_squeeze_guard INT;
+      ALTER TABLE wh_per_document__store DROP COLUMN wh_squeeze_guard;
+    END IF;
+  END IF;
+END
+$wb$;
 ALTER TABLE wh_per_document__store ADD COLUMN IF NOT EXISTS deleted_at TIMESTAMPTZ;
 
 -- Indexes for wh_per_document (on its store, wh_per_document__store)

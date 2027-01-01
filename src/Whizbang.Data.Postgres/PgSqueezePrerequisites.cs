@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 using System.Data.Common;
+using Npgsql;
 
 namespace Whizbang.Data.Postgres;
 
@@ -31,7 +32,13 @@ public readonly record struct PgSqueezePrerequisiteFacts(
   int MaxReplicationSlots,
   bool HasIdentityIndex,
   bool CanReplicate,
-  bool OwnsTable);
+  bool OwnsTable) {
+  /// <summary>
+  /// The server's <c>output_plugin_libraries</c>: the libraries it lets a replication slot use. Null when the server has no
+  /// such setting, or does not show it to the role (only a role with <c>pg_read_all_settings</c> may read it).
+  /// </summary>
+  public string? OutputPluginLibraries { get; init; }
+}
 
 /// <summary>
 /// What a <c>squeeze.squeeze_table</c> call depends on, read with one catalog query and judged before the call, so a
@@ -72,7 +79,8 @@ public static class PgSqueezePrerequisites {
                    WHERE i.indrelid = to_regclass(@q) AND (i.indisprimary OR i.indisreplident)),
            COALESCE((SELECT r.rolsuper OR r.rolreplication FROM pg_catalog.pg_roles r WHERE r.rolname = current_user), false),
            COALESCE((SELECT pg_has_role(current_user, c.relowner, 'MEMBER')
-                     FROM pg_catalog.pg_class c WHERE c.oid = to_regclass(@q)), false)
+                     FROM pg_catalog.pg_class c WHERE c.oid = to_regclass(@q)), false),
+           (SELECT s.setting FROM pg_catalog.pg_settings s WHERE s.name = 'output_plugin_libraries')
     """;
 
   /// <summary>Reads the facts for <paramref name="table"/> on an open connection, as its role.</summary>
@@ -103,7 +111,9 @@ public static class PgSqueezePrerequisites {
       MaxReplicationSlots: reader.GetInt32(7),
       HasIdentityIndex: reader.GetBoolean(8),
       CanReplicate: reader.GetBoolean(9),
-      OwnsTable: reader.GetBoolean(10));
+      OwnsTable: reader.GetBoolean(10)) {
+      OutputPluginLibraries = await reader.IsDBNullAsync(11, cancellationToken).ConfigureAwait(false) ? null : reader.GetString(11),
+    };
   }
 
   /// <summary>The first prerequisite <paramref name="facts"/> leaves unmet, as a sentence for a log line, or null when all are met.</summary>
@@ -136,7 +146,47 @@ public static class PgSqueezePrerequisites {
       return $"all {facts.MaxReplicationSlots} replication slots are in use (max_replication_slots = {facts.MaxReplicationSlots}); "
         + "pg_squeeze needs one free slot for the rewrite";
     }
-    return null;
+    return facts.OutputPluginLibraries is { } allowed && !_libraries(allowed).Contains(PLUGIN, StringComparer.OrdinalIgnoreCase)
+      ? PluginNotAllowed(allowed)
+      : null;
+  }
+
+  /// <summary>The library pg_squeeze names as its logical decoding output plugin.</summary>
+  private const string PLUGIN = "pg_squeeze";
+
+  /// <summary>
+  /// What to set on a server that refuses pg_squeeze as an output plugin. Later PostgreSQL releases, minor ones included,
+  /// allow only the libraries <c>output_plugin_libraries</c> lists, and list pg_squeeze only when an operator adds it.
+  /// </summary>
+  /// <param name="allowed">The setting as the server shows it, or null when the role may not read it.</param>
+  /// <returns>The reason, as a sentence for a log line.</returns>
+  internal static string PluginNotAllowed(string? allowed) =>
+    (allowed is null ? "the server refused pg_squeeze as an output plugin" : $"output_plugin_libraries is '{allowed}'")
+      + ", and the server lets pg_squeeze decode changes only when it lists pg_squeeze; add it "
+      + "(ALTER SYSTEM SET output_plugin_libraries = 'pgoutput', 'test_decoding', 'pg_squeeze', keeping what is already listed), then reload the configuration";
+
+  /// <summary>
+  /// Whether the server refused the plugin itself, which a role that may not read the setting learns only from the call.
+  /// The library's name is in the message in every language.
+  /// </summary>
+  /// <param name="exception">The failure of the <c>squeeze_table</c> call.</param>
+  internal static bool IsPluginRefused(PostgresException exception) =>
+    exception.SqlState == PostgresErrorCodes.InsufficientPrivilege
+    && exception.MessageText.Contains($"\"{PLUGIN}\"", StringComparison.Ordinal);
+
+  /// <summary>The libraries a list setting names: separated by commas outside quotes, each without its own quotes.</summary>
+  private static IEnumerable<string> _libraries(string setting) {
+    var quoted = false;
+    var start = 0;
+    for (var i = 0; i <= setting.Length; i++) {
+      if (i < setting.Length && setting[i] == '"') {
+        quoted = !quoted;
+      }
+      if (i == setting.Length || (setting[i] == ',' && !quoted)) {
+        yield return setting[start..i].Trim().Trim('"');
+        start = i + 1;
+      }
+    }
   }
 
   /// <summary>The table's identity index and the role's rights.</summary>

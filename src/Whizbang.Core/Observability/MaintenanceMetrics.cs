@@ -77,6 +77,35 @@ public sealed class MaintenanceMetrics {
   public PassiveCounter<long> QueueIndexRebuildsGaveUp { get; }
 
   /// <summary>
+  /// Indexes a table rewrite had damaged, or may have, that the maintenance cycle rebuilt (#3442), tagged
+  /// <see cref="INDEX_TAG"/> and <see cref="TABLE_TAG"/>.
+  /// </summary>
+  /// <docs>operations/observability/metrics#damaged-indexes</docs>
+  /// <tests>tests/Whizbang.Core.Unit.Workers.Tests/Workers/DamagedIndexRepairStepTests.cs</tests>
+  public PassiveCounter<long> DamagedIndexesRepaired { get; }
+
+  // The damaged indexes the last cycle could not repair (#3442), replaced whole by each one.
+  private IReadOnlyList<Whizbang.Core.Messaging.DamagedIndex> _damagedIndexes = [];
+
+  /// <summary>
+  /// Replaces the damaged indexes the last cycle left (#3442), for <c>whizbang.maintenance.damaged_index.blank_entries</c>
+  /// and <c>whizbang.maintenance.damaged_index.duplicate_keys</c> and the <c>index-integrity</c> health component; null
+  /// withdraws them, so an instance without the maintainer duty reports none.
+  /// </summary>
+  /// <param name="reading">The indexes not repaired; null withdraws the reading.</param>
+  /// <docs>operations/observability/metrics#damaged-indexes</docs>
+  /// <tests>tests/Whizbang.Core.Unit.Workers.Tests/Workers/DamagedIndexRepairStepTests.cs</tests>
+  public void UpdateDamagedIndexes(IReadOnlyList<Whizbang.Core.Messaging.DamagedIndex>? reading) =>
+    Volatile.Write(ref _damagedIndexes, reading ?? []);
+
+  /// <summary>The damaged indexes the last cycle left, for the health source.</summary>
+  internal IReadOnlyList<Whizbang.Core.Messaging.DamagedIndex> CurrentDamagedIndexes => Volatile.Read(ref _damagedIndexes);
+
+  private IEnumerable<Measurement<long>> _observeDamagedIndexes(Func<Whizbang.Core.Messaging.DamagedIndex, long> value) =>
+    CurrentDamagedIndexes.Where(static d => d.Proven).Select(d => new Measurement<long>(value(d),
+      new KeyValuePair<string, object?>(INDEX_TAG, d.IndexName), new KeyValuePair<string, object?>(TABLE_TAG, d.TableName)));
+
+  /// <summary>
   /// Round 11 (#3068): maintenance tasks and registered steps that failed, one per failed cycle, tagged by <c>task</c> (the
   /// task's or step's name). Read beside <c>whizbang.maintenance.consecutive_failures</c>, the run each is in now.
   /// </summary>
@@ -169,6 +198,17 @@ public sealed class MaintenanceMetrics {
     QueueIndexRebuildsGaveUp = meter.CreatePassiveCounter<long>(
       "whizbang.maintenance.queue_index_rebuild.gave_up",
       description: "Concurrent rebuilds of a queue index that gave up because a lock wait passed ReindexLockTimeout; tagged by index and table");
+    DamagedIndexesRepaired = meter.CreatePassiveCounter<long>(
+      "whizbang.maintenance.damaged_index.repaired",
+      description: "Indexes a table rewrite had left with blank entries, or may have, that the maintenance cycle rebuilt; tagged by index and table");
+    meter.CreateObservableGauge(
+      "whizbang.maintenance.damaged_index.blank_entries",
+      () => _observeDamagedIndexes(static d => d.BlankEntries ?? 0),
+      description: "Blank entries in an index a table rewrite damaged and the last cycle could not repair; tagged by index and table; reported by the maintainer duty's holder only");
+    meter.CreateObservableGauge(
+      "whizbang.maintenance.damaged_index.duplicate_keys",
+      () => _observeDamagedIndexes(static d => d.DuplicateKeys),
+      description: "Keys of a damaged unique index that two or more rows hold, which keeps it from being rebuilt; tagged by index and table; reported by the maintainer duty's holder only");
     TaskFailures = meter.CreatePassiveCounter<long>(
       "whizbang.maintenance.task_failures",
       description: "Maintenance tasks and registered steps that failed, one per failed cycle; tagged by task");

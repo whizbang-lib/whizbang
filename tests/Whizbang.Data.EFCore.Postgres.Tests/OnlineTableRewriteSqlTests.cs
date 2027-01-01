@@ -86,6 +86,8 @@ public class OnlineTableRewriteSqlTests : EFCoreTestBase {
     await Assert.That(facts.HasIdentityIndex).IsTrue().Because("wh_settings has a primary key");
     await Assert.That(facts.CanReplicate).IsTrue().Because("the test role is a superuser");
     await Assert.That(facts.OwnsTable).IsTrue();
+    await Assert.That(facts.OutputPluginLibraries).IsEqualTo(
+      await _scalarAsync<string>("SELECT COALESCE(current_setting('output_plugin_libraries', true), '-')") is var shown && shown == "-" ? null : shown);
     await Assert.That(facts.Role).IsEqualTo(await _scalarAsync<string>("SELECT current_user::text"));
   }
 
@@ -135,7 +137,7 @@ public class OnlineTableRewriteSqlTests : EFCoreTestBase {
   /// <summary>
   /// The call itself, with the prerequisite decision replaced: the test image has no logical WAL, so the real check can
   /// never pass here. A stand-in <c>squeeze.squeeze_table</c> with pg_squeeze's signature records what it was called
-  /// with and rewrites nothing, so the re-measure reads the ratio the table had. Run through the schema-initialization
+  /// with and rewrites the table, so the re-measure reads the ratio that left. Run through the schema-initialization
   /// connection and through the application's own.
   /// </summary>
   [Test]
@@ -151,8 +153,13 @@ public class OnlineTableRewriteSqlTests : EFCoreTestBase {
       CREATE FUNCTION squeeze.squeeze_table(
           tabschema name, tabname name, clustering_index name DEFAULT NULL, rel_tablespace name DEFAULT NULL,
           ind_tablespaces name[] DEFAULT NULL)
-        RETURNS void LANGUAGE sql
-        AS $$ INSERT INTO squeeze.calls VALUES (tabschema, tabname, clustering_index, rel_tablespace, ind_tablespaces) $$;
+        RETURNS void LANGUAGE plpgsql
+        AS $$ BEGIN
+          INSERT INTO squeeze.calls VALUES (tabschema, tabname, clustering_index, rel_tablespace, ind_tablespaces);
+          CREATE TEMP TABLE copied ON COMMIT DROP AS SELECT * FROM wh_settings;
+          TRUNCATE wh_settings;
+          INSERT INTO wh_settings SELECT * FROM copied;
+        END $$;
       """);
     var services = new ServiceCollection();
     if (withInitConnection) {
@@ -176,7 +183,7 @@ public class OnlineTableRewriteSqlTests : EFCoreTestBase {
         "SELECT string_agg(tabschema || '.' || tabname || ':' || (clustering_index IS NULL AND rel_tablespace IS NULL AND ind_tablespaces IS NULL)::text, ',') FROM squeeze.calls"))
       .IsEqualTo("public.wh_settings:true")
       .Because("pg_squeeze is called once, for the table in its own schema, with no clustering index or tablespace moves");
-    await Assert.That(after).IsEqualTo(candidate.BloatRatio)
-      .Because("the stand-in rewrote nothing, and the re-measure after ANALYZE reports the ratio as it is");
+    await Assert.That(after.HasValue).IsTrue();
+    await Assert.That(after!.Value).IsLessThan(candidate.BloatRatio).Because("the re-measure after ANALYZE reports what the rewrite left");
   }
 }

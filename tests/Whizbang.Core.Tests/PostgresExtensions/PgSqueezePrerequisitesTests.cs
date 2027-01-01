@@ -1,6 +1,7 @@
 // Copyright (c) whizbang-lib contributors.
 // SPDX-License-Identifier: MIT
 
+using Npgsql;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
 using TUnit.Core;
@@ -67,6 +68,42 @@ public class PgSqueezePrerequisitesTests {
   public async Task AReplicaWalLevel_OnPostgres19_IsMetAsync() {
     await Assert.That(PgSqueezePrerequisites.Unmet(_met with { WalLevel = "replica", ServerVersionNum = 190_000 }, "wh_outbox"))
       .IsNull();
+  }
+
+  [Test]
+  [Arguments("pgoutput, test_decoding")]
+  [Arguments("")]
+  [Arguments("\"*\"")]
+  [Arguments("\"pgoutput, pg_squeeze\"")]
+  [Arguments("\"$libdir/pg_squeeze\"")]
+  public async Task AServerThatDoesNotAllowThePlugin_IsUnmet_AndSaysWhatToSetAsync(string allowed) {
+    await Assert.That(PgSqueezePrerequisites.Unmet(_met with { OutputPluginLibraries = allowed }, "wh_outbox"))
+      .IsEqualTo($"output_plugin_libraries is '{allowed}', and the server lets pg_squeeze decode changes only when it lists pg_squeeze; add it "
+        + "(ALTER SYSTEM SET output_plugin_libraries = 'pgoutput', 'test_decoding', 'pg_squeeze', keeping what is already listed), then reload the configuration");
+  }
+
+  [Test]
+  [Arguments(null)]
+  [Arguments("pgoutput, pg_squeeze")]
+  [Arguments("pg_squeeze")]
+  [Arguments("\"a, b\" , \"pg_squeeze\"")]
+  public async Task AServerThatAllowsThePlugin_OrHasNoSuchSetting_IsMetAsync(string? allowed) {
+    await Assert.That(PgSqueezePrerequisites.Unmet(_met with { OutputPluginLibraries = allowed }, "wh_outbox")).IsNull();
+  }
+
+  /// <summary>The server's own refusal of the plugin is told from every other failure of the call, in any language.</summary>
+  [Test]
+  [Arguments("42501", "library \"pg_squeeze\" may not be used as an output plugin", true)]
+  [Arguments("42501", "permission denied for schema elsewhere", false)]
+  [Arguments("55000", "could not load \"pg_squeeze\"", false)]
+  public async Task TheServersRefusalOfThePlugin_IsRecognizedAsync(string sqlState, string message, bool refused) {
+    await Assert.That(PgSqueezePrerequisites.IsPluginRefused(new PostgresException(message, "ERROR", "ERROR", sqlState))).IsEqualTo(refused);
+  }
+
+  [Test]
+  public async Task ARoleThatMayNotReadTheSetting_IsToldWhatToSetAllTheSameAsync() {
+    await Assert.That(PgSqueezePrerequisites.PluginNotAllowed(null))
+      .StartsWith("the server refused pg_squeeze as an output plugin").And.Contains("ALTER SYSTEM SET output_plugin_libraries");
   }
 
   [Test]
