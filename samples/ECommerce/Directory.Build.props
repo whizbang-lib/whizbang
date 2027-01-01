@@ -48,6 +48,12 @@
     <DefineConstants Condition="'$(TransportProvider)' == 'AzureServiceBus'">AZURESERVICEBUS</DefineConstants>
   </PropertyGroup>
 
+  <!-- The generators' package shows its analyzers the property above. These samples reference the generators as a project, so
+       they show it themselves. -->
+  <ItemGroup>
+    <CompilerVisibleProperty Include="WhizbangContractLocks" />
+  </ItemGroup>
+
   <!-- Native AOT publish of the samples (#3117). CI's samples-aot workflow publishes every runnable sample with
        -p:WhizbangSamplesPublishAot=true, never -p:PublishAot=true: a global PublishAot reaches every project the
        sample references, the netstandard2.0 source generators among them, and fails there (NETSDK1207). Set here,
