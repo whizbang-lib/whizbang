@@ -1031,7 +1031,8 @@ public partial class PerspectiveWorkerDeepPathDrainTests {
       bool withoutEventStore = false,
       IConsumerRegistry? consumerRegistry = null,
       IPerspectiveFanOutRegistry? fanOutRegistry = null,
-      PerspectiveRewindOptions? rewindOptions = null) {
+      PerspectiveRewindOptions? rewindOptions = null,
+      EventUpcasterPipeline? upcasters = null) {
     var instanceProvider = new FakeInstanceProvider();
     var harness = new PerspectiveWorkerTestHarness();
 
@@ -1061,6 +1062,9 @@ public partial class PerspectiveWorkerDeepPathDrainTests {
     }
     if (fanOutRegistry is not null) {
       services.AddSingleton(fanOutRegistry);
+    }
+    if (upcasters is not null) {
+      services.AddSingleton(upcasters);
     }
     services.AddLogging();
     var provider = services.BuildServiceProvider();

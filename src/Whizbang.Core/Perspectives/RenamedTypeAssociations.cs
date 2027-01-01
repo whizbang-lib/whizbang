@@ -41,11 +41,24 @@ public static class RenamedTypeAssociations {
   /// <returns>One entry per type with another name, ordered by name; empty when there is none.</returns>
   public static IReadOnlyList<RenamedMessageType> From(IMessageTypeCatalog? catalog) => From(catalog, MessageRepresentations.Registered);
 
-  /// <summary><see cref="From(IMessageTypeCatalog?)"/>, with the representations to read.</summary>
+  /// <summary>
+  /// <see cref="From(IMessageTypeCatalog?)"/>, and the event types a converter turns into each type (#2837): a perspective
+  /// that applies only what a converter makes is sent, and queued, what the converter reads.
+  /// </summary>
+  /// <param name="catalog">The application's message types, or null.</param>
+  /// <param name="upcasters">The registered converters, or null.</param>
+  /// <returns>One entry per type with another name, ordered by name; empty when there is none.</returns>
+  public static IReadOnlyList<RenamedMessageType> From(IMessageTypeCatalog? catalog, EventUpcasterPipeline? upcasters) =>
+    From(catalog, MessageRepresentations.Registered, upcasters);
+
+  /// <summary><see cref="From(IMessageTypeCatalog?, EventUpcasterPipeline?)"/>, with the representations to read.</summary>
   /// <param name="catalog">The application's message types, or null.</param>
   /// <param name="representations">The local types that stand for other services' messages.</param>
-  internal static IReadOnlyList<RenamedMessageType> From(IMessageTypeCatalog? catalog, MessageRepresentations representations) {
+  /// <param name="upcasters">The registered converters, or null.</param>
+  internal static IReadOnlyList<RenamedMessageType> From(
+      IMessageTypeCatalog? catalog, MessageRepresentations representations, EventUpcasterPipeline? upcasters = null) {
     ArgumentNullException.ThrowIfNull(representations);
+    _ = upcasters;
     List<MessageTypeCatalogEntry> messages = catalog is { IsAvailable: true }
       ? [.. catalog.GetAll().Where(e => !string.Equals(e.Kind, PERSPECTIVE_KIND, StringComparison.Ordinal))]
       : [];

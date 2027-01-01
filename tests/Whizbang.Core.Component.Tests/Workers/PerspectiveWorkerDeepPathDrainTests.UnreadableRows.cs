@@ -232,6 +232,54 @@ public partial class PerspectiveWorkerDeepPathDrainTests {
     await Assert.That(runner.RunWithEventsCallCount).IsEqualTo(0);
   }
 
+  /// <summary>
+  /// #2837: the database queues an event for every perspective that applies what a converter may make of it. The converter
+  /// can decline one, and that row has nothing to apply. One whose event could not be read is this service's to fail, and a
+  /// store that skips such an event only logs it, so both come back the same way: as no event.
+  /// </summary>
+  [Test]
+  [Timeout(30000)]
+  public async Task DrainMode_RowAConverterDeclined_IsCompleted_AndOneItsTypeCouldNotReadIsFailedAsync(CancellationToken cancellationToken) {
+    var streamId = Guid.CreateVersion7();
+    var (declinedWork, skippedWork, brokenWork) = (Guid.CreateVersion7(), Guid.CreateVersion7(), Guid.CreateVersion7());
+    var (declined, broken) = (Guid.CreateVersion7(), Guid.CreateVersion7());
+    var replaced = TypeNameFormatter.Format(typeof(ReplacedByDeepEvent));
+    var coordinator = new DrainWorkCoordinator();
+    coordinator.EnqueueStreamEvents([
+      _raw(streamId, declined, declinedWork) with { EventType = replaced },
+      _raw(streamId, Guid.CreateVersion7(), skippedWork) with { EventType = replaced },
+      _raw(streamId, broken, brokenWork) with { EventType = replaced }]);
+    var eventStore = new DrainEventStore { ThrowForEventIds = [broken] };
+    // The read of each row that does not throw, without the type the converter declined, and then the one that asks for it.
+    eventStore.EnqueueDeserialized([]);
+    eventStore.EnqueueDeserialized([]);
+    eventStore.EnqueueDeserialized([_envelope(declined, new ReplacedByDeepEvent())]);
+    var runner = new DrainRunner();
+
+    var (worker, harness, _) = _createWorker(coordinator, eventStore, _registry(runner), upcasters: new EventUpcasterPipeline([new DecliningConverter()]));
+
+    using var cts = new CancellationTokenSource();
+    await worker.StartAsync(cts.Token);
+    await harness.EnqueueDrainStreamAsync(streamId, cts.Token);
+    await harness.FailureCapture.WaitForCountAsync(2, cancellationToken);
+    await harness.CompletionCapture.WaitForEventWorkIdsAsync(TimeSpan.FromSeconds(10), declinedWork);
+    await cts.CancelAsync();
+    try { await worker.StopAsync(CancellationToken.None); } catch (OperationCanceledException) { /* stopping is teardown; its outcome is not what this test asserts */ }
+
+    await Assert.That(harness.CompletionCapture.EventWorkIds).IsEquivalentTo([declinedWork]).Because("left alone, it was leased again forever");
+    await Assert.That(harness.FailureCapture.Items.Select(i => i.failure.MessageId)).IsEquivalentTo([skippedWork, brokenWork]).Because("completed, they would be lost");
+    await Assert.That(runner.RunWithEventsCallCount).IsEqualTo(0);
+  }
+
+  private sealed record ReplacedByDeepEvent : IEvent;
+
+  private sealed class DecliningConverter : IEventUpcaster {
+    public IReadOnlyList<Type> SourceTypes => [typeof(ReplacedByDeepEvent)];
+    public IReadOnlyList<Type> TargetTypes => [typeof(DrainDeepEvent)];
+    public bool CanUpcast(IEvent storedEvent) => false;
+    public IEvent Upcast(IEvent storedEvent) => storedEvent;
+  }
+
   [Test]
   [Timeout(30000)]
   public async Task DrainMode_CollectiveRowsNoHandlerHereApplies_AreCompletedWithoutApplying_WarnedOncePerTypeAndCountedAsync(

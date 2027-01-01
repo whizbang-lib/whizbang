@@ -26,7 +26,10 @@ namespace Whizbang.Core.Messaging;
 /// </param>
 /// <tests>tests/Whizbang.Core.Tests/ServiceScope/ScopedReceptorRegistryQueryTests.cs</tests>
 public sealed class WhizbangReceptorRegistryQueryAdapter(
-    IReceptorRegistry runtimeRegistry, Whizbang.Core.ServiceAssemblyScope? scope = null) : IReceptorRegistryQuery {
+    IReceptorRegistry runtimeRegistry, Whizbang.Core.ServiceAssemblyScope? scope = null,
+    EventUpcasterPipeline? upcasters = null) : IReceptorRegistryQuery {
+  private readonly bool _converts = upcasters is { HasTypeChanges: true };
+
   private readonly Whizbang.Core.Generated.ScopedReceptorRegistryQuery? _scoped =
     scope is { IsScoped: true } ? new(scope) : null;
 
@@ -63,6 +66,9 @@ public sealed class WhizbangReceptorRegistryQueryAdapter(
   /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/WhizbangReceptorRegistryQueryAdapterTests.cs:HasAnyConsumer_EnvelopeWrappedName_OfARuntimeConsumedPayload_CountsAsConsumerAsync</tests>
   public bool HasAnyConsumer(string messageType) {
     var payloadType = EventTypeMatchingHelper.ExtractInnerPayloadTypeName(messageType);
+    if (_converts && payloadType.Length == 0) {
+      return false;
+    }
     return _hasAnyConsumer(payloadType)
       || (StoredTypeResolver.TryGetCurrentName(payloadType, out var current) && _hasAnyConsumer(current))
       || _anyStandIn(payloadType, default, static (query, _, name) => query._hasAnyConsumer(name));

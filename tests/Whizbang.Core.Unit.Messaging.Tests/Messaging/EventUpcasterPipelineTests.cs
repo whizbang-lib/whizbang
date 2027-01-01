@@ -149,6 +149,41 @@ public class EventUpcasterPipelineTests {
     await Assert.That(extra[0]).IsEqualTo(typeof(OrderV1Event));
   }
 
+  /// <summary>
+  /// The pipeline takes a version 1 event to version 3 through two upcasters, so whoever asks for version 3 has to be given
+  /// version 1 events too. One step back, they were left unread.
+  /// </summary>
+  [Test]
+  public async Task ExtraInputTypes_OfAChain_AreEveryTypeItStartsFromAsync() {
+    var pipeline = new EventUpcasterPipeline([new DeclaringV1ToV2Upcaster(), new DeclaringV2ToV3Upcaster()]);
+    string[] stored = [TypeNameFormatter.Format(typeof(OrderV1Event)), TypeNameFormatter.Format(typeof(OrderV2Event))];
+
+    await Assert.That(pipeline.ExtraInputTypesFor([typeof(OrderV3Event)])).IsEquivalentTo([typeof(OrderV1Event), typeof(OrderV2Event)]);
+    await Assert.That(pipeline.ExtraInputTypeNamesFor([TypeNameFormatter.Format(typeof(OrderV3Event))])).IsEquivalentTo(stored);
+    await Assert.That(pipeline.ExtraInputTypesFor([typeof(OrderV2Event), typeof(OrderV3Event)])).IsEquivalentTo([typeof(OrderV1Event)]);
+  }
+
+  [Test]
+  public async Task ExtraInputTypes_OfUpcastersThatUndoEachOther_EndAsync() {
+    var pipeline = new EventUpcasterPipeline([new DeclaringV1ToV2Upcaster(), new DeclaringV2ToV1Upcaster()]);
+
+    await Assert.That(pipeline.ExtraInputTypesFor([typeof(OrderV2Event)])).IsEquivalentTo([typeof(OrderV1Event)]);
+  }
+
+  private sealed class DeclaringV2ToV3Upcaster : IEventUpcaster {
+    public IReadOnlyList<Type> SourceTypes => [typeof(OrderV2Event)];
+    public IReadOnlyList<Type> TargetTypes => [typeof(OrderV3Event)];
+    public bool CanUpcast(IEvent storedEvent) => storedEvent is OrderV2Event;
+    public IEvent Upcast(IEvent storedEvent) => new OrderV3Event { StreamId = ((OrderV2Event)storedEvent).StreamId };
+  }
+
+  private sealed class DeclaringV2ToV1Upcaster : IEventUpcaster {
+    public IReadOnlyList<Type> SourceTypes => [typeof(OrderV2Event)];
+    public IReadOnlyList<Type> TargetTypes => [typeof(OrderV1Event)];
+    public bool CanUpcast(IEvent storedEvent) => false;
+    public IEvent Upcast(IEvent storedEvent) => storedEvent;
+  }
+
   [Test]
   public async Task ExtraInputTypesFor_TargetNotRequested_ReturnsEmptyAsync() {
     var pipeline = new EventUpcasterPipeline([new DeclaringV1ToV2Upcaster()]);

@@ -5,6 +5,7 @@ using System.Text.Json;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
 using TUnit.Core;
+using Whizbang.Core;
 using Whizbang.Core.Messaging;
 using Whizbang.Core.Perspectives;
 
@@ -73,6 +74,33 @@ public class RenamedTypeAssociationsTests {
   public async Task From_LeavesOutARepresentedMessageThisServiceHasTheRealTypeOfAsync() {
     // The real type reads it, so delivering it to the stand-in's handlers would queue work nothing completes.
     await Assert.That(RenamedTypeAssociations.From(new Catalog(_entry(typeof(Second), "event")), _represented((_second, typeof(First))))).IsEmpty();
+  }
+
+  private sealed class Converter(Type[] sources, params Type[] targets) : IEventUpcaster {
+    public IReadOnlyList<Type> SourceTypes => sources;
+    public IReadOnlyList<Type> TargetTypes => targets;
+    public bool CanUpcast(IEvent storedEvent) => false;
+    public IEvent Upcast(IEvent storedEvent) => storedEvent;
+  }
+
+  /// <summary>
+  /// #2837: unlike a former name, what a converter reads may well be a living type of this service. The events of that type
+  /// are what the converter is there for, so its name is kept, and so is every name its own events are stored under.
+  /// </summary>
+  [Test]
+  public async Task From_ListsWhatAConverterTurnsIntoAType_UnderEveryNameItIsStoredByAsync() {
+    var catalog = new Catalog(_entry(typeof(First), "event", "Old.A"), _entry(typeof(Second), "event", "Old.Second"));
+    var formerSecond = TypeNameFormatter.FormatFormerName(typeof(Second), "Old.Second");
+    var represented = _represented(("Sales.Order, Sales", typeof(Second)));
+    var upcasters = new EventUpcasterPipeline([new Converter([typeof(Second)], typeof(First), typeof(string))]);
+
+    var others = RenamedTypeAssociations.From(catalog, represented, upcasters);
+
+    await Assert.That(others.Single(r => r.CurrentName == _first).FormerNames).IsEquivalentTo([_former("Old.A"), _second, formerSecond, "Sales.Order, Sales"]);
+    await Assert.That(others.Single(r => r.CurrentName == _second).FormerNames).IsEquivalentTo([formerSecond, "Sales.Order, Sales"]);
+    await Assert.That(others.Single(r => r.CurrentName == TypeNameFormatter.Format(typeof(string))).FormerNames).IsEquivalentTo([_second, formerSecond, "Sales.Order, Sales"]);
+    await Assert.That(others.Select(r => r.CurrentName)).IsInOrder();
+    await Assert.That(RenamedTypeAssociations.From(null, new MessageRepresentations(), upcasters).Count).IsEqualTo(2);
   }
 
   private static MessageRepresentations _represented(params (string Message, Type Type)[] claims) {

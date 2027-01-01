@@ -30,8 +30,8 @@ public class RepresentedMessageSubscriptionTests {
     MessageRepresentations.Registered.Register(new("Elsewhere.Printing.Print, Elsewhere.Contracts", 0, typeof(PrintLabel), [], []));
   }
 
-  private static ServiceProvider _provider(Action<RoutingOptions>? configure = null) {
-    var services = new ServiceCollection();
+  private static ServiceProvider _provider(Action<RoutingOptions>? configure = null, ServiceCollection? existing = null) {
+    var services = existing ?? [];
     services.TryAddWhizbangDefaults();
     services.AddOptions<RoutingOptions>().Configure(options => configure?.Invoke(options));
     services.AddSingleton<IEventNamespaceRegistry>(new Namespaces("shipping.local"));
@@ -49,6 +49,24 @@ public class RepresentedMessageSubscriptionTests {
 
     await Assert.That(provider.GetRequiredService<EventSubscriptionDiscovery>().DiscoverEventNamespaces())
       .IsEquivalentTo(["shipping.local", "elsewhere.billing"]).Because("nothing here consumes the other one");
+  }
+
+  /// <summary>#2837: the event a converter reads is published to its own namespace's topic, not to the one it becomes.</summary>
+  [Test]
+  public async Task TheNamespaceOfAnEventAConverterReads_IsSubscribed_WhenWhatItMakesIsConsumedAsync() {
+    var services = new ServiceCollection();
+    services.AddEventUpcaster<InvoiceConverter>();
+    await using var provider = _provider(existing: services);
+
+    await Assert.That(provider.GetRequiredService<EventSubscriptionDiscovery>().DiscoverEventNamespaces())
+      .IsEquivalentTo(["shipping.local", "elsewhere.billing", typeof(Older.InvoiceSent).Namespace!.ToLowerInvariant()]);
+  }
+
+  private sealed class InvoiceConverter : IEventUpcaster {
+    public IReadOnlyList<Type> SourceTypes => [typeof(Older.InvoiceSent)];
+    public IReadOnlyList<Type> TargetTypes => [typeof(InvoiceForShipping)];
+    public bool CanUpcast(IEvent storedEvent) => storedEvent is Older.InvoiceSent;
+    public IEvent Upcast(IEvent storedEvent) => new InvoiceForShipping();
   }
 
   [Test]

@@ -75,6 +75,38 @@ public class WhizbangReceptorRegistryQueryRepresentedTests {
     }
   }
 
+  private sealed record Replaced;
+  private sealed record ReplacedByNothingConsumed;
+
+  private sealed class Converter(Type source, Type target) : IEventUpcaster {
+    public IReadOnlyList<Type> SourceTypes => [source];
+    public IReadOnlyList<Type> TargetTypes => [target];
+    public bool CanUpcast(IEvent storedEvent) => false;
+    public IEvent Upcast(IEvent storedEvent) => storedEvent;
+  }
+
+  /// <summary>
+  /// #2837: everything that asks what this service consumes (the receive gate, subscriptions, the advertised set, integrity,
+  /// backfill) asks here, so an event a converter turns into a consumed one has to be listed here, or it never arrives.
+  /// </summary>
+  [Test]
+  public async Task AnEventAConverterReads_IsConsumedWhenWhatItMakesIsAsync() {
+    var (replaced, other) = (TypeNameFormatter.Format(typeof(Replaced)), TypeNameFormatter.Format(typeof(ReplacedByNothingConsumed)));
+    IConsumerRegistry sut = new WhizbangReceptorRegistryQueryAdapter(NullReceptorRegistry.Instance, upcasters: new EventUpcasterPipeline([
+      new Converter(typeof(Replaced), typeof(Consumed)), new Converter(typeof(ReplacedByNothingConsumed), typeof(Unconsumed))]));
+
+    using (Assert.Multiple()) {
+      await Assert.That(sut.HasAnyConsumer(replaced)).IsTrue();
+      await Assert.That(sut.HasAnyConsumer(EnvelopeTypeNameHelper.Format(replaced))).IsTrue();
+      await Assert.That(sut.HasAnyConsumer(other)).IsFalse();
+      await Assert.That(sut.GetConsumedEventTypes()).IsEquivalentTo([_wire, replaced]);
+      await Assert.That(sut.FindConsumedMessage(replaced)).IsEqualTo(new ConsumedMessageInfo(replaced, IsEvent: true));
+      await Assert.That(sut.FindConsumedMessage(_wire)).IsEqualTo(new ConsumedMessageInfo(_wire, IsEvent: true));
+      await Assert.That(sut.FindConsumedMessage(other)).IsNull();
+      await Assert.That(new WhizbangReceptorRegistryQueryAdapter(NullReceptorRegistry.Instance).HasAnyConsumer(replaced)).IsFalse();
+    }
+  }
+
   [Test]
   [Arguments(UNCONSUMED)]
   [Arguments(UNREPRESENTED)]
