@@ -50,7 +50,8 @@ public sealed class RenamedMessageDeliveryTests {
   private static async Task _deliverAsync<TPayload>(
       string formerName, TPayload payload, TransportDestination formerAddress, CancellationToken ct) where TPayload : notnull {
     await SharedRabbitMqContainer.InitializeOrSkipAsync(ct);
-    await using var connection = await new ConnectionFactory { Uri = new Uri(SharedRabbitMqContainer.ConnectionString) }.CreateConnectionAsync(ct);
+    await using var virtualHost = await SharedRabbitMqContainer.CreateVirtualHostAsync("renamed-message", cancellationToken: ct);
+    await using var connection = await new ConnectionFactory { Uri = new Uri(virtualHost.ConnectionString) }.CreateConnectionAsync(ct);
     await using var transport = new RabbitMQTransport(
       connection, _jsonOptions, new RabbitMQChannelPool(connection, maxChannels: 5), new RabbitMQOptions(), logger: null);
     await transport.InitializeAsync(ct);
