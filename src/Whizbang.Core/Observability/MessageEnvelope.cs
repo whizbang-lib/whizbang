@@ -184,7 +184,7 @@ public class MessageEnvelope<TMessage> : IMessageEnvelope<TMessage> {
   /// <inheritdoc />
   [JsonPropertyName("cv")]
   [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
-  public MessageContractStamp? Contract { get; init; }
+  public MessageContractStamp? Contract { get; set; }
 
   IReadOnlyList<long>? IMessageEnvelope.InnerSourceCommitSequences => InnerSourceCommitSequences;
 

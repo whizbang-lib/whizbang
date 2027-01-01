@@ -115,7 +115,7 @@ public static class MessageEnvelopeExtensions {
       SourceCommitSequence = jsonEnvelope.SourceCommitSequence,
       SourceStreamVersion = jsonEnvelope.SourceStreamVersion,   // #2800
       DerivationFingerprint = jsonEnvelope.DerivationFingerprint,   // #2832
-      Contract = jsonEnvelope.Contract,   // #3372: the version the payload was written as
+      Contract = Messaging.ConvertedOriginals.ContractOf(deserializedPayload, jsonEnvelope.Contract),   // #3372: the version the payload was written as
       // #3216: an ordinary composite's child positions, which its fan-out reads from this envelope.
       InnerSourceCommitSequences = jsonEnvelope.InnerSourceCommitSequences.AsPositionList(),
       InnerSourceStreamVersions = jsonEnvelope.InnerSourceStreamVersions.AsPositionList(),
@@ -166,7 +166,7 @@ public static class MessageEnvelopeExtensions {
       SourceCommitSequence = jsonEnvelope.SourceCommitSequence,
       SourceStreamVersion = jsonEnvelope.SourceStreamVersion,   // #2800
       DerivationFingerprint = jsonEnvelope.DerivationFingerprint,   // #2832
-      Contract = jsonEnvelope.Contract,   // #3372: the version the payload was written as
+      Contract = Messaging.ConvertedOriginals.ContractOf(deserializedPayload, jsonEnvelope.Contract),   // #3372: the version the payload was written as
       // #3216: an ordinary composite's child positions, which its fan-out reads from this envelope.
       InnerSourceCommitSequences = jsonEnvelope.InnerSourceCommitSequences.AsPositionList(),
       InnerSourceStreamVersions = jsonEnvelope.InnerSourceStreamVersions.AsPositionList(),

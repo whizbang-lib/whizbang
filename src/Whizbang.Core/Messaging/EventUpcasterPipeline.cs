@@ -146,8 +146,8 @@ public sealed class EventUpcasterPipeline {
       // What an upcaster makes is what this build's type is, so the next one isn't told of the version it replaced.
       version = MessageContracts.Registered.StampOf(current.GetType());
     }
-    if (originals is not null) {
-      ConvertedOriginals.Record(current, originals);
+    if (!ReferenceEquals(current, @event)) {
+      ConvertedOriginals.Record(current, originals ?? []);
     }
     return current;
   }

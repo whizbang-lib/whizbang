@@ -65,6 +65,7 @@ public sealed class UpcastingEventStoreDecorator(IEventStore inner, EventUpcaste
     var upcasted = _pipeline.Apply(stored, envelope.Contract);
     if (!ReferenceEquals(upcasted, stored)) {
       envelope.Payload = upcasted;
+      envelope.Contract = ConvertedOriginals.ContractOf(upcasted, envelope.Contract);
     }
     if (_streamIds.ExtractStreamId(upcasted, upcasted.GetType()) is { } moved && moved != Guid.Empty && moved != storedStream) {
       EventRekeys.Record(upcasted, moved);

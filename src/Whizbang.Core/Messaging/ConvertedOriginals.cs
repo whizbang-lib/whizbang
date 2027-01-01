@@ -25,6 +25,15 @@ internal static class ConvertedOriginals {
   }
 
   /// <summary>
+  /// The version of <paramref name="payload"/>, given the one its envelope says: a converted payload is this build's own, and
+  /// no longer what was sent (#3372).
+  /// </summary>
+  /// <param name="payload">The payload an envelope is given.</param>
+  /// <param name="written">The version the envelope says it was written as, or null.</param>
+  internal static MessageContractStamp? ContractOf(object payload, MessageContractStamp? written) =>
+    _any && _originals.TryGetValue(payload, out _) ? MessageContracts.Registered.StampOf(payload.GetType()) : written;
+
+  /// <summary>
   /// <paramref name="receptors"/>, and the handlers its converters kept, each given the message as it was. They join the
   /// one list, so a stage's claim, its repair and replay rules and its interceptors apply to all of them once. A process
   /// that converted nothing reads one field.
