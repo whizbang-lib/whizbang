@@ -89,6 +89,22 @@ public sealed class MessageContracts {
     return (Volatile.Read(ref _tables) ?? _freeze()).ByKey.TryGetValue(key, out var types) ? types : [];
   }
 
+  /// <summary>
+  /// Whether a message was written as a later version than the one this build has of its type (#3375). What this build then
+  /// can't read of it is most likely a change it hasn't got yet, and the build that brings it can.
+  /// </summary>
+  /// <param name="storedName">The name the message is stored under.</param>
+  /// <param name="contract">The version it says, or null when that isn't known: then it isn't taken for a later one.</param>
+  /// <returns>False for a name no type here has: that is a gap of its own.</returns>
+  /// <tests>tests/Whizbang.Core.Unit.Workers.Tests/Workers/InboxDispatchWorkerUndeserializablePayloadTests.cs:Dispatch_PayloadOfALaterVersionRefused_WaitsForTheNextDeployAsync</tests>
+  public bool IsLaterThanThisBuilds(string storedName, Observability.MessageContractStamp? contract) =>
+    contract is not null && StoredTypeResolver.TryResolve(storedName, out var type) && IsLaterThanThisBuilds(type, contract);
+
+  /// <summary><see cref="IsLaterThanThisBuilds(string, Observability.MessageContractStamp?)"/>, for a type already found.</summary>
+  /// <param name="type">The type the message is read as.</param>
+  /// <param name="contract">The version it says, or null when that isn't known.</param>
+  public bool IsLaterThanThisBuilds(Type type, Observability.MessageContractStamp? contract) => contract?.Version > (StampOf(type)?.Version ?? 1);
+
   // Two generators know one half each, the key or the version, and no order is promised between them.
   private void _declare(Type type, Func<(string? Key, int Version), (string? Key, int Version)> with) {
     lock (_gate) {

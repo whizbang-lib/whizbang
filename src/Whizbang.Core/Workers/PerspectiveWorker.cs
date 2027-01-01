@@ -2371,7 +2371,7 @@ public partial class PerspectiveWorker(
           break;
         case UnreadRowFate.Failed:
           failed.Add(row);
-          await _parkUnreadableRowAsync(row, rowErrors.GetValueOrDefault(row.EventId), ct).ConfigureAwait(false);
+          await _parkUnreadableRowAsync(row, typeMap, rowErrors.GetValueOrDefault(row.EventId), ct).ConfigureAwait(false);
           break;
         default:
           break;   // LeftAlone: an instance that knows the type picks it up
@@ -2453,14 +2453,19 @@ public partial class PerspectiveWorker(
     return RepresentedMessageReader.IsRepresentedAmong(typeMap, row.EventType) ? UnreadRowFate.ReadAsAnother : UnreadRowFate.LeftAlone;
   }
 
-  private Task _parkUnreadableRowAsync(StreamEventData row, Exception? error, CancellationToken ct) =>
-    _parkLeasedRowsAsync(
+  private Task _parkUnreadableRowAsync(StreamEventData row, Dictionary<string, Type> typeMap, Exception? error, CancellationToken ct) {
+    // #3375: an event of a later version waits for the build that knows it, as one no stand-in here can hold does.
+    var waits = error is MessageRepresentationRefusedException
+      || (EventTypeMatchingHelper.TryResolveType(typeMap, row.EventType, out var type)
+        && MessageContracts.Registered.IsLaterThanThisBuilds(type, MessageContractStamp.InText(row.Metadata)));
+    return _parkLeasedRowsAsync(
       [row.EventWorkId],
       error is null
         ? $"Stored event {row.EventId} of type {row.EventType} could not be read; the event store skipped it"
         : $"Stored event {row.EventId} of type {row.EventType} could not be read: {error.Message}",
-      error is MessageRepresentationRefusedException ? MessageFailureReason.SerializerRegistrationMissing : MessageFailureReason.SerializationError,
+      waits ? MessageFailureReason.SerializerRegistrationMissing : MessageFailureReason.SerializationError,
       ct);
+  }
 
   /// <summary>
   /// Whether a handler on this service applies the collective event type of a sink row the drain could not read: the
