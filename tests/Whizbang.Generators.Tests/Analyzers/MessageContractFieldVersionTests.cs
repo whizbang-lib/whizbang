@@ -239,6 +239,50 @@ public class MessageContractFieldVersionTests {
       .IsEqualTo("WHIZ211 v2");
   }
 
+  /// <summary>
+  /// A member every message had to have can be retired: later messages don't have it, so it can't stay required, and the class
+  /// says so. That doesn't change what version 1 was, and its lock stays as it was released.
+  /// </summary>
+  [Test]
+  [RequiresAssemblyFiles]
+  [Arguments("public string? CustomerName { get; init; }")]
+  [Arguments("public string CustomerName { get; init; } = \"none\";")]
+  [Arguments("public required string? CustomerName { get; init; }")]
+  public async Task ARequiredMember_CanBeRetiredAsync(string member) {
+    var source = $$"""public record Cart : IEvent { [InVersions(Through = 1, Reason = "Buyers")] {{member}} public decimal Total { get; init; } }""";
+    var first = _locked(VERSION_1, 1);
+    await Assert.That(_ids(await _runAsync(source, first))).IsEqualTo("WHIZ211 v2");
+
+    var second = _locked("public record Cart : IEvent { public decimal Total { get; init; } }", 2);
+    await Assert.That(_ids(await _runAsync(source, first, second))).IsEqualTo("");
+    await Assert.That((await _runAsync(source, "update", first, second)).Select(static d => MessageContractLock.Parse(_content(d), out _)!.Version)).IsEquivalentTo([2])
+      .Because("an update corrects version 2's reason, and has nothing to write for version 1");
+  }
+
+  /// <summary>Only what retiring it asks for: anything else is a change to a released version, and so is the same of a member that stays.</summary>
+  [Test]
+  [RequiresAssemblyFiles]
+  [Arguments("""[InVersions(Through = 1, Reason = "Buyers")] public int? CustomerName { get; init; }""")]
+  [Arguments("""[InVersions(Through = 1, Reason = "Buyers"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public string? CustomerName { get; init; }""")]
+  [Arguments("""[InVersions(Through = 1, Name = "CustomerName", Reason = "Buyers")] public string? BuyerName { get; init; }""")]
+  public async Task AnotherChangeToARetiredMember_OrTheSameToOneThatStays_IsFoundAsync(string member) {
+    var source = $$"""public record Cart : IEvent { {{member}} public decimal Total { get; init; } }""";
+
+    await Assert.That(_ids(await _runAsync(source, _locked(VERSION_1, 1)))).Contains("WHIZ210 v1");
+  }
+
+  /// <summary>A retired member that documents of its version could leave out keeps the value they replay with.</summary>
+  [Test]
+  [RequiresAssemblyFiles]
+  public async Task TheDefaultOfARetiredMember_StillCannotChangeAsync() {
+    const string WITH_DEFAULT = """public record Cart : IEvent { public string Currency { get; init; } = "USD"; }""";
+
+    await Assert.That(_ids(await _runAsync(
+      """public record Cart : IEvent { [InVersions(Through = 1, Reason = "Money")] public string Currency { get; init; } = "EUR"; }""", _locked(WITH_DEFAULT, 1)))).Contains("WHIZ210 v1");
+    await Assert.That(_ids(await _runAsync(
+      """public record Cart : IEvent { [InVersions(Through = 1, Reason = "Money")] public string? Currency { get; init; } = "EUR"; }""", _locked("public record Cart : IEvent { public string? Currency { get; init; } }", 1)))).Contains("WHIZ210 v1");
+  }
+
   [Test]
   [RequiresAssemblyFiles]
   [Arguments("[InVersions(From = 3, Through = 2)]", "before it starts")]
