@@ -63,7 +63,7 @@ public class ConvertedMessageHandlingTests {
     public bool CanUpcast(IEvent storedEvent) => storedEvent is PaymentTaken { Cents: > 0 };
     public IEvent Upcast(IEvent storedEvent) =>
       new PaymentReceived { PaymentId = ((PaymentTaken)storedEvent).PaymentId, Amount = ((PaymentTaken)storedEvent).Cents / 100m };
-    public bool KeepsHandler(Type receptorType) => kept.Contains(receptorType);
+    public bool AlsoDeliverOriginalTo(Type receptorType) => kept.Contains(receptorType);
   }
 
   private static async Task<List<string>> _handledAsync(int cents, LifecycleStage stage, params IEventUpcaster[] upcasters) {

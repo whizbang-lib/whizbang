@@ -49,7 +49,7 @@ public class InboxDispatchWorkerConvertedMessageTests {
     public IReadOnlyList<Type> TargetTypes => [typeof(BookingConfirmed)];
     public bool CanUpcast(IEvent storedEvent) => storedEvent is BookingMade;
     public IEvent Upcast(IEvent storedEvent) => new BookingConfirmed { BookingId = ((BookingMade)storedEvent).BookingId };
-    public bool KeepsHandler(Type receptorType) => keeps && receptorType == typeof(OldBookingAudit);
+    public bool AlsoDeliverOriginalTo(Type receptorType) => keeps && receptorType == typeof(OldBookingAudit);
   }
 
   /// <summary>

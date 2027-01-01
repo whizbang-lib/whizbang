@@ -53,8 +53,8 @@ public sealed class EventUpcasterPipeline {
   public EventUpcasterPipeline(IEnumerable<IEventUpcaster> upcasters, IEnumerable<ICommandUpcaster> commandUpcasters) {
     ArgumentNullException.ThrowIfNull(commandUpcasters);
     ArgumentNullException.ThrowIfNull(upcasters);
-    _events = [.. upcasters.Select(static u => new Step<IEvent>(u.CanUpcast, u.Upcast, u.KeepsHandler, u.SourceTypes, u.TargetTypes))];
-    _commands = [.. commandUpcasters.Select(static u => new Step<ICommand>(u.CanUpcast, u.Upcast, u.KeepsHandler, u.SourceTypes, u.TargetTypes))];
+    _events = [.. upcasters.Select(static u => new Step<IEvent>(u.CanUpcast, u.Upcast, u.AlsoDeliverOriginalTo, u.SourceTypes, u.TargetTypes))];
+    _commands = [.. commandUpcasters.Select(static u => new Step<ICommand>(u.CanUpcast, u.Upcast, u.AlsoDeliverOriginalTo, u.SourceTypes, u.TargetTypes))];
     _typeChanges = [.. _events.Select(static s => (s.SourceTypes, s.TargetTypes)).Concat(_commands.Select(static s => (s.SourceTypes, s.TargetTypes)))
       .Where(u => u.SourceTypes.Count > 0 && u.TargetTypes.Count > 0)
       .Select(u => new TypeChangeContribution(
@@ -170,7 +170,7 @@ public sealed class EventUpcasterPipeline {
   };
 
   private sealed record Step<T>(
-    Func<T, Whizbang.Core.Observability.MessageContractStamp?, bool> Can, Func<T, T> Upcast, Func<Type, bool> KeepsHandler,
+    Func<T, Whizbang.Core.Observability.MessageContractStamp?, bool> Can, Func<T, T> Upcast, Func<Type, bool> AlsoDeliverOriginalTo,
     IReadOnlyList<Type> SourceTypes, IReadOnlyList<Type> TargetTypes);
 
   private static T _apply<T>(T message, Whizbang.Core.Observability.MessageContractStamp? contract, Step<T>[] steps) where T : class, IMessage {
@@ -185,7 +185,7 @@ public sealed class EventUpcasterPipeline {
       current = step.Upcast(original);
       ArgumentNullException.ThrowIfNull(current);
       if (current.GetType() != original.GetType()) {
-        (originals ??= []).Add(new(original, version, step.KeepsHandler));
+        (originals ??= []).Add(new(original, version, step.AlsoDeliverOriginalTo));
       }
       // What an upcaster makes is what this build's type is, so the next one isn't told of the version it replaced.
       version = MessageContracts.Registered.StampOf(current.GetType());

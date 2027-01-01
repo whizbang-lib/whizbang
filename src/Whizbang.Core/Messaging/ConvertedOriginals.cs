@@ -50,7 +50,7 @@ internal static class ConvertedOriginals {
     var all = new List<ReceptorInfo>(receptors);
     foreach (var original in originals) {
       foreach (var receptor in registry.GetReceptorsFor(original.Message.GetType(), stage)
-          .Where(r => (r.ReceptorType ?? r.RuntimeInstance?.GetType()) is { } type && original.KeepsHandler(type))) {
+          .Where(r => (r.ReceptorType ?? r.RuntimeInstance?.GetType()) is { } type && original.AlsoDeliverOriginalTo(type))) {
         all.Add(_given(original, receptor, all));
       }
     }
@@ -99,5 +99,5 @@ internal static class ConvertedOriginals {
 /// <summary>An earlier form of a converted message.</summary>
 /// <param name="Message">The message as it was.</param>
 /// <param name="Contract">The version it was written as, or null when that isn't known.</param>
-/// <param name="KeepsHandler">Whether a handler of it still runs.</param>
-internal readonly record struct ConvertedOriginal(object Message, MessageContractStamp? Contract, Func<Type, bool> KeepsHandler);
+/// <param name="AlsoDeliverOriginalTo">Whether a handler of it still runs.</param>
+internal readonly record struct ConvertedOriginal(object Message, MessageContractStamp? Contract, Func<Type, bool> AlsoDeliverOriginalTo);

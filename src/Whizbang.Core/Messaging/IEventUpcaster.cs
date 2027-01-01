@@ -61,7 +61,7 @@ public interface IEventUpcaster {
   /// </summary>
   /// <param name="receptorType">The handler's class.</param>
   /// <returns><see langword="true"/> to run it, beside the handlers of the new type.</returns>
-  bool KeepsHandler(Type receptorType) => false;
+  bool AlsoDeliverOriginalTo(Type receptorType) => false;
 
   /// <summary>
   /// The stored event types this upcaster consumes as <b>input</b> that are NOT otherwise part of a

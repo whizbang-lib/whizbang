@@ -40,5 +40,5 @@ public interface ICommandUpcaster {
   /// Without an override none does.
   /// </summary>
   /// <param name="receptorType">The handler's class.</param>
-  bool KeepsHandler(Type receptorType) => false;
+  bool AlsoDeliverOriginalTo(Type receptorType) => false;
 }
