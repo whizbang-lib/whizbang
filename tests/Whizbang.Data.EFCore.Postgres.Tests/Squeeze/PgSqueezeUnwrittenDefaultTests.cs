@@ -142,8 +142,9 @@ public class PgSqueezeUnwrittenDefaultTests {
   public async Task ARoleThatMayNotReadTheServersPlugins_ReadsTheOtherPrerequisitesAsync(CancellationToken cancellationToken) {
     await _createAsync("wh_plain", cancellationToken);
     var role = $"plain_{Guid.NewGuid():N}";
-    await _execAsync($"CREATE ROLE {role} LOGIN PASSWORD 'plain'", cancellationToken);
-    await using var db = new NpgsqlConnection(new NpgsqlConnectionStringBuilder(_database) { Username = role, Password = "plain" }.ConnectionString);
+    var secret = Guid.NewGuid().ToString("N");
+    await _execAsync($"CREATE ROLE {role} LOGIN PASSWORD '{secret}'", cancellationToken);
+    await using var db = new NpgsqlConnection(new NpgsqlConnectionStringBuilder(_database) { Username = role, Password = secret }.ConnectionString);
     await db.OpenAsync(cancellationToken);
 
     var facts = await PgSqueezePrerequisites.ReadAsync(db, "wh_plain", cancellationToken);

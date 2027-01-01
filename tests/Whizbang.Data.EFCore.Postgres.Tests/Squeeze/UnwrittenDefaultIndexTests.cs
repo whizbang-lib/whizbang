@@ -126,10 +126,11 @@ public class UnwrittenDefaultIndexTests : EFCoreTestBase {
     await using var admin = new NpgsqlConnection(ConnectionString);
     await admin.OpenAsync();
     var role = "app_" + Guid.NewGuid().ToString("N");
-    await using (var create = new NpgsqlCommand($"CREATE ROLE {role} LOGIN PASSWORD 'app'", admin)) {
+    var secret = Guid.NewGuid().ToString("N");
+    await using (var create = new NpgsqlCommand($"CREATE ROLE {role} LOGIN PASSWORD '{secret}'", admin)) {
       await create.ExecuteNonQueryAsync();
     }
-    var application = new NpgsqlConnectionStringBuilder(ConnectionString) { Username = role, Password = "app" }.ConnectionString;
+    var application = new NpgsqlConnectionStringBuilder(ConnectionString) { Username = role, Password = secret }.ConnectionString;
     var services = new ServiceCollection();
     services.AddKeyedSingleton<SchemaInitConnection>(typeof(WorkCoordinationDbContext), new SchemaInitConnection(ConnectionString));
     await using var provider = services.BuildServiceProvider();

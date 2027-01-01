@@ -477,9 +477,10 @@ internal static class SqueezeScenarios {
     await DamageAsync(host.ConnectionString, TABLE);
     var index = (await host.Coordinator.GetDamagedIndexesAsync()).Single(static d => d.IndexName == KEY);
     var role = "reader_" + Guid.NewGuid().ToString("N");
-    await _executeAsync(host, $"CREATE ROLE {role} LOGIN PASSWORD 'reader'; GRANT SELECT ON ALL TABLES IN SCHEMA public TO {role}");
+    var secret = Guid.NewGuid().ToString("N");
+    await _executeAsync(host, $"CREATE ROLE {role} LOGIN PASSWORD '{secret}'; GRANT SELECT ON ALL TABLES IN SCHEMA public TO {role}");
     try {
-      var other = @as(new NpgsqlConnectionStringBuilder(host.ConnectionString) { Username = role, Password = "reader" }.ConnectionString);
+      var other = @as(new NpgsqlConnectionStringBuilder(host.ConnectionString) { Username = role, Password = secret }.ConnectionString);
 
       var outcome = await other.Coordinator.RebuildDamagedIndexAsync(index, TimeSpan.FromMinutes(1));
 
