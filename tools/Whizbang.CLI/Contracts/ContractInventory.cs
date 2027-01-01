@@ -2,11 +2,12 @@
 // SPDX-License-Identifier: MIT
 
 using System.Text.Json;
+using Whizbang.Generators.Contracts;
 
 namespace Whizbang.CLI.Contracts;
 
-/// <summary>The latest locked version of one message.</summary>
-internal sealed record LatestLock(string Message, string Kind, int Version);
+/// <summary>The latest locked version of one message, and why it was removed, when it was.</summary>
+internal sealed record LatestLock(string Message, string Kind, int Version, string? Removed);
 
 /// <summary>What the lock files of a project, or of every project under a folder, say is locked.</summary>
 /// <param name="Latest">The latest version of each message, by name.</param>
@@ -17,11 +18,9 @@ internal sealed record ContractInventory(IReadOnlyList<LatestLock> Latest, IRead
 
   /// <summary>Reads the locks of <paramref name="project"/>: a project file, or a folder or solution with projects under it.</summary>
   public static ContractInventory Read(string project) {
-    var folder = Directory.Exists(project) ? project : Path.GetDirectoryName(project)!;
-    var isOneProject = Path.GetExtension(project).EndsWith("proj", StringComparison.OrdinalIgnoreCase);
     var latest = new List<LatestLock>();
     var unreadable = new List<string>();
-    foreach (var contracts in isOneProject ? [Path.Combine(folder, ".whizbang", "contracts")] : _contractsUnder(folder)) {
+    foreach (var contracts in FoldersOf(project)) {
       _read(contracts, latest, unreadable);
     }
     return new(
@@ -37,11 +36,24 @@ internal sealed record ContractInventory(IReadOnlyList<LatestLock> Latest, IRead
       try {
         using var document = JsonDocument.Parse(File.ReadAllText(file));
         var root = document.RootElement;
-        latest.Add(new(root.GetProperty("message").GetString()!, root.GetProperty("kind").GetString()!, root.GetProperty("version").GetInt32()));
+        latest.Add(new(root.GetProperty("message").GetString()!, root.GetProperty("kind").GetString()!, root.GetProperty("version").GetInt32(), _removed(file)));
       } catch (Exception e) when (e is JsonException or KeyNotFoundException or InvalidOperationException) {
         unreadable.Add(Path.GetRelativePath(contracts, file).Replace('\\', '/'));
       }
     }
+  }
+
+  private static string? _removed(string lockFile) {
+    var file = Path.Combine(Path.GetDirectoryName(lockFile)!, MessageContractRemoval.FILE);
+    return File.Exists(file) ? MessageContractRemoval.Parse(File.ReadAllText(file), out _)?.Reason : null;
+  }
+
+  /// <summary>The contracts folder of <paramref name="project"/>, or of every project under a folder or beside a solution.</summary>
+  internal static IEnumerable<string> FoldersOf(string project) {
+    var folder = Directory.Exists(project) ? project : Path.GetDirectoryName(project)!;
+    return Path.GetExtension(project).EndsWith("proj", StringComparison.OrdinalIgnoreCase)
+      ? [Path.Combine(folder, ".whizbang", "contracts")]
+      : _contractsUnder(folder);
   }
 
   private static IEnumerable<string> _contractsUnder(string folder) {

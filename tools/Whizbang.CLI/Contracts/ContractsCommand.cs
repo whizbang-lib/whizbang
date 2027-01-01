@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 using System.Text.RegularExpressions;
+using Whizbang.Generators.Contracts;
 
 namespace Whizbang.CLI.Contracts;
 
@@ -58,6 +59,9 @@ internal static partial class ContractsCommand {
     if (options.Command == "status") {
       return await _statusAsync(project, output, environment, cancellationToken);
     }
+    if (options.Command == "remove") {
+      return await _removeAsync(Path.GetFullPath(project, environment.Folder), options, output, error);
+    }
     if (options.Command == "verify") {
       return await _verifyAsync(project, options, output, error, environment, cancellationToken);
     }
@@ -78,6 +82,30 @@ internal static partial class ContractsCommand {
     foreach (var said in build.Lines.Select(static line => line.Trim()).Where(static line => line.StartsWith(PREFIX, StringComparison.Ordinal)).Distinct()) {
       await _lineAsync(output, said[PREFIX.Length..]);
     }
+    return EXIT_DONE;
+  }
+
+  /// <summary>
+  /// Records that an event's class is deleted on purpose. Nothing is built first: the class may be gone already, and then the
+  /// project doesn't build until this is written.
+  /// </summary>
+  private static async Task<int> _removeAsync(string project, Options options, TextWriter output, TextWriter error) {
+    var message = LockedMessages.Find(project, options.Message!, out var problem);
+    if (message is not null) {
+      problem = message switch {
+        { Latest.Shape.Kind: not "event" } => $"{message.Latest.Message} is a {message.Latest.Shape.Kind}, which isn't stored. Delete its class; nothing has to be recorded.",
+        { Removal: { } before } => $"{message.Latest.Message} was removed before: {before.Reason}",
+        _ => "",
+      };
+    }
+    if (message is null || problem.Length > 0) {
+      await _lineAsync(error, $"whizbang contracts: {problem}");
+      return EXIT_REFUSED;
+    }
+    var latest = message.Latest;
+    await File.WriteAllTextAsync(message.RemovalFile, new MessageContractRemoval(latest.Message, latest.Version, options.Reason!).ToJson(), CancellationToken.None);
+    await _lineAsync(output, $"{latest.Message} v{latest.Version} is recorded as removed. Delete its class ({latest.Type}) and commit {Path.GetRelativePath(message.ProjectFolder, message.RemovalFile).Replace('\\', '/')} with it.");
+    await _lineAsync(output, "Its locks stay: they describe the events that are still stored.");
     return EXIT_DONE;
   }
 
@@ -116,7 +144,7 @@ internal static partial class ContractsCommand {
     var inventory = ContractInventory.Read(Path.GetFullPath(project, environment.Folder));
     var widest = inventory.Latest.Select(static l => l.Message.Length).DefaultIfEmpty(0).Max();
     foreach (var latest in inventory.Latest) {
-      await _lineAsync(output, $"{latest.Message.PadRight(widest)}  {latest.Kind,-7}  v{latest.Version}");
+      await _lineAsync(output, $"{latest.Message.PadRight(widest)}  {latest.Kind,-7}  v{latest.Version}{(latest.Removed is null ? "" : $"  removed: {latest.Removed}")}");
     }
     foreach (var file in inventory.Unreadable) {
       await _lineAsync(output, $"{file} can't be read");
@@ -172,7 +200,7 @@ internal static partial class ContractsCommand {
 
   private static Task _lineAsync(TextWriter to, string line) => to.WriteLineAsync(line.AsMemory(), CancellationToken.None);
 
-  private sealed record Options(string Command, string? Project, string? Mode, string? SharedBranch, string? Since, bool NoBuild, bool Help);
+  private sealed record Options(string Command, string? Project, string? Mode, string? SharedBranch, string? Since, bool NoBuild, bool Help, string? Message = null, string? Reason = null);
 
   private static Options? _parse(string[] args, out string? usageError) {
     usageError = null;
@@ -180,13 +208,16 @@ internal static partial class ContractsCommand {
     if (options.Help) {
       return options;
     }
-    if (options.Command is not ("lock" or "status" or "verify")) {
-      usageError = options.Command.Length == 0 ? "say what to do: lock, status or verify." : $"'{options.Command}' is not a command. Use lock, status or verify.";
+    if (options.Command is not ("lock" or "status" or "verify" or "remove")) {
+      usageError = options.Command.Length == 0 ? "say what to do: lock, status, verify or remove." : $"'{options.Command}' is not a command. Use lock, status, verify or remove.";
       return null;
     }
     var remaining = new Queue<string>(args.Skip(1));
     while (usageError is null && remaining.TryDequeue(out var arg)) {
       options = _with(options, arg, remaining, out usageError);
+    }
+    if (usageError is null && options.Command == "remove" && (options.Message is null || string.IsNullOrWhiteSpace(options.Reason))) {
+      usageError = "say which event, and why: whizbang contracts remove <event> --reason \"...\"";
     }
     return usageError is null ? options : null;
   }
@@ -201,7 +232,11 @@ internal static partial class ContractsCommand {
     if (options.Command == "verify" && arg == "--no-build") {
       return options with { NoBuild = true };
     }
+    if (options.Command == "remove" && options.Message is null && !arg.StartsWith('-')) {
+      return options with { Message = arg };
+    }
     var isKnown = arg is "--project" or "-p"
+      || (arg == "--reason" && options.Command == "remove")
       || (arg == "--shared-branch" && options.Command is "lock" or "verify")
       || (arg == "--since" && options.Command == "verify");
     if (!isKnown) {
@@ -215,6 +250,7 @@ internal static partial class ContractsCommand {
     return arg switch {
       "--shared-branch" => options with { SharedBranch = value },
       "--since" => options with { Since = value },
+      "--reason" => options with { Reason = value },
       _ => options with { Project = value },
     };
   }
@@ -225,6 +261,7 @@ internal static partial class ContractsCommand {
     Usage: whizbang contracts lock [--new | --update] [options]
            whizbang contracts status [options]
            whizbang contracts verify [options]
+           whizbang contracts remove <event> --reason "..." [options]
 
     lock builds the project and records its messages in .whizbang/contracts, one committed file for each version of each
     message. It writes the same files as dotnet build -p:WhizbangLockContracts=new|update. Nothing is written when the
@@ -236,6 +273,10 @@ internal static partial class ContractsCommand {
     changed or removed, even together with its message. It needs the whole history (with actions/checkout, fetch-depth: 0),
     and fails when it can't see enough to tell.
 
+    remove records that an event's class is deleted on purpose, in removed.json beside its locks. Without it, the build asks
+    for the class back, because its stored events can't be read without one. The locks stay. Name the event by its key, its
+    type, or the last part of either.
+
     Options:
       --new                    Lock each new or changed message as a new version
       --update                 Rewrite the locks of changed messages whose versions were never released
@@ -246,6 +287,7 @@ internal static partial class ContractsCommand {
                                it was at before (github.event.before), which shows what a forced push removed
       --no-build               verify only: compare with the shared branch and nothing else, after a build that has
                                already checked the messages
+      --reason <text>          remove only: why the event is gone
       --help, -h               Show this help
 
     Exit codes:
@@ -258,6 +300,7 @@ internal static partial class ContractsCommand {
       whizbang contracts lock --update --project src/Orders.Contracts
       whizbang contracts status
       whizbang contracts verify --shared-branch develop
+      whizbang contracts remove CartAbandoned --reason "Carts no longer expire"
 
     """;
 }
