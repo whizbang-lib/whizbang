@@ -246,6 +246,14 @@ internal sealed class DedicatedPostgresServer : IAsyncDisposable {
     }
   }
 
+  /// <summary>Runs a command inside the server's container, as its root user, and returns its standard output.</summary>
+  /// <param name="ct">Cancellation token.</param>
+  /// <param name="command">The command and its arguments.</param>
+  /// <returns>What it printed.</returns>
+  /// <exception cref="InvalidOperationException">The command failed; the message carries its standard error.</exception>
+  public Task<string> ExecuteAsync(CancellationToken ct, params string[] command) =>
+    _outputOfAsync(_docker, ["exec", "--user", "root", _name, .. command], progress: null, ct);
+
   /// <summary>Restarts the server and returns once it accepts connections again, on the same address.</summary>
   /// <param name="ct">Cancellation token.</param>
   /// <returns>A task that completes when the server is back.</returns>

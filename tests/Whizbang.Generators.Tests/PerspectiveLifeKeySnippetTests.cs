@@ -62,7 +62,8 @@ public class PerspectiveLifeKeySnippetTests {
       $"CONSTRAINT wh_live_has_no_deleted_at CHECK (deleted_id <> {LIVE_KEY}::uuid OR deleted_at IS NULL),");
     await Assert.That(generated).Contains(
       $"CONSTRAINT wh_deleted_has_deleted_at CHECK (deleted_id = {LIVE_KEY}::uuid OR deleted_at IS NOT NULL),");
-    await Assert.That(generated).Contains($"ADD COLUMN IF NOT EXISTS deleted_id UUID NOT NULL DEFAULT {LIVE_KEY};");
+    await Assert.That(generated).Contains($"ADD COLUMN deleted_id UUID NOT NULL DEFAULT {LIVE_KEY};");
+    await Assert.That(generated).DoesNotContain("__ADD_LIFE_KEY_COLUMN__");
     await Assert.That(generated).DoesNotContain("__LIVE_KEY__").Because("every placeholder is filled in");
   }
 }

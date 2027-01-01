@@ -23,7 +23,7 @@ namespace Whizbang.Data.EFCore.Postgres.Tests;
 [Category("Integration")]
 [NotInParallel("EvictedRowCoverage")]   // every test drops and recreates the one fixed perspective table and its registry row
 [Category("Shard4")]
-public class EvictedRowCoverageSqlTests : EFCoreTestBase {
+public partial class EvictedRowCoverageSqlTests : EFCoreTestBase {
   private const string TABLE = "wh_per_evicted_coverage";
   private const string SERVICE = "svc-evicted-coverage";
   private const string MODEL = "TestApp.Retention+EvictedCoverageModel";
@@ -108,10 +108,10 @@ public class EvictedRowCoverageSqlTests : EFCoreTestBase {
     return conn;
   }
 
-  private static async Task<List<Guid>> _gapsAsync(WorkCoordinationDbContext ctx) {
+  private static async Task<List<Guid>> _gapsAsync(WorkCoordinationDbContext ctx, int max = 100) {
     var coordinator = new EFCoreWorkCoordinator<WorkCoordinationDbContext>(
       ctx, Whizbang.Core.Serialization.JsonContextRegistry.CreateCombinedOptions());
-    var gaps = await coordinator.GetPerspectiveCoverageGapsAsync(TimeSpan.FromMinutes(60), 100);
+    var gaps = await coordinator.GetPerspectiveCoverageGapsAsync(TimeSpan.FromMinutes(60), max);
     return [.. gaps.Where(g => g.PerspectiveName == PERSPECTIVE).Select(g => g.StreamId)];
   }
 
@@ -150,16 +150,21 @@ public class EvictedRowCoverageSqlTests : EFCoreTestBase {
       $"row_ttl_seconds = {60 * 60 * 24 * 60} WHERE table_name = '{TABLE}'");
   }
 
-  /// <summary>A stamped event the perspective folds, created on the database clock.</summary>
-  private static async Task<Guid> _seedEventAsync(NpgsqlConnection conn, Guid stream, int version, int minutesAgo) {
+  /// <summary>
+  /// A stamped event the perspective folds (or one of <paramref name="eventType"/>), stored on the database clock. It takes
+  /// the next commit sequence, as the stamper gives one, unless the test names it.
+  /// </summary>
+  private static async Task<Guid> _seedEventAsync(
+      NpgsqlConnection conn, Guid stream, int version, int minutesAgo, string eventType = EVENT_TYPE, long? commitSequence = null) {
     var eventId = TrackedGuid.New().Value;
     await using var cmd = new NpgsqlCommand(@"
       INSERT INTO wh_event_store (event_id, stream_id, aggregate_id, aggregate_type, event_type, scope, version, commit_sequence, flags, created_at)
-      VALUES (@e, @s, @s, 'TestAggregate', @t, '{}'::jsonb, @v, nextval('wh_commit_seq'), 0, NOW() - make_interval(mins => @m))", conn);
+      VALUES (@e, @s, @s, 'TestAggregate', @t, '{}'::jsonb, @v, COALESCE(@c, nextval('wh_commit_seq')), 0, NOW() - make_interval(mins => @m))", conn);
     cmd.Parameters.AddWithValue("e", eventId);
     cmd.Parameters.AddWithValue("s", stream);
-    cmd.Parameters.AddWithValue("t", EVENT_TYPE);
+    cmd.Parameters.AddWithValue("t", eventType);
     cmd.Parameters.AddWithValue("v", version);
+    cmd.Parameters.Add(new NpgsqlParameter("c", NpgsqlTypes.NpgsqlDbType.Bigint) { Value = (object?)commitSequence ?? DBNull.Value });
     cmd.Parameters.AddWithValue("m", minutesAgo);
     await cmd.ExecuteNonQueryAsync();
     return eventId;

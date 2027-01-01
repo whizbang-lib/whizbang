@@ -28,8 +28,8 @@ public class LapsedLeaseReleaseLockOrderSqlTests : EFCoreTestBase {
     _ = await SplitMapModeAsync(conn);
     await HeartbeatAsync(conn, C);
     var rows = await _lapsedOfTwoHoldersAsync(conn);
-    // The map's own flips, an hour ago: the re-stamp of a recent flip's rows is a pass of its own, which never waits.
-    await ExecAsync(conn, "UPDATE wh_partition_flips SET flipped_at = NOW() - INTERVAL '1 hour'");
+    // The map's own flips, settled: the re-stamp of an open flip's rows (#3440) is a pass of its own, which never waits.
+    await ExecAsync(conn, "UPDATE wh_partition_flips SET restamped_to = clock_timestamp()");
 
     var plans = await WorkTableLockOrder.ExecutedPlansAsync(conn, () => ExecAsync(conn, SWEEP));
 

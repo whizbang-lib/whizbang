@@ -168,11 +168,16 @@ public partial class DapperWorkCoordinator {
   /// The prerequisites are read on the coordinator's connection, as its role, and pg_squeeze is given the schema and name
   /// the catalog resolves the table to. An unmet prerequisite is reported and nothing runs.
   /// </remarks>
-  public Task<double?> SqueezeTableAsync(string tableName, CancellationToken cancellationToken = default) {
+  public Task<double?> SqueezeTableAsync(string tableName, CancellationToken cancellationToken = default) =>
+    SqueezeTableAsync(tableName, SqueezeLockTimeouts.Default, cancellationToken);
+
+  /// <inheritdoc />
+  /// <tests>tests/Whizbang.Data.Dapper.Postgres.Tests/DapperUnwrittenDefaultIndexTests.cs</tests>
+  public Task<double?> SqueezeTableAsync(string tableName, SqueezeLockTimeouts lockTimeouts, CancellationToken cancellationToken = default) {
     TableMaintenanceSql.RequireFrameworkTable(tableName);
+    ArgumentNullException.ThrowIfNull(lockTimeouts);
     return _withGatedConnectionAsync(async (connection, prefix) => {
-      var qualified = prefix + tableName;
-      if (await TableMaintenanceSql.SqueezeAndAnalyzeAsync(connection, qualified, tableName, SqueezePrerequisitesUnmet, cancellationToken)
+      if (await TableMaintenanceSql.SqueezeAndAnalyzeAsync(connection, prefix, tableName, lockTimeouts, SqueezePrerequisitesUnmet, cancellationToken)
             .ConfigureAwait(false) is { } unmet) {
         _reportTableNotRewritten(tableName, unmet);
         return null;
@@ -232,6 +237,41 @@ public partial class DapperWorkCoordinator {
     ArgumentException.ThrowIfNullOrWhiteSpace(indexName);
     return _onQueueIndexAsync(indexName, wantValid: true, QueueIndexSql.REBUILT, refused: new QueueIndexRebuild(null),
       (conn, qualified, ct) => TableMaintenanceSql.ReindexConcurrentlyAsync(conn, qualified, lockTimeout, ct), cancellationToken);
+  }
+
+  /// <inheritdoc />
+  /// <tests>tests/Whizbang.Data.Dapper.Postgres.Tests/DapperUnwrittenDefaultIndexTests.cs</tests>
+  public Task<IReadOnlyList<DamagedIndex>> GetDamagedIndexesAsync(CancellationToken cancellationToken = default) =>
+    _withGatedConnectionAsync((conn, prefix) => UnwrittenDefaultIndexes.FindAsync(conn, prefix, cancellationToken), cancellationToken);
+
+  /// <inheritdoc />
+  /// <remarks>The rebuild runs only as the table's owner; a table the role does not own is reported and left alone.</remarks>
+  /// <tests>tests/Whizbang.Data.Dapper.Postgres.Tests/DapperUnwrittenDefaultIndexTests.cs</tests>
+  public Task<QueueIndexRebuild> RebuildDamagedIndexAsync(DamagedIndex index, TimeSpan lockTimeout, CancellationToken cancellationToken = default) {
+    ArgumentNullException.ThrowIfNull(index);
+    return _withGatedConnectionAsync(async (connection, prefix) => {
+      if (await TableMaintenanceSql.NotOwnedReasonAsync(connection, prefix + PgIdentifier.Quote(index.TableName), index.TableName, cancellationToken, OWNER_REMEDY)
+            .ConfigureAwait(false) is { } notOwned) {
+        LogQueueIndexNotTouched(_log, index.IndexName, QueueIndexSql.REBUILT, notOwned);
+        return new QueueIndexRebuild(null);
+      }
+      return await UnwrittenDefaultIndexes.RebuildAsync(connection, prefix, index, lockTimeout, cancellationToken).ConfigureAwait(false);
+    }, cancellationToken);
+  }
+
+  /// <inheritdoc />
+  /// <tests>tests/Whizbang.Data.Dapper.Postgres.Tests/DapperUnwrittenDefaultIndexTests.cs</tests>
+  public Task<IReadOnlyList<Guid>> GetDuplicatedStreamsAsync(
+      DamagedIndex index, Guid after, int limit, CancellationToken cancellationToken = default) {
+    ArgumentNullException.ThrowIfNull(index);
+    return _withGatedConnectionAsync((conn, prefix) => UnwrittenDefaultIndexes.DuplicatedStreamsAsync(conn, prefix, index, after, limit, cancellationToken), cancellationToken);
+  }
+
+  /// <inheritdoc />
+  /// <tests>tests/Whizbang.Data.Dapper.Postgres.Tests/DapperUnwrittenDefaultIndexTests.cs</tests>
+  public Task<int> RemoveDuplicateRowsAsync(DamagedIndex index, Guid streamId, CancellationToken cancellationToken = default) {
+    ArgumentNullException.ThrowIfNull(index);
+    return _withGatedConnectionAsync((conn, prefix) => UnwrittenDefaultIndexes.RemoveOlderDuplicatesAsync(conn, prefix, index, streamId, cancellationToken), cancellationToken);
   }
 
   /// <summary>

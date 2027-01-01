@@ -521,6 +521,7 @@ public class PerspectiveSchemaGenerator : IIncrementalGenerator {
       var tableCode = createTableSnippet
           .Replace("__CLASS_NAME__", perspective.ClassName)
           .Replace("__ESTIMATED_SIZE__", perspective.EstimatedSizeBytes.ToString(CultureInfo.InvariantCulture))
+          .Replace("__ADD_LIFE_KEY_COLUMN__", LifeKeyColumnSql.Add(perspective.StoreName, LIVE_KEY_LITERAL))
           .Replace("__STORE_NAME__", perspective.StoreName)
           .Replace("__TABLE_NAME__", perspective.TableName)
           .Replace("__LIVE_KEY__", LIVE_KEY_LITERAL);

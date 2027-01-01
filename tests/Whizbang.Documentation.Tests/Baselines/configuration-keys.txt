@@ -783,7 +783,10 @@ Whizbang:Transports:AzureServiceBus:MessageProcessing:MaxConcurrentMessages
 Whizbang:Transports:AzureServiceBus:OpsRateWarningThresholdPerSecond
 Whizbang:Transports:AzureServiceBus:PrefetchCount
 Whizbang:Transports:AzureServiceBus:PublishMaxConcurrency
+Whizbang:Transports:AzureServiceBus:ReceiveLivenessBusyCheckInterval
+Whizbang:Transports:AzureServiceBus:ReceiveLivenessMaxRecoveryDelay
 Whizbang:Transports:AzureServiceBus:ReceiveLivenessProbeInterval
+Whizbang:Transports:AzureServiceBus:ReceiveLivenessRecoverySpread
 Whizbang:Transports:AzureServiceBus:ReceiveLivenessSilenceThreshold
 Whizbang:Transports:AzureServiceBus:ReceiveLivenessStallConfirmation
 Whizbang:Transports:AzureServiceBus:RetryIndefinitely
@@ -953,6 +956,7 @@ Whizbang:Workers:LeaseRenewal:LeaseSeconds
 Whizbang:Workers:Maintenance:AllowTableRewrite
 Whizbang:Workers:Maintenance:BlueGreenRewriteMaxPerCycle
 Whizbang:Workers:Maintenance:ConcludeExhaustedInboxRows
+Whizbang:Workers:Maintenance:DamagedIndexStreamsPerCycle
 Whizbang:Workers:Maintenance:DestructionRetryBackoffSeconds
 Whizbang:Workers:Maintenance:Enabled
 Whizbang:Workers:Maintenance:ExhaustedInboxConcludeLimit
@@ -1003,6 +1007,7 @@ Whizbang:Workers:Maintenance:SettledFoldBatchSize
 Whizbang:Workers:Maintenance:SettledFoldClaimWindowHours
 Whizbang:Workers:Maintenance:SettledFoldIdleDays
 Whizbang:Workers:Maintenance:SkipAcquisitionVacuumWithin
+Whizbang:Workers:Maintenance:SqueezeLockTimeout
 Whizbang:Workers:Maintenance:StuckRowSentinelEnabled
 Whizbang:Workers:Maintenance:StuckRowSentinelLimit
 Whizbang:Workers:Maintenance:StuckRowSentinelMaxAttempts

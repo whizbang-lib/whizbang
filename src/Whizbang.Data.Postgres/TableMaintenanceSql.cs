@@ -318,13 +318,25 @@ internal static class TableMaintenanceSql {
   /// Checks the prerequisites a squeeze needs on the connection, then squeezes and analyzes the table; returns the first
   /// unmet prerequisite instead, having run nothing. <c>squeeze_table</c> waits for its background worker, so it has no timeout.
   /// </summary>
+  /// <remarks>
+  /// Every squeeze takes this path, so a table is never squeezed while a column default PostgreSQL never wrote into its
+  /// older rows could leave blank index entries (#3442): the table is made safe first
+  /// (<see cref="UnwrittenDefaultIndexes.MakeSafeAsync"/>), or left for a later cycle when the lock that takes is not free
+  /// within <paramref name="lockTimeouts"/>, and its indexes are read afterwards.
+  /// </remarks>
   internal static async Task<string?> SqueezeAndAnalyzeAsync(
-      DbConnection conn, string qualified, string tableName,
+      DbConnection conn, string prefix, string tableName, SqueezeLockTimeouts lockTimeouts,
       Func<PgSqueezePrerequisiteFacts, string, string?> prerequisitesUnmet, CancellationToken cancellationToken) {
+    var qualified = prefix + tableName;
     var facts = await PgSqueezePrerequisites.ReadAsync(conn, qualified, cancellationToken).ConfigureAwait(false);
     if (prerequisitesUnmet(facts, tableName) is { } unmet) {
       return unmet;
     }
+    if ((await UnwrittenDefaultIndexes.StoppedReasonAsync(conn, prefix, tableName, cancellationToken).ConfigureAwait(false)
+         ?? await UnwrittenDefaultIndexes.MakeSafeAsync(conn, qualified, lockTimeouts.Guard, cancellationToken).ConfigureAwait(false)) is { } unsafeReason) {
+      return unsafeReason;
+    }
+    var before = await _fileNodeAsync(conn, qualified, cancellationToken).ConfigureAwait(false);
     await using (var squeeze = conn.CreateWhizbangCommand()) {
       squeeze.CommandText = """
         SELECT squeeze.squeeze_table(n.nspname, c.relname, NULL, NULL, NULL)
@@ -333,10 +345,27 @@ internal static class TableMaintenanceSql {
         """;
       squeeze.Parameters.Add(new NpgsqlParameter("q", qualified));
       squeeze.CommandTimeout = 0;   // the worker copies the whole table; the budget bounds how much per cycle
-      await squeeze.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+      try {
+        await squeeze.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+      } catch (PostgresException ex) when (PgSqueezePrerequisites.IsPluginRefused(ex)) {
+        return PgSqueezePrerequisites.PluginNotAllowed(null);
+      }
+    }
+    // squeeze_table returns as if it had run when another squeeze is running in the database, having only warned.
+    if (await _fileNodeAsync(conn, qualified, cancellationToken).ConfigureAwait(false) == before) {
+      return "pg_squeeze returned without rewriting it, as it does while another squeeze is running in this database; it is tried again on a later cycle";
     }
     await AnalyzeAsync(conn, qualified, cancellationToken).ConfigureAwait(false);
-    return null;
+    return await UnwrittenDefaultIndexes.VerifySqueezedAsync(
+      conn, prefix, tableName, lockTimeouts.Rebuild, cancellationToken).ConfigureAwait(false);
+  }
+
+  /// <summary>The number of the table's current file, which every rewrite replaces.</summary>
+  private static async Task<long> _fileNodeAsync(DbConnection conn, string qualified, CancellationToken cancellationToken) {
+    await using var cmd = CoordinatorCommandTimeout.Apply(conn.CreateWhizbangCommand());
+    cmd.CommandText = "SELECT pg_relation_filenode(to_regclass(@q))::BIGINT";
+    cmd.Parameters.Add(new NpgsqlParameter("q", qualified));
+    return (long)(await cmd.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false))!;
   }
 
   /// <summary>The queue-index survey (<see cref="QueueIndexSql.SURVEY"/>): one catalog read, nothing scans an index.</summary>
@@ -478,6 +507,19 @@ internal static class TableMaintenanceSql {
     restore.CommandText = "SELECT set_config('lock_timeout', @v, false)";
     restore.Parameters.Add(new NpgsqlParameter("v", before));
     await restore.ExecuteNonQueryAsync(CancellationToken.None).ConfigureAwait(false);
+  }
+
+  /// <summary>Bounds the session's lock waits to <paramref name="lockTimeout"/> until the result is disposed.</summary>
+  /// <param name="conn">An open connection.</param>
+  /// <param name="lockTimeout">The longest to wait for any one lock.</param>
+  /// <param name="cancellationToken">Cancellation token.</param>
+  /// <returns>What puts the session's own <c>lock_timeout</c> back.</returns>
+  internal static async Task<IAsyncDisposable> WithBoundLockWaitsAsync(
+      DbConnection conn, TimeSpan lockTimeout, CancellationToken cancellationToken) =>
+    new BoundLockWaits(conn, await _boundLockWaitsAsync(conn, lockTimeout, cancellationToken).ConfigureAwait(false));
+
+  private sealed class BoundLockWaits(DbConnection conn, string before) : IAsyncDisposable {
+    public ValueTask DisposeAsync() => new(_restoreLockTimeoutAsync(conn, before));
   }
 
   private static async Task _tableFunctionAsync(DbCommand cmd, string function, string tableName, CancellationToken cancellationToken) {
