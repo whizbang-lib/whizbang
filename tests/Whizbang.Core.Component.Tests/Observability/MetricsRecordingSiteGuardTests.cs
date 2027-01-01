@@ -1,11 +1,11 @@
 // Copyright (c) whizbang-lib contributors.
 // SPDX-License-Identifier: MIT
 
-using System.IO;
 using System.Text.RegularExpressions;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
 using TUnit.Core;
+using Whizbang.Core.Tests.SourceGuards;
 
 namespace Whizbang.Core.Tests.Observability;
 
@@ -18,9 +18,9 @@ namespace Whizbang.Core.Tests.Observability;
 /// </summary>
 /// <remarks>
 /// <para>
-/// A source scan, like <c>DispatcherMessageIdSourceGuardTests</c>, because the question is about every
-/// metrics class in every package and must be answered without reflection in product code. A listener
-/// cannot answer it: a passive counter reports a zero series whether or not anything ever added to it.
+/// A source scan (read through <see cref="SourceTree"/>, like the other source guards), because the question
+/// is about every metrics class in every package and must be answered without reflection in product code. A
+/// listener cannot answer it: a passive counter reports a zero series whether or not anything ever added to it.
 /// </para>
 /// <para>
 /// When two metrics classes declare a property of the same name, a use counts for a class only when the file it
@@ -99,7 +99,7 @@ public partial class MetricsRecordingSiteGuardTests {
 
   [Test]
   public async Task EveryDeclaredInstrument_IsUsedSomewhere_OrIsAKnownGapAsync() {
-    var (instruments, unused) = await _scanAsync();
+    var (instruments, unused) = _scan();
 
     await Assert.That(instruments.Select(static i => $"{i.Class}.{i.Property}")).Contains("DispatcherMetrics.SendDuration")
       .Because("the scan must find an instrument known to exist, or it is not reading the metrics classes");
@@ -112,7 +112,7 @@ public partial class MetricsRecordingSiteGuardTests {
 
   [Test]
   public async Task EveryKnownGap_IsStillAGapAsync() {
-    var (instruments, unused) = await _scanAsync();
+    var (instruments, unused) = _scan();
     var declared = instruments.Select(static i => $"{i.Class}.{i.Property}").ToHashSet(StringComparer.Ordinal);
 
     var stale = _knownUnrecorded.Keys.Where(name => !declared.Contains(name) || !unused.Contains(name)).ToList();
@@ -120,19 +120,12 @@ public partial class MetricsRecordingSiteGuardTests {
       .Because("an instrument that gained a recording site, or was removed, leaves the list of known gaps");
   }
 
-  private static async Task<(List<Instrument> Instruments, HashSet<string> Unused)> _scanAsync() {
-    var src = Path.Combine(_findRepoRoot(), "src");
-    var files = new Dictionary<string, string[]>(StringComparer.Ordinal);
-    foreach (var file in Directory.EnumerateFiles(src, "*.cs", SearchOption.AllDirectories)) {
-      var relative = Path.GetRelativePath(src, file).Replace('\\', '/');
-      if (relative.Contains("/bin/", StringComparison.Ordinal) || relative.Contains("/obj/", StringComparison.Ordinal)) {
-        continue;
-      }
-      files[relative] = await File.ReadAllLinesAsync(file);
-    }
+  private static (List<Instrument> Instruments, HashSet<string> Unused) _scan() {
+    var files = SourceTree.Repository.Read("src", "*.cs", static path => !path.Contains("/.whizbang/", StringComparison.Ordinal))
+      .Select(static f => (f.Path, Lines: f.Lines())).ToList();
 
     var instruments = new List<Instrument>();
-    foreach (var lines in files.Where(static f => f.Key.EndsWith("Metrics.cs", StringComparison.Ordinal)).Select(static f => f.Value)) {
+    foreach (var lines in files.Where(static f => f.Path.EndsWith("Metrics.cs", StringComparison.Ordinal)).Select(static f => f.Lines)) {
       string? owner = null;
       foreach (var line in lines) {
         if (_metricsClass().Match(line) is { Success: true } declaration) {
@@ -148,7 +141,7 @@ public partial class MetricsRecordingSiteGuardTests {
       .Where(static g => g.Count() > 1).Select(static g => g.Key).ToHashSet(StringComparer.Ordinal);
     var unused = new HashSet<string>(StringComparer.Ordinal);
     foreach (var instrument in instruments) {
-      if (!files.Any(f => _uses(f.Value, instrument, shared.Contains(instrument.Property)))) {
+      if (!files.Exists(f => _uses(f.Lines, instrument, shared.Contains(instrument.Property)))) {
         unused.Add($"{instrument.Class}.{instrument.Property}");
       }
     }
@@ -160,8 +153,8 @@ public partial class MetricsRecordingSiteGuardTests {
   /// the constructor, or a <c>Touch</c> that only pre-registers a series. When more than one metrics class
   /// declares a property of this name, only a file that names the instrument's class counts.
   /// </summary>
-  private static bool _uses(string[] lines, Instrument instrument, bool nameIsShared) {
-    if (nameIsShared && !lines.Any(line => _wordAt(line, instrument.Class) >= 0)) {
+  private static bool _uses(List<string> lines, Instrument instrument, bool nameIsShared) {
+    if (nameIsShared && !lines.Exists(line => _wordAt(line, instrument.Class) >= 0)) {
       return false;
     }
     foreach (var line in lines) {
@@ -193,15 +186,4 @@ public partial class MetricsRecordingSiteGuardTests {
   }
 
   private static bool _isIdentifierChar(char c) => char.IsLetterOrDigit(c) || c == '_';
-
-  private static string _findRepoRoot() {
-    var dir = AppContext.BaseDirectory;
-    while (dir is not null) {
-      if (Directory.Exists(Path.Combine(dir, "src", "Whizbang.Core"))) {
-        return dir;
-      }
-      dir = Path.GetDirectoryName(dir);
-    }
-    throw new InvalidOperationException("Could not locate whizbang repo root from AppContext.BaseDirectory");
-  }
 }
