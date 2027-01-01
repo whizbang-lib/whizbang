@@ -103,18 +103,25 @@ public static class SharedRabbitMqContainer {
   /// </summary>
   /// <param name="cancellationToken">Cancellation token.</param>
   /// <returns>True if the container is ready; false if Docker/RabbitMQ is unavailable.</returns>
-  public static async Task<bool> TryInitializeAsync(CancellationToken cancellationToken = default) {
+  public static Task<bool> TryInitializeAsync(CancellationToken cancellationToken = default) =>
+    TryInitializeAsync(IsDockerAvailableAsync, InitializeAsync, cancellationToken);
+
+  /// <summary>
+  /// <see cref="TryInitializeAsync(CancellationToken)"/> with how Docker is looked for and how the container is started.
+  /// </summary>
+  internal static async Task<bool> TryInitializeAsync(
+      Func<CancellationToken, Task<bool>> isDockerAvailable, Func<CancellationToken, Task> initialize, CancellationToken cancellationToken) {
     if (_initialized) {
       return true;
     }
 
-    if (!await IsDockerAvailableAsync(cancellationToken)) {
+    if (!await isDockerAvailable(cancellationToken)) {
       Console.WriteLine("[SharedRabbitMqContainer] Docker is not available - skipping container initialization");
       return false;
     }
 
     try {
-      await InitializeAsync(cancellationToken);
+      await initialize(cancellationToken);
       return true;
     } catch (Exception ex) when (ex is not OperationCanceledException) {
       Console.WriteLine($"[SharedRabbitMqContainer] Container initialization failed: {ex.Message}");
@@ -130,8 +137,18 @@ public static class SharedRabbitMqContainer {
   /// </summary>
   /// <param name="cancellationToken">Cancellation token.</param>
   /// <exception cref="SkipTestException">Thrown when Docker or RabbitMQ is not available.</exception>
-  public static async Task InitializeOrSkipAsync(CancellationToken cancellationToken = default) {
-    if (!await TryInitializeAsync(cancellationToken)) {
+  public static Task InitializeOrSkipAsync(CancellationToken cancellationToken = default) =>
+    InitializeOrSkipAsync(IsDockerAvailableAsync, InitializeAsync, SharedContainerRequirement.IsCi, cancellationToken);
+
+  /// <summary>
+  /// <see cref="InitializeOrSkipAsync(CancellationToken)"/> with how Docker is looked for, how the container is started and
+  /// whether this is a CI run.
+  /// </summary>
+  internal static async Task InitializeOrSkipAsync(
+      Func<CancellationToken, Task<bool>> isDockerAvailable, Func<CancellationToken, Task> initialize, bool isCi,
+      CancellationToken cancellationToken) {
+    if (!await TryInitializeAsync(isDockerAvailable, initialize, cancellationToken)) {
+      _ = isCi;
       throw new SkipTestException("RabbitMQ container is not available (Docker may not be running)");
     }
   }
@@ -274,19 +291,23 @@ public static class SharedRabbitMqContainer {
     }
   }
 
+  /// <summary>The <c>docker</c> arguments that create a broker named <paramref name="containerName"/>, detached so it persists.</summary>
+  /// <param name="containerName">The container's name.</param>
+  internal static string CreateArguments(string containerName) =>
+    $"run --detach --name {containerName} " +
+    $"-e RABBITMQ_DEFAULT_USER={USERNAME} " +
+    $"-e RABBITMQ_DEFAULT_PASS={PASSWORD} " +
+    $"--publish 0:{AMQP_PORT} " +
+    $"--publish 0:{MANAGEMENT_PORT} " +
+    "--restart no " +
+    CiImages.Resolve(IMAGE_NAME);
+
   /// <summary>
   /// Creates the container using raw Docker CLI command (not Testcontainers library).
   /// This ensures the container persists across test processes.
   /// </summary>
   private static async Task<(int AmqpPort, int MgmtPort)> _createContainerWithDockerAsync(CancellationToken ct) {
-    // Use docker run with --detach and --publish to create a persistent container
-    var arguments = $"run --detach --name {CONTAINER_NAME} " +
-      $"-e RABBITMQ_DEFAULT_USER={USERNAME} " +
-      $"-e RABBITMQ_DEFAULT_PASS={PASSWORD} " +
-      $"--publish 0:{AMQP_PORT} " +
-      $"--publish 0:{MANAGEMENT_PORT} " +
-      "--restart no " +
-      CiImages.Resolve(IMAGE_NAME);
+    var arguments = CreateArguments(CONTAINER_NAME);
 
     // A first run writes the image pull's progress to standard error; ProcessRunner reads both streams at once, so it
     // cannot fill a pipe while the other stream is being read (#3310).

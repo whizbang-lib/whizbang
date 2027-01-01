@@ -27,6 +27,8 @@
     <InternalsVisibleTo Include="Whizbang.Testing.Tests" />
     <!-- A failed container start is swept again at process exit (#3275); the sweep is asserted against real Docker. -->
     <InternalsVisibleTo Include="Whizbang.Testing.Integration.Tests" />
+    <!-- The open files limit a new shared broker gets (#3458) is read from a broker created with the same arguments. -->
+    <InternalsVisibleTo Include="Whizbang.Transports.RabbitMQ.Integration.Tests" />
   </ItemGroup>
   <ItemGroup>
     <PackageReference Include="Microsoft.Testing.Extensions.CodeCoverage" />
