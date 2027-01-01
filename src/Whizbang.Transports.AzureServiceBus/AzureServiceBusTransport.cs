@@ -1851,6 +1851,12 @@ public partial class AzureServiceBusTransport : ITransport, ITransportWithRecove
   /// on the stored message (#1720). A raw receptor that throws fails only its own message, which is abandoned (or
   /// dead-lettered at the delivery limit) instead of completed.
   /// </summary>
+  /// <remarks>
+  /// A completion refused by the broker, or by a receiver closed because the subscription was replaced meanwhile, leaves
+  /// the message to the broker, which delivers it again. Thrown on, it would have the collector keep the handled batch
+  /// and hand it to the handler again (#3462).
+  /// </remarks>
+  /// <tests>tests/Whizbang.Transports.AzureServiceBus.Component.Tests/AzureServiceBusTransportBatchPipelineTests.cs:NonSessionBatch_ReceiverClosedBeforeCompletion_LeavesRedeliveryToTheBrokerAsync</tests>
   private async Task _completeAllAsync(List<(ProcessMessageEventArgs Args, AsbReceiveDecision Decision)> handled, TransportDestination destination) {
     foreach (var (args, decision) in handled) {
       try {
@@ -1861,7 +1867,7 @@ public partial class AzureServiceBusTransport : ITransport, ITransportWithRecove
       }
       try {
         await args.CompleteMessageAsync(args.Message, cancellationToken: CancellationToken.None);
-      } catch (ServiceBusException ex) {
+      } catch (Exception ex) when (ex is ServiceBusException or ObjectDisposedException) {
         _logger.LogWarning(ex,
           "Failed to complete message {MessageId} — will be redelivered after lock expiry",
           args.Message.MessageId);

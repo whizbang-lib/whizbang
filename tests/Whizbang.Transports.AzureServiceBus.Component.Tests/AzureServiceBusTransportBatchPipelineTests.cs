@@ -5,6 +5,7 @@ using System.Text.Json;
 using Azure.Messaging.ServiceBus;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
+using Microsoft.Extensions.Time.Testing;
 using TUnit.Core;
 using Whizbang.Core.Messaging;
 using Whizbang.Core.Observability;
@@ -297,6 +298,34 @@ public class AzureServiceBusTransportBatchPipelineTests {
       .Because("the handler ran before the completion failure");
     await Assert.That(receiver.Completed).Count().IsEqualTo(1)
       .Because("the complete attempt is made, then its failure is logged as a warning");
+  }
+
+  /// <summary>
+  /// A batch still being handled when its subscription is replaced cannot be completed: its receiver is closed. The
+  /// broker delivers it again, so the transport must not also keep it and hand it to the handler once more (#3462).
+  /// </summary>
+  [Test]
+  public async Task NonSessionBatch_ReceiverClosedBeforeCompletion_LeavesRedeliveryToTheBrokerAsync() {
+    var time = new FakeTimeProvider();
+    var (transport, client) = _createTransport(enableSessions: false, timeProvider: time);
+    var batches = new List<IReadOnlyList<TransportMessage>>();
+    await transport.SubscribeBatchAsync(
+      (batch, _) => { batches.Add(batch); return Task.CompletedTask; },
+      _destination(),
+      new TransportBatchOptions { BatchSize = 2, SlideMs = 600_000, MaxWaitMs = 600_000 });
+    var closed = new RecordingTransportReceiver { CompleteException = new ObjectDisposedException("ServiceBusReceiver") };
+    var open = new RecordingTransportReceiver();
+
+    await client.LastProcessor!.RaiseMessageAsync(
+      AsbTransportTestData.MessageArgs(AsbTransportTestData.EnvelopeMessage(AsbTransportTestData.CreateEnvelope()), closed));
+    await client.LastProcessor.RaiseMessageAsync(
+      AsbTransportTestData.MessageArgs(AsbTransportTestData.EnvelopeMessage(AsbTransportTestData.CreateEnvelope()), open));
+    // Settling goes on to the second message only when the first one's failure stayed its own.
+    await open.CompletedSignal.Task;
+
+    await Assert.That(closed.Completed).Count().IsEqualTo(1);
+    await Assert.That(batches).Count().IsEqualTo(1)
+      .Because("the batch was handled once; a second delivery is the broker's to make");
   }
 
   /// <summary>
