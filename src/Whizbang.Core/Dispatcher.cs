@@ -5253,7 +5253,7 @@ public abstract partial class Dispatcher(
       // #2850: a protected payload is sealed under its keys, resolved (created on first use) before it is serialized.
       MessageEnvelope<JsonElement> jsonEnvelope;
       await using (var keys = await _protectedPayloads.AcquireForWriteAsync(eventData).ConfigureAwait(false)) {
-        using (keys.Enter()) {
+        using (keys.EnterForWrite()) {
           jsonEnvelope = _serializeToJsonEnvelope(eventData, eventType, messageId, _outboxCopyDispatchContext());
         }
       }

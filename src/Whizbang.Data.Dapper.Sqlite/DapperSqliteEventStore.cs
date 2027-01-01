@@ -59,7 +59,10 @@ public class DapperSqliteEventStore(
         // Serialize envelope (AOT-compatible via WhizbangJsonContext in resolver chain)
         var envelopeType = typeof(MessageEnvelope<TMessage>);
         var typeInfo = JsonOptions.GetTypeInfo(envelopeType);
-        var json = JsonSerializer.Serialize(envelope, typeInfo);
+        string json;
+        using (Whizbang.Core.Serialization.FormerNameWriting.ForPayload()) {
+          json = JsonSerializer.Serialize(envelope, typeInfo);
+        }
 
         // Try to insert with sequence number
         await using var statement = CreateStatement(connection, GetAppendSql())

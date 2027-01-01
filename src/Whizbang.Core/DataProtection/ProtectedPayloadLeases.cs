@@ -430,6 +430,14 @@ public sealed class ProtectedPayloadLease : IAsyncDisposable, IDisposable {
   /// <returns>The scope.</returns>
   public IDisposable Enter() => _lease is null ? NoScope.Instance : SubjectKeyLeaseScope.Enter(_lease, _cipher!);
 
+  /// <summary>
+  /// <see cref="Enter"/>, to write a message's payload: its renamed members are written under their former names too, while a
+  /// service may still read them, as <see cref="ProtectedPayloadLeases.EnterForWrite"/> does.
+  /// </summary>
+  /// <returns>The scope; dispose it right after the serializer call, with no await in between.</returns>
+  /// <tests>tests/Whizbang.Core.Unit.Dispatcher.Tests/Dispatcher/DispatcherCascadeFlushTests.cs:ACascadedEvent_IsWrittenUnderEveryNameItsMembersHadAsync</tests>
+  public IDisposable EnterForWrite() => Serialization.FormerNameWriting.WithPayload(Enter());
+
   /// <inheritdoc />
   public ValueTask DisposeAsync() => _lease?.DisposeAsync() ?? ValueTask.CompletedTask;
 

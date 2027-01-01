@@ -338,6 +338,8 @@ internal static class CompositeBatchSize {
     var typeInfo = Whizbang.Core.Messaging.StoredTypeResolver.TypeInfoOf(type, options)
       ?? throw new InvalidOperationException(
         $"No JSON type info found for {TypeNameFormatter.DisplayName(type)}, so its size cannot be measured. Ensure the type is registered in a JsonSerializerContext.");
-    return JsonSerializer.SerializeToUtf8Bytes(evt, typeInfo).Length;
+    using (Serialization.FormerNameWriting.ForPayload()) {
+      return JsonSerializer.SerializeToUtf8Bytes(evt, typeInfo).Length;
+    }
   }
 }

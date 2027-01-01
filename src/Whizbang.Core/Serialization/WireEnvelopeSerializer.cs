@@ -27,7 +27,11 @@ public static class WireEnvelopeSerializer {
     ArgumentNullException.ThrowIfNull(typeInfo);
     ArgumentNullException.ThrowIfNull(options);
 
-    var bytes = JsonSerializer.SerializeToUtf8Bytes(value, typeInfo);
+    // An envelope whose payload was written before is not changed by this; one with its own type still inside is written here.
+    byte[] bytes;
+    using (FormerNameWriting.ForPayload()) {
+      bytes = JsonSerializer.SerializeToUtf8Bytes(value, typeInfo);
+    }
     return new SerializationResult { Data = bytes, ContentType = "application/json" };
   }
 }

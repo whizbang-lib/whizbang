@@ -122,7 +122,10 @@ public class JsonMessageSerializer : IMessageSerializer {
     // Get JsonTypeInfo from options or context - fully AOT-compatible
     var envelopeType = envelope.GetType();
     var typeInfo = _typeInfoFor(envelopeType);
-    var json = JsonSerializer.Serialize(envelope, typeInfo);
+    string json;
+    using (Serialization.FormerNameWriting.ForPayload()) {
+      json = JsonSerializer.Serialize(envelope, typeInfo);
+    }
     return Task.FromResult(System.Text.Encoding.UTF8.GetBytes(json));
   }
 

@@ -168,7 +168,7 @@ public sealed class EFCoreEventStore<TDbContext>(
     string eventDataJson;
     // #2850: a protected payload is sealed under its keys, resolved before it is serialized.
     await using (var keys = await _protectedPayloads.AcquireForWriteAsync(envelope.Payload, cancellationToken).ConfigureAwait(false)) {
-      using (keys.Enter()) {
+      using (keys.EnterForWrite()) {
         eventDataJson = JsonSerializer.Serialize(envelope.Payload, typeInfo);
       }
     }

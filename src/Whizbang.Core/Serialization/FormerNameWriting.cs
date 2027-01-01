@@ -48,6 +48,12 @@ public static class FormerNameWriting {
   /// <param name="inner">The scope the payload is written in, disposed with this one.</param>
   internal static IDisposable WithPayload(IDisposable inner) => FormerMemberNames.IsAny && IsNeeded ? new Payload(inner) : inner;
 
+  /// <summary>
+  /// <see cref="WithPayload"/> for a writer that resolves no keys: one that writes an envelope whole, whatever its payload is.
+  /// </summary>
+  /// <returns>Dispose it right after the serializer call, with no await in between.</returns>
+  public static IDisposable ForPayload() => WithPayload(DataProtection.NoScope.Instance);
+
   /// <summary>Lets a host's directory say when every service it sends to has caught up.</summary>
   internal static void Follow(ConsumerDirectory directory) {
     lock (_gate) {

@@ -7,9 +7,11 @@ using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
 using TUnit.Core;
 using Whizbang.Core;
+using Whizbang.Core.Attributes;
 using Whizbang.Core.Dispatch;
 using Whizbang.Core.Messaging;
 using Whizbang.Core.Observability;
+using Whizbang.Core.Serialization;
 using Whizbang.Core.Unit.Dispatcher.Tests.Generated;
 using Whizbang.Core.ValueObjects;
 
@@ -33,6 +35,39 @@ public class DispatcherCascadeFlushTests {
     public ValueTask<CascadeFlushEvent> HandleAsync(CascadeFlushCommand message, CancellationToken cancellationToken = default) {
       return ValueTask.FromResult(new CascadeFlushEvent(message.EntityId));
     }
+  }
+
+  public record CascadeRenamedCommand(Guid EntityId);
+
+  /// <summary>Its member was called CustomerName in version 1.</summary>
+  [SchemaVersion(2, Reason = "A buyer may be no customer")]
+  public record CascadeRenamedEvent([property: StreamId] Guid EntityId) : IEvent {
+    [InVersions(Through = 1, Name = "CustomerName", Reason = "A buyer may be no customer")]
+    public string? BuyerName { get; init; }
+  }
+
+  public class CascadeRenamedCommandHandler : IReceptor<CascadeRenamedCommand, CascadeRenamedEvent> {
+    public ValueTask<CascadeRenamedEvent> HandleAsync(CascadeRenamedCommand message, CancellationToken cancellationToken = default) =>
+      ValueTask.FromResult(new CascadeRenamedEvent(message.EntityId) { BuyerName = "Ada" });
+  }
+
+  /// <summary>#3375: an event a handler returns is how most are sent, and a service that is a version behind reads it under the old name.</summary>
+  [Test]
+  public async Task ACascadedEvent_IsWrittenUnderEveryNameItsMembersHadAsync() {
+    using var needed = FormerNameWriting.DecideForTesting(isNeeded: true);
+    var strategy = new MethodRecordingStrategy();
+    var services = new ServiceCollection();
+    services.AddSingleton<IServiceInstanceProvider>(new ServiceInstanceProvider(configuration: new ConfigurationBuilder().Build()));
+    services.AddSingleton<IEnvelopeSerializer>(new EnvelopeSerializer());
+    services.AddScoped<IWorkCoordinatorStrategy>(_ => strategy);
+    services.AddReceptors();
+    services.AddWhizbangDispatcher();
+
+    await services.BuildServiceProvider().GetRequiredService<IDispatcher>().LocalInvokeAsync<CascadeRenamedEvent>(new CascadeRenamedCommand(Guid.CreateVersion7()));
+
+    var payload = strategy.QueuedOutboxMessages.Single(m => m.MessageType.Contains(nameof(CascadeRenamedEvent), StringComparison.Ordinal)).Envelope.Payload;
+    await Assert.That(payload.GetProperty("BuyerName").GetString()).IsEqualTo("Ada");
+    await Assert.That(payload.GetProperty("CustomerName").GetString()).IsEqualTo("Ada");
   }
 
   private sealed class MethodRecordingStrategy : IWorkCoordinatorStrategy {
