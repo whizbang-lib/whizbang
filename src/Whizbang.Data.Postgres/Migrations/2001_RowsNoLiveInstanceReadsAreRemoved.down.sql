@@ -1,13 +1,12 @@
 -- Copyright (c) whizbang-lib contributors.
 -- SPDX-License-Identifier: MIT
 
--- Down migration for 2001_ARemovedEventTypeTakesItsQueuedRowsWithIt.sql (#3478), reversible: register_message_associations
--- goes back to its 008 definition.
--- Objects: register_message_associations
+-- Down migration for 2001_RowsNoLiveInstanceReadsAreRemoved.sql (#3478), reversible: register_message_associations
+-- goes back to its 008 definition, and wh_remove_unread_perspective_rows is dropped. A release before it does not call it.
+-- Objects: register_message_associations, wh_remove_unread_perspective_rows
+SELECT __SCHEMA__.drop_all_overloads('wh_remove_unread_perspective_rows');
 
--- <docs>operations/workers/perspective-worker#event-types-a-perspective-no-longer-reads</docs>
--- <tests>tests/Whizbang.Data.Dapper.Postgres.Tests/MessageAssociationRegistryTests.cs:RegisterMessageAssociations_ATypeAPerspectiveNoLongerReads_TakesItsQueuedRowsWithItAsync</tests>
--- <tests>tests/Whizbang.Data.Dapper.Postgres.Tests/MessageAssociationRegistryTests.cs:RegisterMessageAssociations_ATypeAnotherServiceStillNamesForThePerspective_KeepsItsQueuedRowsAsync</tests>
+-- <docs>fundamentals/perspectives/rewind#event-types-no-longer-read</docs>
 -- <tests>tests/Whizbang.Data.Dapper.Postgres.Tests/MessageAssociationRegistryTests.cs:RegisterMessageAssociations_DeletesRemovedAssociations_CorrectlyAsync</tests>
 CREATE OR REPLACE FUNCTION __SCHEMA__.register_message_associations(
   p_associations JSONB,

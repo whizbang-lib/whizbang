@@ -1479,7 +1479,9 @@ public sealed partial class ClaimWorker : BackgroundService, Whizbang.Core.RunCo
       ServiceName: _instanceProvider.ServiceName,
       HostName: _instanceProvider.HostName,
       ProcessId: _instanceProvider.ProcessId,
-      LifecyclePhase: _announcedPhase(services)), ct);
+      LifecyclePhase: _announcedPhase(services)) {
+      PerspectiveReads = Perspectives.PerspectiveReads.DigestOf(services.GetService<Perspectives.IPerspectiveRunnerRegistry>()),
+    }, ct);
     if (!accepted) {
       services.GetService<IWhizbangInstanceExit>()?.RequestExit(new InstanceExitRequest(ExitCause.ClusterEviction,
         "the claim worker's registration was refused: the fleet evicted this instance (a peer reaped it and tombstoned it)"));

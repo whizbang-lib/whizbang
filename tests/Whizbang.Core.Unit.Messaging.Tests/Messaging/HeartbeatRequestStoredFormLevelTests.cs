@@ -199,6 +199,23 @@ public class HeartbeatRequestStoredFormLevelTests {
   }
 
   /// <summary>
+  /// #3478: the heartbeat says what the instance's perspectives read, when it has any. A caller's value never survives: the
+  /// removal of rows nobody reads trusts it.
+  /// </summary>
+  [Test]
+  public async Task PerspectiveReads_AreAnnouncedWhenTheInstanceHasSome_AndNeverTheCallersAsync() {
+    using var given = JsonDocument.Parse("""{"perspective_reads":"the caller's"}""");
+    var request = new HeartbeatRequest(_instance, "svc", "host", 1, Metadata: given.RootElement);
+
+    using var none = JsonDocument.Parse(request.MetadataJson());
+    using var some = JsonDocument.Parse((request with { PerspectiveReads = "digest" }).MetadataJson());
+
+    await Assert.That(none.RootElement.TryGetProperty(HeartbeatRequest.PERSPECTIVE_READS_KEY, out _)).IsFalse();
+    await Assert.That(some.RootElement.GetProperty(HeartbeatRequest.PERSPECTIVE_READS_KEY).GetString()).IsEqualTo("digest");
+    await Assert.That(some.RootElement.EnumerateObject().Count(p => p.Name == HeartbeatRequest.PERSPECTIVE_READS_KEY)).IsEqualTo(1);
+  }
+
+  /// <summary>
   /// #3087: the heartbeat says this instance's integrity capability level, the one its driver passes (the level
   /// <see cref="Whizbang.Core.Addressing.IntegrityCapability.LevelOf"/> reads from the registered announcement), as this
   /// release negotiates it. A caller's value for the key never survives, and without a level the instance says level 0.

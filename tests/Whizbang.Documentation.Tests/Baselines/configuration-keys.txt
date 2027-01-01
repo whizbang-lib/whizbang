@@ -1072,8 +1072,10 @@ Whizbang:Workers:Perspective:RetryOptions:EnableExponentialBackoff
 Whizbang:Workers:Perspective:RetryOptions:MaxBackoffSeconds
 Whizbang:Workers:Perspective:RetryOptions:RetryTimeoutSeconds
 Whizbang:Workers:Perspective:UnregisteredPerspectiveCleanup:BatchCursors
+Whizbang:Workers:Perspective:UnregisteredPerspectiveCleanup:BatchRows
 Whizbang:Workers:Perspective:UnregisteredPerspectiveCleanup:Enabled
 Whizbang:Workers:Perspective:UnregisteredPerspectiveCleanup:MaxBatchesPerCycle
+Whizbang:Workers:Perspective:UnregisteredPerspectiveCleanup:UnreadRowMinAge
 Whizbang:Workers:Perspective:WriteBehind:MaxBatchesPerModel
 Whizbang:Workers:Perspective:WriteBehind:MaxBytes
 Whizbang:Workers:Perspective:WriteBehind:MaxFlushIntervalMilliseconds

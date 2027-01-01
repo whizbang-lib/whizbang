@@ -8,7 +8,6 @@ using Dapper;
 using Npgsql;
 using TUnit.Assertions.Extensions;
 using TUnit.Core;
-using Whizbang.Core.Perspectives;
 using Whizbang.Core.ValueObjects;
 using Whizbang.Data.Dapper.Postgres;
 
@@ -363,53 +362,23 @@ public class MessageAssociationRegistryTests : PostgresTestBase {
   }
 
   /// <summary>
-  /// #3478: an event type a perspective no longer reads takes its queued rows with it. Every row the store queues has
-  /// status 1 (Stored), and the cleanup looked for status 0, so those rows stayed queued and were leased without end.
+  /// #3478: registering a smaller set leaves the queue alone. The caller may be a restarted pod of an older release, and the
+  /// rows a newer release's to apply; rows nobody reads are the maintenance step's to remove, once the fleet agrees.
   /// </summary>
   [Test]
-  [Arguments(1)]
-  [Arguments(1 | 32768)]
-  public async Task RegisterMessageAssociations_ATypeAPerspectiveNoLongerReads_TakesItsQueuedRowsWithItAsync(int status) {
+  public async Task RegisterMessageAssociations_ATypeAPerspectiveNoLongerReads_LeavesItsQueuedRowsAsync() {
     await using var conn = new NpgsqlConnection(ConnectionString);
     await conn.OpenAsync();
     await _cleanupAssociationsAsync(conn);
-    await _registerAsync(conn, "svc-a", ("Test.Kept, Test", "Orders"), ("Test.Removed, Test", "Orders"), ("Test.Removed, Test", "Invoices"),
-      ("Test.Removed, Test", CollectiveRouting.SINK_PERSPECTIVE_NAME));
+    await _registerAsync(conn, "svc-a", ("Test.Kept, Test", "Orders"), ("Test.Removed, Test", "Orders"));
     var stream = (Guid)TrackedGuid.New();
     var removed = await _storedEventAsync(conn, stream, 1, "Test.Removed, Test");
-    var kept = await _storedEventAsync(conn, stream, 2, "Test.Kept, Test");
-    var finished = await _storedEventAsync(conn, stream, 3, "Test.Removed, Test");
-    _ = await _queuedRowAsync(conn, stream, removed, "Orders", status, processed: false);
-    var keptRow = await _queuedRowAsync(conn, stream, kept, "Orders", status, processed: false);
-    var finishedRow = await _queuedRowAsync(conn, stream, finished, "Orders", status, processed: true);
-    var otherRow = await _queuedRowAsync(conn, stream, removed, "Invoices", status, processed: false);
-    var sinkRow = await _queuedRowAsync(conn, stream, removed, CollectiveRouting.SINK_PERSPECTIVE_NAME, status, processed: false);
+    var row = await _queuedRowAsync(conn, stream, removed, "Orders");
 
-    await _registerAsync(conn, "svc-a", ("Test.Kept, Test", "Orders"), ("Test.Removed, Test", "Invoices"));
+    await _registerAsync(conn, "svc-a", ("Test.Kept, Test", "Orders"));
 
-    await Assert.That(await _rowIdsAsync(conn, stream)).IsEquivalentTo([keptRow, finishedRow, otherRow, sinkRow])
-      .Because("only the pending rows of the removed type go: a row still read, a retained finished one, another perspective's and the collective sink's stay");
-  }
-
-  /// <summary>
-  /// #3478: two services that share a schema can each name the same perspective and type. The rows are still read while
-  /// one association is left, and go with the last one.
-  /// </summary>
-  [Test]
-  public async Task RegisterMessageAssociations_ATypeAnotherServiceStillNamesForThePerspective_KeepsItsQueuedRowsAsync() {
-    await using var conn = new NpgsqlConnection(ConnectionString);
-    await conn.OpenAsync();
-    await _cleanupAssociationsAsync(conn);
-    await _registerAsync(conn, "svc-a", ("Test.Shared, Test", "Orders"));
-    await _registerAsync(conn, "svc-b", ("Test.Shared, Test", "Orders"));
-    var stream = (Guid)TrackedGuid.New();
-    var row = await _queuedRowAsync(conn, stream, await _storedEventAsync(conn, stream, 1, "Test.Shared, Test"), "Orders", status: 1, processed: false);
-
-    await _registerAsync(conn, "svc-a");
-    await Assert.That(await _rowIdsAsync(conn, stream)).IsEquivalentTo([row]).Because("the other service's association still names the pair");
-
-    await _registerAsync(conn, "svc-b");
-    await Assert.That(await _rowIdsAsync(conn, stream)).IsEmpty().Because("nothing names the pair any more");
+    await Assert.That(await _associationExistsAsync(conn, "Test.Removed, Test", "Orders")).IsFalse();
+    await Assert.That(await _rowIdsAsync(conn, stream)).IsEquivalentTo([row]);
   }
 
   // Helper methods
@@ -441,18 +410,16 @@ public class MessageAssociationRegistryTests : PostgresTestBase {
     return id;
   }
 
-  private static async Task<Guid> _queuedRowAsync(NpgsqlConnection conn, Guid stream, Guid eventId, string perspective, int status, bool processed) {
+  private static async Task<Guid> _queuedRowAsync(NpgsqlConnection conn, Guid stream, Guid eventId, string perspective) {
     var id = (Guid)TrackedGuid.New();
     await using var cmd = new NpgsqlCommand("""
-      INSERT INTO wh_perspective_events (event_work_id, stream_id, perspective_name, event_id, partition_number, status, attempts, created_at, processed_at)
-      VALUES ($1, $2, $3, $4, 0, $5, 0, NOW(), CASE WHEN $6 THEN NOW() END)
+      INSERT INTO wh_perspective_events (event_work_id, stream_id, perspective_name, event_id, partition_number, status, attempts, created_at)
+      VALUES ($1, $2, $3, $4, 0, 1, 0, NOW())
       """, conn);
     cmd.Parameters.AddWithValue(id);
     cmd.Parameters.AddWithValue(stream);
     cmd.Parameters.AddWithValue(perspective);
     cmd.Parameters.AddWithValue(eventId);
-    cmd.Parameters.AddWithValue(status);
-    cmd.Parameters.AddWithValue(processed);
     await cmd.ExecuteNonQueryAsync();
     return id;
   }
