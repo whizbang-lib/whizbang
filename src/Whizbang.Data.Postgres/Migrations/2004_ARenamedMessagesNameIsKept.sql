@@ -16,7 +16,8 @@
 --                register_message_associations  (last word 008) does not take the associations of a recorded name for left
 --                                 over while the type's own association to the same target is registered: no build lists
 --                                 the name, and an instance on an earlier release doesn't know it. Removed, the work queued
---                                 under it would go too. Its one unqualified table is qualified.
+--                                 under it would go too. A target that is new to the type is associated with the name in the
+--                                 same step. Its one unqualified table is qualified.
 --
 --              Cost: a name is kept once per process that meets it, before the first message under it is stored, and no
 --              message pays for it after that. The registration reads the small table once per start.
@@ -75,6 +76,7 @@ SELECT __SCHEMA__.drop_all_overloads('register_message_associations');
 -- register_message_associations: last word 008, copied whole; 2004: a learned name's association stays with its type's own.
 -- <docs>fundamentals/events/message-contract-versions</docs>
 -- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/LearnedMessageNamesSqlTests.cs:ARegistrationThatDoesNotNameIt_LeavesIt_AndItsQueuedWorkAsync</tests>
+-- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/LearnedMessageNamesSqlTests.cs:APerspectiveNewToAType_IsNewToItsLearnedNames_InTheSameStepAsync</tests>
 CREATE OR REPLACE FUNCTION __SCHEMA__.register_message_associations(
   p_associations JSONB,
   p_service_name VARCHAR(500)
@@ -133,6 +135,16 @@ BEGIN
   DO UPDATE SET
     updated_at = NOW(),
     normalized_message_type = __SCHEMA__.normalize_event_type(EXCLUDED.message_type);
+
+  -- 2004 (#3375): a perspective that is new to a type is new to each name learned for it, in the same step: whatever looks for
+  -- its history next finds what is stored under those names too. Not counted: nobody gave them.
+  INSERT INTO __SCHEMA__.wh_message_associations
+    (message_type, association_type, target_name, service_name, normalized_message_type, created_at, updated_at)
+  SELECT DISTINCT l.name, ta.association_type, ta.target_name, ta.service_name, l.name, NOW(), NOW()
+  FROM __SCHEMA__.wh_learned_message_names l
+  JOIN temp_associations ta ON __SCHEMA__.normalize_event_type(ta.message_type) = l.current_name
+  ORDER BY l.name, ta.association_type, ta.target_name, ta.service_name
+  ON CONFLICT (message_type, association_type, target_name, service_name) DO NOTHING;
 
   -- Calculate inserted count (total - updated)
   SELECT COUNT(*) - v_updated_count INTO v_inserted_count FROM temp_associations;
@@ -199,4 +211,8 @@ $$ LANGUAGE plpgsql;
 COMMENT ON FUNCTION __SCHEMA__.register_message_associations(JSONB, VARCHAR) IS
   'Reconciles wh_message_associations with what a service registers at its start (008): adds and updates the rows given, and '
   'removes the service''s others with the pending perspective work queued under them. 2004 (#3375): a name another service '
-  'gave a message (wh_learned_message_names) is not removed while the type''s own association to the same target is given.';
+  'gave a message (wh_learned_message_names) is not removed while the type''s own association to the same target is given, and '
+  'gets each association its type is given. The counts are of what was given alone.';
+
+COMMENT ON COLUMN __SCHEMA__.wh_consumed_types.backfill_status IS
+'0 Baseline (first-boot registration, no backfill) / 1 Pending (expansion detected, not yet requested) / 2 Requested (broadcast re-delivery request sent) / 3 RenamePending (2004, #3375: a new name of a type consumed all along, whose events were not asked for yet; 0 once they are).';

@@ -123,6 +123,60 @@ public class ConvergenceRenamedEventTests : EFCoreTestBase {
     await Assert.That(deployed.Verdict).IsEqualTo(ConvergenceVerdict.Converges).Because(deployed.Report);
   }
 
+  /// <summary>
+  /// #3375: the first events under the new name are lost before any of them taught the consumer the name. It compares nothing
+  /// under a name it doesn't know, so its seal moves past them. Once it knows the name it asks for what was sent under it: when it
+  /// learns the name, or else at the deploy that brings it.
+  /// </summary>
+  [Test]
+  [Arguments(false)]
+  [Arguments(true)]
+  public async Task EventsLostBeforeTheirNewNameWasKnown_AreAskedForOnceItIsKnownAsync(bool asksWhileBehind) {
+    var type = asksWhileBehind ? typeof(EntryFiledWhileBehind) : typeof(EntryFiled);
+    var renamed = TypeNameFormatter.Format(type);
+    var consumed = new List<string> { _current };
+    var catalog = new DeployedCatalog(type);
+    await using var pair = await ConvergencePair.CreateAsync("lost-before-the-new-name-was-known", ConnectionString, DbContextOptions, consumed,
+      o => o.MaxAuditWindowSequences = (int)WIDTH, consumerKeepsOnlyConsumed: true, catalog: catalog);
+    var h = pair.Harness;
+    await EraFixtures.UseEpochWidthAsync(h, WIDTH);
+    await h.RunConsumerSubscriptionBackfillsAsync();
+    var stream = TrackedGuid.New().Value;
+    TwoServiceEmit entry(int n) => ConvergenceEmit.Of(stream, new EntryRenamed { EntryId = stream, Sequence = n })
+      with { Type = n > 15 ? renamed : _current };
+
+    // Everything sent under the new name so far is lost.
+    var before = new List<Guid>();
+    await EraFixtures.FillToAsync(h, HEAD_BEFORE, entry, before);
+    _ = await h.DeliverInBatchesAsync([.. before.Take(15)], withStreamVersion: true);
+    var lost = before[17];
+    var unaware = await ConvergenceRunner.RunAsync(pair);
+    await Assert.That(await h.SealAsync()).IsGreaterThan(18L).Because($"premise: the seal passes what the consumer doesn't know of\n{unaware.Report}");
+    await Assert.That(await h.ConsumerHoldsAsync(lost)).IsFalse().Because("premise: and nothing asks for it");
+
+    // One that arrives teaches it the name.
+    _learnFromAnArrival(renamed, stream);
+    var after = new List<Guid>();
+    await EraFixtures.FillToAsync(h, HEAD_AFTER, entry, after);
+    _ = await h.DeliverInBatchesAsync(after, withStreamVersion: true);
+    if (asksWhileBehind) {
+      // The pass the learned name sets off in a running service.
+      await h.RunConsumerSubscriptionBackfillsAsync();
+      await Assert.That(await h.ConsumerHoldsAsync(lost)).IsTrue().Because("the service doesn't wait for its next start");
+    }
+
+    // The deploy that brings the rename.
+    JsonContextRegistry.RegisterTypeName(renamed, type, JsonContextRegistry.CreateCombinedOptions().TypeInfoResolver!);
+    consumed[0] = renamed;
+    catalog.Deployed = true;
+    await pair.RestartAsync("consumer");
+    await h.RunConsumerSubscriptionBackfillsAsync();
+    var settled = await ConvergenceRunner.RunAsync(pair);
+
+    await Assert.That(await h.ConsumerHoldsAsync(lost)).IsTrue().Because(settled.Report);
+    await Assert.That(settled.Verdict).IsEqualTo(ConvergenceVerdict.Converges).Because(settled.Report);
+  }
+
   // A bundle with one event under a name the consumer has never seen, which says by its key which message it is.
   private static void _learnFromAnArrival(string name, Guid stream) {
     var bundle = new RedeliveryComposite {
@@ -140,6 +194,15 @@ public class ConvergenceRenamedEventTests : EFCoreTestBase {
     };
     using var services = new ServiceCollection().AddSingleton<IEnvelopeSerializer>(new EnvelopeSerializer()).BuildServiceProvider();
     _ = CompositeInboxFanout.TryExpand(bundle, source, services);
+  }
+
+  /// <summary>The event as the consumer's build has it: by its first name, and once deployed, by the origin's with the first as a former one.</summary>
+  private sealed class DeployedCatalog(Type renamed) : IMessageTypeCatalog {
+    public bool Deployed { get; set; }
+
+    public IReadOnlyList<MessageTypeCatalogEntry> GetAll() => Deployed
+      ? [new(renamed, TypeNameFormatter.FormatClrTypeName(renamed), "event", null) { FormerNames = [_current] }]
+      : [new(typeof(EntryRenamed), TypeNameFormatter.FormatClrTypeName(typeof(EntryRenamed)), "event", null)];
   }
 
   /// <summary>The catalog of both services: it knows the former name once this release is running.</summary>

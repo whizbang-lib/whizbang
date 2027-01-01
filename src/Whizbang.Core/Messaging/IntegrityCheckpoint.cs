@@ -369,6 +369,13 @@ public enum ConsumedTypeBackfillStatus {
 
   /// <summary>The broadcast re-delivery request was sent (completion graduates via the audit phases).</summary>
   Requested = 2,
+
+  /// <summary>
+  /// A new name of a type that was consumed all along (#3375), whose events weren't asked for yet: the audit surface when
+  /// backfill is disabled, as <see cref="Pending"/> is. It becomes <see cref="Baseline"/> once they are. Kept apart from
+  /// <see cref="Pending"/>, which a name that was taken for a new type has, and whose former name's history is asked for too.
+  /// </summary>
+  RenamePending = 3,
 }
 
 /// <summary>

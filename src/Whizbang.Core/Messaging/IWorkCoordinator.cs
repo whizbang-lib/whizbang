@@ -1499,6 +1499,21 @@ public interface IWorkCoordinator {
     CancellationToken cancellationToken = default) => Task.CompletedTask;
 
   /// <summary>
+  /// Registers new names of types this service consumed all along (#3375): as <see cref="ConsumedTypeBackfillStatus.Baseline"/>
+  /// when what was sent under them was asked for, or as <see cref="ConsumedTypeBackfillStatus.RenamePending"/> while it can't
+  /// be. A name already registered changes only from <see cref="ConsumedTypeBackfillStatus.RenamePending"/>. Default: no-op.
+  /// </summary>
+  /// <param name="eventTypes">The names, as the registry has them.</param>
+  /// <param name="areAskedFor">Whether their events were asked for.</param>
+  /// <param name="cancellationToken">Cancellation token.</param>
+  /// <docs>resilience/stream-integrity#a-renamed-event</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/ConsumedTypeRegistryTests.cs:ANewNameOfAConsumedType_WaitsUntilItIsAskedFor_AndNoOtherStatusChangesAsync</tests>
+  Task RegisterRenamedConsumedTypesAsync(
+    IReadOnlyList<string> eventTypes,
+    bool areAskedFor,
+    CancellationToken cancellationToken = default) => Task.CompletedTask;
+
+  /// <summary>
   /// Stream-integrity Phase S: marks pending expansions as
   /// <see cref="ConsumedTypeBackfillStatus.Requested"/> after the broadcast re-delivery request is
   /// sent. Only Pending rows transition (Baseline/Requested rows are untouched). Default: no-op.

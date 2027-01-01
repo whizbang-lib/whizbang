@@ -329,6 +329,13 @@ public class WorkCoordinatorDefaultInterfaceTests {
   }
 
   [Test]
+  public async Task RegisterRenamedConsumedTypesAsync_DefaultImplementation_RegistersNothingAsync() {
+    await _coordinator.RegisterRenamedConsumedTypesAsync(["New.Name"], areAskedFor: true);
+
+    await Assert.That(await _coordinator.GetConsumedTypeRegistrationsAsync()).IsEmpty();
+  }
+
+  [Test]
   public async Task RecordMessageContractsAsync_DefaultImplementation_RecordsNothingAsync() =>
     await Assert.That(await _coordinator.RecordMessageContractsAsync(Guid.NewGuid(), "hash")).IsFalse();
 

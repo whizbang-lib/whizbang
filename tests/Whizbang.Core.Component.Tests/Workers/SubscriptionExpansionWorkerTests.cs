@@ -103,7 +103,8 @@ public class SubscriptionExpansionWorkerTests {
 
     using var cts = new CancellationTokenSource();
     await worker.StartAsync(cts.Token);
-    await worker.ExecuteTask!.WaitAsync(testToken);
+    await coordinator.Failures.Reader.ReadAsync(testToken);
+    await worker.StopAsync(testToken);
     await worker.StopAsync(CancellationToken.None);
 
     await Assert.That(worker.ExecuteTask!.Status).IsEqualTo(TaskStatus.RanToCompletion)
@@ -182,16 +183,90 @@ public class SubscriptionExpansionWorkerTests {
       catalog: new RenamedCatalog());
 
   [Test]
-  public async Task ARename_IsNotAnExpansion_AndBackfillsNothingAsync() {
+  public async Task ARename_IsNotAnExpansion_AndAsksOnceForWhatWasSentUnderTheNewNameAsync() {
     var coordinator = new RegistryCoordinator();
     coordinator.Registry[FORMER_TYPE] = ConsumedTypeBackfillStatus.Baseline;
 
     await _renamedWorker(coordinator).RunOnceAsync(CancellationToken.None);
+    await _renamedWorker(coordinator).RunOnceAsync(CancellationToken.None);
 
     await Assert.That(coordinator.Registry[_expandedType]).IsEqualTo(ConsumedTypeBackfillStatus.Baseline)
       .Because("this service has consumed the event all along, under the name it had");
-    await Assert.That(coordinator.Seeds).IsEmpty();
+    await Assert.That(coordinator.Seeds).IsEquivalentTo([new SubscriptionBackfillSeed(Guid.Empty, string.Empty, _expandedWireType)])
+      .Because("#3375: what was lost under the new name before this service knew it is asked for, and nothing under the former one");
   }
+
+  /// <summary>With repair turned off nothing is asked for, and the name is recorded as waiting: the start after it is turned on asks.</summary>
+  [Test]
+  public async Task ARename_WithRepairOff_IsAskedForOnceRepairIsOnAsync() {
+    var coordinator = new RegistryCoordinator();
+    coordinator.Registry[FORMER_TYPE] = ConsumedTypeBackfillStatus.Baseline;
+    var off = _buildWorker(coordinator, new CaptureTransport(), new StreamIntegrityOptions { RepairMode = IntegrityRepairMode.ReportOnly }, catalog: new RenamedCatalog());
+
+    await off.RunOnceAsync(CancellationToken.None);
+    await Assert.That(coordinator.Seeds).IsEmpty();
+    await Assert.That(coordinator.Registry[_expandedType]).IsEqualTo(ConsumedTypeBackfillStatus.RenamePending).Because("what may be missing is visible");
+
+    await _renamedWorker(coordinator).RunOnceAsync(CancellationToken.None);
+    await _renamedWorker(coordinator).RunOnceAsync(CancellationToken.None);
+    await Assert.That(coordinator.Seeds.Select(s => s.EventType)).IsEquivalentTo([_expandedWireType]);
+    await Assert.That(coordinator.Registry[_expandedType]).IsEqualTo(ConsumedTypeBackfillStatus.Baseline);
+  }
+
+  private sealed record LearnedWhileRunningEvent : IEvent;
+
+  /// <summary>
+  /// #3375: a service can run for weeks. The message that teaches it a name has it ask then for what was lost under the name, and a
+  /// failure to ask is not the message's: the next name learned, or the next start, asks for both.
+  /// </summary>
+  [Test]
+  [Timeout(30_000)]
+  public async Task ANameLearnedWhileRunning_IsAskedForThen_AndAgainAfterAFailureAsync(CancellationToken cancellationToken) {
+    MessageContracts.Registered.RegisterKey(typeof(LearnedWhileRunningEvent), "expansion/running");
+    string learn() {
+      var name = $"Shop.Expanded.Running{Guid.CreateVersion7():N}, Shop.Contracts";
+      LearnedMessageNames.Registered.Learn(name, new MessageContractStamp { Key = "expansion/running", Version = 1 });
+      return name;
+    }
+    var coordinator = new RegistryCoordinator();
+    coordinator.Registry[TypeNameFormatter.FormatClrTypeName(typeof(LearnedWhileRunningEvent))] = ConsumedTypeBackfillStatus.Baseline;
+    using var worker = _buildWorker(coordinator, new CaptureTransport(), new StreamIntegrityOptions { RepairMode = IntegrityRepairMode.AutoRepairCapped },
+      consumed: [new ConsumedMessageInfo(TypeNameFormatter.Format(typeof(LearnedWhileRunningEvent)), IsEvent: true)]);
+    coordinator.FailReads = true;
+    await worker.StartAsync(cancellationToken);
+    await coordinator.Failures.Reader.ReadAsync(cancellationToken);
+    var first = learn();
+    await coordinator.Failures.Reader.ReadAsync(cancellationToken);
+
+    coordinator.FailReads = false;
+    var second = learn();
+    var asked = new HashSet<string>(StringComparer.Ordinal);
+    while (!asked.Contains(first) || !asked.Contains(second)) {
+      asked.Add(await coordinator.Asked.Reader.ReadAsync(cancellationToken));
+    }
+    await worker.StopAsync(CancellationToken.None);
+  }
+
+  /// <summary>#3375: a name learned from a message is asked for too, by a service that isn't deployed with the rename yet.</summary>
+  [Test]
+  public async Task ALearnedName_IsAskedForOnce_AndIsNoExpansionAsync() {
+    var learned = $"Shop.Expanded.Renamed{Guid.CreateVersion7():N}";
+    MessageContracts.Registered.RegisterKey(typeof(LearnedExpandedEvent), "expansion/learned");
+    LearnedMessageNames.Registered.Learn($"{learned}, Shop.Contracts", new MessageContractStamp { Key = "expansion/learned", Version = 1 });
+    var coordinator = new RegistryCoordinator();
+    coordinator.Registry[TypeNameFormatter.FormatClrTypeName(typeof(LearnedExpandedEvent))] = ConsumedTypeBackfillStatus.Baseline;
+    SubscriptionExpansionWorker start() => _buildWorker(coordinator, new CaptureTransport(), new StreamIntegrityOptions { RepairMode = IntegrityRepairMode.AutoRepairCapped },
+      consumed: [new ConsumedMessageInfo(TypeNameFormatter.Format(typeof(LearnedExpandedEvent)), IsEvent: true)]);
+
+    await start().RunOnceAsync(CancellationToken.None);
+    await start().RunOnceAsync(CancellationToken.None);
+
+    await Assert.That(coordinator.Seeds.Select(s => s.EventType)).IsEquivalentTo([$"{learned}, Shop.Contracts"]);
+    await Assert.That(coordinator.Registry[learned]).IsEqualTo(ConsumedTypeBackfillStatus.Baseline)
+      .Because("as an expansion, the deploy that brings the rename would ask for the whole history under the former name");
+  }
+
+  private sealed record LearnedExpandedEvent : IEvent;
 
   [Test]
   public async Task AFormerNameNeverAskedFor_IsBackfilled_WhenOnlyTheCurrentNameIsRegisteredAsync() {
@@ -349,13 +424,39 @@ public class SubscriptionExpansionWorkerTests {
 
     public Task EnqueueSubscriptionBackfillsAsync(IReadOnlyList<SubscriptionBackfillSeed> seeds, CancellationToken cancellationToken = default) {
       Seeds.AddRange(seeds);
+      foreach (var seed in seeds) {
+        Asked.Writer.TryWrite(seed.EventType);
+      }
       return Task.CompletedTask;
     }
 
     /// <summary>Set to make the registry read throw, as a database outage at startup would.</summary>
     public bool FailReads { get; set; }
 
-    public Task<IReadOnlyList<ConsumedTypeRegistration>> GetConsumedTypeRegistrationsAsync(CancellationToken cancellationToken = default) =>
+    /// <summary>One entry for each read that failed: a signal the body emits.</summary>
+    public System.Threading.Channels.Channel<bool> Failures { get; } = System.Threading.Channels.Channel.CreateUnbounded<bool>();
+
+    /// <summary>Each event type that was asked for, by its stored name.</summary>
+    public System.Threading.Channels.Channel<string> Asked { get; } = System.Threading.Channels.Channel.CreateUnbounded<string>();
+
+    public Task RegisterRenamedConsumedTypesAsync(IReadOnlyList<string> eventTypes, bool areAskedFor, CancellationToken cancellationToken = default) {
+      foreach (var type in eventTypes) {
+        if (!Registry.TryGetValue(type, out var status) || status == ConsumedTypeBackfillStatus.RenamePending) {
+          Registry[type] = areAskedFor ? ConsumedTypeBackfillStatus.Baseline : ConsumedTypeBackfillStatus.RenamePending;
+          FirstSeen[type] = Clock;
+        }
+      }
+      return Task.CompletedTask;
+    }
+
+    public Task<IReadOnlyList<ConsumedTypeRegistration>> GetConsumedTypeRegistrationsAsync(CancellationToken cancellationToken = default) {
+      if (FailReads) {
+        Failures.Writer.TryWrite(true);
+      }
+      return _registrationsAsync();
+    }
+
+    private Task<IReadOnlyList<ConsumedTypeRegistration>> _registrationsAsync() =>
       FailReads
         ? Task.FromException<IReadOnlyList<ConsumedTypeRegistration>>(
             new InvalidOperationException("registry unavailable"))

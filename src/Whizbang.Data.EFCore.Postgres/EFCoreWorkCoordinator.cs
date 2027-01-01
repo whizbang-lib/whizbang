@@ -7254,6 +7254,36 @@ public class EFCoreWorkCoordinator<TDbContext>(
   }
 
   /// <inheritdoc />
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/ConsumedTypeRegistryTests.cs:ANewNameOfAConsumedType_WaitsUntilItIsAskedFor_AndNoOtherStatusChangesAsync</tests>
+  public async Task RegisterRenamedConsumedTypesAsync(
+    IReadOnlyList<string> eventTypes,
+    bool areAskedFor,
+    CancellationToken cancellationToken = default) {
+    ArgumentNullException.ThrowIfNull(eventTypes);
+    if (eventTypes.Count == 0) {
+      return;
+    }
+    await _withCoordinatorCommandAsync(async (cmd, schema) => {
+      // Ordered, so instances that learn several names at once take the rows alike.
+      cmd.CommandText =
+        $"INSERT INTO {schema}.wh_consumed_types AS c (event_type, backfill_status) " +
+        "SELECT t, @p_status FROM unnest(@p_types::text[]) AS t ORDER BY t " +
+        "ON CONFLICT (event_type) DO UPDATE SET backfill_status = EXCLUDED.backfill_status " +
+        "WHERE c.backfill_status = @p_rename_pending AND c.backfill_status <> EXCLUDED.backfill_status";
+      cmd.Parameters.Add(new Npgsql.NpgsqlParameter(P_TYPES, NpgsqlTypes.NpgsqlDbType.Array | NpgsqlTypes.NpgsqlDbType.Text) {
+        Value = eventTypes.ToArray()
+      });
+      cmd.Parameters.Add(new Npgsql.NpgsqlParameter("p_status", NpgsqlTypes.NpgsqlDbType.Smallint) {
+        Value = (short)(areAskedFor ? ConsumedTypeBackfillStatus.Baseline : ConsumedTypeBackfillStatus.RenamePending)
+      });
+      cmd.Parameters.Add(new Npgsql.NpgsqlParameter("p_rename_pending", NpgsqlTypes.NpgsqlDbType.Smallint) {
+        Value = (short)ConsumedTypeBackfillStatus.RenamePending
+      });
+      return await cmd.ExecuteNonQueryAsync(cancellationToken);
+    }, cancellationToken).ConfigureAwait(false);
+  }
+
+  /// <inheritdoc />
   public async Task MarkConsumedTypeBackfillRequestedAsync(
     IReadOnlyList<string> eventTypes,
     CancellationToken cancellationToken = default) {

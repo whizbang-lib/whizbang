@@ -88,6 +88,23 @@ public class LearnedMessageNamesSqlTests : EFCoreTestBase {
       .IsEquivalentTo([kept.ToString()]);
   }
 
+  /// <summary>
+  /// A build that adds a perspective rebuilds it from history, some of which is stored under a learned name. The name has the
+  /// perspective as soon as the type does, so the order of what a start does next doesn't matter.
+  /// </summary>
+  [Test]
+  public async Task APerspectiveNewToAType_IsNewToItsLearnedNames_InTheSameStepAsync() {
+    await using var ctx = CreateDbContext();
+    var conn = await _openAsync(ctx);
+    await _registerAsync(conn, (CURRENT, "Parcels"));
+    await _coordinator(ctx).KeepLearnedMessageNamesAsync([_name]);
+
+    await _registerAsync(conn, (CURRENT, "Parcels"), (CURRENT, "Deliveries"), (OTHER, "Losses"));
+
+    await Assert.That(await _targetsAsync(conn, RENAMED)).IsEquivalentTo(["Deliveries", "Parcels"]);
+    await Assert.That(await _targetsAsync(conn, OTHER)).IsEquivalentTo(["Losses"]);
+  }
+
   private static async Task<Guid> _queueAsync(NpgsqlConnection conn, string perspective) {
     var (id, work) = ((Guid)TrackedGuid.New(), (Guid)TrackedGuid.New());
     await _executeAsync(conn, """

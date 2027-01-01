@@ -119,3 +119,8 @@ $$ LANGUAGE plpgsql;
 
 DROP FUNCTION IF EXISTS __SCHEMA__.wh_keep_learned_message_names(TEXT[], TEXT[], TEXT[]);
 DROP TABLE IF EXISTS __SCHEMA__.wh_learned_message_names;
+
+-- A name that waited to be asked for is taken for an expansion by an earlier release, which asks for its events.
+DELETE FROM __SCHEMA__.wh_consumed_types WHERE backfill_status = 3;
+COMMENT ON COLUMN __SCHEMA__.wh_consumed_types.backfill_status IS
+'0 Baseline (first-boot registration, no backfill) / 1 Pending (expansion detected, not yet requested) / 2 Requested (broadcast re-delivery request sent).';
