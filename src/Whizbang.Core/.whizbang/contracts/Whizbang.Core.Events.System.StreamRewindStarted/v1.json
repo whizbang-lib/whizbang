@@ -7,7 +7,7 @@
   "kind": "event",
   "reasons": [],
   "attributes": [
-    "Whizbang.Core.Attributes.AuditEvent(Exclude = true, Reason = \"Infrastructure event — no ambient security context during background rewind\")"
+    "Whizbang.Core.Attributes.AuditEvent(Exclude = true, Reason = \"Infrastructure event, no ambient security context during background rewind\")"
   ],
   "fields": [
     { "name": "PerspectiveNames", "type": "list<string>" },

@@ -79,7 +79,7 @@ public class DapperEventStoreHistoryProbeTests : PostgresTestBase {
   [Test]
   public async Task TypedProbe_OlderEventAHandledTypeRepresents_ReturnsTrueAsync() {
     var streamId = Guid.NewGuid();
-    await _seedPointerAsync(Guid.CreateVersion7(DateTimeOffset.UtcNow.AddDays(-61)), streamId, 1, "Elsewhere.History.Handled, Elsewhere.Contracts");
+    await _seedPointerAsync(Guid.CreateVersion7(new DateTimeOffset(2026, 1, 1, 0, 0, 0, TimeSpan.Zero)), streamId, 1, "Elsewhere.History.Handled, Elsewhere.Contracts");
 
     await Assert.That(await _store().HasStreamEventsBeforeAsync(streamId, Guid.CreateVersion7(), [typeof(HistoryProbeContracts.HandledEvent)])).IsTrue();
   }

@@ -250,7 +250,7 @@ public static class EventTypeMatchingHelper {
   /// Resolves a stored <c>EventType</c> string against a lookup built by <see cref="BuildTypeLookup"/>.
   /// Tries the type's current names first (<see cref="TryResolveCurrentName"/>), then a former name the type was
   /// registered under, so an event stored before a rename is still read. Returns <c>false</c> when the type is not among
-  /// the candidates — the caller skips the event, since a perspective only materializes its own registered types.
+  /// the candidates: the caller skips the event, since a perspective only materializes its own registered types.
   /// </summary>
   /// <param name="lookup">A lookup produced by <see cref="BuildTypeLookup"/>.</param>
   /// <param name="storedTypeName">The stored <c>EventType</c> string from the event row.</param>

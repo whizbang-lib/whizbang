@@ -391,7 +391,7 @@ public partial class MessageJsonContextGenerator : IIncrementalGenerator {
   /// list, so a member typed as the event base or a saga contract interface would not resolve them.
   ///
   /// <para>Every saga names its event classes identically, so two sagas in one assembly collide on
-  /// the simple-name discriminator — see <see cref="PolymorphicDiscriminators.Assign"/>, which is
+  /// the simple-name discriminator: see <see cref="PolymorphicDiscriminators.Assign"/>, which is
   /// what makes registering them here safe.</para>
   /// </summary>
   private static ImmutableArray<InheritanceInfo> _synthesizeSagaEventInheritance(

@@ -1194,7 +1194,7 @@ public static class JsonContextRegistry {
         // the work STJ does when finalizing the real polymorphic typeinfo.
         var scratch = new JsonSerializerOptions(options);
         // A resolver of its own is ALSO load-bearing: STJ pools caching contexts keyed by options EQUALITY, and a plain copy
-        // is equal to its source — the trial would share the REAL options' cache, deadlocking against the in-flight base
+        // is equal to its source: the trial would share the REAL options' cache, deadlocking against the in-flight base
         // build on the caller thread (which is Join-ing this one) and publishing trial placeholders into the real cache.
         // Combine is not enough: given one resolver, as a chain with a modifier on it is, it returns that one.
         scratch.TypeInfoResolver = new TrialResolver(scratch.TypeInfoResolver!);

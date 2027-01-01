@@ -20,11 +20,11 @@ internal static class PolymorphicDiscriminators {
   /// <summary>
   /// Assigns each derived type its <c>$type</c> discriminator for one polymorphic base.
   ///
-  /// <para>The simple name is the discriminator — it is the wire format already in stored payloads,
+  /// <para>The simple name is the discriminator: it is the wire format already in stored payloads,
   /// so it must not change for a base whose derived types have distinct simple names. But simple
   /// names are NOT unique in general: two types with the same name in different namespaces (or two
   /// sagas, whose generated event classes are named identically by construction) collide, and STJ
-  /// rejects a duplicate discriminator by throwing when it configures the base — taking down the
+  /// rejects a duplicate discriminator by throwing when it configures the base, taking down the
   /// whole base typeinfo, not just the colliding pair. Where that happens, the colliding types
   /// (and only those) fall back to their fully qualified name, which is unique by definition.</para>
   ///

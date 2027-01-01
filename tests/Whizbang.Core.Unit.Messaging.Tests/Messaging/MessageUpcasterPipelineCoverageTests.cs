@@ -9,7 +9,7 @@ using Whizbang.Core.Messaging;
 namespace Whizbang.Core.Tests.Messaging;
 
 /// <summary>
-/// Covers <see cref="MessageUpcasterPipeline.ExtraInputTypeNamesFor"/>'s "target not requested" skip —
+/// Covers <see cref="MessageUpcasterPipeline.ExtraInputTypeNamesFor"/>'s "target not requested" skip:
 /// the sibling <c>MessageUpcasterPipelineTests</c> only exercises the matching (overlap) case for this
 /// name-based overload; the equivalent non-match case is covered only for its
 /// <see cref="MessageUpcasterPipeline.ExtraInputTypesFor"/> <see cref="Type"/>-based twin.
