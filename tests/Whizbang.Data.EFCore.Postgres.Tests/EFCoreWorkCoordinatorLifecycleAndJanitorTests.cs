@@ -544,6 +544,24 @@ public class EFCoreWorkCoordinatorLifecycleAndJanitorTests : EFCoreTestBase {
       ("s", rewind.StreamId))).IsEqualTo(1L);
   }
 
+  [Test]
+  public async Task SettleRefusedRewindAsync_ClearsTheFlagAndCompletesTheRow_UnlessTheGenerationMovedOnAsync() {
+    await using var dbContext = CreateDbContext();
+    var connection = await _openConnectionAsync(dbContext);
+    var queued = await _queuedEmptyRewindAsync(connection);
+    var streamId = queued.StreamId;
+    var coordinator = _createCoordinator(dbContext);
+    var generation = (await coordinator.GetPerspectiveCursorAsync(streamId, "A.First"))!.Generation;
+    var rewind = new Whizbang.Core.Messaging.RefusedRewind(streamId, queued.PerspectiveName, queued.TriggerEventId, queued.EventWorkIds, generation - 1);
+
+    await Assert.That(await coordinator.SettleRefusedRewindAsync(rewind)).IsFalse();
+    await Assert.That(await _countAsync(connection, "SELECT COUNT(*) FROM wh_perspective_events WHERE stream_id = @s", ("s", streamId))).IsEqualTo(1L);
+    await Assert.That(await coordinator.SettleRefusedRewindAsync(rewind with { Generation = generation })).IsTrue();
+    await Assert.That(await _countAsync(connection, "SELECT COUNT(*) FROM wh_perspective_events WHERE stream_id = @s", ("s", streamId))).IsEqualTo(0L);
+    await Assert.That(await _countAsync(connection, "SELECT COUNT(*) FROM wh_perspective_cursors WHERE stream_id = @s AND status = 2", ("s", streamId)))
+      .IsEqualTo(1L);
+  }
+
   /// <summary>A flagged cursor with its trigger queued and nothing for the perspective to replay, named with no generation.</summary>
   private static async Task<Whizbang.Core.Messaging.EmptyRewind> _queuedEmptyRewindAsync(NpgsqlConnection connection) {
     var streamId = (Guid)TrackedGuid.New();

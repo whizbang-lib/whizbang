@@ -1253,6 +1253,25 @@ public interface IWorkCoordinator {
   Task<bool> SettleEmptyRewindAsync(EmptyRewind rewind, CancellationToken cancellationToken = default) => Task.FromResult(false);
 
   /// <summary>
+  /// Finishes a flagged rewind that was refused because the history it needs is gone (#3478): in one transaction, clears
+  /// the cursor's rewind flag and completes the queued rows the rewind ran for. The row and the cursor's position are left
+  /// as they are.
+  /// </summary>
+  /// <remarks>
+  /// Unlike <see cref="SettleEmptyRewindAsync"/>, what else the stream holds does not matter: a refused rewind did not read
+  /// it, and no later one can. A queued row, other than the dropped event's, that a newer instance reads during a rolling
+  /// deploy stays queued for it. Nothing is written, and false is returned, when a writer asked for a rewind again meanwhile:
+  /// the cursor's generation moved on, or it is flagged from another event.
+  /// </remarks>
+  /// <param name="rewind">The refused rewind, and the rows it ran for.</param>
+  /// <param name="cancellationToken">Cancellation token.</param>
+  /// <returns>True when the flag was cleared and the rows completed; false when nothing was written.</returns>
+  /// <docs>fundamentals/perspectives/rewind#a-refused-rewind</docs>
+  /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/WorkCoordinatorDefaultInterfaceTests.cs:SettleRefusedRewindAsync_DefaultImplementation_SettlesNothingAsync</tests>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/EmptyRewindSettleSqlTests.RefusedRewind.cs</tests>
+  Task<bool> SettleRefusedRewindAsync(RefusedRewind rewind, CancellationToken cancellationToken = default) => Task.FromResult(false);
+
+  /// <summary>
   /// Reclassifies a formerly-Sourced event type to Ephemeral across its stored history: stamps
   /// <c>EventFlags.Ephemeral</c> on the historical rows and offloads their inline bodies to
   /// <c>wh_event_body</c>, so the tier-1 reaper then reaps them consumption-gated. Pass the type's FULL
@@ -5909,6 +5928,17 @@ public readonly record struct FlaggedRewindCarry(int Carried, int Cleared);
 /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/EmptyRewindSettleSqlTests.cs</tests>
 public sealed record EmptyRewind(
   Guid StreamId, string PerspectiveName, Guid TriggerEventId, IReadOnlyList<Guid> EventWorkIds, long? Generation);
+
+/// <summary>A flagged rewind that was refused, its late event dropped (#3478).</summary>
+/// <param name="StreamId">The stream whose history is gone.</param>
+/// <param name="PerspectiveName">The perspective the rewind was asked for.</param>
+/// <param name="DroppedEventId">The event the cursor was flagged from, which the refusal dropped.</param>
+/// <param name="EventWorkIds">The queued rows the rewind ran for.</param>
+/// <param name="Generation">The cursor generation the flag was read under; null when the reader does not track one.</param>
+/// <docs>fundamentals/perspectives/rewind#a-refused-rewind</docs>
+/// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/EmptyRewindSettleSqlTests.RefusedRewind.cs</tests>
+public sealed record RefusedRewind(
+  Guid StreamId, string PerspectiveName, Guid DroppedEventId, IReadOnlyList<Guid> EventWorkIds, long? Generation);
 
 /// <summary>
 /// An event where all perspectives completed but PostLifecycle was never fired.
