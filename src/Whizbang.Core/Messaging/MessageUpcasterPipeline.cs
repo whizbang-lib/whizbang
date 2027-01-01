@@ -62,6 +62,7 @@ public sealed class MessageUpcasterPipeline {
         SourceTypeNames: [.. u.SourceTypes.Select(TypeNameFormatter.Format)],
         TargetTypes: [.. u.TargetTypes],
         TargetTypeNames: new HashSet<string>(u.TargetTypes.Select(TypeNameFormatter.Format), StringComparer.Ordinal)))];
+    ChangedTypes = [.. _typeChanges.SelectMany(static c => c.TargetTypes).Distinct()];
   }
 
   /// <summary>
@@ -96,7 +97,7 @@ public sealed class MessageUpcasterPipeline {
     _reach(requestedTypeNames, static c => c.TargetTypeNames, static c => c.SourceTypeNames);
 
   /// <summary>Every type a declared type change makes, in no particular order.</summary>
-  internal IReadOnlyList<Type> ChangedTypes => [.. _typeChanges.SelectMany(static c => c.TargetTypes).Distinct()];
+  internal IReadOnlyList<Type> ChangedTypes { get; }
 
   /// <summary>
   /// The stored names of the types the event <paramref name="storedTypeName"/> names can become, through as many upcasters as

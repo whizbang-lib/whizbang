@@ -40,23 +40,19 @@ public sealed class MessageRepresentations {
   public bool IsEmpty { get; private set; } = true;
 
   /// <summary>Every representation, one for each name a message is sent under.</summary>
-  public IReadOnlyList<MessageRepresentation> All {
-    get {
-      lock (_gate) {
-        return [.. _all];
-      }
+  public IReadOnlyList<MessageRepresentation> GetAll() {
+    lock (_gate) {
+      return [.. _all];
     }
   }
 
   /// <summary>Two types for one message and version, each described; the host doesn't start while there are any.</summary>
-  public IReadOnlyList<string> Conflicts {
-    get {
-      lock (_gate) {
-        return [.. _all.GroupBy(static r => (r.FullName, r.Version)).Where(static same => same.DistinctBy(static r => r.Type).Skip(1).Any())
-          .OrderBy(static same => same.Key.FullName, StringComparer.Ordinal).ThenBy(static same => same.Key.Version)
-          .Select(static same => string.Join(" and ", same.DistinctBy(static r => r.Type).Select(static r => $"'{TypeNameFormatter.Format(r.Type)}'"))
-            + $" represent {_named(same.Key.Version)} of message '{same.Key.FullName}'. Keep one of them, or give them different versions.")];
-      }
+  public IReadOnlyList<string> FindConflicts() {
+    lock (_gate) {
+      return [.. _all.GroupBy(static r => (r.FullName, r.Version)).Where(static same => same.DistinctBy(static r => r.Type).Skip(1).Any())
+        .OrderBy(static same => same.Key.FullName, StringComparer.Ordinal).ThenBy(static same => same.Key.Version)
+        .Select(static same => string.Join(" and ", same.DistinctBy(static r => r.Type).Select(static r => $"'{TypeNameFormatter.Format(r.Type)}'"))
+          + $" represent {_named(same.Key.Version)} of message '{same.Key.FullName}'. Keep one of them, or give them different versions.")];
     }
   }
 

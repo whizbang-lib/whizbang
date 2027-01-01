@@ -10,6 +10,9 @@ using Whizbang.Core.Serialization;
 
 namespace Whizbang.Core.Tests.Messaging;
 
+/// <summary>A message in a list of them.</summary>
+public sealed record BuyerListed([property: StreamId] Guid Id, string Buyer) : IEvent;
+
 /// <summary>
 /// A host may add a rule of its own to message JSON. Each type a message list can hold is configured once on settings made for
 /// the trial, which System.Text.Json must not take for the originals: it shares what it knows between equal settings, and the
@@ -24,7 +27,7 @@ public class MessageJsonWithAModifierTests {
   public async Task AListOfMessages_IsWritten_WithARuleAddedToTheJsonAsync(CancellationToken cancellationToken) {
     var options = new JsonSerializerOptions(JsonContextRegistry.CreateCombinedOptions());
     options.TypeInfoResolver = options.TypeInfoResolver!.WithAddedModifier(static _ => { });
-    List<IMessage> messages = [new BuyerRenamed(Guid.CreateVersion7(), "Ann", 3)];
+    List<IMessage> messages = [new BuyerListed(Guid.CreateVersion7(), "Ann")];
 
     var written = await Task.Run(() => JsonSerializer.Serialize(messages, options.GetTypeInfo(typeof(List<IMessage>))), cancellationToken).WaitAsync(cancellationToken);
 

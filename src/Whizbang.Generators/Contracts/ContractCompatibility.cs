@@ -23,14 +23,18 @@ public static class ContractCompatibility {
     return comparison.Found;
   }
 
+  private static readonly string[] _oneByte = ["byte", "sbyte"];
+  private static readonly string[] _upToTwoBytes = [.. _oneByte, "short", "ushort"];
+  private static readonly string[] _upToFourBytes = [.. _upToTwoBytes, "int", "uint"];
+
   // What a type holds besides itself, without losing any of it.
   private static readonly Dictionary<string, string[]> _holds = new(StringComparer.Ordinal) {
-    ["short"] = ["byte", "sbyte"],
-    ["int"] = ["short", "ushort", "byte", "sbyte"],
-    ["long"] = ["int", "uint", "short", "ushort", "byte", "sbyte"],
-    ["float"] = ["short", "ushort", "byte", "sbyte"],
-    ["double"] = ["float", "int", "uint", "short", "ushort", "byte", "sbyte"],
-    ["decimal"] = ["long", "ulong", "int", "uint", "short", "ushort", "byte", "sbyte"],
+    ["short"] = _oneByte,
+    ["int"] = _upToTwoBytes,
+    ["long"] = _upToFourBytes,
+    ["float"] = _upToTwoBytes,
+    ["double"] = [.. _upToFourBytes, "float"],
+    ["decimal"] = [.. _upToFourBytes, "long", "ulong"],
     ["guid"] = ["id"],
     ["id"] = ["guid"],
   };

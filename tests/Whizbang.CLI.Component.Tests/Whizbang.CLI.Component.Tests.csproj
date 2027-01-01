@@ -17,6 +17,11 @@
   </ItemGroup>
 
   <ItemGroup>
+    <!-- The one file, not the project: its containers and brokers aren't needed here. -->
+    <Compile Include="../../src/Whizbang.Testing/Containers/ProcessRunner.cs" Link="ProcessRunner.cs" />
+  </ItemGroup>
+
+  <ItemGroup>
     <PackageReference Include="Microsoft.Testing.Extensions.CodeCoverage" />
     <PackageReference Include="Microsoft.Extensions.TimeProvider.Testing" />
     <PackageReference Include="TUnit" />

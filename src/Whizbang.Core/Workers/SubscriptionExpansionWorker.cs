@@ -196,7 +196,7 @@ public sealed partial class SubscriptionExpansionWorker(
       return;
     }
     // A type that only represents a message is sent by nobody under its own name.
-    var standIns = MessageRepresentations.Registered.All.Select(static r => TypeNameFormatter.Format(r.Type)).ToHashSet(StringComparer.Ordinal);
+    var standIns = MessageRepresentations.Registered.GetAll().Select(static r => TypeNameFormatter.Format(r.Type)).ToHashSet(StringComparer.Ordinal);
     var wireForms = newNames.SelectMany(name => wireByClrName[name]).Where(wire => !standIns.Contains(wire)).ToList();
     await _enqueueBackfillsAsync(coordinator, wireForms, cancellationToken, exceptOwn: true).ConfigureAwait(false);
     await coordinator.RegisterRenamedConsumedTypesAsync(newNames, areAskedFor: true, cancellationToken).ConfigureAwait(false);

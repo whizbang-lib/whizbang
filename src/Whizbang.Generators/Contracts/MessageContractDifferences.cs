@@ -17,6 +17,8 @@ public static class MessageContractDifferences {
     return comparison.Found;
   }
 
+  private const string NOTHING = "nothing";
+
   /// <summary>One walk through both shapes at once, which meets each pair of described types once.</summary>
   private sealed class Comparison(MessageContractShape before, MessageContractShape after) {
     private readonly Dictionary<string, ContractType> _before = before.Types.ToDictionary(static t => t.Name, StringComparer.Ordinal);
@@ -71,10 +73,10 @@ public static class MessageContractDifferences {
       _flag(path, was.Required, now.Required, "is now required", "is no longer required");
       _flag(path, was.Nullable, now.Nullable, "may now be null", "may no longer be null");
       _flag(path, was.StreamId, now.StreamId, "is now the stream id", "is no longer the stream id");
-      _value(path, was.Default, now.Default, "defaulted to", "defaults to", "nothing");
-      _value(path, was.Protected, now.Protected, "was protected as", "is protected as", "nothing");
+      _value(path, was.Default, now.Default, "defaulted to", "defaults to", NOTHING);
+      _value(path, was.Protected, now.Protected, "was protected as", "is protected as", NOTHING);
       _value(path, was.Ignored, now.Ignored, "was left out", "is left out", "never");
-      _value(path, was.Formerly, now.Formerly, "was also read as", "is also read as", "nothing");
+      _value(path, was.Formerly, now.Formerly, "was also read as", "is also read as", NOTHING);
     }
 
     private void _flag(string path, bool was, bool now, string gained, string lost) {
@@ -108,7 +110,7 @@ public static class MessageContractDifferences {
       if (was.Kind != now.Kind) {
         Found.Add($"'{path}' was {_an(was.Kind)} and is {_an(now.Kind)}");
       }
-      _value(path, was.Converter, now.Converter, "was written by", "is written by", "nothing");
+      _value(path, was.Converter, now.Converter, "was written by", "is written by", NOTHING);
       if (was.Kind != now.Kind) {
         return; // Every member differs too, which says nothing more.
       }

@@ -60,6 +60,7 @@ public class EFCoreWorkCoordinator<TDbContext>(
   // #1734: each perspective's live cursor, else the one a whole-stream archive parked (migration 280).
   private const string RESUME_CURSORS_FUNCTION = "wh_perspective_resume_cursors";
   private const string OUTBOX_TABLE = "wh_outbox";
+  private const string EVENT_TYPE_PARAMETER = "p_type";
   private const string P_MAX_ATTEMPTS = "p_max_attempts";
   private const string PARAM_INSTANCE_ID = "p_instance_id";
 
@@ -2436,7 +2437,7 @@ public class EFCoreWorkCoordinator<TDbContext>(
 #pragma warning restore S2077
       cmd.Parameters.Add(new Npgsql.NpgsqlParameter(P_ORIGIN, originServiceId));
       cmd.Parameters.Add(new Npgsql.NpgsqlParameter(P_TENANT, NpgsqlTypes.NpgsqlDbType.Text) { Value = (object?)tenantScope ?? DBNull.Value });
-      cmd.Parameters.Add(new Npgsql.NpgsqlParameter("p_type", eventType));
+      cmd.Parameters.Add(new Npgsql.NpgsqlParameter(EVENT_TYPE_PARAMETER, eventType));
       cmd.Parameters.Add(new Npgsql.NpgsqlParameter(P_SINCE, sinceSequence));
       cmd.Parameters.Add(new Npgsql.NpgsqlParameter(P_UNTIL, untilSequence));
       cmd.Parameters.Add(new Npgsql.NpgsqlParameter("p_lo", differenceLo));
@@ -2553,7 +2554,7 @@ public class EFCoreWorkCoordinator<TDbContext>(
 #pragma warning restore S2077
       cmd.Parameters.Add(new Npgsql.NpgsqlParameter(P_ORIGIN, originServiceId));
       cmd.Parameters.Add(new Npgsql.NpgsqlParameter(P_TENANT, NpgsqlTypes.NpgsqlDbType.Text) { Value = (object?)tenantScope ?? DBNull.Value });
-      cmd.Parameters.Add(new Npgsql.NpgsqlParameter("p_type", eventType));
+      cmd.Parameters.Add(new Npgsql.NpgsqlParameter(EVENT_TYPE_PARAMETER, eventType));
       cmd.Parameters.Add(new Npgsql.NpgsqlParameter(P_SINCE, sinceSequence));
       cmd.Parameters.Add(new Npgsql.NpgsqlParameter(P_UNTIL, untilSequence));
       cmd.Parameters.Add(new Npgsql.NpgsqlParameter("p_lo", differenceLo));
@@ -5540,7 +5541,7 @@ public class EFCoreWorkCoordinator<TDbContext>(
 #pragma warning restore S2077
       cmd.Parameters.Add(new Npgsql.NpgsqlParameter(P_ORIGIN, originServiceId));
       cmd.Parameters.Add(new Npgsql.NpgsqlParameter(P_TENANT, NpgsqlTypes.NpgsqlDbType.Text) { Value = (object?)tenantScope ?? DBNull.Value });
-      cmd.Parameters.Add(new Npgsql.NpgsqlParameter("p_type", eventType));
+      cmd.Parameters.Add(new Npgsql.NpgsqlParameter(EVENT_TYPE_PARAMETER, eventType));
       cmd.Parameters.Add(new Npgsql.NpgsqlParameter("p_stream", streamId));
       cmd.Parameters.Add(new Npgsql.NpgsqlParameter("p_lo", slotLo));
       cmd.Parameters.Add(new Npgsql.NpgsqlParameter("p_hi", slotHi));
@@ -7326,7 +7327,7 @@ public class EFCoreWorkCoordinator<TDbContext>(
       cmd.Parameters.Add(new Npgsql.NpgsqlParameter("p_pending", NpgsqlTypes.NpgsqlDbType.Smallint) {
         Value = (short)ConsumedTypeBackfillStatus.Pending
       });
-      cmd.Parameters.Add(new Npgsql.NpgsqlParameter("p_type", NpgsqlTypes.NpgsqlDbType.Text) { Value = eventType });
+      cmd.Parameters.Add(new Npgsql.NpgsqlParameter(EVENT_TYPE_PARAMETER, NpgsqlTypes.NpgsqlDbType.Text) { Value = eventType });
       cmd.Parameters.Add(new Npgsql.NpgsqlParameter("p_since", NpgsqlTypes.NpgsqlDbType.TimestampTz) {
         Value = notRequestedSince.ToUniversalTime()
       });

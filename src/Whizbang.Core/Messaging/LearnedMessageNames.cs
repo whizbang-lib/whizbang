@@ -48,7 +48,7 @@ internal sealed class LearnedMessageNames {
   public bool IsEmpty => _types.IsEmpty;
 
   /// <summary>Each learned name, with each type it can be read as: a copy, since another message can teach one meanwhile.</summary>
-  public IReadOnlyCollection<KeyValuePair<string, Type>> All => [.. _types.ToArray()
+  public IReadOnlyCollection<KeyValuePair<string, Type>> GetAll() => [.. _types.ToArray()
     .SelectMany(static name => (name.Value.Type is { } type ? [type] : name.Value.StandIns).Select(type => KeyValuePair.Create(name.Key, type)))];
 
   /// <summary>

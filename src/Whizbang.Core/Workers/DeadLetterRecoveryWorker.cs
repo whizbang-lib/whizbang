@@ -208,7 +208,7 @@ public partial class DeadLetterRecoveryWorker(
           }
           // #3375: and what waited for a version this build has, whichever build it was that couldn't read it.
           scheduled += await svc.ReleaseReadableAsync(
-            current, MessageContracts.Registered.LatestPastTheFirst, _options.GenerationReplayStaggerMinutes, stoppingToken).ConfigureAwait(false);
+            current, MessageContracts.Registered.GetLatestPastTheFirst(), _options.GenerationReplayStaggerMinutes, stoppingToken).ConfigureAwait(false);
           if (scheduled > 0) {
             Interlocked.Add(ref _totalGenerationReplays, scheduled);
             LogGenerationReplay(_logger, scheduled, current);

@@ -1535,7 +1535,7 @@ public interface IWorkCoordinator {
   /// <param name="eventType">The registered type name.</param>
   /// <param name="notRequestedSince">The time a request must be older than.</param>
   /// <param name="cancellationToken">Cancellation token.</param>
-  /// <docs>resilience/stream-integrity#subscription-expansion</docs>
+  /// <docs>resilience/stream-integrity#phase-s-subscription-expansion-backfill</docs>
   /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/ConsumedTypeRegistryTests.cs:Requeue_MakesATypePendingAgain_UnlessItWasRequestedSinceAsync</tests>
   Task RequeueConsumedTypeBackfillAsync(
     string eventType,

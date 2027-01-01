@@ -47,28 +47,28 @@ public class MessageRepresentationsTests {
   public async Task TheSameRegistrationAgain_IsNoConflict_AndTwoTypesForOneVersionAreAsync() {
     var table = _table(_of("Sales.Cart", 1, typeof(First)), _of("Sales.Cart", 1, typeof(First)));
     await Assert.That(table.Of("Sales.Cart").Count).IsEqualTo(1);
-    await Assert.That(table.Conflicts.Count).IsEqualTo(0);
+    await Assert.That(table.FindConflicts().Count).IsEqualTo(0);
 
     table.Register(_of("Sales.Cart", 1, typeof(Second)));
     table.Register(_of("Sales.Cart", 0, typeof(First)));
     table.Register(_of("Sales.Cart", 0, typeof(Any)));
 
-    await Assert.That(table.Conflicts.Count).IsEqualTo(2);
-    await Assert.That(table.Conflicts[0]).Contains("any version of message 'Sales.Cart'");
-    await Assert.That(table.Conflicts[1]).Contains("version 1 of message 'Sales.Cart'").And.Contains(nameof(First)).And.Contains(nameof(Second));
+    await Assert.That(table.FindConflicts().Count).IsEqualTo(2);
+    await Assert.That(table.FindConflicts()[0]).Contains("any version of message 'Sales.Cart'");
+    await Assert.That(table.FindConflicts()[1]).Contains("version 1 of message 'Sales.Cart'").And.Contains(nameof(First)).And.Contains(nameof(Second));
   }
 
   [Test]
   public async Task AMessageSentFromTwoAssemblies_IsOneMessage_ReadOnceByEachTypeAsync() {
     var table = _table(_of("Sales.Cart, Sales", 1, typeof(First)), _of("Sales.Cart, Sales.Contracts", 1, typeof(First)));
 
-    await Assert.That(table.Conflicts.Count).IsEqualTo(0);
+    await Assert.That(table.FindConflicts().Count).IsEqualTo(0);
     await Assert.That(table.Of("Sales.Cart, Anywhere").Count).IsEqualTo(1).Because("a type that refused a message must not be asked, or named in the refusal, twice");
-    await Assert.That(table.All.Select(static r => r.Message).ToArray()).IsEquivalentTo(["Sales.Cart, Sales", "Sales.Cart, Sales.Contracts"])
+    await Assert.That(table.GetAll().Select(static r => r.Message).ToArray()).IsEquivalentTo(["Sales.Cart, Sales", "Sales.Cart, Sales.Contracts"])
       .Because("what delivers it has to know both");
 
     table.Register(_of("Sales.Cart, Sales.Later", 1, typeof(Second)));
-    await Assert.That(table.Conflicts.Single()).Contains("version 1 of message 'Sales.Cart'").And.Contains(nameof(First)).And.Contains(nameof(Second));
+    await Assert.That(table.FindConflicts().Single()).Contains("version 1 of message 'Sales.Cart'").And.Contains(nameof(First)).And.Contains(nameof(Second));
   }
 
   [Test]

@@ -172,7 +172,7 @@ public sealed class EventSubscriptionDiscovery {
   // A former name in an owned namespace is this service's own and needs no subscription. A represented one never is: this
   // service has no type for it, so somebody else publishes it, and dropped with the owned namespaces it would never arrive.
   private void _throwIfRepresentedEventIsOwned(List<RenamedMessageType> wanted) {
-    var represented = MessageRepresentations.Registered.All.Select(static r => r.Message).ToHashSet(StringComparer.Ordinal);
+    var represented = MessageRepresentations.Registered.GetAll().Select(static r => r.Message).ToHashSet(StringComparer.Ordinal);
     var contradictions = wanted
       .SelectMany(type => type.FormerNames.Where(represented.Contains).Select(message => (type.CurrentName, Message: message, Namespace: TypeNameFormatter.GetNamespace(message)?.ToLowerInvariant())))
       .Where(r => r.Namespace is not null && !_routingOptions.AbsorbedNamespaces.Contains(r.Namespace)

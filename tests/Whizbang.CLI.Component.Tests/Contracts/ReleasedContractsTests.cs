@@ -1,12 +1,12 @@
 // Copyright (c) whizbang-lib contributors.
 // SPDX-License-Identifier: MIT
 
-using System.Diagnostics;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
 using TUnit.Core;
 using Whizbang.CLI.Contracts;
 using Whizbang.Generators.Contracts;
+using Whizbang.Testing.Containers;
 
 namespace Whizbang.CLI.Component.Tests.Contracts;
 
@@ -329,17 +329,8 @@ public class ReleasedContractsTests {
     public Task<string> GitAsync(string arguments) => ReadAsync(arguments);
 
     public async Task<string> ReadAsync(string arguments) {
-      var start = new ProcessStartInfo("git", arguments) {
-        WorkingDirectory = Folder,
-        RedirectStandardOutput = true,
-        RedirectStandardError = true,
-        UseShellExecute = false,
-      };
-      using var git = Process.Start(start)!;
-      var output = git.StandardOutput.ReadToEndAsync();
-      var error = await git.StandardError.ReadToEndAsync();
-      await git.WaitForExitAsync();
-      return git.ExitCode == 0 ? (await output).Trim() : throw new InvalidOperationException($"git {arguments}: {error}");
+      var git = await ProcessRunner.RunAsync("git", $"-C \"{Folder}\" {arguments}");
+      return git.ExitCode == 0 ? git.StandardOutput.Trim() : throw new InvalidOperationException($"git {arguments}: {git.StandardError}");
     }
 
     public void Dispose() {

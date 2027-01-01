@@ -62,7 +62,7 @@ public static class RenamedTypeAssociations {
       IMessageTypeCatalog? catalog, MessageRepresentations representations, MessageUpcasterPipeline? upcasters = null,
       LearnedMessageNames? learned = null) {
     ArgumentNullException.ThrowIfNull(representations);
-    var named = _named(catalog, representations, learned?.All ?? []);
+    var named = _named(catalog, representations, learned?.GetAll() ?? []);
     return upcasters is { HasTypeChanges: true } ? _withConverted(named, upcasters) : named;
   }
 
@@ -92,7 +92,7 @@ public static class RenamedTypeAssociations {
     var former = messages.SelectMany(e => e.FormerNames.Where(n => !string.IsNullOrWhiteSpace(n))
       .Select(n => (e.Type, Name: TypeNameFormatter.FormatFormerName(e.Type, n))));
     // One this service has a type for is read as that type, so it is no stand-in's.
-    var represented = representations.All.Where(static r => !StoredTypeResolver.TryResolve(r.Message, out _)).Select(static r => (r.Type, Name: r.Message));
+    var represented = representations.GetAll().Where(static r => !StoredTypeResolver.TryResolve(r.Message, out _)).Select(static r => (r.Type, Name: r.Message));
     return [.. former.Concat(represented).Concat(learned.Select(static l => (Type: l.Value, Name: l.Key)))
       .GroupBy(e => TypeNameFormatter.Format(e.Type), StringComparer.Ordinal)
       .Select(g => new RenamedMessageType(g.Key, [.. g.Select(e => e.Name)

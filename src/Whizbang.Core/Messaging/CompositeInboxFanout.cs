@@ -552,7 +552,7 @@ public static partial class CompositeInboxFanout {
       return StoredTypeResolver.TryGetCurrentName(storedName, out _) ? storedName : null;
     }
     // A discriminator names no assembly, and separates a nested type with a dot.
-    return MessageRepresentations.Registered.All
+    return MessageRepresentations.Registered.GetAll()
       .FirstOrDefault(r => string.Equals(r.FullName.Replace('+', '.'), discriminator, StringComparison.Ordinal))?.Message;
   }
 
