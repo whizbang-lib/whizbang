@@ -77,6 +77,67 @@ public class PerspectiveLifeKeyMigrationTests {
       .Because("after the swap no unique key on id alone remains, which is why the swap waits for earlier releases to stop");
   }
 
+  /// <summary>
+  /// The key column is added with its default, which PostgreSQL never writes into the rows already there, so an empty
+  /// column is added and dropped with it and pg_squeeze writes every column out (#3442). Once: a dropped column counts
+  /// toward the 1,600 a table may have, and no later cycle or start adds another.
+  /// </summary>
+  [Test]
+  public async Task AddingTheKeyColumn_LeavesTheTableSafeToSqueeze_AndNoLaterCycleAddsAColumnAsync() {
+    await using var db = await LivesDatabase.CreateAsync("lives_sq_key", openLivesGate: false);
+    await _createEarlierTableAsync(db);
+    await _writeAsEarlierReleaseAsync(db, Guid.CreateVersion7(), "row");
+    await using var services = _services(db);
+
+    await PerspectiveLifeKeyMigrationStep.StepTableAsync(services, EARLIER_TABLE, CancellationToken.None);
+
+    await Assert.That(await _attributesAsync(db, EARLIER_TABLE)).IsEqualTo((10, 1)).Because("the two life columns and one dropped one");
+    for (var cycle = 0; cycle < 4; cycle++) {
+      await PerspectiveLifeKeyMigrationStep.StepTableAsync(services, EARLIER_TABLE, CancellationToken.None);
+    }
+    await Assert.That(await _attributesAsync(db, EARLIER_TABLE)).IsEqualTo((10, 1));
+  }
+
+  /// <summary>
+  /// The schema pass does the same for a table an earlier release created, and a start that applies the table's SQL again
+  /// adds nothing. A table this release creates has every column written and needs no dropped one.
+  /// </summary>
+  [Test]
+  public async Task TheSchemaPass_LeavesAnEarlierReleasesTableSafeToSqueeze_AndNoLaterStartAddsAColumnAsync() {
+    const string TABLE = LivesDatabase.ORDER_TABLE;
+    await using var db = await LivesDatabase.CreateAsync("lives_sq_schema");
+    await Assert.That((await _attributesAsync(db, TABLE)).Dropped).IsEqualTo(0);
+    await db.ExecuteAsync($"DROP TABLE {TABLE} CASCADE");
+    await db.ExecuteAsync($"""
+      CREATE TABLE {TABLE} (
+        id UUID NOT NULL PRIMARY KEY, data JSONB NOT NULL, metadata JSONB NOT NULL, scope JSONB NOT NULL,
+        created_at TIMESTAMPTZ NOT NULL, updated_at TIMESTAMPTZ NOT NULL, version INTEGER NOT NULL)
+      """);
+    await db.ExecuteAsync($"INSERT INTO {TABLE} VALUES (gen_random_uuid(), '{{}}', '{{}}', '{{}}', NOW(), NOW(), 1)");
+
+    await _startAgainAsync(db);
+
+    var added = await _attributesAsync(db, TABLE);
+    await Assert.That(await db.ScalarAsync<bool>(
+      $"SELECT atthasmissing FROM pg_attribute WHERE attrelid = '{TABLE}'::regclass AND attname = 'deleted_id'")).IsTrue();
+    await Assert.That(added.Dropped).IsEqualTo(1);
+    await _startAgainAsync(db);
+    await _startAgainAsync(db);
+    await Assert.That(await _attributesAsync(db, TABLE)).IsEqualTo(added);
+  }
+
+  // A start that finds no record of the perspective tables applies the SQL of each again.
+  private static async Task _startAgainAsync(LivesDatabase db) {
+    await db.ExecuteAsync("DELETE FROM wh_schema_migrations WHERE file_name LIKE 'perspective:%'");
+    await using var context = db.Context();
+    await context.EnsureWhizbangDatabaseInitializedAsync();
+  }
+
+  /// <summary>Every column the table has had, and how many of them are dropped.</summary>
+  private static async Task<(int All, int Dropped)> _attributesAsync(LivesDatabase db, string table) => (
+    await db.ScalarAsync<int>($"SELECT relnatts::int FROM pg_class WHERE oid = '{table}'::regclass"),
+    await db.ScalarAsync<int>($"SELECT count(*)::int FROM pg_attribute WHERE attrelid = '{table}'::regclass AND attisdropped"));
+
   [Test]
   public async Task AnInterruptedIndexBuild_IsDroppedAndBuiltAgainAsync() {
     await using var db = await LivesDatabase.CreateAsync("lives_resume", openLivesGate: false);

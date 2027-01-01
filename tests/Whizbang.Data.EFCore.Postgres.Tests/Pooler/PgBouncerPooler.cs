@@ -117,10 +117,19 @@ internal static class PgBouncerPooler {
       deadline);
   }
 
+  /// <summary>
+  /// The readiness query's own connection string: one connection, kept by no pool, with no time limit of the client's
+  /// own (zero is none), since the start's deadline bounds the query. The client's default of 15 seconds to connect
+  /// failed a start on a loaded build server with most of its deadline left.
+  /// </summary>
+  /// <param name="aliased">The connection string of the alias.</param>
+  /// <returns>The connection string.</returns>
+  internal static string ReadinessConnectionString(string aliased) =>
+    new NpgsqlConnectionStringBuilder(aliased) { Pooling = false, Timeout = 0, CommandTimeout = 0 }.ConnectionString;
+
   /// <summary>The readiness signal: one query through the alias, on a connection of its own, answered.</summary>
   private static async Task _queryThroughAsync(string aliased, CancellationToken cancellationToken) {
-    var unpooled = new NpgsqlConnectionStringBuilder(aliased) { Pooling = false }.ConnectionString;
-    await using var connection = new NpgsqlConnection(unpooled);
+    await using var connection = new NpgsqlConnection(ReadinessConnectionString(aliased));
     await connection.OpenAsync(cancellationToken);
     await using var command = new NpgsqlCommand("SELECT 1", connection);
     _ = await command.ExecuteScalarAsync(cancellationToken);

@@ -222,6 +222,26 @@ internal static class EraFixtures {
   }
 
   /// <summary>
+  /// The consumer ended the streams (#3416): each is sealed and its disposition due at <paramref name="now"/>, and a cut
+  /// removes only sealed history, the setting a host with sealing on writes. The engine's disposition step takes them from there.
+  /// </summary>
+  public static async Task EndOnConsumerAsync(TwoServiceHarness h, IReadOnlyList<Guid> streams, DateTimeOffset now) {
+    await TwoServiceHarness.ExecuteAsync(h.Consumer, """
+      INSERT INTO wh_settings (setting_key, setting_value, value_type, description) VALUES ('integrity_cut_waits_for_seal', 'true', 'boolean', 'convergence scenario')
+      ON CONFLICT (setting_key) DO UPDATE SET setting_value = EXCLUDED.setting_value
+      """);
+    await TwoServiceHarness.ExecuteAsync(h.Consumer, """
+      UPDATE wh_stream_lifecycle SET state = 'Sealed', sealed_at = @now, sealed_reason = 'convergence scenario', disposition_due_at = @now
+      WHERE stream_id = ANY(@s)
+      """, ("s", streams.ToArray()), ("now", now));
+    var ended = await TwoServiceHarness.CountAsync(h.Consumer,
+      "SELECT count(*) FROM wh_stream_lifecycle WHERE stream_id = ANY(@s) AND state = 'Sealed'", ("s", streams.ToArray()));
+    if (ended != streams.Count) {
+      throw new InvalidOperationException($"the consumer's ledger holds {ended} of the {streams.Count} streams it ended");
+    }
+  }
+
+  /// <summary>
   /// The carried detail of a stream's cut has passed its resting period (#3037): its cut is dated past the
   /// <c>CarriedDetail</c> rest (14 days by default; the database measures it on its own clock, which no injected clock
   /// moves), and the engine's roll-off (<c>wh_roll_off_carried_detail</c>, which the maintenance cycle runs) clears it.
