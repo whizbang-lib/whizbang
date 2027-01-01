@@ -35,6 +35,21 @@ public sealed class OrderRenamed : IEvent {
   [JsonPropertyName("limit"), InVersions(Through = 1, Name = "max", Reason = "Renamed")] public int Limit { get; set; } = 25;
 }
 
+/// <summary>Carried by messages, and renamed in: each member is set in another way.</summary>
+public sealed record PlaceCarried {
+  /// <summary>Was Street, and Road before that.</summary>
+  [FormerName("Street"), FormerName("Road")] public required string FirstLine { get; init; }
+  /// <summary>Was Zip.</summary>
+  [FormerName("Zip")] public string PostalCode { get; init; } = "none";
+}
+
+/// <summary>A positional record messages carry.</summary>
+public sealed record LineCarried([property: FormerName("Product")] string Article, int Units);
+
+/// <summary>Carries them, alone and in a list.</summary>
+[SchemaVersion(2, Reason = "Places and lines say more plainly what they hold")]
+public sealed record OrderCarrying([property: StreamId] Guid Id, PlaceCarried Home, IReadOnlyList<LineCarried> Lines) : IEvent;
+
 /// <summary>An event whose key property was renamed.</summary>
 [Superseding, SchemaVersion(2)]
 public sealed record RegionRenamed(
@@ -101,6 +116,19 @@ public class FormerMemberNameReadTests {
     var old = _read<OrderRenamed>(""", "Remark": "ring twice", "Customer": "Ann", "max": 7""");
 
     await Assert.That((old.Id, old.Note, old.Buyer, old.Limit)).IsEqualTo((_id, "ring twice", "Ann", 7));
+  }
+
+  /// <summary>A carried type has no versions of its own, so a former name is all it says, and it is read wherever it is carried.</summary>
+  [Test]
+  [Arguments("Street", "Product")]
+  [Arguments("Road", "Product")]
+  [Arguments("FirstLine", "Article")]
+  public async Task AMemberOfACarriedType_IsReadUnderEveryNameItHadAsync(string line, string article) {
+    var read = _read<OrderCarrying>($$""", "Home": { "{{line}}": "Elm 1", "Zip": "12345" }, "Lines": [ { "{{article}}": "Pen", "Units": 3 } ]""");
+
+    await Assert.That(read.Home).IsEqualTo(new PlaceCarried { FirstLine = "Elm 1", PostalCode = "12345" });
+    await Assert.That(read.Lines.Single()).IsEqualTo(new LineCarried("Pen", 3));
+    await Assert.That(JsonSerializer.Serialize(read, _options.GetTypeInfo(typeof(OrderCarrying)))).DoesNotContain("Street").And.DoesNotContain("Zip").And.DoesNotContain("Product");
   }
 
   [Test]

@@ -19,6 +19,10 @@ namespace Whizbang.Generators.Contracts;
 /// <param name="StreamId">Whether it names the message's stream.</param>
 /// <param name="Protected">The class of protected data it holds, with its purpose when it has one, or null.</param>
 /// <param name="Ignored">The condition under which it isn't written, or null when it always is.</param>
+/// <param name="Formerly">
+/// The names a member of a carried type is also read under, in order, or null. Left out of the lock, an older message's value
+/// could be lost later without any check noticing.
+/// </param>
 public sealed record ContractField(
   string Name,
   string Type,
@@ -27,7 +31,8 @@ public sealed record ContractField(
   string? Default = null,
   bool StreamId = false,
   string? Protected = null,
-  string? Ignored = null);
+  string? Ignored = null,
+  string? Formerly = null);
 
 /// <summary>One of the types a member declared as a base type or an interface may hold.</summary>
 /// <param name="Value">The value of <c>$type</c> it is written with, which finds it again when the document is read.</param>

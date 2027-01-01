@@ -37,6 +37,22 @@ public class MessageContractDifferencesTests {
     await Assert.That(_between([new("Total", "decimal", Ignored: "WhenWritingNull")], [_total])).IsEqualTo("'Total' was left out WhenWritingNull and is left out never");
   }
 
+  /// <summary>
+  /// A member renamed inside a carried type looks like one gone and one added. Locked as that, every older message would lose
+  /// the value, so the error says how to keep it. A message's own member has [InVersions] for it.
+  /// </summary>
+  [Test]
+  public async Task AMemberPerhapsRenamedInsideACarriedType_SaysHowToKeepItsValueAsync() {
+    static MessageContractShape carrying(params ContractField[] fields) => new("event", [new("Home", "{Address}")], [new("Address", "object", fields, [])]);
+
+    await Assert.That(string.Join("; ", MessageContractDifferences.Between(carrying(new ContractField("Street", "string")), carrying(new ContractField("Line", "string")))))
+      .IsEqualTo("added 'Home.Line' (string); removed 'Home.Street' (string). If it is 'Home.Line' now, mark that [FormerName(\"Street\")] so older messages keep its value");
+    await Assert.That(string.Join("; ", MessageContractDifferences.Between(carrying(new ContractField("Street", "string")), carrying(new ContractField("Line", "string", Formerly: "Street")))))
+      .IsEqualTo("'Home.Street' is called 'Home.Line' now");
+    await Assert.That(string.Join("; ", MessageContractDifferences.Between(carrying(new ContractField("Line", "string", Formerly: "Street")), carrying(new ContractField("Line", "string")))))
+      .IsEqualTo("'Home.Line' was also read as Street and is also read as nothing");
+  }
+
   [Test]
   public async Task AChangeInsideANestedType_IsNamedByItsPath_OnceAsync() {
     // The type renames as well, which is no change, and it is recursive.

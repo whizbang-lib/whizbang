@@ -321,6 +321,47 @@ public class MessageContractFieldVersionTests {
       .IsEqualTo("WHIZ229");
   }
 
+  private const string CARRYING = "public record Cart : IEvent { public Address? Home { get; init; } } public record Address { public string? Street { get; init; } }";
+
+  // Phil's rule: any change means a new version, a rename inside a carried type included.
+  [Test]
+  [RequiresAssemblyFiles]
+  public async Task ARenameInsideACarriedType_NeedsANewVersionOfTheMessage_AndIsThenRightAsync() {
+    const string renamed = "public record Address { [FormerName(\"Street\")] public string? Line { get; init; } }";
+    const string cart = "public record Cart : IEvent { public Address? Home { get; init; } }\n" + renamed;
+    const string versioned = "[SchemaVersion(2, Reason = \"Lines, not streets\")] " + cart;
+
+    var unversioned = await _runAsync(cart, _locked(CARRYING, 1));
+    await Assert.That(unversioned.Length).IsEqualTo(1);
+    await Assert.That(unversioned[0].GetMessage(CultureInfo.InvariantCulture)).Contains("'Home.Street' is called 'Home.Line' now");
+    await Assert.That(_ids(await _runAsync(versioned, _locked(CARRYING, 1), _locked(versioned, 2)))).IsEqualTo("");
+
+    // Taking the mark off later would lose the value of every message of version 1.
+    await Assert.That(await _runAsync(versioned.Replace("[FormerName(\"Street\")] ", ""), _locked(CARRYING, 1), _locked(versioned, 2))).IsNotEmpty();
+  }
+
+  [Test]
+  [RequiresAssemblyFiles]
+  [Arguments("public record Cart : IEvent { [FormerName(\"Sum\")] public int Total { get; init; } }", "InVersions")]
+  [Arguments("public record Cart : IEvent; public record Line { [FormerName(\" \")] public int Units { get; init; } }", "blank")]
+  [Arguments("public record Cart : IEvent; public record Line { [FormerName(\"Units\")] public int Units { get; init; } }", "its own name")]
+  [Arguments("public record Cart : IEvent; public record Line { [FormerName(\"price\")] public int Units { get; init; } public int Price { get; init; } }", "'Price'")]
+  [Arguments("public record Cart : IEvent; public record Line { [FormerName(\"Old\")] public int Units { get; init; } [FormerName(\"old\")] public int Price { get; init; } }", "'Price'")]
+  public async Task AFormerNameThatCanNotBeRight_IsAnErrorAsync(string types, string why) {
+    var found = (await _runAsync(types)).Where(static d => d.Id == "WHIZ235").ToArray();
+
+    await Assert.That(found.Length).IsEqualTo(1);
+    await Assert.That(found[0].Severity).IsEqualTo(DiagnosticSeverity.Error);
+    await Assert.That(found[0].GetMessage(CultureInfo.InvariantCulture)).Contains(why);
+  }
+
+  [Test]
+  [RequiresAssemblyFiles]
+  public async Task ACarriedTypesFormerNameNothingCanReadInto_IsAnErrorAsync() {
+    await Assert.That(_ids(await _runAsync("public record Cart : IEvent; public class Line(int units) { [FormerName(\"Count\")] public int Units { get; } = units; }")))
+      .Contains("WHIZ234");
+  }
+
   [Test]
   [RequiresAssemblyFiles]
   public async Task ABaseTypesMembers_AreTheMessagesOwnAsync() {
