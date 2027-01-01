@@ -11,12 +11,13 @@ namespace Whizbang.Core.Messaging;
 /// <summary>
 /// The names other services use for messages this one has under an earlier name (#3375): a message renamed by a service that was
 /// deployed first arrives under a name nothing here was built with, and says which message it is by its key. Once learned, the
-/// name is one more former name of the type: what reads, queues, subscribes to or rebuilds the message finds it.
+/// name is one more former name of the type: what reads, queues, subscribes to or rebuilds the message finds it. It is the same
+/// for a message this service has no type for and only represents (<c>[RepresentsMessage]</c>), by the name it is represented under.
 /// </summary>
 /// <remarks>
-/// Only a name nothing here knows is learned, and only for a key that is a message's here, so what a sender says can't change
+/// Only a name nothing here knows is learned, and only for a key that is a message's here or a represented one's, so what a sender says can't change
 /// what a name already means. The names come from outside, so there is a limit to them. They are never put in the generated
-/// tables, which other code takes as the build's own.
+/// tables, nor among the representations, which other code takes as the build's own.
 /// </remarks>
 /// <docs>fundamentals/events/message-contract-versions</docs>
 /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/LearnedMessageNamesTests.cs</tests>
@@ -29,13 +30,17 @@ internal sealed class LearnedMessageNames {
   public static LearnedMessageNames Registered { get; } = new();
 
   private readonly Lock _gate = new();
-  private readonly ConcurrentDictionary<string, (Type Type, string Key)> _types = new(StringComparer.Ordinal);
+  private readonly ConcurrentDictionary<string, Learned> _types = new(StringComparer.Ordinal);
+
+  // The message's stored name here, and its type; or the types that represent it, and no type of its own.
+  private sealed record Learned(string Key, string CurrentName, Type? Type, IReadOnlyList<Type> StandIns);
 
   /// <summary>Whether none was learned, as in a process whose senders renamed nothing.</summary>
   public bool IsEmpty => _types.IsEmpty;
 
-  /// <summary>Each learned name, with the type it is read as: a copy, since another message can teach one meanwhile.</summary>
-  public IReadOnlyCollection<KeyValuePair<string, Type>> All => [.. _types.ToArray().Select(static name => KeyValuePair.Create(name.Key, name.Value.Type))];
+  /// <summary>Each learned name, with each type it can be read as: a copy, since another message can teach one meanwhile.</summary>
+  public IReadOnlyCollection<KeyValuePair<string, Type>> All => [.. _types.ToArray()
+    .SelectMany(static name => (name.Value.Type is { } type ? [type] : name.Value.StandIns).Select(type => KeyValuePair.Create(name.Key, type)))];
 
   /// <summary>Learns <paramref name="storedName"/>, when <paramref name="contract"/> says it is a message this service has.</summary>
   /// <param name="storedName">The name as stored or sent.</param>
@@ -46,13 +51,11 @@ internal sealed class LearnedMessageNames {
     if (contract?.Key is not { Length: > 0 } key || storedName.Length == 0 || JsonContextRegistry.TryGetTypeByName(storedName, out _)) {
       return false;
     }
-    var types = _typesOf(key);
-    if (types.Count == 0) {
+    if ((_ofTheTypeOf(key, contract.Version) ?? _ofARepresentedMessage(storedName, key)) is not { } learned) {
       return false;
     }
-    var type = types.FirstOrDefault(type => _versionOf(type) == contract.Version) ?? types[0];
     lock (_gate) {
-      return _types.Count < LIMIT && _types.TryAdd(EventTypeMatchingHelper.NormalizeTypeName(storedName), (type, key));
+      return _types.Count < LIMIT && _types.TryAdd(EventTypeMatchingHelper.NormalizeTypeName(storedName), learned);
     }
   }
 
@@ -65,6 +68,19 @@ internal sealed class LearnedMessageNames {
     return Learn(kept.Name, new MessageContractStamp { Key = kept.Key, Version = version });
   }
 
+  private static Learned? _ofTheTypeOf(string key, int version) {
+    var types = _typesOf(key);
+    return types.Count == 0 ? null : _of(key, types.FirstOrDefault(type => _versionOf(type) == version) ?? types[0]);
+  }
+
+  private static Learned _of(string key, Type type) => new(key, TypeNameFormatter.Format(type), type, []);
+
+  // A represented message is known here by its full name alone, which is its key unless its sender gave it another.
+  private static Learned? _ofARepresentedMessage(string storedName, string key) =>
+    MessageRepresentations.Registered.Of(storedName).Count == 0 && MessageRepresentations.Registered.Of(key) is { Count: > 0 } representations
+      ? new(key, representations[0].Message, null, [.. representations.Select(static r => r.Type).Distinct()])
+      : null;
+
   /// <summary>The type a learned name is read as.</summary>
   /// <param name="storedName">The name as stored or sent.</param>
   /// <param name="type">The type, when this returns true.</param>
@@ -73,13 +89,18 @@ internal sealed class LearnedMessageNames {
     return type is not null;
   }
 
+  /// <summary>The name a message is represented under here, for a name learned for it since.</summary>
+  /// <param name="storedName">The name as stored or sent.</param>
+  /// <returns>The name the representing types declare, or null when this isn't a learned name of a represented message.</returns>
+  public string? RepresentedNameOf(string storedName) => _find(storedName) is { Type: null } found ? found.CurrentName : null;
+
   /// <summary>A learned name as a store keeps it, or null for any other.</summary>
   /// <param name="storedName">The name as stored or sent.</param>
   public LearnedMessageName? Find(string storedName) => _find(storedName) is { } found
-    ? new(EventTypeMatchingHelper.NormalizeTypeName(storedName), found.Key, TypeNameFormatter.Format(found.Type))
+    ? new(EventTypeMatchingHelper.NormalizeTypeName(storedName), found.Key, found.CurrentName)
     : null;
 
-  private (Type Type, string Key)? _find(string? storedName) =>
+  private Learned? _find(string? storedName) =>
     !_types.IsEmpty && !string.IsNullOrEmpty(storedName) && _types.TryGetValue(EventTypeMatchingHelper.NormalizeTypeName(storedName), out var found) ? found : null;
 
   /// <summary>

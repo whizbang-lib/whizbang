@@ -128,6 +128,49 @@ public class LearnedMessageNamesTests {
   private sealed record ParcelWeighedOnce;
   private sealed record ParcelWeighed;
 
+  /// <summary>
+  /// A message this service has no type for, only ones that represent it, is known here by the name they declare. Under the name
+  /// its sender gave it since, the same types read it.
+  /// </summary>
+  [Test]
+  public async Task ARenamedMessageThatIsOnlyRepresented_IsReadAsTheTypesThatRepresentItAsync() {
+    var name = _newName();
+    var options = JsonContextRegistry.CreateCombinedOptions();
+    var id = Guid.CreateVersion7();
+    await Assert.That(StoredTypeResolver.StandInsOf(name)).IsEmpty();
+
+    await Assert.That(LearnedMessageNames.Registered.Learn(name, _key("Elsewhere.Sales.CartCreated"))).IsTrue();
+
+    await Assert.That(StoredTypeResolver.StandInsOf(name).Select(standIn => standIn.Type)).IsEquivalentTo([typeof(CartForShipping), typeof(AnyCartForShipping)]);
+    await Assert.That(StoredTypeResolver.IsRepresentedAsEvent(name)).IsTrue();
+    await Assert.That(StoredTypeResolver.TryResolve(name, out _)).IsFalse().Because("it still has no type of its own");
+    await Assert.That(StoredTypeResolver.TypeInfoOf(EnvelopeTypeNameHelper.Format(name), options)?.Type).IsEqualTo(typeof(MessageEnvelope<JsonElement>));
+    await Assert.That(new JsonLifecycleMessageDeserializer(options).DeserializeFromJsonElement(JsonElement.Parse($$"""{ "Id": "{{id}}", "Coupon": "TEN" }"""), name))
+      .IsEqualTo(new CartForShipping(id) { Coupon = "TEN" });
+    foreach (var type in new[] { typeof(CartForShipping), typeof(AnyCartForShipping) }) {
+      await Assert.That(RenamedTypeAssociations.From(catalog: null).Single(renamed => renamed.CurrentName == TypeNameFormatter.Format(type)).FormerNames).Contains(name);
+    }
+  }
+
+  /// <summary>It is kept under the name the types declare, and a start reads it back as theirs.</summary>
+  [Test]
+  public async Task ALearnedNameOfARepresentedMessage_IsKept_AndReadBackAsync() {
+    var name = _newName();
+    _ = LearnedMessageNames.Registered.Learn(name, _key("Elsewhere.Sales.CartCreated"));
+
+    var kept = LearnedMessageNames.Registered.Find(name);
+    await Assert.That(kept).IsEqualTo(new LearnedMessageName(name, "Elsewhere.Sales.CartCreated", "Elsewhere.Sales.CartCreated, Elsewhere.Contracts"));
+    var afterAStart = new LearnedMessageNames();
+    await Assert.That(afterAStart.Learn(kept!)).IsTrue();
+    await Assert.That(afterAStart.RepresentedNameOf(name)).IsEqualTo("Elsewhere.Sales.CartCreated, Elsewhere.Contracts");
+  }
+
+  /// <summary>A name this service already represents a message under is that message's.</summary>
+  [Test]
+  public async Task ARepresentedName_IsNotLearnedForAnotherMessageAsync() {
+    await Assert.That(LearnedMessageNames.Registered.Learn("Elsewhere.Sales.Counted, Elsewhere.Contracts", _key("Elsewhere.Sales.CartCreated"))).IsFalse();
+  }
+
   [Test]
   public async Task ThereIsALimitAsync() {
     var learned = new LearnedMessageNames();

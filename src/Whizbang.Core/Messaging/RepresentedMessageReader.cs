@@ -35,7 +35,7 @@ internal static class RepresentedMessageReader {
     REFUSED, description: "Messages refused because no local type that represents them can hold them; tagged by message");
 
   /// <summary>Whether a local type represents the message <paramref name="storedName"/> names.</summary>
-  public static bool CanBeAsked(string storedName) => MessageRepresentations.Registered.Of(storedName).Count > 0;
+  public static bool CanBeAsked(string storedName) => StoredTypeResolver.RepresentationsOf(storedName).Count > 0;
 
   /// <summary>Reads <paramref name="payload"/>, or returns null when nothing represents the message.</summary>
   /// <param name="storedName">The message's name, as stored.</param>
@@ -46,7 +46,7 @@ internal static class RepresentedMessageReader {
   /// <exception cref="MessageRepresentationRefusedException">Every type that represents the message refuses it.</exception>
   public static object? Read(
       string storedName, JsonElement payload, MessageContractStamp? contract, JsonSerializerOptions options, ProtectedPayloadLeases protectedPayloads) {
-    var representations = MessageRepresentations.Registered.Of(storedName);
+    var representations = StoredTypeResolver.RepresentationsOf(storedName);
     if (representations.Count == 0) {
       return null;
     }
@@ -94,7 +94,7 @@ internal static class RepresentedMessageReader {
     if (MessageRepresentations.Registered.IsEmpty || string.IsNullOrEmpty(storedName)) {
       return false;
     }
-    return MessageRepresentations.Registered.Of(storedName).Any(r => _isAmong(candidates, r.Type));
+    return StoredTypeResolver.RepresentationsOf(storedName).Any(r => _isAmong(candidates, r.Type));
   }
 
   /// <summary>

@@ -104,7 +104,20 @@ public static class StoredTypeResolver {
   /// <param name="storedName">The name as stored or sent.</param>
   /// <returns>The representing types, the newest version first.</returns>
   internal static IReadOnlyList<MessageRepresentation> StandInsOf(string storedName) =>
-    MessageRepresentations.Registered.IsEmpty || TryResolve(storedName, out _) ? [] : MessageRepresentations.Registered.Of(storedName);
+    MessageRepresentations.Registered.IsEmpty || TryResolve(storedName, out _) ? [] : RepresentationsOf(storedName);
+
+  /// <summary>
+  /// The local types that represent the message <paramref name="storedName"/> names, by the name they declare or one another
+  /// service gave it since (#3375). Whether this service has a type of its own for it isn't asked (<see cref="StandInsOf"/>).
+  /// </summary>
+  /// <param name="storedName">The name as stored or sent.</param>
+  /// <returns>The representing types, the newest version first.</returns>
+  internal static IReadOnlyList<MessageRepresentation> RepresentationsOf(string storedName) {
+    var declared = MessageRepresentations.Registered.Of(storedName);
+    return declared.Count == 0 && !MessageRepresentations.Registered.IsEmpty && LearnedMessageNames.Registered.RepresentedNameOf(storedName) is { } name
+      ? MessageRepresentations.Registered.Of(name)
+      : declared;
+  }
 
   /// <summary>Whether the type <paramref name="storedName"/> is read as is an event, whatever it was called where it was sent.</summary>
   /// <param name="storedName">The name as stored or sent.</param>
