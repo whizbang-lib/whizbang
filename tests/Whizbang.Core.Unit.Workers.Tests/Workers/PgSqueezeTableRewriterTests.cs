@@ -41,6 +41,15 @@ public class PgSqueezeTableRewriterTests {
   }
 
   [Test]
+  public async Task WithoutOptions_TheDefaultLockTimeoutsApplyAsync() {
+    var coordinator = new RecordingCoordinator();
+
+    _ = await new PgSqueezeTableRewriter().RewriteAsync(coordinator, "wh_outbox", CancellationToken.None);
+
+    await Assert.That(coordinator.LockTimeouts).IsEqualTo(SqueezeLockTimeouts.Default);
+  }
+
+  [Test]
   [Arguments(1d, true)]
   [Arguments(0d, false)]
   [Arguments(-1d, false)]

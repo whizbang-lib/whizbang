@@ -31,11 +31,16 @@ namespace Whizbang.Core.Workers;
 /// <docs>operations/infrastructure/storage-maintenance#blank-index-entries</docs>
 /// <docs>operations/infrastructure/storage-maintenance#online-rewrite</docs>
 /// <tests>tests/Whizbang.Core.Unit.Workers.Tests/Workers/OnlineTableRewriteStepTests.cs</tests>
-public sealed class PgSqueezeTableRewriter(IOptions<MaintenanceWorkerOptions>? options = null) : ITableRewriter {
+public sealed class PgSqueezeTableRewriter(IOptions<MaintenanceWorkerOptions>? options) : ITableRewriter {
   /// <summary>The configuration key of the lock timeout, as logs and validation name it (#3442).</summary>
   internal const string LOCK_TIMEOUT_KEY = "Whizbang:Workers:Maintenance:SqueezeLockTimeout";
 
   private readonly MaintenanceWorkerOptions _settings = options?.Value ?? new MaintenanceWorkerOptions();
+
+  /// <summary>Creates the strategy with the default lock timeouts.</summary>
+  /// <docs>operations/infrastructure/storage-maintenance#online-rewrite</docs>
+  /// <tests>tests/Whizbang.Core.Unit.Workers.Tests/Workers/PgSqueezeTableRewriterTests.cs:WithoutOptions_TheDefaultLockTimeoutsApplyAsync</tests>
+  public PgSqueezeTableRewriter() : this(null) { }
 
   /// <inheritdoc />
   public string Strategy => TableRewriteStrategies.PG_SQUEEZE;
