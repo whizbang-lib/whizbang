@@ -275,6 +275,15 @@ Same way of working. ADO 22665 and the card are in progress since 2026-12-31. Wh
   - A rewind over events a converter declined was held open without end, since the association rows name what the converter reads. The instance now says what it judged (2003).
   - A message no handler here wants is still discarded. When a later build wants it, the subscription backfill asks for its history, as for any event.
 - [ ] The keep-serving decision between instances of one service uses contracts, with the application version as the fallback (`UpgradeOrder`).
+  - Each instance records one hash of its contract locks at its start (migration 2005). An older instance serves beside a newer application version with the same hash and the same library version, as long as there is nothing in the schema to apply or roll back. It never changes the schema beside a newer one.
+  - The hash comes from the locks, not from the message catalog: the catalog's shape hash looks one level deep. An assembly with messages and no locks has none, and then the version decides.
+- Found with the two-build fixture (2027-01-01): a required member could not be retired, because WHIZ226 asks to take `required` off and WHIZ210 then reported version 1 as changed. A retired member now counts as it was locked.
+- Checked (2027-01-01): nothing compares messages by a hash of their payload, so writing a member under two names is safe. The only hashes over payload bytes are `IntegrityDeliveryId`, of the library's own deliveries, and the claim of an offloaded body, which is checked against the stored bytes.
+- **Limits, documented:**
+  - An event moved to another namespace is published to another topic, which a service not deployed yet doesn't subscribe to. It gets the history once deployed.
+  - A stand-in recognizes a renamed message only while the message's key is the name the stand-in declares.
+  - A renamed event inside a coalesced bundle waits for the next deploy, because the bundle names it without its assembly.
+  - A reader gets an enum value it has no member for without a word.
 - [ ] The phase 0 test passes in both directions.
 
 ## Scenario matrix for contract locks (2026-12-29)
