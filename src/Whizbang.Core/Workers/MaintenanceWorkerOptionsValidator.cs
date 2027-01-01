@@ -10,7 +10,7 @@ namespace Whizbang.Core.Workers;
 /// <see cref="MaintenancePartitioningOptions.CreateAhead"/> below one, and a
 /// <see cref="MaintenanceWorkerOptions.ReindexBloatThreshold"/> that is neither 0 nor a finite value above 1, where the
 /// options are read, and a table-rewrite threshold or regrowth factor that is not above 1, or a negative row floor
-/// (#2319), and a kept perspective table's retention or drop lock timeout that is not above zero (#3358), naming the configuration key, instead of letting it reach the sweep.
+/// (#2319), and a kept perspective table's retention or drop lock timeout that is not above zero (#3358), or a <see cref="MaintenanceWorkerOptions.SqueezeLockTimeout"/> that is not above zero or a negative <see cref="MaintenanceWorkerOptions.DamagedIndexStreamsPerCycle"/> (#3442), naming the configuration key, instead of letting it reach the sweep.
 /// </summary>
 /// <remarks>
 /// The sweep turns each window into <c>NOW() - n * INTERVAL</c>. A negative value puts the cutoff in the future,
@@ -21,6 +21,7 @@ namespace Whizbang.Core.Workers;
 /// <tests>tests/Whizbang.Core.Unit.Workers.Tests/Workers/RetentionSettingsValidationTests.cs</tests>
 /// <tests>tests/Whizbang.Core.Unit.Workers.Tests/Workers/PartitioningOptionsTests.cs</tests>
 /// <tests>tests/Whizbang.Core.Unit.Workers.Tests/Workers/QueueIndexReindexStepTests.cs:TheThreshold_IsValidatedAsync</tests>
+/// <tests>tests/Whizbang.Core.Unit.Workers.Tests/Workers/PgSqueezeTableRewriterTests.cs:TheLockTimeout_IsValidatedAsync</tests>
 /// <tests>tests/Whizbang.Core.Unit.Workers.Tests/Workers/TableRewriteSettingsTests.cs:TheValidator_RejectsTheTableRewriteSettingsByNameAsync</tests>
 /// <tests>tests/Whizbang.Core.Unit.Workers.Tests/Workers/MaintenanceWorkerSealedEpochRefoldDrainTests.cs:TheBudget_DefaultsTo64_BindsFromConfiguration_AndIsAtLeastOneAsync</tests>
 public sealed class MaintenanceWorkerOptionsValidator : IValidateOptions<MaintenanceWorkerOptions> {
@@ -31,6 +32,8 @@ public sealed class MaintenanceWorkerOptionsValidator : IValidateOptions<Mainten
     failures.AddRange(MaintenancePartitioningOptions.Validate(options.Partitioning));
     failures.AddRange(QueueIndexReindexStep.ValidateThreshold(options.ReindexBloatThreshold));
     failures.AddRange(QueueIndexReindexStep.ValidateLockTimeout(options.ReindexLockTimeout));
+    failures.AddRange(PgSqueezeTableRewriter.ValidateLockTimeout(options.SqueezeLockTimeout));
+    failures.AddRange(DamagedIndexRepairStep.ValidateStreams(options.DamagedIndexStreamsPerCycle));
     failures.AddRange(TableRewriteSettings.Validate(options));
     failures.AddRange(KeptPerspectiveTableStep.Validate(options));
     // #2911: a share of the interval; NaN fails both comparisons and is refused with them.

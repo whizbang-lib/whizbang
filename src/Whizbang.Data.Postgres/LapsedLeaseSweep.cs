@@ -11,7 +11,7 @@ namespace Whizbang.Data.Postgres;
 /// <summary>
 /// Runs the safety sweep (<c>wh_release_lapsed_leases</c>, migration 1140, #2958) on an open connection and rings the
 /// doorbells it queued for the instances that may now claim what it released. It also finishes the intake rewrite of a flip
-/// that was left unfinished (<see cref="IntakeRewrite"/>, #3004). Shared by both coordinators, so the two
+/// that was left unfinished, and the re-stamps the sweep asked for (<see cref="IntakeRewrite"/>, #3004, #3440). Shared by both coordinators, so the two
 /// drivers sweep and ring alike.
 /// </summary>
 /// <docs>fundamentals/work-coordinator/claim-loop#the-safety-sweep</docs>

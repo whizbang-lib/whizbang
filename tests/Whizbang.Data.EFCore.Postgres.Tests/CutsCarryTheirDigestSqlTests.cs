@@ -539,6 +539,8 @@ public partial class CutsCarryTheirDigestSqlTests : EFCoreTestBase {
   private static async Task _executeAsync(NpgsqlConnection conn, string sql, params (string Name, object Value)[] parameters) {
     await using var cmd = conn.CreateCommand();
     cmd.CommandText = sql;
+    // Some of these statements seed tens of thousands of rows: the default 30 seconds ran out on a loaded build server.
+    cmd.CommandTimeout = 300;
     foreach (var (name, value) in parameters) {
       cmd.Parameters.AddWithValue(name, value);
     }

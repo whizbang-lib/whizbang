@@ -145,6 +145,14 @@ whole (rule 5).
     which re-runs every migration over its own earlier run in a named schema with the default
     `search_path`.
 
+15. **A new column never relies on a default PostgreSQL does not write**: `ADD COLUMN ... DEFAULT <constant>` leaves the
+    rows already there without the value and keeps it in the catalog (`pg_attribute.atthasmissing`), and pg_squeeze
+    indexed such rows as empty (#3442). Add the column empty, `ALTER COLUMN ... SET DEFAULT` for new rows, fill the older
+    rows in small batches (each its own transaction, from a maintenance step when the table can be large), and only then
+    `SET NOT NULL`, over a validated `CHECK (... IS NOT NULL)` so the table is not scanned under the exclusive lock. Until
+    the older rows are filled, code reads a NULL as the default. Locked by `MigrationAddedColumnGuardTests` for every
+    migration after 1836.
+
 **Rules 3, 4, 12 and 13 are enforced** by `scripts/Lint-MigrationSql.ps1` (CI step in the `format`
 job). Rule 13's absent-annotation findings are baselined and ratchet down; its broken-link findings
 never are.

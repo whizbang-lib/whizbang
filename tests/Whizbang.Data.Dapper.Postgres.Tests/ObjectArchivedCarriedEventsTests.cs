@@ -28,6 +28,7 @@ namespace Whizbang.Data.Dapper.Postgres.Tests;
 /// so the position fill asks their origin and places each into its window.
 /// </summary>
 /// <docs>resilience/stream-integrity#events-archived-to-an-object-store-without-a-position-are-placed</docs>
+/// <docs>resilience/stream-integrity#a-cut-waits-for-a-received-events-position</docs>
 public class ObjectArchivedCarriedEventsTests : PostgresTestBase {
   private const string TYPE = "Whizbang.Tests.CarriedObjectEvent, Whizbang.Tests";
   private static readonly DateTimeOffset _t0 = new(2026, 12, 4, 9, 0, 0, TimeSpan.Zero);
@@ -359,6 +360,64 @@ public class ObjectArchivedCarriedEventsTests : PostgresTestBase {
       .Because("the received group is rebuilt as the archive holds it");
     await Assert.That(await _removedRowsAsync(conn, Guid.Empty)).IsEqualTo(localRows)
       .Because("the local event's line names a group no rebuild was queued for, so the local lane is left as it was");
+  }
+
+  /// <summary>
+  /// #3416 on this driver, through both archive stores: a stream whose event was placed by verification is held while the
+  /// event has no placement, is due at once when it gets one, and is archived. The closed window answers the same before the
+  /// cut, after it and after the restore; the read-back of the objects never takes the event for one waiting for a position.
+  /// </summary>
+  [Test]
+  [Arguments(false)]
+  [Arguments(true)]
+  public async Task AnEventPlacedByVerification_IsArchivedInItsEpoch_AndRestoredIntoItAsync(bool objectArchive) {
+    await using var conn = await _openAsync();
+    var origin = (Guid)TrackedGuid.New();
+    var stream = (Guid)TrackedGuid.New();
+    var placed = await _receiveAsync(conn, origin, stream, [null]);
+    var other = await _receiveAsync(conn, origin, (Guid)TrackedGuid.New(), [1, 2, 4, 5, 6]);
+    await _sealAsync(conn, width: 2);
+    await conn.ExecuteAsync("""
+      INSERT INTO wh_integrity_seals (origin_service_id, sealed_through, updated_at) VALUES (@origin, 6, NOW());
+      INSERT INTO wh_integrity_known_origins (origin_service_id, origin_service_name, request_topic, last_checkpoint_at)
+      VALUES (@origin, 'origin-svc', 'origin.requests', NOW());
+      INSERT INTO wh_settings (setting_key, setting_value, value_type, description) VALUES ('integrity_cut_waits_for_seal', 'true', 'boolean', 'test')
+      ON CONFLICT (setting_key) DO UPDATE SET setting_value = EXCLUDED.setting_value;
+      INSERT INTO wh_origin_position_unknown (event_id, origin_service_id, recorded_at, answers) VALUES (@id, @origin, NOW(), 3);
+      INSERT INTO wh_stream_lifecycle (stream_id, stream_type, first_appended_at, last_appended_bucket, last_version, state, sealed_at, disposition_due_at)
+      VALUES (@stream, 'Carried', @now, @now, 1, 'Sealed', @now, @later)
+      ON CONFLICT (stream_id) DO UPDATE SET state = 'Sealed', sealed_at = EXCLUDED.sealed_at, disposition_due_at = EXCLUDED.disposition_due_at;
+      """, new { origin, id = placed[0], stream, now = _t0, later = _t0.AddDays(1) });
+    IArchiveStore store = objectArchive ? _coordinator(_objects()) : new PostgresTableArchiveStore(_database().Open);
+
+    var held = await store.WriteAsync(ArchiveBatch.WholeStream(stream));
+    _ = await conn.ExecuteScalarAsync<int>("SELECT wh_record_cut_awaiting_seal(@stream, 'archive', NULL, @now)", new { stream, now = _t0 });
+    // The origin's answer for the epoch [2, 4): the event at 2 and the one held here.
+    var inEpoch = await conn.ExecuteScalarAsync<int>("""
+      SELECT wh_verified_placement_place_window(@origin, 2, 4, ARRAY[''], ARRAY[@type],
+        ARRAY[_wh_digest_lane(@a, 0) # _wh_digest_lane(@b, 0)], ARRAY[_wh_digest_lane(@a, 1) # _wh_digest_lane(@b, 1)], ARRAY[2], 3, 0, NOW())
+      """, new { origin, type = TYPE, a = other[1], b = placed[0] });
+    var due = await conn.ExecuteScalarAsync<DateTimeOffset>("SELECT disposition_due_at FROM wh_stream_lifecycle WHERE stream_id = @stream", new { stream });
+    var whole = await _expectedAsync(conn, other[1], placed[0]);
+    var total = await _typeAnswerAsync(conn, origin);
+    var archived = await store.WriteAsync(ArchiveBatch.WholeStream(stream));
+    await conn.ExecuteAsync("UPDATE wh_archive_manifest SET carried_indexed = false");
+    if (store is PostgresObjectArchiveStore objects) {
+      await Assert.That(await objects.IndexArchivedPositionsAsync(maxObjects: 10)).IsEqualTo(1).Because("precondition: the object is read back");
+    }
+    var afterTheCut = (await _windowAsync(conn, origin, 2, 4), await _typeAnswerAsync(conn, origin));
+    var waiting = (await _store().UnfilledAsync(CancellationToken.None)).Any(u => u.OriginServiceId == origin);
+    var restored = await store.RestoreAsync(stream);
+
+    await Assert.That(held.Status).IsEqualTo(ArchiveStatus.AWAITING_SEAL).Because("the event has neither a position nor a placement yet");
+    await Assert.That(inEpoch).IsEqualTo(1);
+    await Assert.That(due).IsEqualTo(_t0).Because("the placement settles what held the stream");
+    await Assert.That(archived.Status).IsEqualTo(ArchiveStatus.ARCHIVED);
+    await Assert.That(afterTheCut).IsEqualTo((whole, total)).Because("the cut moves the event inside its epoch, never out of it");
+    await Assert.That(waiting).IsFalse();
+    await Assert.That(restored.Status).IsEqualTo(ArchiveStatus.RESTORED);
+    await Assert.That(await _windowAsync(conn, origin, 2, 4)).IsEqualTo(whole).Because("the restored event is placed again, counted once");
+    await Assert.That(await _typeAnswerAsync(conn, origin)).IsEqualTo(total);
   }
 
   // ===== helpers =====
