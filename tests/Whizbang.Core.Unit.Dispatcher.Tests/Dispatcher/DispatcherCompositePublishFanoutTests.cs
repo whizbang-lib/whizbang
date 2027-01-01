@@ -311,7 +311,7 @@ public class DispatcherCompositePublishFanoutTests {
     var storedChildren = strategy.Rows.Where(r => r.MessageType.Contains(nameof(InnerEvt), StringComparison.Ordinal)).ToList();
     await Assert.That(storedChildren).Count().IsEqualTo(2)
       .Because("the producer stores each constituent, and the stored rows are what this test reads");
-    var producerCauses = storedChildren.Select(r => r.Envelope.Hops[0].CausationId?.Value).ToList();
+    var producerCauses = storedChildren.ConvertAll(r => r.Envelope.Hops[0].CausationId?.Value);
     var receiverCauses = received.Children.Select(c => c.Envelope.Hops[0].CausationId?.Value).ToList();
     await Assert.That(producerCauses).IsEquivalentTo(new Guid?[] { wireRow.MessageId, wireRow.MessageId }, TUnit.Assertions.Enums.CollectionOrdering.Matching)
       .Because("each stored constituent is caused by the composite it was expanded from");
