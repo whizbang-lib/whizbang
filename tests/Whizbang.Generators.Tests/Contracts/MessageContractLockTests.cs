@@ -82,6 +82,23 @@ public class MessageContractLockTests {
   }
 
   [Test]
+  public async Task ItsNotes_AreWrittenAndReadBack_AndAreNoPartOfTheHashAsync() {
+    var noted = new MessageContractShape("event",
+      [new("CartId", "guid", Required: true, StreamId: true, Member: "Id", Attributes: ["Whizbang.Core.SupersedingKey", "Whizbang.Core.Tag(Of = \"a\")"]), _small.Fields[1]],
+      _small.Types, ["Whizbang.Core.Superseding"]);
+    var text = _locked(["Coupons"], noted).ToJson();
+
+    await Assert.That(noted.Hash).IsEqualTo(_small.Hash);
+    await Assert.That(text).Contains("""
+          "attributes": [
+            "Whizbang.Core.Superseding"
+          ],
+        """.ReplaceLineEndings("\n"));
+    await Assert.That(text).Contains("""{ "name": "CartId", "type": "guid", "required": true, "streamId": true, "member": "Id", "attributes": ["Whizbang.Core.SupersedingKey", "Whizbang.Core.Tag(Of = \"a\")"] }""".Replace("\"a\")\"", "\\\"a\\\")\""));
+    await Assert.That(MessageContractLock.Parse(text, out _)).IsEqualTo(_locked(["Coupons"], noted));
+  }
+
+  [Test]
   public async Task AVariant_IsOneLineWithTheValueItIsStoredWithAsync() {
     await Assert.That(_cart.ToJson()).Contains("""
               "variants": [

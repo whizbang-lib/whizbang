@@ -52,6 +52,43 @@ public class MessageContractShapeReaderTests {
     await Assert.That(shape.Types[1].Members.ToArray()).IsEquivalentTo(["Open=0", "Paid=1"]);
   }
 
+  /// <summary>
+  /// Once a class is deleted, its lock is all that is left to write it back from. What it did besides having a shape is noted
+  /// with it, and isn't part of the shape: a tag can come and go without a new version.
+  /// </summary>
+  [Test]
+  [RequiresAssemblyFiles]
+  public async Task WhatATypeDoesBesidesItsShape_IsNoted_AndIsNoChangeAsync() {
+    const string plain = """
+        public record Cart : IEvent {
+          [StreamId] public Guid CartId { get; init; }
+          [JsonPropertyName("area")] public string Region { get; init; } = "";
+        }
+        """;
+    const string noted = """
+        [Superseding, SchemaVersion(1), PinnedId("6f0c1a52-8a57-4f0e-9d0c-2b8a4c1f7e10"), Obsolete("not ours")]
+        [StreamEndOfLife, SequenceIntegrity(Whizbang.Core.Messaging.SequenceIntegrity.Bounded, Cart.HOLD)]
+        public record Cart : IEvent {
+          internal const int HOLD = 250;
+          [StreamId] public Guid CartId { get; init; }
+          [SupersedingKey, JsonPropertyName("area")] public string Region { get; init; } = "";
+        }
+        """;
+
+    var shape = _read(noted);
+
+    await Assert.That(shape.Hash).IsEqualTo(_read(plain).Hash);
+    await Assert.That(MessageContractDifferences.Between(_read(plain), shape)).IsEmpty();
+    await Assert.That(shape.Attributes!.ToArray()).Contains(static a => a.EndsWith(".Superseding", StringComparison.Ordinal))
+      .And.Contains(static a => a.Contains(".SequenceIntegrity(", StringComparison.Ordinal) && a.EndsWith(".Bounded, 250)", StringComparison.Ordinal));
+    await Assert.That(shape.Attributes!.Length).IsEqualTo(3).Because("what the lock says otherwise, and what isn't Whizbang's, is left out");
+    var region = shape.Fields.Single(static f => f.Name == "area");
+    await Assert.That(region.Member).IsEqualTo("Region");
+    await Assert.That(region.Attributes!.Single()).EndsWith(".SupersedingKey");
+    await Assert.That(_read(plain).Attributes).IsNull();
+    await Assert.That(shape.Fields.Single(static f => f.Name == "CartId")).IsEqualTo(new ContractField("CartId", "guid", StreamId: true));
+  }
+
   [Test]
   [RequiresAssemblyFiles]
   // A1: the message's own members.

@@ -23,6 +23,10 @@ namespace Whizbang.Generators.Contracts;
 /// The names a member of a carried type is also read under, in order, or null. Left out of the lock, an older message's value
 /// could be lost later without any check noticing.
 /// </param>
+/// <param name="Member">Its C# name when that isn't its JSON name, or null. A note for writing the type back: no part of the shape.</param>
+/// <param name="Attributes">
+/// Whizbang's attributes on it that say nothing about its JSON, as C#, or null. A note like <paramref name="Member"/>.
+/// </param>
 public sealed record ContractField(
   string Name,
   string Type,
@@ -32,7 +36,9 @@ public sealed record ContractField(
   bool StreamId = false,
   string? Protected = null,
   string? Ignored = null,
-  string? Formerly = null);
+  string? Formerly = null,
+  string? Member = null,
+  EquatableArray<string>? Attributes = null);
 
 /// <summary>One of the types a member declared as a base type or an interface may hold.</summary>
 /// <param name="Value">The value of <c>$type</c> it is written with, which finds it again when the document is read.</param>
@@ -62,12 +68,17 @@ public sealed record ContractType(
 /// <param name="Kind"><c>event</c>, <c>command</c> or <c>message</c>.</param>
 /// <param name="Fields">The message's own members, by name.</param>
 /// <param name="Types">The types it contains, by name.</param>
+/// <param name="Attributes">
+/// Whizbang's attributes on the message that say nothing about its JSON, as C#, or null. They are notes for writing the type
+/// back (<c>whizbang contracts restore</c>), so changing one changes neither the hash nor the version.
+/// </param>
 /// <docs>fundamentals/events/message-contract-locking</docs>
 /// <tests>tests/Whizbang.Generators.Tests/Contracts/MessageContractShapeReaderTests.cs</tests>
 public sealed record MessageContractShape(
   string Kind,
   EquatableArray<ContractField> Fields,
-  EquatableArray<ContractType> Types) {
+  EquatableArray<ContractType> Types,
+  EquatableArray<string>? Attributes = null) {
 
   /// <summary>The SHA-256 of the shape's canonical text (<see cref="MessageContractShapeText"/>), in hexadecimal.</summary>
   public string Hash {
