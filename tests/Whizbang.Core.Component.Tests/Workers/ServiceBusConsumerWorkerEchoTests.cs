@@ -76,6 +76,35 @@ namespace Whizbang.Core.Tests.Workers {
       await Assert.That(reasons.Single()).IsEqualTo(InboxReceiveDiscard.RETURNED_OWN_EVENT);
     }
 
+    /// <summary>#3375: this consumer too learns the name another service gave an event, and keeps it before the event is stored.</summary>
+    [Test]
+    public async Task AnEventAnotherServiceRenamed_IsStoredLive_AndItsNameIsKeptAsync() {
+      MessageContracts.Registered.RegisterKey(typeof(OwnedNoteEvent), "notes/owned");
+      var name = $"Shop.Notes.Renamed{Guid.CreateVersion7():N}, Shop.Contracts";
+      var envelope = _envelope(OTHER_SERVICE, _otherServiceId);
+      envelope.Contract = new MessageContractStamp { Key = "notes/owned", Version = 1 };
+      var coordinator = new IdentifiedCoordinator { LocalServiceId = _thisServiceId };
+
+      var reasons = await _deliverAsync(EnvelopeTypeNameHelper.Format(name), envelope, owns: false, coordinator);
+
+      await Assert.That(reasons.Single()).IsNull();
+      await Assert.That(coordinator.Kept).IsEquivalentTo([new LearnedMessageName(name, "notes/owned", TypeNameFormatter.Format(typeof(OwnedNoteEvent)))]);
+    }
+
+    /// <summary>Under the name of one message and with the key of another, it is neither's to handle: the transport keeps it.</summary>
+    [Test]
+    public async Task AnEventUnderAnotherMessagesName_IsNotStoredAsync() {
+      MessageContracts.Registered.RegisterKey(typeof(SwappedNoteEvent), "notes/swapped");
+      JsonContextRegistry.RegisterTypeName(TypeNameFormatter.Format(typeof(OwnedNoteEvent)), typeof(OwnedNoteEvent), JsonContextRegistry.CreateCombinedOptions().TypeInfoResolver!);
+      var envelope = _envelope(OTHER_SERVICE, _otherServiceId);
+      envelope.Contract = new MessageContractStamp { Key = "notes/swapped", Version = 1 };
+
+      await Assert.That(async () => await _deliverAsync(_ownedEventWire, envelope, owns: false))
+        .Throws<InvalidOperationException>().WithMessageContaining("notes/swapped");
+    }
+
+    private sealed record SwappedNoteEvent;
+
     [Test]
     public async Task AScheduledOwnEvent_DeliveredBackToBeHandledHere_IsStoredLiveAsync() {
       var reasons = await _deliverAsync(_ownedEventWire, _envelope(THIS_SERVICE, _thisServiceId, localDeferred: true));
@@ -225,6 +254,11 @@ namespace Whizbang.Core.Tests.Workers {
     private sealed class IdentifiedCoordinator : NoOpWorkCoordinator, IWorkCoordinator {
       public Guid LocalServiceId { get; init; }
       public int LocalServiceIdAsks { get; private set; }
+      public List<LearnedMessageName> Kept { get; } = [];
+      public Task KeepLearnedMessageNamesAsync(IReadOnlyCollection<LearnedMessageName> names, CancellationToken cancellationToken = default) {
+        Kept.AddRange(names);
+        return Task.CompletedTask;
+      }
       public Task<Guid> GetLocalServiceIdAsync(CancellationToken cancellationToken = default) {
         LocalServiceIdAsks++;
         return Task.FromResult(LocalServiceId);

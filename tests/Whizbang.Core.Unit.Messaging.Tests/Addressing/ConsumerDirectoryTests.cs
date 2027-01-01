@@ -183,6 +183,31 @@ public class ConsumerDirectoryTests {
       .IsEquivalentTo([AddressedDeliveryHeaders.MARKER, "whizbang.to.archive"]);
   }
 
+  /// <summary>
+  /// #3375: a service not deployed since a message was renamed lists the name it had. It is sent the message, which it
+  /// recognizes by its key, and counts as one that may not know a later version of it.
+  /// </summary>
+  [Test]
+  public async Task AServiceThatListsAFormerName_IsARecipientOfTheRenamedMessage_AndMayBeBehindAsync() {
+    const string former = "Whizbang.Core.Tests.Messaging.BuyerNamed, Whizbang.Core.Unit.Messaging.Tests";
+    var (directory, store, _) = Directory(catalog: new RenamedCatalog(typeof(Whizbang.Core.Tests.Messaging.BuyerRenamed), former));
+    await directory.ReloadAsync(CancellationToken.None);
+    await _hearAsync(directory, store, "shipping", 1, Wire<AddressedOrderShipped>());
+    await Assert.That(directory.MayAReaderBeBehind).IsFalse();
+
+    await _hearAsync(directory, store, "billing", 2, former);
+    _ = await store.RecordEntryAsync(Entry("audit", "h3") with { Generation = 3, Namespaces = ["whizbang.core.tests.messaging"] }, CancellationToken.None);
+    await directory.ReloadAsync(CancellationToken.None);
+
+    await Assert.That(directory.RecipientsOf(Wire<Whizbang.Core.Tests.Messaging.BuyerRenamed>())).IsEquivalentTo(["audit", "billing"]);
+    await Assert.That(directory.RecipientsOf(former)).IsEquivalentTo(["audit", "billing"]);
+    await Assert.That(directory.MayAReaderBeBehind).IsTrue();
+  }
+
+  private sealed class RenamedCatalog(Type type, string former) : IMessageTypeCatalog {
+    public IReadOnlyList<MessageTypeCatalogEntry> GetAll() => [new(type, TypeNameFormatter.Format(type), "event", null) { FormerNames = [former] }];
+  }
+
   [Test]
   public async Task Stamping_NoAddressedConsumers_StillStampsAsync() {
     // C16 and F16: a settled publisher stamps the marker on a type no one advertises; no subscription in Addressed mode

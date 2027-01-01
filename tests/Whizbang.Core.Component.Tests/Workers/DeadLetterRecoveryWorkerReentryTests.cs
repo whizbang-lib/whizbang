@@ -49,6 +49,29 @@ public class DeadLetterRecoveryWorkerReentryTests {
     await Assert.That(worker.TotalRecovered).IsEqualTo(1L);
   }
 
+  /// <summary>
+  /// #3375: a dead letter can be older than what this process knows. Its name is learned again from its envelope, and kept
+  /// before it re-enters, or it would be stored for nobody.
+  /// </summary>
+  [Test]
+  public async Task ADeadLetterAnotherServiceRenamed_ReentersAsTheEventItIs_AndItsNameIsKeptFirstAsync() {
+    MessageContracts.Registered.RegisterKey(typeof(ReenteredEvent), "reentry/event");
+    var name = $"Shop.Reentry.Renamed{Guid.CreateVersion7():N}, Shop.Contracts";
+    var fake = new ReadingFakeStore();
+    var entry = _entry(DeadLetterSourceTable.BROKER);
+    var wire = """{"cv":{"k":"reentry/event","v":1},""" + _wire(entry.SourceId)[1..];
+    fake.Redelivery = new DeadLetterRedelivery(entry.DeadLetterId, DeadLetterSourceTable.BROKER, entry.SourceId, name, wire);
+    fake.Batches.Enqueue([entry]);
+
+    _ = await _scanOnceAsync(fake, registerCoordinator: true, partitionCount: null);
+
+    await Assert.That(fake.Stored.Single().Message.IsEvent).IsTrue();
+    await Assert.That(fake.Stored.Single().Message.MessageType).IsEqualTo(name);
+    await Assert.That(fake.Kept).IsEquivalentTo([(new LearnedMessageName(name, "reentry/event", TypeNameFormatter.Format(typeof(ReenteredEvent))), 0)]);
+  }
+
+  private sealed record ReenteredEvent : IEvent;
+
   [Test]
   public async Task WithoutClaimWorkerOptions_TheRowIsStoredWithTheDefaultPartitionCountAsync() {
     var fake = new ReadingFakeStore();
@@ -225,6 +248,11 @@ public class DeadLetterRecoveryWorkerReentryTests {
     public List<Guid> HoldCalls { get; } = [];
     public List<Guid> ScheduleCalls { get; } = [];
     public List<(InboxMessage Message, int PartitionCount)> Stored { get; } = [];
+    public List<(LearnedMessageName Name, int StoredBefore)> Kept { get; } = [];
+    public Task KeepLearnedMessageNamesAsync(IReadOnlyCollection<LearnedMessageName> names, CancellationToken cancellationToken = default) {
+      Kept.AddRange(names.Select(name => (name, Stored.Count)));
+      return Task.CompletedTask;
+    }
 
     public Task<IReadOnlyList<DeadLetterEntry>> FetchDueAsync(int maxCount, CancellationToken ct = default) =>
       Task.FromResult<IReadOnlyList<DeadLetterEntry>>(Batches.Count > 0 ? Batches.Dequeue() : []);

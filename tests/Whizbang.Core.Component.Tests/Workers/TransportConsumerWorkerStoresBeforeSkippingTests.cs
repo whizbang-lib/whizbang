@@ -349,6 +349,70 @@ namespace Whizbang.Core.Tests.Workers {
     }
 
     /// <summary>
+    /// #3375: a service deployed first renamed the event. Its name means nothing here, and its key does. What is stored is the
+    /// sender's name, kept before the first message under it: the store then queues the event for what applies it.
+    /// </summary>
+    [Test]
+    public async Task AnEventAnotherServiceRenamed_IsStoredLive_AndItsNameIsKeptFirstAsync() {
+      var name = $"Shop.Shipments.Renamed{Guid.CreateVersion7():N}, Shop.Contracts";
+      var harness = new Harness(hasAnyConsumer: true, catalog: [typeof(OwnedShipmentEvent)]);
+      MessageContracts.Registered.RegisterKey(typeof(OwnedShipmentEvent), OWNED_MESSAGE);
+      var (first, second) = (_envelope(lastHopService: OTHER_SERVICE), _envelope(lastHopService: OTHER_SERVICE));
+      first.Contract = second.Contract = new MessageContractStamp { Key = OWNED_MESSAGE, Version = 1 };
+
+      await harness.DeliverBatchAsync((first, EnvelopeTypeNameHelper.Format(name)), (second, EnvelopeTypeNameHelper.Format(name)));
+
+      await Assert.That(harness.Coordinator.StoredMessages.Count).IsEqualTo(2);
+      foreach (var stored in harness.Coordinator.StoredMessages) {
+        await Assert.That(stored.DiscardedOnReceive).IsNull();
+        await Assert.That(stored.IsEvent).IsTrue().Because("only an event row is copied into the event store");
+        await Assert.That(stored.MessageType).IsEqualTo(name).Because("what is stored is what the sender sent");
+      }
+      await Assert.That(harness.Coordinator.Kept)
+        .IsEquivalentTo([(new LearnedMessageName(name, OWNED_MESSAGE, TypeNameFormatter.Format(typeof(OwnedShipmentEvent))), 0)])
+        .Because("once, and before any row of it");
+    }
+
+    [Test]
+    public async Task AnEventUnderANameAndKeyNobodyHereHas_IsStoredSettledAsBeforeAsync() {
+      var harness = new Harness(hasAnyConsumer: true, catalog: [typeof(OwnedShipmentEvent)]);
+      var envelope = _envelope(lastHopService: OTHER_SERVICE);
+      envelope.Contract = new MessageContractStamp { Key = "shipments/unheard-of", Version = 1 };
+      var known = _envelope(lastHopService: OTHER_SERVICE);
+
+      await harness.DeliverBatchAsync((envelope, EnvelopeTypeNameHelper.Format("Shop.Shipments.Unheard, Shop.Contracts")), (known, _envelopeTypeOf<OwnedShipmentEvent>()));
+
+      await Assert.That(harness.ReasonFor(known.MessageId.Value)).IsNull();
+      await Assert.That(harness.Coordinator.Kept).IsEmpty();
+    }
+
+    /// <summary>
+    /// Two messages swapped names in the sender's build. Stored under its name, this one would be applied as the other, so it
+    /// goes to the dead letters, whole and with the reason, and the rest of the batch is stored.
+    /// </summary>
+    [Test]
+    public async Task AnEventUnderAnotherMessagesName_IsNotStored_AndIsGivenCustodyAsync() {
+      MessageContracts.Registered.RegisterKey(typeof(SwappedShipmentEvent), "shipments/swapped");
+      JsonContextRegistry.RegisterTypeName(TypeNameFormatter.Format(typeof(OwnedShipmentEvent)), typeof(OwnedShipmentEvent),
+        JsonContextRegistry.CreateCombinedOptions().TypeInfoResolver!);
+      var harness = new Harness(hasAnyConsumer: true, catalog: [typeof(OwnedShipmentEvent)]);
+      var (swapped, sound) = (_envelope(lastHopService: OTHER_SERVICE), _envelope(lastHopService: OTHER_SERVICE));
+      swapped.Contract = new MessageContractStamp { Key = "shipments/swapped", Version = 1 };
+
+      await harness.DeliverBatchAsync((swapped, _envelopeTypeOf<OwnedShipmentEvent>()), (sound, _envelopeTypeOf<OwnedShipmentEvent>()));
+
+      await Assert.That(harness.StoredIds).IsEquivalentTo([sound.MessageId.Value]);
+      var custody = harness.Coordinator.DeadLetterImports.Single();
+      await Assert.That(custody.MessageId).IsEqualTo(swapped.MessageId.Value);
+      await Assert.That(custody.BrokerReason).IsEqualTo(nameof(MessageFailureReason.WrittenByALaterVersion));
+      await Assert.That(custody.BrokerDescription).Contains("shipments/swapped").And.Contains(nameof(OwnedShipmentEvent));
+      await Assert.That(custody.EnvelopeJson).Contains(swapped.MessageId.Value.ToString());
+    }
+
+    private const string OWNED_MESSAGE = "shipments/owned";
+    private sealed record SwappedShipmentEvent;
+
+    /// <summary>
     /// #3374: a service that has no type for an event didn't write it, even in a namespace it owns (one it took over from a
     /// service still sending). Read as its own echo, it would never be handled.
     /// </summary>
@@ -505,6 +569,15 @@ namespace Whizbang.Core.Tests.Workers {
     private sealed class IdentifiedCoordinator : NoOpWorkCoordinator, IWorkCoordinator {
       public Guid LocalServiceId { get; init; }
       public int LocalServiceIdAsks { get; private set; }
+
+      /// <summary>#3375: each name kept, with how many rows were stored before it.</summary>
+      public List<(LearnedMessageName Name, int StoredBefore)> Kept { get; } = [];
+
+      public Task KeepLearnedMessageNamesAsync(IReadOnlyCollection<LearnedMessageName> names, CancellationToken cancellationToken = default) {
+        Kept.AddRange(names.Select(name => (name, StoredMessages.Count)));
+        return Task.CompletedTask;
+      }
+
       public Task<Guid> GetLocalServiceIdAsync(CancellationToken cancellationToken = default) {
         LocalServiceIdAsks++;
         return Task.FromResult(LocalServiceId);
