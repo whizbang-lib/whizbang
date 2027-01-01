@@ -21,7 +21,8 @@ using Whizbang.Core.Security.Attributes;
 namespace Whizbang.Core.Workers;
 
 /// <summary>
-/// Drains orphan inbox work from <see cref="IInboxChannelWriter"/>, fires the inbox lifecycle
+/// Dispatches every stored inbox row, on its first attempt and on each later one. It drains
+/// <see cref="IInboxChannelWriter"/>, invokes the message's receptors through the inbox lifecycle
 /// stages (Pre/Post Inbox Detached/Inline + PostAllPerspectives/PostLifecycle for events with no
 /// registered perspectives), and packages each item as a <see cref="HandlerCommitRequest"/>
 /// routed to <see cref="IInboxHandlerCommitChannel"/> (which the <see cref="InboxHandlerWorker"/>
@@ -29,11 +30,11 @@ namespace Whizbang.Core.Workers;
 /// </summary>
 /// <remarks>
 /// <para>
-/// This worker handles ORPHAN inbox messages — rows whose lease expired or whose original
-/// processing was interrupted. Live receive-from-transport flow stays in
-/// <c>TransportConsumerWorker</c> (which invokes the receptor and stores the inbox row in the
-/// same scope). When a row is later picked up by <see cref="ClaimWorker"/> and routed onto
-/// <see cref="IInboxChannelWriter"/>, it lands here for re-completion.
+/// This is the single place where a durable inbound message reaches its receptors.
+/// <c>TransportConsumerWorker</c> only stores a received batch and lets the transport acknowledge it.
+/// <see cref="ClaimWorker"/> then leases the stored rows' streams, <c>InboxDrainWorker</c> fetches the
+/// rows onto <see cref="IInboxChannelWriter"/>, and they are processed here. A row whose lease expired,
+/// or whose processing was interrupted or failed, is claimed again and takes the same path.
 /// </para>
 /// <para>
 /// MaxInboxAttempts purge: when configured, work whose <c>Attempts</c> meets or exceeds the
@@ -1978,9 +1979,8 @@ public sealed partial class InboxDispatchWorker : BackgroundService {
     }
     discardPolicy.RecordDiscard(
       gate: MessageDiscardGate.Inbox,
-      decision: decision,
-      payloadClrType: messageType,
-      additionalTags: new Dictionary<string, object?> { ["message_id"] = messageId });
+      decision: MessageDiscardPolicy.WithMessageId(decision, messageId),
+      payloadClrType: messageType);
     return true;
   }
 }

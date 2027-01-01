@@ -107,9 +107,9 @@ public sealed partial class BodyOffloadPostSerializeHook(
     }
 
     // Ledger the claim so the passive expiry sweep can find this blob by QUERY instead of a
-    // container listing. This is the database's only durable record of the blob: the claim
-    // envelope rides wh_outbox/wh_inbox, and those rows are deleted on completion. The store mints
-    // the key during upload, so the insert cannot precede the PUT — a crash in the gap between
+    // container listing. This is the database's only record of the blob: the claim envelope exists
+    // only on the wire, and the wh_outbox and wh_inbox rows hold the full body, never the claim. The
+    // store mints the key during upload, so the insert cannot precede the PUT: a crash in the gap between
     // them orphans one blob into the provider-side backstop's territory, which is recoverable.
     // Bookkeeping must never block dispatch: a failed insert is logged and the offload proceeds.
     var coordinator = _serviceProvider.GetService<Whizbang.Core.Messaging.IWorkCoordinator>();

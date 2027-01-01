@@ -359,6 +359,7 @@ public class OutboxPublishWorkerErrorPathTests {
     public int RecordDiscardCount { get; private set; }
     public MessageDiscardGate? RecordedGate { get; private set; }
     public IReadOnlyDictionary<string, object?>? RecordedTags { get; private set; }
+    public string? RecordedDetail { get; private set; }
     public MessageDiscardDecision EvaluateReceive(string payloadClrType, string topic, string subscription)
       => new(false, MessageDiscardReason.None);
     public MessageDiscardDecision EvaluateInbox(string payloadClrType)
@@ -371,6 +372,7 @@ public class OutboxPublishWorkerErrorPathTests {
       RecordDiscardCount++;
       RecordedGate = gate;
       RecordedTags = additionalTags;
+      RecordedDetail = decision.Detail;
     }
   }
 
@@ -855,7 +857,7 @@ public class OutboxPublishWorkerErrorPathTests {
   }
 
   [Test]
-  public async Task ShouldSkipOutboxPublish_PolicyDiscards_RecordsWithMessageIdTagAndReturnsTrueAsync() {
+  public async Task ShouldSkipOutboxPublish_PolicyDiscards_RecordsTheMessageIdInTheDetailAndReturnsTrueAsync() {
     var policy = new FakeDiscardPolicy(shouldDiscard: true);
     var messageId = Guid.CreateVersion7();
     var skip = OutboxPublishWorker.ShouldSkipOutboxPublish(
@@ -866,8 +868,10 @@ public class OutboxPublishWorkerErrorPathTests {
       .Because("Exactly one discard record per suppressed publish — the telemetry contract.");
     await Assert.That(policy.RecordedGate).IsEqualTo(MessageDiscardGate.Outbox)
       .Because("The discard must be attributed to the Outbox gate for the skipped-counter tags.");
-    await Assert.That(policy.RecordedTags!["message_id"]).IsEqualTo((object?)messageId)
-      .Because("The message_id tag lets operators trace which row was suppressed.");
+    await Assert.That(policy.RecordedTags).IsNull()
+      .Because("A tag that differs per message makes a metric series per message (#3446).");
+    await Assert.That(policy.RecordedDetail!).Contains(messageId.ToString())
+      .Because("The message id in the log line lets operators trace which row was suppressed.");
   }
 
   // ============================================================

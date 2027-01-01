@@ -1786,8 +1786,8 @@ public interface IWorkCoordinator {
 
   /// <summary>
   /// Records a transport body-offload claim in the ledger: the database's only record of an
-  /// offloaded blob once the message completes (the claim envelope rides <c>wh_outbox</c>/
-  /// <c>wh_inbox</c>, and those rows are deleted on completion). Written by the offload hook at
+  /// offloaded blob. The claim envelope exists only on the wire: the <c>wh_outbox</c> and
+  /// <c>wh_inbox</c> rows hold the full body, never the claim. Written by the offload hook at
   /// upload time; consumed by the passive expiry sweep, which is a query over this ledger instead
   /// of a container listing. Idempotent — at-least-once dispatch may replay the upload path.
   /// Default no-op: providers without a durable ledger fall back to store-side lifecycle rules.

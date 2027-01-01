@@ -715,9 +715,8 @@ public sealed partial class OutboxPublishWorker(
     }
     discardPolicy.RecordDiscard(
       gate: MessageDiscardGate.Outbox,
-      decision: decision,
-      payloadClrType: messageType,
-      additionalTags: new Dictionary<string, object?> { ["message_id"] = messageId });
+      decision: MessageDiscardPolicy.WithMessageId(decision, messageId),
+      payloadClrType: messageType);
     return true;
   }
 }

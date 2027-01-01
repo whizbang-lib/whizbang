@@ -153,6 +153,45 @@ public class InboxDispatchSkipGateTests {
     await Assert.That(skippedCount).IsEqualTo(1L);
   }
 
+  /// <summary>
+  /// Skips of one type are one metric series, however many messages are skipped (#3446). The counter keeps every series it
+  /// has seen for the life of the process, so a tag that differs per message grows memory and every export without bound.
+  /// The message id goes to the log line instead.
+  /// </summary>
+  [Test]
+  public async Task ShouldSkipInbox_ManyMessagesOfOneType_CountOnOneSeries_AndNameEachMessageInTheLogAsync() {
+    const int SKIPPED = 5;
+    var policyLogger = new RecordingLogger();
+    using var meter = new Meter("Whizbang.Tests.InboxDispatchSkipGateTests.OneSeries");
+    var policy = new MessageDiscardPolicy(registry: new TestRegistry(), logger: new TestLogger<MessageDiscardPolicy>(policyLogger), meter: meter, routingOptions: Options.Create(new RoutingOptions()), markerResolver: new EventMarkerResolver(NullMessageTypeCatalog.Instance), retired: Options.Create(new Whizbang.Core.Messaging.RetiredEventTypesOptions()), catalog: Whizbang.Core.NullMessageTypeCatalog.Instance);
+    var counted = new List<(long Value, string[] TagKeys)>();
+    using var listener = new MeterListener {
+      InstrumentPublished = (i, l) => { if (i.Meter == meter && i.Name == MessageDiscardPolicy.COUNTER_NAME) { l.EnableMeasurementEvents(i); } }
+    };
+    listener.SetMeasurementEventCallback<long>((_, value, tags, _) => {
+      // The declared gate series report at zero; only a series that counted a skip is of interest.
+      if (value == 0) { return; }
+      var keys = new List<string>();
+      foreach (var tag in tags) { keys.Add(tag.Key); }
+      counted.Add((value, [.. keys]));
+    });
+    listener.Start();
+    var messageIds = Enumerable.Range(1, SKIPPED).Select(n => new Guid(n, 0, 0, new byte[8])).ToArray();
+
+    foreach (var messageId in messageIds) {
+      await Assert.That(InboxDispatchWorker.ShouldSkipInbox(policy, "Test.Contracts.Foo", messageId)).IsTrue();
+    }
+    listener.RecordObservableInstruments();
+
+    await Assert.That(counted.Count).IsEqualTo(1)
+      .Because("a series per skipped message is never released");
+    await Assert.That(counted[0].Value).IsEqualTo(SKIPPED);
+    await Assert.That(counted[0].TagKeys).IsEquivalentTo(["gate", "reason", "payload_type"]);
+    for (var i = 0; i < SKIPPED; i++) {
+      await Assert.That(policyLogger.Entries[i].Message).Contains(messageIds[i].ToString());
+    }
+  }
+
   [Test]
   public async Task ShouldSkipInbox_TypeHasConsumer_ReturnsFalse_NoTelemetryAsync() {
     var registry = new TestRegistry { Consumed = { "Test.Contracts.Foo" } };
