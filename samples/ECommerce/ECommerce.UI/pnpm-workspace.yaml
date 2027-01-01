@@ -17,3 +17,6 @@ overrides:
   http-cache-semantics: '>=4.2.1'
   source-map-js: '>=1.2.2'
   '@modelcontextprotocol/sdk': '>=1.31.0'
+  # ws 7 comes with the SignalR client, ws 8 with the dev server; earlier ones can be made to run out of memory or stop.
+  'ws@7': '>=7.5.16 <8'
+  'ws@8': '>=8.23.4 <9'
