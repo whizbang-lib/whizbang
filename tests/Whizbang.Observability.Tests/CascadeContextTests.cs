@@ -153,7 +153,7 @@ public class CascadeContextTests {
       Payload = "captured",
       Hops = [
         new MessageHop {
-          Type = HopType.Current, ServiceInstance = ServiceInstanceInfo.Unknown, Timestamp = DateTimeOffset.UtcNow,
+          Type = HopType.Current, ServiceInstance = ServiceInstanceInfo.Unknown, Timestamp = DateTimeOffset.UnixEpoch,
           CorrelationId = correlation, CausationId = establishing
         }
       ],
@@ -178,7 +178,7 @@ public class CascadeContextTests {
       Payload = "anonymous",
       Hops = [
         new MessageHop {
-          Type = HopType.Current, ServiceInstance = ServiceInstanceInfo.Unknown, Timestamp = DateTimeOffset.UtcNow,
+          Type = HopType.Current, ServiceInstance = ServiceInstanceInfo.Unknown, Timestamp = DateTimeOffset.UnixEpoch,
           CorrelationId = correlation, CausationId = hopCausation
         }
       ],
