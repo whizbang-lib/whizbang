@@ -12,9 +12,10 @@ using Whizbang.Core.Workers;
 namespace Whizbang.Core.OperatingMode;
 
 /// <summary>
-/// Watches this instance's datastore (#2988). The first failed probe stops the instance pulling messages from the
-/// transport, because a message taken while nothing can be stored is a message that can be lost. Once every probe has
-/// failed for the fault window the instance enters <see cref="OperatingModes.DISCONNECTED"/>: new work is refused with the
+/// Watches this instance's datastore (#2988). A probe that proves it lost (nothing listens, no route, the server going
+/// down), or <see cref="DatastoreConnectionOptions.UnansweredProbes"/> in a row that go unanswered while nothing else is
+/// answered either, stops the instance pulling messages from the transport, because a message taken while nothing can be
+/// stored is a message that can be lost. Once it has been lost for the fault window the instance enters <see cref="OperatingModes.DISCONNECTED"/>: new work is refused with the
 /// reason, and readiness takes it out of traffic while liveness stays healthy, so the host is not restarted. Probing goes
 /// on throughout, and the first probe that is answered returns the instance to the mode it would otherwise be in.
 /// </summary>
@@ -23,6 +24,10 @@ namespace Whizbang.Core.OperatingMode;
 /// The state is this instance's own. It is never persisted and never sent as a request, so it neither reads as an
 /// operator's decision nor changes another instance. An instance cannot tell its own fault from a shared one: in a shared
 /// outage every instance disconnects.
+/// </para>
+/// <para>
+/// A busy datastore is not a lost one. The driver's probe does not wait for a connection of the service's pool, and a
+/// probe that goes unanswered while the instance's own statements are answered counts for nothing.
 /// </para>
 /// <para>
 /// Telling the operating state is separate from probing. A transition waits for Whizbang's gates and the application's
@@ -69,7 +74,13 @@ public sealed partial class DatastoreConnectionMonitor : BackgroundService, IDbM
   private DatastoreCondition _applied = DatastoreCondition.Connected;
   private bool _applying;
   private Task? _inFlight;
+  // The first of the probes now failing in a row: when, and how many there have been.
   private long _unreachableAt;
+  private DateTimeOffset _unreachableSince;
+  private int _unanswered;
+  private bool _asksAgainSoon;
+  private long _answersSeen;
+  private volatile bool _watching;
   private string _enteredFor = DatastoreFailureReasons.NONE;
 
   /// <summary>Creates the monitor.</summary>
@@ -121,6 +132,9 @@ public sealed partial class DatastoreConnectionMonitor : BackgroundService, IDbM
   /// <summary>How long the datastore must stay unreachable before the instance disconnects.</summary>
   public TimeSpan FaultWindow { get; }
 
+  /// <summary>Whether the datastore is being watched and has been asked at least once: <see cref="Condition"/> is then what was found.</summary>
+  public bool IsWatching => _watching;
+
   /// <summary>What the last probe found.</summary>
   public DatastoreCondition Condition {
     get {
@@ -153,12 +167,17 @@ public sealed partial class DatastoreConnectionMonitor : BackgroundService, IDbM
       while (true) {
         _suspicion.Consume();
         var probedAt = _time.GetTimestamp();
+        if (_unanswered == 0) {
+          // What was answered before a probe says nothing about it; within a run of unanswered ones, everything since the first does.
+          _answersSeen = probe.AnswersSeen;
+        }
         var failure = await _probeAsync(probe, stoppingToken).ConfigureAwait(false);
         if (stoppingToken.IsCancellationRequested) {
           // A probe the stop cut short says nothing about the datastore.
           return;
         }
-        var condition = _record(failure);
+        var condition = _record(failure, probe.AnswersSeen);
+        _watching = true;
         wakes.StartTimeout(_untilNextProbe(condition));
         Probed(condition);
         var wake = await wakes.WaitAsync().ConfigureAwait(false);
@@ -167,6 +186,7 @@ public sealed partial class DatastoreConnectionMonitor : BackgroundService, IDbM
         }
       }
     } finally {
+      _watching = false;
       _connection.Suspected -= _suspicion.Set;
       _availability.AvailabilityChanged -= _onAvailabilityChanged;
     }
@@ -188,6 +208,9 @@ public sealed partial class DatastoreConnectionMonitor : BackgroundService, IDbM
   }
 
   private TimeSpan _untilNextProbe(DatastoreCondition condition) {
+    if (_asksAgainSoon) {
+      return _options.MinProbeSpacing;
+    }
     if (condition.Reachable) {
       return _options.ProbeInterval;
     }
@@ -224,21 +247,35 @@ public sealed partial class DatastoreConnectionMonitor : BackgroundService, IDbM
     await probe.ProbeAsync(either.Token).ConfigureAwait(false);
   }
 
-  private DatastoreCondition _record(Exception? failure) {
+  private DatastoreCondition _record(Exception? failure, long answersSeen) {
     var before = Condition;
+    // A probe that went unanswered while the instance's own statements were answered met a busy datastore, not a lost one.
+    var othersAnswered = answersSeen != _answersSeen;
+    _asksAgainSoon = false;
+    var reason = failure is null ? null : DatastoreFailureReasons.Of(failure);
     DatastoreCondition after;
-    if (failure is null) {
+    if (reason is null || (othersAnswered && !DatastoreFailureReasons.IsConclusive(reason))) {
       after = DatastoreCondition.Connected;
+      _unanswered = 0;
+      if (failure is not null) {
+        LogBusy(_logger, failure);
+      }
     } else {
-      var reason = DatastoreFailureReasons.Of(failure);
-      if (before.Reachable) {
+      if (_unanswered++ == 0) {
         _unreachableAt = _time.GetTimestamp();
+        _unreachableSince = _time.GetUtcNow();
+      }
+      if (before.Reachable && !DatastoreFailureReasons.IsConclusive(reason) && _unanswered < _options.UnansweredProbes) {
+        // Nothing proves it yet, and nothing else was answered either: asked again at once rather than acted on.
+        LogUnanswered(_logger, failure, reason, _unanswered, _options.UnansweredProbes);
+        _asksAgainSoon = true;
+        return before;
       }
       after = new DatastoreCondition(
         Reachable: false,
         Disconnected: before.Disconnected || _time.GetElapsedTime(_unreachableAt) >= FaultWindow,
         reason,
-        before.Since ?? _time.GetUtcNow());
+        _unreachableSince);
     }
     lock (_lock) {
       _condition = after;
@@ -361,6 +398,14 @@ public sealed partial class DatastoreConnectionMonitor : BackgroundService, IDbM
   [LoggerMessage(EventId = 4, Level = LogLevel.Information,
     Message = "The datastore answers again after {UnreachableFor} (last reason {Reason}); this instance takes work again")]
   static partial void LogReachable(ILogger logger, TimeSpan unreachableFor, string reason);
+
+  [LoggerMessage(EventId = 6, Level = LogLevel.Debug,
+    Message = "The datastore's probe went unanswered while this instance's own statements were answered: it is busy, not lost")]
+  static partial void LogBusy(ILogger logger, Exception exception);
+
+  [LoggerMessage(EventId = 7, Level = LogLevel.Information,
+    Message = "The datastore's probe went unanswered ({Reason}, {Unanswered} of {Limit} in a row); it is asked again before anything is done")]
+  static partial void LogUnanswered(ILogger logger, Exception? exception, string reason, int unanswered, int limit);
 
   [LoggerMessage(EventId = 5, Level = LogLevel.Warning,
     Message = "The operating state could not be brought in line with the datastore's connection; it is tried again after the next probe")]

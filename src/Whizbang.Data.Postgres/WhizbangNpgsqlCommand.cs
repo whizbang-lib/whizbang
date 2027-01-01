@@ -143,7 +143,7 @@ public sealed class WhizbangNpgsqlCommand : NpgsqlCommand {
   public override int ExecuteNonQuery() {
     _open();
     try {
-      return base.ExecuteNonQuery();
+      return _answered(base.ExecuteNonQuery());
     } catch (PostgresException failure) when (ReadOnlySessionHeal.Applies(failure, Connection!)) {
       return ReadOnlySessionHeal.Retry(this, failure, static retry => retry.ExecuteNonQuery());
     }
@@ -153,7 +153,7 @@ public sealed class WhizbangNpgsqlCommand : NpgsqlCommand {
   public override async Task<int> ExecuteNonQueryAsync(CancellationToken cancellationToken) {
     await _openAsync(cancellationToken).ConfigureAwait(false);
     try {
-      return await base.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+      return _answered(await base.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false));
     } catch (PostgresException failure) when (ReadOnlySessionHeal.Applies(failure, Connection!)) {
       return await ReadOnlySessionHeal.RetryAsync(this, failure, static (retry, ct) => retry.ExecuteNonQueryAsync(ct), cancellationToken)
         .ConfigureAwait(false);
@@ -164,7 +164,7 @@ public sealed class WhizbangNpgsqlCommand : NpgsqlCommand {
   public override object? ExecuteScalar() {
     _open();
     try {
-      return base.ExecuteScalar();
+      return _answered(base.ExecuteScalar());
     } catch (PostgresException failure) when (ReadOnlySessionHeal.Applies(failure, Connection!)) {
       return ReadOnlySessionHeal.Retry(this, failure, static retry => retry.ExecuteScalar());
     }
@@ -174,7 +174,7 @@ public sealed class WhizbangNpgsqlCommand : NpgsqlCommand {
   public override async Task<object?> ExecuteScalarAsync(CancellationToken cancellationToken) {
     await _openAsync(cancellationToken).ConfigureAwait(false);
     try {
-      return await base.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false);
+      return _answered(await base.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false));
     } catch (PostgresException failure) when (ReadOnlySessionHeal.Applies(failure, Connection!)) {
       return await ReadOnlySessionHeal.RetryAsync(this, failure, static (retry, ct) => retry.ExecuteScalarAsync(ct), cancellationToken)
         .ConfigureAwait(false);
@@ -185,7 +185,7 @@ public sealed class WhizbangNpgsqlCommand : NpgsqlCommand {
   protected override DbDataReader ExecuteDbDataReader(CommandBehavior behavior) {
     _open();
     try {
-      return base.ExecuteDbDataReader(behavior);
+      return _answered(base.ExecuteDbDataReader(behavior));
     } catch (PostgresException failure) when (ReadOnlySessionHeal.Applies(failure, Connection!)) {
       return ReadOnlySessionHeal.Retry(this, failure, retry => retry.ExecuteReader(behavior));
     }
@@ -195,7 +195,7 @@ public sealed class WhizbangNpgsqlCommand : NpgsqlCommand {
   protected override async Task<DbDataReader> ExecuteDbDataReaderAsync(CommandBehavior behavior, CancellationToken cancellationToken) {
     await _openAsync(cancellationToken).ConfigureAwait(false);
     try {
-      return await base.ExecuteDbDataReaderAsync(behavior, cancellationToken).ConfigureAwait(false);
+      return _answered(await base.ExecuteDbDataReaderAsync(behavior, cancellationToken).ConfigureAwait(false));
     } catch (PostgresException failure) when (ReadOnlySessionHeal.Applies(failure, Connection!)) {
       return await ReadOnlySessionHeal.RetryAsync(this, failure, (retry, ct) => retry.ExecuteReaderAsync(behavior, ct), cancellationToken)
         .ConfigureAwait(false);
@@ -209,6 +209,12 @@ public sealed class WhizbangNpgsqlCommand : NpgsqlCommand {
       Connection?.Dispose();
     }
     base.Dispose(disposing);
+  }
+
+  // The server answered: what tells a busy server from a lost one when the datastore's probe goes unanswered (#2988).
+  private TResult _answered<TResult>(TResult result) {
+    OperatingMode.PostgresAnswers.Count(Connection!);
+    return result;
   }
 
   // A command made from a data source opens its connection as it first runs, as Npgsql's data source command does.

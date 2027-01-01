@@ -21,6 +21,12 @@ public interface IDatastoreProbe {
   /// <param name="cancellationToken">Canceled at the probe's timeout, and when the host stops.</param>
   /// <returns>A task that completes when the datastore answered.</returns>
   Task ProbeAsync(CancellationToken cancellationToken);
+
+  /// <summary>
+  /// How many statements the datastore has answered this process so far, the probe's own included. A probe that goes
+  /// unanswered while this moves met a busy datastore, not a lost one. A probe that cannot tell leaves it at zero.
+  /// </summary>
+  long AnswersSeen => 0;
 }
 
 /// <summary>
@@ -65,6 +71,15 @@ public static class DatastoreFailureReasons {
     CONNECTION_REFUSED, CONNECT_TIMEOUT, HOST_UNREACHABLE, AUTHENTICATION_FAILED, POOL_EXHAUSTED, SERVER_OVERLOADED,
     SERVER_SHUTTING_DOWN, CONNECTION_LOST, OTHER,
   ];
+
+  /// <summary>
+  /// Whether <paramref name="reason"/> alone proves that the datastore cannot be reached: nothing listens, no route leads
+  /// to it, or the server says it is going down or not up yet. Every other reason (a timeout, no connection to give, a
+  /// dropped session, refused credentials) is also what a busy datastore, or one session of a healthy one, looks like.
+  /// </summary>
+  /// <param name="reason">One of <see cref="All"/>.</param>
+  /// <returns>Whether it is conclusive.</returns>
+  public static bool IsConclusive(string reason) => reason is CONNECTION_REFUSED or HOST_UNREACHABLE or SERVER_SHUTTING_DOWN;
 
   /// <summary>
   /// The reason an exception stands for, read from the SQLSTATE and the socket error anywhere in it, outermost first.
@@ -127,15 +142,23 @@ public sealed class DatastoreConnectionOptions {
   public TimeSpan ProbeTimeout { get; set; } = TimeSpan.FromSeconds(5);
 
   /// <summary>
-  /// The shortest time between two probes when the instance's own work reports a failure and asks for one early. Default
-  /// one second.
+  /// The shortest time between two probes when the instance's own work reports a failure and asks for one early, and the
+  /// time to the next probe after one that went unanswered and proved nothing. Default one second.
   /// </summary>
   public TimeSpan MinProbeSpacing { get; set; } = TimeSpan.FromSeconds(1);
 
   /// <summary>
+  /// How many probes in a row must go unanswered before the datastore counts as unreachable, when nothing proves it (a
+  /// timeout, a dropped session, no connection to give). Each is made <see cref="MinProbeSpacing"/> after the last, and
+  /// none counts while the instance's own statements are answered. A refused connection, an unreachable host or a server
+  /// that is shutting down counts at once. Default three.
+  /// </summary>
+  public int UnansweredProbes { get; set; } = 3;
+
+  /// <summary>
   /// How long the datastore must stay unreachable, measured from the first failed probe, before the instance enters
   /// Disconnected. Null, the default, uses the health checks' window (<c>Whizbang:Health:FaultAfter</c>, 30 seconds), so
-  /// the mode and readiness agree. Pulling messages stops at the first failed probe, whatever this is.
+  /// the mode and readiness agree. Pulling messages stops as soon as the datastore counts as unreachable, whatever this is.
   /// </summary>
   public TimeSpan? FaultWindow { get; set; }
 }
@@ -153,6 +176,10 @@ public sealed class DatastoreConnectionOptionsValidator : IValidateOptions<Datas
     _positive(failures, nameof(options.ProbeTimeout), options.ProbeTimeout);
     _notNegative(failures, nameof(options.MinProbeSpacing), options.MinProbeSpacing);
     _notNegative(failures, nameof(options.FaultWindow), options.FaultWindow ?? TimeSpan.Zero);
+    if (options.UnansweredProbes < 1) {
+      failures.Add(string.Create(CultureInfo.InvariantCulture,
+        $"{DatastoreConnectionOptions.SECTION}:{nameof(options.UnansweredProbes)} must be at least one; it is {options.UnansweredProbes}."));
+    }
     return failures.Count == 0 ? ValidateOptionsResult.Success : ValidateOptionsResult.Fail(failures);
   }
 
