@@ -225,6 +225,20 @@ public partial class VerifiedPlacementSqlTests {
   }
 
   [Test]
+  public async Task Archive_OfAPlacedEvent_FromAnOriginNothingAuditsAnyMore_WaitsForItsEpochToClose_NotForTheSealAsync() {
+    await using var conn = await _openAsync();
+    var (origin, ids) = await _placedInEpochTwoAsync(conn, 1, sealedThrough: 0);
+    await _execAsync(conn, $"DELETE FROM wh_integrity_known_origins; UPDATE wh_digest_epoch_frontiers SET closed_through_epoch = 1 WHERE origin_service_id = '{origin}'");
+
+    await Assert.That(await _archiveStreamOfAsync(conn, ids[0])).IsEqualTo(AWAITING_SEAL)
+      .Because("as a positioned event does, it waits until its lane's frontier has passed its epoch");
+
+    await _execAsync(conn, $"UPDATE wh_digest_epoch_frontiers SET closed_through_epoch = 2 WHERE origin_service_id = '{origin}'");
+    await Assert.That(await _archiveStreamOfAsync(conn, ids[0])).IsEqualTo(ARCHIVED)
+      .Because("a seal nothing audits never advances, so it holds nothing (560)");
+  }
+
+  [Test]
   public async Task Archive_OfAPlacedEvent_WhoseEpochsRefoldIsQueued_WaitsForTheQueueAsync() {
     await using var conn = await _openAsync();
     var (origin, ids) = await _placedInEpochTwoAsync(conn, 1);

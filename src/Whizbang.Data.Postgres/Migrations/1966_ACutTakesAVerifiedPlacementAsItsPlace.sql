@@ -61,6 +61,7 @@
 -- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/VerifiedPlacementSqlTests.Cut.cs:Archive_OfAReceivedEventWithNoPositionAndNoPlacement_StillWaits_AloneOrBesideAPlacedOneAsync</tests>
 -- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/VerifiedPlacementSqlTests.Cut.cs:Archive_OfAPlacedEvent_WhoseEpochIsStillOpen_WaitsForItToCloseAsync</tests>
 -- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/VerifiedPlacementSqlTests.Cut.cs:Archive_OfAPlacedEvent_WaitsUntilTheSealIsPastItsWholeEpoch_AndIsDueOnceItIsAsync</tests>
+-- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/VerifiedPlacementSqlTests.Cut.cs:Archive_OfAPlacedEvent_FromAnOriginNothingAuditsAnyMore_WaitsForItsEpochToClose_NotForTheSealAsync</tests>
 -- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/VerifiedPlacementSqlTests.Cut.cs:Archive_OfAPlacedEvent_WhoseEpochsRefoldIsQueued_WaitsForTheQueueAsync</tests>
 -- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/VerifiedPlacementSqlTests.Cut.cs:Archive_OfAnEventThatLostItsPlacement_WaitsAgainAsync</tests>
 -- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/VerifiedPlacementSqlTests.Cut.cs:ACutWithTheGateOff_OfAnEventPlacedUnderAnotherEpochWidth_CarriesItUnplacedAsync</tests>
