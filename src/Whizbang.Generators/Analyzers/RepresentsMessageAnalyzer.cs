@@ -92,7 +92,10 @@ public class RepresentsMessageAnalyzer : DiagnosticAnalyzer {
     }
     context.Options.AnalyzerConfigOptionsProvider.GlobalOptions.TryGetValue(MessageContractAnalyzer.PROJECT_FOLDER_PROPERTY, out var projectFolder);
     var set = MessageContractLockSet.Read(
-      context.Options.AdditionalFiles.Select(file => new KeyValuePair<string, string>(file.Path, file.GetText(context.CancellationToken)?.ToString() ?? "")),
+      // One lock can come more than one way: a copy kept here, and the library's own.
+      context.Options.AdditionalFiles.Where(file => MessageContractPaths.IsSendersLockPath(file.Path, projectFolder))
+        .Select(file => new KeyValuePair<string, string>(file.Path, file.GetText(context.CancellationToken)?.ToString() ?? ""))
+        .GroupBy(static file => file.Value, StringComparer.Ordinal).Select(static same => same.First()),
       path => MessageContractPaths.IsSendersLockPath(path, projectFolder));
     foreach (var unusable in set.Unusable) {
       context.ReportDiagnostic(MessageContractAnalyzer.DiagnosticOf(unusable));

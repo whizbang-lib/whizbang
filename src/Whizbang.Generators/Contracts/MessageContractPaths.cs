@@ -49,10 +49,10 @@ public static class MessageContractPaths {
 
   /// <summary>
   /// Whether <paramref name="path"/> is a lock of a message the project reads as a type of its own: a copy kept in
-  /// <c>.whizbang/represented</c>, or the sender's own file in another project.
+  /// <c>.whizbang/represented</c>, the sender's own file in another project, or the one a library's package brings.
   /// </summary>
   public static bool IsSendersLockPath(string path, string? projectFolder) =>
-    _isVersionFileIn("represented", path) || (IsLockPath(path) && !IsOwnLockPath(path, projectFolder));
+    _isVersionFileIn("represented", path) || _isVersionFileIn("contracts", path, PACKAGED) || (IsLockPath(path) && !IsOwnLockPath(path, projectFolder));
 
   /// <summary>Whether <paramref name="path"/> is a message contract lock file.</summary>
   public static bool IsLockPath(string path) => _isVersionFileIn("contracts", path);
@@ -61,9 +61,12 @@ public static class MessageContractPaths {
   public static bool IsRemovalPath(string path) =>
     path.Replace('\\', '/').Split('/') is [.., ".whizbang", "contracts", { Length: > 0 }, MessageContractRemoval.FILE];
 
+  // Where a package has them. NuGet leaves folders out whose names start with a dot.
+  private const string PACKAGED = "whizbang";
+
   // .whizbang/<kind>/<message>/v<n>.json, wherever the project is.
-  private static bool _isVersionFileIn(string kind, string path) =>
-    path.Replace('\\', '/').Split('/') is [.., ".whizbang", var folder, { Length: > 0 }, var file] && folder == kind && _isVersionFile(file);
+  private static bool _isVersionFileIn(string kind, string path, string root = ".whizbang") =>
+    path.Replace('\\', '/').Split('/') is [.., var at, var folder, { Length: > 0 }, var file] && at == root && folder == kind && _isVersionFile(file);
 
   private static bool _isVersionFile(string file) {
     const string extension = ".json";

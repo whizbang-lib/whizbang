@@ -90,10 +90,12 @@ public class MessageContractAnalyzer : DiagnosticAnalyzer {
       context.ReportDiagnostic(Diagnostic.Create(DiagnosticDescriptors.MessageContractLockModeUnknown, Location.None, asked));
       return;
     }
+    options.TryGetValue(PROJECT_FOLDER_PROPERTY, out var projectFolder);
+    // Its own only: every library the project references brings its locks too.
     var files = context.Options.AdditionalFiles
+      .Where(file => MessageContractPaths.IsOwnLockPath(file.Path, projectFolder) || MessageContractPaths.IsRemovalPath(file.Path) || PinnedTypeLedger.IsLedgerPath(file.Path))
       .Select(file => new KeyValuePair<string, string>(file.Path, file.GetText(context.CancellationToken)?.ToString() ?? ""))
       .ToList();
-    options.TryGetValue(PROJECT_FOLDER_PROPERTY, out var projectFolder);
     var set = MessageContractLockSet.Read(files, path => MessageContractPaths.IsOwnLockPath(path, projectFolder));
     foreach (var unusable in set.Unusable) {
       context.ReportDiagnostic(DiagnosticOf(unusable));

@@ -239,6 +239,25 @@ public class WhizbangWriteContractLocks : Task {
     </Task>
   </UsingTask>
 
+  <!-- A library's locks go where it goes (#3375). Its package carries them in whizbang/contracts (NuGet leaves folders out
+       whose names start with a dot), and a project reference leads to them where they are. They describe messages this
+       project may read as types of its own (WHIZ233), removed ones included, and are never taken for its own. -->
+  <ItemGroup Condition="'$(WhizbangContractLocks)' != 'false' And '$(IsPackable)' != 'false'">
+    <None Include="$(MSBuildProjectDirectory)/.whizbang/contracts/**/*.json" Pack="true" PackagePath="whizbang/contracts/%(RecursiveDir)%(Filename)%(Extension)" Visible="false" />
+  </ItemGroup>
+
+  <Target Name="WhizbangFindLibraryContracts" BeforeTargets="CoreCompile" DependsOnTargets="ResolveReferences" Condition="'$(WhizbangContractLocks)' != 'false'">
+    <ItemGroup>
+      <_WhizbangLibraryContracts Include="@(ReferencePath->'%(MSBuildSourceProjectFile)')" Condition="'%(ReferencePath.ReferenceSourceTarget)' == 'ProjectReference'" />
+      <_WhizbangLibraryFolder Include="@(_WhizbangLibraryContracts->'%(RootDir)%(Directory).whizbang/contracts')" />
+      <!-- The package's folder, from lib/<framework>/<assembly> in it. -->
+      <_WhizbangLibraryFolder Include="@(ReferencePath->'%(RootDir)%(Directory)../../whizbang/contracts')" Condition="'%(ReferencePath.NuGetPackageId)' != ''" />
+    </ItemGroup>
+    <ItemGroup>
+      <AdditionalFiles Include="%(_WhizbangLibraryFolder.Identity)/*/v*.json" />
+    </ItemGroup>
+  </Target>
+
   <!-- The check has to run and leave its log, whatever the project's own settings say and however little changed. -->
   <Target Name="WhizbangPrepareContractLocks" BeforeTargets="CoreCompile" Condition="'$(WhizbangLockContracts)' != '' And '$(DesignTimeBuild)' != 'true'">
     <PropertyGroup>

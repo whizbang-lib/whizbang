@@ -284,8 +284,8 @@ public class ContractLockBuildTests {
     using var sales = await ContractLockProject.CreateAsync(CART);
     await sales.BuildAsync("new");
     var lockFile = Path.Combine(sales.Locks, "Shop.Cart", "v1.json");
-    const string reads = "[RepresentsMessage(\"Shop.Cart\")] public record Mine([property: StreamId] Guid Id, decimal Total) : IEvent;";
-    const string cannot = "[RepresentsMessage(\"Shop.Cart\")] public record Mine([property: StreamId] Guid Id, int Total) : IEvent;";
+    const string reads = "[RepresentsMessage(\"Shop.Cart, App\")] public record Mine([property: StreamId] Guid Id, decimal Total) : IEvent;";
+    const string cannot = "[RepresentsMessage(\"Shop.Cart, App\")] public record Mine([property: StreamId] Guid Id, int Total) : IEvent;";
     using var shipping = await ContractLockProject.CreateAsync(PAY + reads);
     var copy = Path.Combine(shipping.Folder, ".whizbang", "represented", "Shop.Cart", "v1.json");
     Directory.CreateDirectory(Path.GetDirectoryName(copy)!);
