@@ -45,8 +45,14 @@ public partial class PerspectiveRewindLoopTests {
 
   private const string TRAIL = "SELECT COALESCE((SELECT data->>'Trail' FROM wh_per_item_trail__store WHERE id = @id), '(no row)')";
 
+  /// <remarks>
+  /// The same history already in its new types is the control: whatever the converted one does that this doesn't is the
+  /// conversion's.
+  /// </remarks>
   [Test]
-  public async Task ConvertedEvents_FoldIntoTheSameRow_Live_Rewound_AndRebuiltAsync() {
+  [Arguments(false)]
+  [Arguments(true)]
+  public async Task ConvertedEvents_FoldIntoTheSameRow_Live_Rewound_AndRebuiltAsync(bool converted) {
     var ct = CancellationToken.None;
     var streamId = (Guid)TrackedGuid.New();
     await using var pipeline = _composePipeline(new RewindCountingLogger(), snapshots: false, new LegacyItemConverter());
@@ -64,6 +70,11 @@ public partial class PerspectiveRewindLoopTests {
       new LegacyItemEvent { StreamId = streamId, Kind = "completed" },
     ];
 
+    if (!converted) {
+      var converter = new LegacyItemConverter();
+      events = [.. events.Select(e => converter.CanUpcast(e) ? converter.Upcast(e) : e)];
+    }
+
     await pipeline.CommitEventsAsync(conn, streamId, [.. events.Select((e, i) => (i == 0 ? first : Guid.CreateVersion7(_minted.AddSeconds(i)), e))], ct);
     await Assert.That(await _scalarAsync<long>(conn,
       "SELECT count(*) FROM wh_perspective_events WHERE event_id = @id AND perspective_name LIKE '%ItemTrailPerspective'", first, ct))
@@ -76,7 +87,7 @@ public partial class PerspectiveRewindLoopTests {
     await Assert.That(await _scalarAsync<decimal>(conn, "SELECT (data->>'Amount')::numeric FROM wh_per_order WHERE id = @id", streamId, ct))
       .IsEqualTo(7m).Because("another perspective applies what the converter made of this one");
     await Assert.That(await _workIdsAsync(conn, streamId, ct)).IsEmpty().Because("a row with nothing to apply is completed, not leased forever");
-    await Assert.That(pipeline.RunnerRewinds.Count).IsEqualTo(0);
+    await Assert.That(pipeline.RunnerRewinds.Count).IsEqualTo(0).Because("nothing arrived out of order; the runners logged:\n" + pipeline.RunnerRewinds.Warnings);
 
     // Rewound from its first event, a converted one.
     await _executeAsync(conn, "UPDATE wh_perspective_cursors SET status = status | 32, rewind_flagged_at = NOW(), rewind_first_flagged_at = NOW(), "
