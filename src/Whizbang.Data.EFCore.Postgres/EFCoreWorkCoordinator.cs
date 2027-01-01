@@ -7162,6 +7162,8 @@ public class EFCoreWorkCoordinator<TDbContext>(
   /// records are left out as every digest leaves them out (#1554), since the origin need not store what a subscriber does.
   /// Ephemeral events stay INCLUDED, reaped or not: the consumer received them live and counts them too.
   /// </summary>
+  /// <remarks>This decides what the publisher takes for news. Counting anything received brings back two idle services
+  /// keeping each other sending: ai-docs/quiet-when-idle.md, rule 4.</remarks>
   private static async Task<List<CheckpointBucket>> _countWrittenHereAsync(
       Npgsql.NpgsqlConnection conn, string schema, long from, long to, long floor, CancellationToken cancellationToken) {
     await using var count = conn.CreateCoordinatorCommand();

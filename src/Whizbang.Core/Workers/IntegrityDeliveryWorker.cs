@@ -174,6 +174,7 @@ public sealed partial class IntegrityDeliveryWorker(
   /// #3497: after the deliveries, confirms the pending gaps whose origin sent no checkpoint for an interval. Here because the
   /// drain is where a received checkpoint confirms them: on the maintainer, admitted by the idle gate, one thing at a time.
   /// A failure is logged and the pass stands; the gaps are kept and the next interval looks again.
+  /// See ai-docs/quiet-when-idle.md, "When a checkpoint goes out", before making it depend on a received checkpoint.
   /// </summary>
   private async Task _recheckPendingGapsAsync(MaintenanceLaneScope pass, CancellationToken cancellationToken) {
     try {

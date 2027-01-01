@@ -118,6 +118,7 @@ public sealed partial class IntegrityCheckpointWorker(
     // first after a start, then once CheckpointHeartbeatMinutes passed since the last one sent.
     // #3497: the watermark is no sign of that. It also rises over what this service received, checkpoints included, and
     // answering each received checkpoint with one of its own kept a whole fleet of idle services sending every minute.
+    // Receiving is not changing: see ai-docs/quiet-when-idle.md, rule 4, before reading anything else as news here.
     var now = _time.GetUtcNow();
     if (buckets.Count == 0 && _lastSentAt is { } lastSent && now - lastSent < TimeSpan.FromMinutes(_options.CheckpointHeartbeatMinutes)) {
       await _reportStaleOriginsAsync(scope.ServiceProvider, coordinator, now, cancellationToken).ConfigureAwait(false);

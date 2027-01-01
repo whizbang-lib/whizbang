@@ -76,6 +76,8 @@ public sealed partial class IntegrityCheckpointReceptor {
     }
   }
 
+  // Why the consumer looks again itself rather than the origin sending more: ai-docs/quiet-when-idle.md, "When a checkpoint
+  // goes out". Without this, a gap in the last window of an origin gone quiet waits for its heartbeat.
   private async Task _recheckDueAsync(Collaborators on, DateTimeOffset now, CancellationToken cancellationToken) {
     // #2362: no message of the origin is at hand to compare rules with, so the pair's last verdict stands. A halted pair
     // keeps its gaps, as a checkpoint leaves them.
