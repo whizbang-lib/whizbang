@@ -56,7 +56,10 @@
     { "name": "wh_unsequenced_digest_changes", "order": "change_id", "scrub": { "scope_tenant": "tenant", "event_type": "type" } },
     { "name": "wh_unsequenced_digest_totals", "order": "origin_service_id, scope_tenant, event_type", "scrub": { "scope_tenant": "tenant", "event_type": "type" } },
     { "name": "wh_carried_slots", "order": "lane, stream_id, slot_group, slot_key", "scrub": { "slot_group": "type", "slot_key": "key" }, "churn": ["carried_at"] },
-    { "name": "wh_unplaced_carried_events", "order": "event_id", "scrub": { "scope_tenant": "tenant", "event_type": "type" } },
+    {
+      "name": "wh_unplaced_carried_events", "order": "event_id",
+      "scrub": { "scope_tenant": "tenant", "event_type": "type", "placement_reason": "keep" }, "churn": ["placement_request_id"]
+    },
     { "name": "wh_archived_carried_candidates", "order": "event_id", "scrub": { "scope_tenant": "tenant", "event_type": "type" } },
     { "name": "wh_message_deduplication", "order": "message_id", "churn": ["first_seen_at", "observation_count"] },
     {
