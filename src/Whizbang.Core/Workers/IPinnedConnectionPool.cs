@@ -40,6 +40,10 @@ public interface IPinnedConnectionPool {
   /// <param name="workerType">CLR type of the calling background worker. Used to determine eligibility and to tag pool metrics.</param>
   /// <param name="cancellationToken">Caller cancellation. Honored both by the borrow-wait and by any underlying connection-open round-trip.</param>
   /// <returns>The borrow handle. Dispose to return the connection to the pool.</returns>
-  /// <exception cref="OperationCanceledException">The borrow timed out or the supplied <paramref name="cancellationToken"/> fired before a connection became available.</exception>
+  /// <exception cref="OperationCanceledException">The supplied <paramref name="cancellationToken"/> fired before a connection became available.</exception>
+  /// <exception cref="TimeoutException">
+  /// The borrow reached <see cref="WhizbangPinnedPoolOptions.BorrowTimeoutMilliseconds"/>. Never a cancellation (#3445): a
+  /// worker that takes a cancellation for its own stop would end for the life of the process.
+  /// </exception>
   ValueTask<IBorrowedConnection> TryPinForAsync(Type workerType, CancellationToken cancellationToken);
 }

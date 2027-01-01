@@ -335,8 +335,10 @@ public sealed partial class BatchFlusher<T> : IAsyncDisposable, IQueuedWriteFlus
   /// re-claimed afterwards, which is how one transient timeout turned into lease churn under a bulk
   /// import. The flush is idempotent by contract, so retrying after a partial success is safe. Only
   /// after <see cref="BatchFlusherOptions.MaxFlushAttempts"/> consecutive failures is the batch
-  /// dropped, at Error, with the consequence named.
+  /// dropped, at Error, with the consequence named. A cancellation is a stop only when the flusher's own token is
+  /// canceled; any other one is a failed flush (#3445), or one wait given up on inside a flush would end the loop.
   /// </summary>
+  /// <tests>tests/Whizbang.Core.Component.Tests/Workers/BatchFlusherRetryTests.cs:FlushIsCanceledWithoutAStop_RetriesTheBatch_AndFlushesTheNextOneAsync</tests>
   private async Task _flushWithRetryAsync(List<T> batch, CancellationToken ct) {
     var maxAttempts = Math.Max(1, _options.MaxFlushAttempts);
     var attempts = 0;
@@ -347,7 +349,7 @@ public sealed partial class BatchFlusher<T> : IAsyncDisposable, IQueuedWriteFlus
         FlushCallCount++;
         ItemsFlushed += batch.Count;
         return;
-      } catch (OperationCanceledException) {
+      } catch (OperationCanceledException) when (ct.IsCancellationRequested) {
         throw;
       } catch (Exception ex) {
         if (attempts >= maxAttempts) {
