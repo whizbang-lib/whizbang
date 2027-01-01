@@ -130,16 +130,16 @@ public sealed class EventUpcasterPipeline {
   /// <param name="contract">The version it was written as, or null when that isn't known.</param>
   /// <returns>The upcasted event (or the same instance when nothing matched).</returns>
   public IEvent Apply(IEvent @event, Whizbang.Core.Observability.MessageContractStamp? contract) {
-    if (contract?.Version == 0) {
-      return @event;
-    }
     ArgumentNullException.ThrowIfNull(@event);
 
     var current = @event;
+    var version = contract;
     // Where is lazy, so each upcaster is asked about the event as it stands after the ones before it.
-    foreach (var upcaster in _upcasters.Where(u => u.CanUpcast(current))) {
+    foreach (var upcaster in _upcasters.Where(u => u.CanUpcast(current, version))) {
       current = upcaster.Upcast(current);
       ArgumentNullException.ThrowIfNull(current);
+      // What an upcaster makes is what this build's type is, so the next one isn't told of the version it replaced.
+      version = MessageContracts.Registered.StampOf(current.GetType());
     }
     return current;
   }
