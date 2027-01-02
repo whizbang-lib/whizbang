@@ -68,7 +68,7 @@ public class PostAllPerspectivesTests {
     workerOptions.CurrentValue.PerspectiveBatchSize = 1;
 
     var command = new MockBatchTestCommand {
-      StreamId = Guid.NewGuid(),
+      StreamId = Guid.CreateVersion7(),
       NoiseEventCount = 50
     };
 

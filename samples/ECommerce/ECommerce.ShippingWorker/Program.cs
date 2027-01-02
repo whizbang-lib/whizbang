@@ -55,9 +55,9 @@ builder.Services.AddWhizbangInMemoryTraceStore();
 _ = builder.Services
   .AddWhizbang()
   .WithRouting(routing => {
-    routing
-      .OwnDomains("ecommerce.shipping.commands")
-      .SubscribeTo("ecommerce.orders.events");
+    // The events this worker reacts to need no SubscribeTo: the topic of every event namespace its receptors
+    // handle (ecommerce.contracts.events) is subscribed automatically.
+    routing.OwnDomains("ecommerce.shipping.commands");
   })
   .WithEFCore<ShippingDbContext>()
   .WithDriver.Postgres

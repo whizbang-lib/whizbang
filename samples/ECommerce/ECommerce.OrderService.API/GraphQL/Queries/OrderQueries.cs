@@ -20,7 +20,7 @@ public static partial class OrderQueries {
 
     return new Order {
       OrderId = orderId,
-      CustomerId = "customer-123",
+      CustomerId = "0198c2f0-5a0f-7b2d-8a0c-1e3d5f7a9b01",
       TotalAmount = 99.99m,
       Status = "Pending"
     };
@@ -32,19 +32,19 @@ public static partial class OrderQueries {
   /// <returns>List of orders</returns>
   public static async Task<List<Order>> ListOrdersAsync() {
     // TODO: Implement actual order list retrieval from data store
-    // For now, return sample orders
+    // For now, return sample orders (their ids are UUIDv7, like every id the sample mints)
     await Task.Delay(10); // Simulate async operation
 
     return [
       new Order {
-        OrderId = "order-1",
-        CustomerId = "customer-123",
+        OrderId = "0198c2f0-5a20-7a11-8f01-4b6d8f0a2c31",
+        CustomerId = "0198c2f0-5a0f-7b2d-8a0c-1e3d5f7a9b01",
         TotalAmount = 99.99m,
         Status = "Pending"
       },
       new Order {
-        OrderId = "order-2",
-        CustomerId = "customer-456",
+        OrderId = "0198c2f0-5a21-7b22-9a12-5c7e9a1b3d42",
+        CustomerId = "0198c2f0-5a0e-7c3e-9b1d-2f4e6a8c0e02",
         TotalAmount = 149.99m,
         Status = "Shipped"
       }

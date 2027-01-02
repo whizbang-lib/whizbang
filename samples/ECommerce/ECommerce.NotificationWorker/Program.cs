@@ -62,9 +62,10 @@ builder.Services.AddWhizbangInMemoryTraceStore();
 _ = builder.Services
   .AddWhizbang()
   .WithRouting(routing => {
+    // The events this worker reacts to need no SubscribeTo: the topic of every event namespace its receptors
+    // handle (ecommerce.contracts.events) is subscribed automatically.
     routing
       .OwnDomains("ecommerce.notification.commands")
-      .SubscribeTo("ecommerce.orders.events")
       .KeepSharedInbox();
   })
   .WithEFCore<NotificationDbContext>()

@@ -28,7 +28,7 @@ public class OrderRetryService(IDispatcher dispatcher, ILogger<OrderRetryService
       CustomerId = CustomerId.From(Guid.Parse(customerId)),
       LineItems = [
         new() {
-          ProductId = ProductId.From(Guid.Parse("PROD-001")),
+          ProductId = ProductId.New(),
           ProductName = "Test Product",
           Quantity = 2,
           UnitPrice = 29.99m
@@ -78,11 +78,11 @@ public class OrderRetryService(IDispatcher dispatcher, ILogger<OrderRetryService
     // Explicitly publish OrderCreatedEvent
     var @event = new OrderCreatedEvent {
       OrderId = OrderId.From(Guid.Parse(orderId)),
-      CustomerId = CustomerId.From(Guid.Parse("CUST-TEST")),
+      CustomerId = CustomerId.New(),
       CreatedAt = DateTime.UtcNow,
       LineItems = [
         new() {
-          ProductId = ProductId.From(Guid.Parse("PROD-TEST")),
+          ProductId = ProductId.New(),
           ProductName = "Test Product",
           Quantity = 1,
           UnitPrice = 9.99m

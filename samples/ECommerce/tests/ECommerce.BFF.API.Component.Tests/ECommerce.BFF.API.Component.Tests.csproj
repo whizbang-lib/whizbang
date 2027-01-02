@@ -6,7 +6,8 @@
     <Nullable>enable</Nullable>
     <IsTestProject>true</IsTestProject>
     <WhizbangTestTags>Component</WhizbangTestTags>
-    <!-- Component: builds the BFF host and resolves its container, no database or broker -->
+    <!-- Component: builds the BFF host and resolves its container, and reads the settings files the six services
+         ship with; no database or broker -->
     <WhizbangTestType>Component</WhizbangTestType>
     <IsPackable>false</IsPackable>
   </PropertyGroup>
@@ -29,6 +30,17 @@
     <ProjectReference Include="..\..\..\..\src\Whizbang.Core\Whizbang.Core.csproj" />
     <ProjectReference Include="..\..\..\..\src\Whizbang.Data.EFCore.Postgres\Whizbang.Data.EFCore.Postgres.csproj" />
     <ProjectReference Include="..\..\..\..\src\Whizbang.Testing\Whizbang.Testing.csproj" />
+  </ItemGroup>
+
+  <!-- The settings file each service ships with, copied beside the tests under the service's name, so
+       FleetSettingsTests reads exactly what the service reads when it starts. -->
+  <ItemGroup>
+    <None Include="..\..\ECommerce.OrderService.API\appsettings.json" Link="FleetSettings\ECommerce.OrderService.API.json" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="..\..\ECommerce.InventoryWorker\appsettings.json" Link="FleetSettings\ECommerce.InventoryWorker.json" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="..\..\ECommerce.PaymentWorker\appsettings.json" Link="FleetSettings\ECommerce.PaymentWorker.json" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="..\..\ECommerce.ShippingWorker\appsettings.json" Link="FleetSettings\ECommerce.ShippingWorker.json" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="..\..\ECommerce.NotificationWorker\appsettings.json" Link="FleetSettings\ECommerce.NotificationWorker.json" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="..\..\ECommerce.BFF.API\appsettings.json" Link="FleetSettings\ECommerce.BFF.API.json" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 
 </Project>
