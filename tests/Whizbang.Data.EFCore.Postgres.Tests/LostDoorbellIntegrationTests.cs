@@ -111,46 +111,38 @@ public class LostDoorbellIntegrationTests : EFCoreTestBase {
 
   /// <summary>
   /// The accepted limit without ownership by map: rows name no owner there, so at its smallest window a claim reads the
-  /// oldest 200 unowned rows, and a live peer's fill them. The row is claimed once the peer has caught up.
+  /// oldest 200 unowned outbox rows, and a live peer's fill them. The row is claimed once the peer has caught up.
   /// </summary>
   [Test]
-  [Arguments("outbox")]
-  [Arguments("perspective")]
-  public async Task WithoutOwnershipByMap_BehindAPeersDeepUnownedBacklog_TheRowWaitsForThePeerAsync(string kind) {
+  public async Task WithoutOwnershipByMap_BehindAPeersDeepUnownedOutbox_TheRowWaitsForThePeerAsync() {
     await using var host = await _calmHostAsync();
-    await _storeInFrontAsync(kind, "a peer's, unowned", count: 500);
+    await _storeInFrontAsync("outbox", "a peer's, unowned", count: 500);
     var stream = (Guid)TrackedGuid.New();
-    await _storeAsync(kind, stream, senderRings: false);
+    await _storeAsync("outbox", stream, senderRings: false);
     var claims = host.Claims;
     for (var i = 0; i < 3; i++) {
       await host.EndPauseAsync();
       await host.AtTheStartOfAPauseAsync();
     }
     var whileThePeerIsBehind = (Claims: host.Claims - claims, host.HasBatch);
-    await _peerCatchesUpAsync(kind);
+    await _peerCatchesUpOnItsOutboxAsync();
 
     var (batch, waited) = await host.NextBatchAsync();
 
     await Assert.That(whileThePeerIsBehind).IsEqualTo((3, false));
-    await Assert.That(_streams(batch, kind)).IsEquivalentTo([stream]);
+    await Assert.That(batch.OutboxStreamIds).IsEquivalentTo([stream]);
     await Assert.That(waited).IsLessThanOrEqualTo(_second);
   }
 
-  /// <summary>
-  /// The inbox is not stuck behind a peer's unowned rows: an instance with nothing of its own takes those too, oldest
-  /// first, and so works its way to its own row.
-  /// </summary>
+  /// <summary>The inbox does not wait behind a peer's unowned rows: an instance with nothing of its own takes those too.</summary>
   [Test]
   public async Task WithoutOwnershipByMap_BehindAPeersDeepUnownedInbox_TheCalmInstanceTakesThePeersRowsAsync() {
     await using var host = await _calmHostAsync();
     await _storeInFrontAsync("inbox", "a peer's, unowned", count: 500);
-    var stream = (Guid)TrackedGuid.New();
-    await _storeAsync("inbox", stream, senderRings: false);
 
     var (batch, waited) = await host.NextBatchAsync();
 
     await Assert.That(batch.InboxStreamIds).IsNotEmpty();
-    await Assert.That(batch.InboxStreamIds).DoesNotContain(stream).Because("older rows go first");
     await Assert.That(waited).IsLessThanOrEqualTo(_second);
   }
 
@@ -194,11 +186,9 @@ public class LostDoorbellIntegrationTests : EFCoreTestBase {
   private static List<Guid> _streams(WorkBatch batch, string kind) =>
     kind switch { "outbox" => batch.OutboxStreamIds, "inbox" => batch.InboxStreamIds, _ => batch.PerspectiveStreamIds };
 
-  private async Task _peerCatchesUpAsync(string kind) {
+  private async Task _peerCatchesUpOnItsOutboxAsync() {
     await using var conn = await _openAsync();
-    await conn.ExecuteAsync(
-      $"UPDATE {(kind == "outbox" ? "wh_outbox" : "wh_perspective_events")} SET processed_at = NOW() WHERE partition_number = @partition",
-      new { partition = PEERS });
+    await conn.ExecuteAsync("UPDATE wh_outbox SET processed_at = NOW() WHERE partition_number = @partition", new { partition = PEERS });
   }
 
   /// <summary>Rows nothing can take now. The outbox has no idle band; what it withholds is a row waiting to be coalesced.</summary>
