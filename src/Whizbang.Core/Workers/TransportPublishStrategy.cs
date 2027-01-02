@@ -120,6 +120,10 @@ public partial class TransportPublishStrategy(
   [LoggerMessage(Level = LogLevel.Debug, Message = "Publishing batch of {Count} messages to {Address}")]
   private partial void LogPublishingBatch(int count, string address);
 
+  [LoggerMessage(Level = LogLevel.Information,
+    Message = "Message {MessageId} waits behind an earlier message of stream {StreamId} that could not be prepared for the transport")]
+  private partial void LogHeldBehindFailure(Guid messageId, Guid streamId);
+
   [LoggerMessage(Level = LogLevel.Warning, Message = "Batch publish failed for group {Address}: {Error}")]
   private partial void LogBatchPublishGroupFailed(string address, string error);
 
@@ -303,7 +307,11 @@ public partial class TransportPublishStrategy(
   /// Groups messages by resolved destination address and calls PublishBatchAsync per group.
   /// Event-store-only messages (null/empty destination) are returned as immediate successes.
   /// Partial failures are handled per-group: if a group's transport call throws, all items in that group fail.
+  /// An item that cannot be prepared for the transport fails alone, and the items behind it on its stream are neither sent
+  /// nor given a result (#3469): they wait for its retry, and a failure result would cost each of them an attempt.
   /// </summary>
+  /// <tests>tests/Whizbang.Core.Unit.Workers.Tests/Workers/TransportPublishStrategyHookChainTests.cs:PublishBatchAsync_AnItemThatCannotBePrepared_HoldsWhatIsBehindItOnItsStreamAsync</tests>
+  /// <tests>tests/Whizbang.Core.Unit.Workers.Tests/Workers/TransportPublishStrategyHookChainTests.cs:PublishBatchAsync_AnEarlierItemAlsoFailsOnALaterDestination_HoldsWhatIsBehindTheEarlierOneAsync</tests>
   /// <tests>tests/Whizbang.Core.Unit.Workers.Tests/Workers/TransportPublishStrategyTests.cs:PublishBatchAsync_SingleDestination_CallsTransportOnceAsync</tests>
   /// <tests>tests/Whizbang.Core.Unit.Workers.Tests/Workers/TransportPublishStrategyTests.cs:PublishBatchAsync_MultipleDestinations_GroupsByAddressAsync</tests>
   /// <tests>tests/Whizbang.Core.Unit.Workers.Tests/Workers/TransportPublishStrategyTests.cs:PublishBatchAsync_EventStoreOnlyItems_ReturnSuccessWithoutCallingTransportAsync</tests>
@@ -323,9 +331,13 @@ public partial class TransportPublishStrategy(
     var results = new List<MessagePublishResult>(workItems.Count);
 
     // Separate event-store-only items (null/empty destination) from transportable items
-    var transportableItems = new List<(OutboxWork Work, TransportDestination Destination)>();
+    var transportableItems = new List<(OutboxWork Work, TransportDestination Destination, int Position)>();
 
-    foreach (var work in workItems) {
+    // Where each stream stopped: the position, in the order given, of its first item that could not be prepared.
+    var stoppedAt = new Dictionary<Guid, int>();
+
+    for (var position = 0; position < workItems.Count; position++) {
+      var work = workItems[position];
       if (string.IsNullOrEmpty(work.Destination)) {
         LogSkippingEventStoreOnly(work.MessageType);
         results.Add(new MessagePublishResult {
@@ -336,7 +348,7 @@ public partial class TransportPublishStrategy(
         });
       } else {
         var destination = _resolveDestination(work);
-        transportableItems.Add((work, destination));
+        transportableItems.Add((work, destination, position));
       }
     }
 
@@ -371,7 +383,12 @@ public partial class TransportPublishStrategy(
       // Build BulkPublishItems with per-item routing keys (and per-item
       // pre-serialized bytes + metadata when the chain ran).
       var bulkItems = new List<BulkPublishItem>(groupItems.Count);
-      foreach (var (work, destination) in groupItems) {
+      foreach (var (work, destination, position) in groupItems) {
+        // A stream's items can go to several destinations, so this looks at the order given and not at the group's.
+        if (work.StreamId is Guid stream && stoppedAt.TryGetValue(stream, out var stopped) && position > stopped) {
+          LogHeldBehindFailure(work.MessageId, stream);
+          continue;
+        }
         Whizbang.Core.Observability.IMessageEnvelope envelopeToPublish = work.Envelope;
         var envelopeTypeToPublish = work.EnvelopeType;
         ReadOnlyMemory<byte>? itemBytes = null;
@@ -397,6 +414,10 @@ public partial class TransportPublishStrategy(
           if (itemPreflight.Failure is { } failure) {
             // Oversized + no offload: per-item failure, skip adding to bulk.
             results.Add(failure);
+            if (work.StreamId is Guid failedStream && failedStream != Guid.Empty) {
+              // Any earlier stop is behind this item, or it would have been held: this is now the first.
+              stoppedAt[failedStream] = position;
+            }
             continue;
           }
           envelopeToPublish = itemPreflight.Envelope!;

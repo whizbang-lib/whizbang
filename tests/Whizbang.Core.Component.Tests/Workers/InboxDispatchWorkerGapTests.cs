@@ -788,7 +788,7 @@ public class InboxDispatchWorkerGapTests {
   /// <summary>
   /// Covers the in-worker discard-policy short-circuit (the branch after ShouldSkipInbox
   /// returns true): the row commits terminal (status |= Published), RecordDiscard fires
-  /// exactly once with the Inbox gate and the message_id tag, and no lease/dispatch
+  /// exactly once with the Inbox gate and the message id in its detail, and no lease/dispatch
   /// machinery runs.
   /// </summary>
   [Test]
@@ -828,9 +828,10 @@ public class InboxDispatchWorkerGapTests {
       .Because("RecordDiscard is invoked exactly once per positive decision — that is the policy contract");
     var recorded = policy.Recorded.Single();
     await Assert.That(recorded.Gate).IsEqualTo(MessageDiscardGate.Inbox);
-    await Assert.That(recorded.Tags).IsNotNull();
-    await Assert.That(recorded.Tags!["message_id"]).IsEqualTo((object)work.MessageId)
-      .Because("the skip telemetry must carry the message id so operators can trace individual discarded rows");
+    await Assert.That(recorded.Tags).IsNull()
+      .Because("a tag that differs per message makes a metric series per message (#3446)");
+    await Assert.That(recorded.Decision.Detail!).Contains(work.MessageId.ToString())
+      .Because("the log line must carry the message id so operators can trace individual discarded rows");
   }
 
   // ============================================================

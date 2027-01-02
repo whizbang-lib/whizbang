@@ -152,16 +152,20 @@ public static class WorkerPipelineExtensions {
             "transport", transport.CheckConnectivityAsync, lifecycle, "transport broker unreachable");
     });
 
-    // Offload managed-resource health: a REAL probe when an offload store is registered — the store's
-    // IMessageBodyStore.CheckConnectivityAsync (a blob service round-trip, in-memory is always reachable) —
-    // assumed-healthy when no offload is configured. RequiredWhenRunning, one source either way.
+    // Offload managed-resource health: a real probe of the store MessageBodyOffloadOptions.ProviderName names, through
+    // IMessageBodyStore.CheckConnectivityAsync (a blob service round trip; in-memory is always reachable). Stores are
+    // registered keyed by provider name, so an unkeyed lookup finds none (#3467). No name means nothing is offloaded:
+    // healthy. The name and the store are resolved inside the probe, so a store that is missing or cannot be built faults
+    // this component instead of stopping every health source from resolving. RequiredWhenRunning.
     services.AddSingleton<Health.IWhizbangHealthSource>(sp => {
       var lifecycle = sp.GetRequiredService<IWhizbangLifecycleState>();
-      var store = sp.GetService<Whizbang.Core.Offloads.IMessageBodyStore>();
-      return store is null
-        ? Health.ConnectivityHealthSource.AssumedHealthy("offload", lifecycle)
-        : Health.ConnectivityHealthSource.RequiredWhenRunning(
-            "offload", store.CheckConnectivityAsync, lifecycle, "offload store unreachable");
+      var offload = sp.GetRequiredService<Microsoft.Extensions.Options.IOptionsMonitor<Whizbang.Core.Offloads.MessageBodyOffloadOptions>>();
+      return Health.ConnectivityHealthSource.RequiredWhenRunning("offload", async ct => {
+        var providerName = offload.CurrentValue.ProviderName;
+        return string.IsNullOrWhiteSpace(providerName)
+          || await sp.GetRequiredKeyedService<Whizbang.Core.Offloads.IMessageBodyStore>(providerName)
+              .CheckConnectivityAsync(ct).ConfigureAwait(false);
+      }, lifecycle, "offload store unreachable");
     });
 
     // signal-bus: a REAL source over SignalBusLivenessState — the wire-route self-test verdict plus

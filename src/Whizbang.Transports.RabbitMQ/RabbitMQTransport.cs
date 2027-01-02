@@ -1412,11 +1412,9 @@ public class RabbitMQTransport : ITransport, ITransportWithRecovery, IAsyncDispo
 
     // Body-offload claim detection: when the producer's post-serialize hook
     // substituted the body, the wire bytes are MessageEnvelope<BodyClaimEnvelopePayload>
-    // while ENVELOPE_TYPE_HEADER still names the original type (so transport-level
-    // SqlFilter / routing keeps working). The receive-side worker rehydrates
-    // from the claim by downloading the original body via the registered
-    // IMessageBodyStore. Keeping ENVELOPE_TYPE_HEADER unchanged on the wire
-    // is intentional — receivers learn the original type from there.
+    // and ENVELOPE_TYPE_HEADER names that claim envelope. The original type is in the
+    // whizbang.original-type header and in the claim. The receive-side worker rehydrates
+    // from the claim by downloading the original body via the registered IMessageBodyStore.
     var isClaimHeader = TryReadStringHeader(args.BasicProperties.Headers,
       Whizbang.Core.Offloads.BodyOffloadPostSerializeHook.IS_CLAIM_METADATA_KEY);
     var typeInfo = Whizbang.Core.Offloads.BodyClaimWireHelper.ResolveDeserializeTypeInfo(

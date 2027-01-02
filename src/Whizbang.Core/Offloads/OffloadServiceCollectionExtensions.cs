@@ -102,7 +102,7 @@ public static class OffloadServiceCollectionExtensions {
   /// <param name="services">The service collection.</param>
   /// <param name="cipherName">The name sender and receiver agree on.</param>
   /// <param name="keyWrapper">Builds the key wrapper from the container.</param>
-  /// <param name="options">The seal format and any open-only wrappers; null for the defaults (format 1, none).</param>
+  /// <param name="options">The seal format and any open-only wrappers; null for the defaults (format 2, none).</param>
   /// <docs>fundamentals/security/cryptography#descriptor-format</docs>
   /// <tests>tests/Whizbang.Core.Tests/Offloads/MessageBodyKeyringTests.cs:Wiring_ABudgetTheCallerPasses_IsTheOneCountedAsync</tests>
   public static IServiceCollection AddWhizbangAesGcmBodyCipher(
@@ -283,7 +283,7 @@ public static class OffloadServiceCollectionExtensions {
         && version is MessageBodyCipherDescriptor.FORMAT_VERSION_1 or MessageBodyCipherDescriptor.FORMAT_VERSION_2
       ? version
       : throw new InvalidOperationException(
-        $"{BODY_OFFLOAD_SECTION}:{CIPHER_SECTION}:{SEAL_FORMAT_VERSION_KEY} is '{value}'; it must be {MessageBodyCipherDescriptor.FORMAT_VERSION_1} or {MessageBodyCipherDescriptor.FORMAT_VERSION_2}. Use 2 once every receiver runs a release that reads it.");
+        $"{BODY_OFFLOAD_SECTION}:{CIPHER_SECTION}:{SEAL_FORMAT_VERSION_KEY} is '{value}'; it must be {MessageBodyCipherDescriptor.FORMAT_VERSION_1} or {MessageBodyCipherDescriptor.FORMAT_VERSION_2}. Use 1 while any receiver runs a release before 0.8901.0, which cannot read 2.");
   }
 
   private static string _requiredSetting(IConfiguration cipher, string key) {

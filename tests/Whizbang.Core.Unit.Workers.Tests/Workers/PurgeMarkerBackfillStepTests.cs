@@ -4,6 +4,7 @@
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Testing;
+using Microsoft.Extensions.Time.Testing;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
 using TUnit.Core;
@@ -34,11 +35,11 @@ public class PurgeMarkerBackfillStepTests {
       _perspective("Shop.Carts+CartView", PURGING),
       _perspective("Shop.Carts+CartTotals")), CancellationToken.None);
 
-    await Assert.That(store.BackfillCalls).Count().IsEqualTo(1);
+    await Assert.That(store.BackfillCalls).Count().IsEqualTo(2).Because("a cycle goes on until nothing is left to mark");
     await Assert.That(store.BackfillCalls[0].Types).IsEquivalentTo([("Shop.Carts+CartView", PURGING)])
       .Because("only an event whose Apply can only purge proves the missing row was purged");
     await Assert.That(store.BackfillCalls[0].BatchSize).IsEqualTo(PurgeMarkerBackfillStep.BATCH_SIZE);
-    await Assert.That(store.CountCalls).IsEqualTo(0).Because("markers are still being written, so the backfill is not done");
+    await Assert.That(store.CountCalls).IsEqualTo(1);
     await Assert.That(logger.Collector.GetSnapshot().Any(r => r.Level == LogLevel.Information
       && r.Message.Contains("3 purge marker(s)", StringComparison.Ordinal))).IsTrue();
   }
@@ -58,6 +59,44 @@ public class PurgeMarkerBackfillStepTests {
     await Assert.That(logger.Collector.GetSnapshot().Count(r => r.Level == LogLevel.Information
       && r.Message.Contains("42", StringComparison.Ordinal))).IsEqualTo(1)
       .Because("the rows left unmarked are made visible once, not every cycle");
+  }
+
+  /// <summary>
+  /// #3396: a cycle starts no page once its time is up; the next one goes on, and the report waits for the last page.
+  /// </summary>
+  [Test]
+  public async Task Run_OutOfTime_StopsBetweenPages_AndTheNextCycleGoesOnAsync() {
+    var clock = new FakeTimeProvider();
+    var store = new PagedStore(() => clock.Advance(TimeSpan.FromSeconds(20)),
+      new(4, 0, Finished: false), new(3, 0, Finished: false), new(0, 42, Finished: true));
+    var logger = new FakeLogger<PurgeMarkerBackfillStep>();
+    var step = new PurgeMarkerBackfillStep(logger);
+    var services = _services(store, clock);
+
+    await step.RunAsync(services, CancellationToken.None);
+    var pagesInTheFirstCycle = store.Pages;
+    await step.RunAsync(services, CancellationToken.None);
+    await step.RunAsync(services, CancellationToken.None);
+
+    await Assert.That(pagesInTheFirstCycle).IsEqualTo(2).Because("two pages of 20 s use the cycle's 30 s");
+    await Assert.That(store.Pages).IsEqualTo(3).Because("the second cycle finishes the backfill, and the third asks nothing");
+    await Assert.That(logger.Collector.Count).IsEqualTo(2);
+    await Assert.That(logger.Collector.GetSnapshot()[0].Message).Contains("7 purge marker(s)");
+    await Assert.That(logger.Collector.GetSnapshot()[1].Message).Contains("42 missing row(s)");
+  }
+
+  [Test]
+  public async Task Run_APageThatFails_StillReportsWhatThePagesBeforeItWrote_AndIsTriedAgainAsync() {
+    var store = new PagedStore(static () => { }, new PurgeMarkerBackfillPage(4, 0, Finished: false));
+    var logger = new FakeLogger<PurgeMarkerBackfillStep>();
+    var step = new PurgeMarkerBackfillStep(logger);
+    var services = _services(store, new FakeTimeProvider());
+
+    await Assert.That(() => step.RunAsync(services, CancellationToken.None)).ThrowsExactly<TimeoutException>();
+    await Assert.That(() => step.RunAsync(services, CancellationToken.None)).ThrowsExactly<TimeoutException>();
+
+    await Assert.That(logger.LatestRecord.Message).Contains("4 purge marker(s)");
+    await Assert.That(store.Pages).IsEqualTo(3).Because("a failed page does not end the backfill: the next cycle asks again");
   }
 
   [Test]
@@ -128,6 +167,34 @@ public class PurgeMarkerBackfillStepTests {
       .AddSingleton<IPerspectivePurgeMarkerStore>(store)
       .AddSingleton<IPerspectiveRunnerRegistry>(new Registry(perspectives))
       .BuildServiceProvider();
+
+  private static ServiceProvider _services(IPerspectivePurgeMarkerStore store, TimeProvider clock) =>
+    new ServiceCollection()
+      .AddSingleton(store)
+      .AddSingleton(clock)
+      .AddSingleton<IPerspectiveRunnerRegistry>(new Registry([_perspective("Shop.Carts+CartView", PURGING)]))
+      .BuildServiceProvider();
+
+  // A store that keeps its place: it answers with the given pages in turn, and times out after the last.
+  private sealed class PagedStore(Action beforeEach, params PurgeMarkerBackfillPage[] pages) : IPerspectivePurgeMarkerStore {
+    public int Pages { get; private set; }
+
+    public Task<PurgeMarkerBackfillPage> BackfillPageAsync(
+        IReadOnlyList<(string PerspectiveName, string EventType)> purgingTypes, int pageSize, CancellationToken cancellationToken = default) {
+      beforeEach();
+      return ++Pages <= pages.Length
+        ? Task.FromResult(pages[Pages - 1])
+        : Task.FromException<PurgeMarkerBackfillPage>(new TimeoutException("Timeout during reading attempt"));
+    }
+
+    public Task<bool> IsPurgedAsync(Guid streamId, string perspectiveName, CancellationToken cancellationToken = default) =>
+      Task.FromResult(false);
+
+    public Task MarkPurgedAsync(Guid streamId, string perspectiveName, Guid? purgeEventId, CancellationToken cancellationToken = default) =>
+      Task.CompletedTask;
+
+    public Task ClearAsync(Guid streamId, string perspectiveName, CancellationToken cancellationToken = default) => Task.CompletedTask;
+  }
 
   private sealed class Registry(PerspectiveRegistrationInfo[] perspectives) : IPerspectiveRunnerRegistry {
     public IPerspectiveRunner? GetRunner(string perspectiveName, IServiceProvider serviceProvider) => null;

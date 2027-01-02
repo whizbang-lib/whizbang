@@ -941,10 +941,9 @@ public partial class TransportConsumerWorker : BackgroundService, Whizbang.Core.
 
     // Active-cleanup body-offload claims (MessageBodyOffloadOptions.ActiveCleanup=true).
     // Runs AFTER the inbox commit succeeds — a failed insert never deletes a body that's
-    // still needed for redelivery. Fire-and-forget: provider's IgnoreMissing default
-    // (true) tolerates fan-out double-delete in shared-store topologies; transient
-    // delete failures fall back to the provider's storage-level TTL (the default
-    // ActiveCleanup=false path).
+    // still needed for redelivery. In the background, and before the message is processed.
+    // Safe only with one subscriber: another that has not downloaded the body yet loses it.
+    // A failed delete is left to the passive sweep (the default ActiveCleanup=false path).
     if (pendingCleanupClaims is { Count: > 0 }) {
       DetachedWork.Track(_fireActiveCleanupAsync(pendingCleanupClaims, cancellationToken));
     }

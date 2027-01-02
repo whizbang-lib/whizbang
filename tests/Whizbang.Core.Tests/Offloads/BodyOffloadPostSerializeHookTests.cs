@@ -165,8 +165,8 @@ public class BodyOffloadPostSerializeHookTests {
 
   [Test]
   public async Task RunAsync_AboveThreshold_RecordsTheClaimInTheLedgerAsync() {
-    // The ledger row is the database's ONLY record of the blob once the message completes (the
-    // claim envelope rides wh_outbox/wh_inbox, which are deleted on completion). Without this
+    // The ledger row is the database's ONLY record of the blob (the claim envelope exists only on
+    // the wire; the wh_outbox and wh_inbox rows hold the full body). Without this
     // insert the passive expiry sweep has nothing to sweep and the blob lives forever unless a
     // provider-side lifecycle rule happens to exist.
     var coordinator = new LedgerCoordinator();
@@ -183,6 +183,79 @@ public class BodyOffloadPostSerializeHookTests {
     await Assert.That(coordinator.Recorded[0].StorageKey).IsNotEmpty()
       .Because("the sweep resolves the keyed store per claim and deletes by storage key — a row "
         + "without the key is a row that can never be swept");
+  }
+
+  /// <summary>
+  /// The EF Core driver registers the coordinator scoped, and the hook is a singleton (#3468). Each ledger write takes its
+  /// own scope and ends it; a coordinator taken from the root provider throws under scope validation, after the upload, and
+  /// without validation is one DbContext shared by every publish for the life of the process.
+  /// </summary>
+  [Test]
+  public async Task RunAsync_ScopedCoordinator_EachOffloadUsesItsOwnScopeAndEndsItAsync() {
+    var created = new List<ScopedLedgerCoordinator>();
+    var store = new CaptureStore("memory");
+    await using var provider = _containerWithScopedCoordinator(store, () => {
+      var coordinator = new ScopedLedgerCoordinator();
+      created.Add(coordinator);
+      return coordinator;
+    });
+    var hook = provider.GetServices<IPostSerializeHook>().OfType<BodyOffloadPostSerializeHook>().Single();
+
+    await hook.RunAsync(_buildContext(new byte[5_000]), CancellationToken.None);
+    await hook.RunAsync(_buildContext(new byte[5_000]), CancellationToken.None);
+
+    await Assert.That(store.UploadCount).IsEqualTo(2);
+    await Assert.That(created.Count).IsEqualTo(2)
+      .Because("concurrent publishes must not share a coordinator");
+    foreach (var coordinator in created) {
+      await Assert.That(coordinator.Recorded).IsEqualTo(1);
+      await Assert.That(coordinator.Disposed).IsTrue()
+        .Because("its scope ends with the ledger write");
+    }
+  }
+
+  /// <summary>A coordinator that cannot be built is a failed ledger write: the uploaded body is still published (#3468).</summary>
+  [Test]
+  public async Task RunAsync_CoordinatorCannotBeBuilt_OffloadStillProceedsAsync() {
+    var store = new CaptureStore("memory");
+    await using var provider = _containerWithScopedCoordinator(
+      store, () => throw new InvalidOperationException("no database configured"));
+    var hook = provider.GetServices<IPostSerializeHook>().OfType<BodyOffloadPostSerializeHook>().Single();
+
+    var result = await hook.RunAsync(_buildContext(new byte[5_000]), CancellationToken.None);
+
+    await Assert.That(result.NewSerializedBytes.HasValue).IsTrue();
+    await Assert.That(store.UploadCount).IsEqualTo(1)
+      .Because("a failure after the upload would retry the publish and upload another copy each time");
+  }
+
+  // As the EF Core driver registers it, in a host that validates scopes (the default in Development).
+  private static ServiceProvider _containerWithScopedCoordinator(
+      CaptureStore store, Func<Whizbang.Core.Messaging.IWorkCoordinator> create) {
+    var services = new ServiceCollection();
+    services.AddWhizbangBodyOffload();
+    services.AddKeyedSingleton<IMessageBodyStore>("memory", store);
+    services.Configure<MessageBodyOffloadOptions>(opts => { opts.ProviderName = "memory"; opts.SizeThresholdBytes = 100; });
+    services.AddScoped(_ => create());
+    return services.BuildServiceProvider(new ServiceProviderOptions { ValidateScopes = true });
+  }
+
+  /// <summary>Counts its ledger writes and, as a DbContext-backed coordinator's scope can need, is disposed only asynchronously.</summary>
+  private sealed class ScopedLedgerCoordinator
+      : Whizbang.Core.Tests.Workers.NoOpWorkCoordinator, Whizbang.Core.Messaging.IWorkCoordinator, IAsyncDisposable {
+    public int Recorded { get; private set; }
+    public bool Disposed { get; private set; }
+
+    public Task RecordOffloadClaimAsync(
+        string storageKey, string providerName, CancellationToken cancellationToken = default) {
+      Recorded++;
+      return Task.CompletedTask;
+    }
+
+    public ValueTask DisposeAsync() {
+      Disposed = true;
+      return ValueTask.CompletedTask;
+    }
   }
 
   [Test]

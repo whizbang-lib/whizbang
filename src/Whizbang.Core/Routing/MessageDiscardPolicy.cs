@@ -82,6 +82,13 @@ public interface IMessageDiscardPolicy {
   /// OTel counter with consistent tags. Callers invoke this exactly once after acting
   /// on a positive <see cref="MessageDiscardDecision.ShouldDiscard"/>.
   /// </summary>
+  /// <param name="gate">The gate that discarded the message.</param>
+  /// <param name="decision">The decision acted on. Its detail goes to the log only, so it may name the message.</param>
+  /// <param name="payloadClrType">The payload type name.</param>
+  /// <param name="additionalTags">
+  /// Extra counter tags, each with a small, fixed set of values (a topic, a subscription). Every distinct combination is a
+  /// metric series kept for the life of the process, so never pass a value that differs per message, such as a message id.
+  /// </param>
   void RecordDiscard(
     MessageDiscardGate gate,
     MessageDiscardDecision decision,
@@ -384,6 +391,17 @@ public sealed class MessageDiscardPolicy : IMessageDiscardPolicy {
     }
     _skippedCounter.Add(1, tags);
   }
+
+  /// <summary>
+  /// The decision with the message's id in its detail, which reaches the log line and never the counter: a tag that differs
+  /// per message would add a metric series per skipped message, and none is ever released (#3446).
+  /// </summary>
+  /// <param name="decision">The decision to record.</param>
+  /// <param name="messageId">The skipped message.</param>
+  /// <returns>The same decision, naming the message.</returns>
+  /// <tests>tests/Whizbang.Core.Unit.Workers.Tests/Workers/InboxDispatchSkipGateTests.cs:ShouldSkipInbox_ManyMessagesOfOneType_CountOnOneSeries_AndNameEachMessageInTheLogAsync</tests>
+  internal static MessageDiscardDecision WithMessageId(MessageDiscardDecision decision, Guid messageId) =>
+    decision with { Detail = $"{decision.Detail} MessageId={messageId}" };
 
   /// <summary>
   /// True the first time this reason+type pair is seen, false forever after.

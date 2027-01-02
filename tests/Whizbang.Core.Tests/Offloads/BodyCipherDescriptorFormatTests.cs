@@ -51,27 +51,26 @@ public class BodyCipherDescriptorFormatTests {
   }
 
   [Test]
-  public async Task Seal_ByDefault_IsFormat1_SoReceiversOnThePreviousReleaseStillOpenItAsync() {
+  public async Task Seal_ByDefault_IsFormat2_WhichAuthenticatesTheAlgorithmsAsync() {
     var cipher = new AesGcmEnvelopeCipher("kv-test", new LocalAesKeyWrapper("kek-1", _kek));
 
     var sealedBody = await cipher.SealAsync("body"u8.ToArray());
 
-    await Assert.That(sealedBody.Descriptor.FormatVersion).IsEqualTo(MessageBodyCipherDescriptor.FORMAT_VERSION_1)
-      .Because("a format 2 seal cannot be opened by a receiver that predates it, so sealing format 2 is a switch turned on after the fleet reads it");
-    await Assert.That(sealedBody.Descriptor.WrapAlgorithm).IsEqualTo(LocalAesKeyWrapper.WRAP_ALGORITHM)
-      .Because("the wrap algorithm is recorded on every new seal; format 1 just does not authenticate it");
+    await Assert.That(sealedBody.Descriptor.FormatVersion).IsEqualTo(MessageBodyCipherDescriptor.FORMAT_VERSION_2)
+      .Because("every release a receiver may still run reads format 2, so the pin that held an unset format at 1 is gone (#2804)");
+    await Assert.That(sealedBody.Descriptor.WrapAlgorithm).IsEqualTo(LocalAesKeyWrapper.WRAP_ALGORITHM);
   }
 
   [Test]
-  public async Task SealFormat_TheDeclaredDefaultIs2_ButThisReleasePinsAnUnsetFormatTo1Async() {
+  public async Task SealFormat_TheDeclaredDefaultIs2_AndAnUnsetFormatSealsItAsync() {
     var unset = new AesGcmEnvelopeCipherOptions();
     var declaredDefault = AesGcmEnvelopeCipherOptions.DEFAULT_SEAL_FORMAT_VERSION;
 
     await Assert.That(declaredDefault).IsEqualTo(MessageBodyCipherDescriptor.FORMAT_VERSION_2)
       .Because("format 2 is the long-term default");
     await Assert.That(unset.SealFormatVersion).IsNull();
-    await Assert.That(unset.EffectiveSealFormatVersion).IsEqualTo(MessageBodyCipherDescriptor.FORMAT_VERSION_1)
-      .Because("this release pins an unset format to 1, so a rolling deploy never sends format 2 to a receiver that cannot read it");
+    await Assert.That(unset.EffectiveSealFormatVersion).IsEqualTo(MessageBodyCipherDescriptor.FORMAT_VERSION_2)
+      .Because("no release-compatibility pin holds an unset format back (#2804)");
     await Assert.That(new AesGcmEnvelopeCipherOptions { SealFormatVersion = 2 }.EffectiveSealFormatVersion).IsEqualTo(2);
     await Assert.That(new AesGcmEnvelopeCipherOptions { SealFormatVersion = 1 }.EffectiveSealFormatVersion).IsEqualTo(1);
   }
@@ -263,8 +262,8 @@ public class BodyCipherDescriptorFormatTests {
   }
 
   [Test]
-  public async Task MixedFleet_ThePreviousReleaseOpensWhatThisReleaseSealsByDefault_IgnoringTheNewFieldsAsync() {
-    var sealedBody = await new AesGcmEnvelopeCipher("kv-test", new LocalAesKeyWrapper("kek-1", _kek)).SealAsync("from a new sender"u8.ToArray());
+  public async Task MixedFleet_AReleaseBeforeFormat2OpensAFormat1Seal_IgnoringTheNewFieldsAsync() {
+    var sealedBody = await _v1().SealAsync("from a new sender"u8.ToArray());
     var json = JsonSerializer.Serialize(sealedBody.Descriptor, JsonContextRegistry.CreateCombinedOptions());
 
     var oldShape = JsonSerializer.Deserialize(json, PreviousReleaseJsonContext.Default.PreviousReleaseDescriptor)!;
@@ -276,20 +275,20 @@ public class BodyCipherDescriptorFormatTests {
   }
 
   [Test]
-  public async Task MixedFleet_ThePreviousReleaseCannotOpenAFormat2Seal_WhichIsWhyFormat2IsOptInAsync() {
+  public async Task MixedFleet_AReleaseBeforeFormat2CannotOpenAFormat2Seal_SoASenderCanStayOnFormat1Async() {
     var sealedBody = await _v2().SealAsync("format 2"u8.ToArray());
     var json = JsonSerializer.Serialize(sealedBody.Descriptor, JsonContextRegistry.CreateCombinedOptions());
     var oldShape = JsonSerializer.Deserialize(json, PreviousReleaseJsonContext.Default.PreviousReleaseDescriptor)!;
 
     await Assert.That(() => PreviousRelease.Open(sealedBody.Bytes.ToArray(), oldShape, _kek))
       .Throws<CryptographicException>()
-      .Because("an old receiver fails closed on a format 2 body (an integrity dead letter, never a wrong body), so senders turn format 2 on only after every receiver reads it");
+      .Because("an old receiver fails closed on a format 2 body (an integrity dead letter, never a wrong body), so a sender with such a receiver sets format 1 until it is upgraded");
   }
 
   [Test]
   public async Task MixedFleet_TheWireFormRoundTripsBothFormatsAsync() {
     var options = JsonContextRegistry.CreateCombinedOptions();
-    foreach (var cipher in new[] { new AesGcmEnvelopeCipher("kv-test", new LocalAesKeyWrapper("kek-1", _kek)), _v2() }) {
+    foreach (var cipher in new[] { _v1(), _v2() }) {
       var sealedBody = await cipher.SealAsync("round trip"u8.ToArray());
       var json = JsonSerializer.Serialize(sealedBody.Descriptor, options);
       var back = JsonSerializer.Deserialize<MessageBodyCipherDescriptor>(json, options)!;
@@ -299,6 +298,9 @@ public class BodyCipherDescriptorFormatTests {
       await Assert.That((await cipher.OpenAsync(sealedBody.Bytes, back)).ToArray()).IsEquivalentTo("round trip"u8.ToArray());
     }
   }
+
+  private static AesGcmEnvelopeCipher _v1() => new(
+    "kv-test", new LocalAesKeyWrapper("kek-1", _kek), new AesGcmEnvelopeCipherOptions { SealFormatVersion = MessageBodyCipherDescriptor.FORMAT_VERSION_1 });
 
   // A wrapper that delegates to another but reports a different wrap algorithm, to model a second wrap scheme.
   private sealed class RenamedWrapper(IMessageBodyKeyWrapper inner, string wrapAlgorithm) : IMessageBodyKeyWrapper {

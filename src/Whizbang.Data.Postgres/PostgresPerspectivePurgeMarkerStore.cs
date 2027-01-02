@@ -94,6 +94,20 @@ public sealed class PostgresPerspectivePurgeMarkerStore(
     return Convert.ToInt64(await command.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false), System.Globalization.CultureInfo.InvariantCulture);
   }
 
+  /// <inheritdoc />
+  /// <remarks>One call of <c>wh_backfill_purge_markers_page</c> (migration 1970), which keeps its place in the store.</remarks>
+  public async Task<PurgeMarkerBackfillPage> BackfillPageAsync(
+      IReadOnlyList<(string PerspectiveName, string EventType)> purgingTypes, int pageSize,
+      CancellationToken cancellationToken = default) {
+    ArgumentNullException.ThrowIfNull(purgingTypes);
+    await using var connection = await openConnection(cancellationToken).ConfigureAwait(false);
+    await using var command = _purgingTypesCommand(
+      $"SELECT o_marked, o_unmarked, o_finished FROM {_prefix}wh_backfill_purge_markers_page($1, $2, $3)", connection, purgingTypes, pageSize);
+    await using var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+    _ = await reader.ReadAsync(cancellationToken).ConfigureAwait(false);
+    return new PurgeMarkerBackfillPage(reader.GetInt32(0), reader.GetInt64(1), reader.GetBoolean(2));
+  }
+
   // The (perspective, event type) pairs as two parallel arrays, and the limit.
   private static WhizbangNpgsqlCommand _purgingTypesCommand(
       string sql, NpgsqlConnection connection, IReadOnlyList<(string PerspectiveName, string EventType)> purgingTypes, int limit) {

@@ -20,11 +20,11 @@ public static class BodyClaimWireHelper {
   /// Returns the <see cref="JsonTypeInfo"/> to use for deserializing a wire
   /// message based on whether the <c>whizbang.is-claim</c> header is set.
   /// When the header is present and truthy, the wire bytes are a
-  /// <see cref="MessageEnvelope{T}"/> of <see cref="BodyClaimEnvelopePayload"/>
-  /// (NOT the type the <c>ENVELOPE_TYPE_HEADER</c> claims — that header
-  /// stays as the original type for filter-routing visibility).
+  /// <see cref="MessageEnvelope{T}"/> of <see cref="BodyClaimEnvelopePayload"/>.
+  /// The envelope-type header names that claim envelope too; the original type
+  /// is in the <c>whizbang.original-type</c> header and in the claim payload.
   /// </summary>
-  /// <param name="envelopeTypeHeaderValue">The value of the transport's envelope-type header (assembly-qualified type name of the ORIGINAL envelope).</param>
+  /// <param name="envelopeTypeHeaderValue">The value of the transport's envelope-type header (assembly-qualified type name of the envelope on the wire, which for an offloaded message is the claim envelope).</param>
   /// <param name="isClaimHeaderValue">The value of <c>whizbang.is-claim</c> header; <c>null</c> = absent. Comparison is case-insensitive against <c>"true"</c>.</param>
   /// <param name="jsonOptions">JsonSerializerOptions populated via <c>JsonContextRegistry.CreateCombinedOptions</c>.</param>
   /// <returns>The JsonTypeInfo to use for deserialization, or <c>null</c> if no matching type info is registered.</returns>

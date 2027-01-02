@@ -2,12 +2,16 @@
 // SPDX-License-Identifier: MIT
 
 using System.Globalization;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging.Abstractions;
 using Npgsql;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
 using TUnit.Core;
+using Whizbang.Core.Messaging;
 using Whizbang.Core.Perspectives;
 using Whizbang.Core.ValueObjects;
+using Whizbang.Core.Workers;
 using Whizbang.Data.Postgres;
 
 namespace Whizbang.Data.EFCore.Postgres.Tests;
@@ -23,7 +27,7 @@ namespace Whizbang.Data.EFCore.Postgres.Tests;
 /// <code-under-test>src/Whizbang.Data.Postgres/PostgresPerspectivePurgeMarkerStore.cs</code-under-test>
 [Category("Integration")]
 [Category("Shard3")]
-public class PurgeMarkerBackfillSqlTests : EFCoreTestBase {
+public partial class PurgeMarkerBackfillSqlTests : EFCoreTestBase {
   private const string PURGING_TYPE = "Shop.Contracts.CartAbandoned, Shop.Contracts";
   private const string CONDITIONAL_TYPE = "Shop.Contracts.CartExpired, Shop.Contracts";
   private const string CREATED_TYPE = "Shop.Contracts.CartOpened, Shop.Contracts";
@@ -150,7 +154,43 @@ public class PurgeMarkerBackfillSqlTests : EFCoreTestBase {
     await Assert.That(await _store().CountUnmarkedRowlessPairsAsync(_purging, 1)).IsEqualTo(1L);
   }
 
+  /// <summary>
+  /// #3396: that the backfill finished is recorded in the store, so a restarted process reads no cursor again. A pair the
+  /// finished backfill would have marked, added afterwards, shows whether it did.
+  /// </summary>
+  [Test]
+  public async Task Step_AfterARestart_ReadsNoCursorAgain_OnceTheBackfillFinishedAsync() {
+    await using var conn = await _openAsync();
+    await _arrangeTableAsync(conn);
+    var (before, _) = await _cursorOnAsync(conn, PURGING_TYPE);
+    await using var services = _stepServices(_purging);
+    var step = new PurgeMarkerBackfillStep(NullLogger<PurgeMarkerBackfillStep>.Instance);
+    await step.RunAsync(services, CancellationToken.None);
+    await step.RunAsync(services, CancellationToken.None);
+    var (after, _) = await _cursorOnAsync(conn, PURGING_TYPE);
+
+    await new PurgeMarkerBackfillStep(NullLogger<PurgeMarkerBackfillStep>.Instance).RunAsync(services, CancellationToken.None);
+
+    await Assert.That(await _countAsync(conn, "wh_stream_purge_markers", before)).IsEqualTo(1L);
+    await Assert.That(await _countAsync(conn, "wh_stream_purge_markers", after)).IsEqualTo(0L)
+      .Because("the store records that the backfill finished for these purging types, so a new process does not scan again");
+  }
+
   // ---------------------------------------------------------------------------------------------
+
+  private ServiceProvider _stepServices((string Perspective, string EventType)[] purging) =>
+    new ServiceCollection()
+      .AddSingleton(_store())
+      .AddSingleton<IPerspectiveRunnerRegistry>(new Registry([.. purging.GroupBy(p => p.Perspective).Select(g =>
+        new PerspectiveRegistrationInfo(g.Key, "global::" + g.Key, "Model", []) { UnconditionalPurgeEventTypes = [.. g.Select(p => p.EventType)] })]))
+      .BuildServiceProvider();
+
+  private sealed class Registry(PerspectiveRegistrationInfo[] perspectives) : IPerspectiveRunnerRegistry {
+    public IPerspectiveRunner? GetRunner(string perspectiveName, IServiceProvider serviceProvider) => null;
+    public IReadOnlyList<PerspectiveRegistrationInfo> GetRegisteredPerspectives() => perspectives;
+    public IReadOnlySet<LifecycleStage> LifecycleStagesWithReceptors { get; } = new HashSet<LifecycleStage>();
+    public IReadOnlyList<Type> GetEventTypes() => [];
+  }
 
   private IPerspectivePurgeMarkerStore _store() =>
     new PostgresPerspectivePurgeMarkerStore(ct => _openStoreConnectionAsync(ct));

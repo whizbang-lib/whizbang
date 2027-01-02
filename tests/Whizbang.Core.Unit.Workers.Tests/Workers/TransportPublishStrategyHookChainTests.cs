@@ -193,11 +193,62 @@ public class TransportPublishStrategyHookChainTests {
     await Assert.That(results[works[1].MessageId].CompletedStatus).IsEqualTo(works[1].Status);
   }
 
+  /// <summary>
+  /// The messages behind a failed one on its stream wait for its retry, as they do behind a failed publish (#3469), on
+  /// every destination of the call. They get no result: a failure would cost each an attempt. What is ahead of the failed
+  /// one, another stream, and a message with no stream go out.
+  /// </summary>
+  [Test]
+  [Arguments(false)]
+  [Arguments(true)]
+  public async Task PublishBatchAsync_AnItemThatCannotBePrepared_HoldsWhatIsBehindItOnItsStreamAsync(bool severalStreamsPerCall) {
+    var stream = new Guid(1, 0, 0, new byte[8]);
+    var otherStream = new Guid(2, 0, 0, new byte[8]);
+    var transport = new CaptureTransport(maxMessageSizeBytes: null) { SeveralStreamsPerCall = severalStreamsPerCall };
+    var ahead = _buildWork() with { StreamId = stream };
+    var aheadElsewhere = _buildWork() with { StreamId = stream, Destination = "other-topic" };
+    var failed = _buildWork() with { StreamId = stream };
+    var behind = _buildWork() with { StreamId = stream };
+    var behindElsewhere = _buildWork() with { StreamId = stream, Destination = "other-topic" };
+    var unrelated = _buildWork() with { StreamId = otherStream };
+    var noStream = _buildWork();
+    var emptyStream = _buildWork() with { StreamId = Guid.Empty };
+    var strategy = _strategy(transport, new FailingHook(failed.Envelope));
+
+    var results = await strategy.PublishBatchAsync(
+      [ahead, aheadElsewhere, failed, behind, behindElsewhere, unrelated, noStream, emptyStream], CancellationToken.None);
+
+    Guid[] sent = [ahead.MessageId, aheadElsewhere.MessageId, unrelated.MessageId, noStream.MessageId, emptyStream.MessageId];
+    await Assert.That(transport.SentMessageIds).IsEquivalentTo(sent);
+    await Assert.That(results.Where(r => r.Success).Select(r => r.MessageId)).IsEquivalentTo(sent);
+    await Assert.That(results.Where(r => !r.Success).Select(r => r.MessageId)).IsEquivalentTo([failed.MessageId]);
+  }
+
+  /// <summary>
+  /// A second failure on the stream, earlier in it but on a later destination, moves the point everything waits behind (#3469).
+  /// </summary>
+  [Test]
+  public async Task PublishBatchAsync_AnEarlierItemAlsoFailsOnALaterDestination_HoldsWhatIsBehindTheEarlierOneAsync() {
+    var stream = new Guid(1, 0, 0, new byte[8]);
+    var transport = new CaptureTransport(maxMessageSizeBytes: null) { SeveralStreamsPerCall = true };
+    var unrelated = _buildWork();
+    var earlierFailure = _buildWork() with { StreamId = stream, Destination = "b-topic" };
+    var between = _buildWork() with { StreamId = stream, Destination = "b-topic" };
+    var laterFailure = _buildWork() with { StreamId = stream };
+    var strategy = _strategy(transport, new FailingHook(earlierFailure.Envelope, laterFailure.Envelope));
+
+    var results = await strategy.PublishBatchAsync([unrelated, earlierFailure, between, laterFailure], CancellationToken.None);
+
+    await Assert.That(transport.SentMessageIds).IsEquivalentTo([unrelated.MessageId]);
+    await Assert.That(results.Where(r => !r.Success).Select(r => r.MessageId))
+      .IsEquivalentTo([earlierFailure.MessageId, laterFailure.MessageId]);
+  }
+
   [Test]
   public async Task PublishBatchAsync_CanceledWhilePreparingAnItem_IsCanceledAsync() {
     using var canceled = new CancellationTokenSource();
     await canceled.CancelAsync();
-    var strategy = _strategy(new CaptureTransport(maxMessageSizeBytes: null), new FailingHook(null));
+    var strategy = _strategy(new CaptureTransport(maxMessageSizeBytes: null), new FailingHook());
 
     await Assert.That(async () => await strategy.PublishBatchAsync([_buildWork()], canceled.Token)).Throws<OperationCanceledException>();
   }
@@ -279,7 +330,12 @@ public class TransportPublishStrategyHookChainTests {
 
   private sealed class CaptureTransport(long? maxMessageSizeBytes) : ITransport {
     public bool IsInitialized => true;
-    public TransportCapabilities Capabilities => TransportCapabilities.PublishSubscribe | TransportCapabilities.BulkPublish;
+    public TransportCapabilities Capabilities => TransportCapabilities.PublishSubscribe | TransportCapabilities.BulkPublish
+      | (SeveralStreamsPerCall ? TransportCapabilities.MultiStreamBatch : TransportCapabilities.None);
+
+    /// <summary>Whether one bulk call may carry several streams.</summary>
+    public bool SeveralStreamsPerCall { get; init; }
+
     public long? MaxMessageSizeBytes { get; } = maxMessageSizeBytes;
     public Task InitializeAsync(CancellationToken cancellationToken = default) => Task.CompletedTask;
 
@@ -288,6 +344,9 @@ public class TransportPublishStrategyHookChainTests {
     public TransportDestination? LastDestination { get; private set; }
     public IMessageEnvelope? LastEnvelope { get; private set; }
     public IReadOnlyList<BulkPublishItem>? LastBulkItems { get; private set; }
+
+    /// <summary>Every message handed to a bulk publish, in order.</summary>
+    public List<Guid> SentMessageIds { get; } = [];
 
     /// <summary>What a bulk publish fails with as a whole; null lets it succeed.</summary>
     public Exception? BulkFailure { get; init; }
@@ -308,6 +367,7 @@ public class TransportPublishStrategyHookChainTests {
         IReadOnlyList<BulkPublishItem> items, TransportDestination destination,
         CancellationToken cancellationToken = default) {
       LastBulkItems = items;
+      SentMessageIds.AddRange(items.Select(i => i.MessageId));
       LastDestination = destination;
       if (BulkFailure is not null) {
         return Task.FromException<IReadOnlyList<BulkPublishItemResult>>(BulkFailure);
@@ -335,14 +395,14 @@ public class TransportPublishStrategyHookChainTests {
   }
 
   /// <summary>Fails for one envelope, as an offload store that is down does, and leaves every other body as it is.</summary>
-  private sealed class FailingHook(IMessageEnvelope? failing) : IPostSerializeHook {
-    private readonly IMessageEnvelope? _failing = failing;
+  private sealed class FailingHook(params IMessageEnvelope?[] failing) : IPostSerializeHook {
+    private readonly IMessageEnvelope?[] _failing = failing;
 
     public int Order => 1000;
 
     public Task<PostSerializeResult> RunAsync(PostSerializeContext context, CancellationToken cancellationToken) {
       cancellationToken.ThrowIfCancellationRequested();
-      return ReferenceEquals(context.Envelope, _failing)
+      return _failing.Contains(context.Envelope, ReferenceEqualityComparer.Instance)
         ? Task.FromException<PostSerializeResult>(new IOException("offload store is down"))
         : Task.FromResult(new PostSerializeResult());
     }
