@@ -130,9 +130,10 @@ public enum EventFlags {
   /// Treatment flag: this event is <strong>superseding</strong> (latest wins). Its type carries
   /// <see cref="Attributes.SupersedingAttribute"/>, which the message-type catalog generator registers, so the flag is
   /// stamped without reflection on every path that stores the event, with the event's key
-  /// (<see cref="Attributes.SupersedingKeyAttribute"/>) in <c>wh_event_store.supersede_key</c>. Maintenance deletes an
-  /// event carrying it, with its body and its digest contribution, once a newer event of the same type and key is stored
-  /// on its stream and every consumer has processed it. It is not StateBased (<see cref="EventFlagsExtensions.IsStateBased"/>):
+  /// (<see cref="Attributes.SupersedingKeyAttribute"/>) in <c>wh_event_store.supersede_key</c>. Once a newer event of the
+  /// same type and key is stored on its stream and every consumer has processed it, maintenance gives an event carrying
+  /// it the treatment of its type's layout (<see cref="Lifecycle.SupersedeLayout"/>, #2435): it keeps it whole, keeps its
+  /// envelope and gives up its body, or removes it. It is not StateBased (<see cref="EventFlagsExtensions.IsStateBased"/>):
   /// the newest event of each key stays in the log, so a rebuild or a rewind replays it.
   /// </summary>
   /// <docs>fundamentals/events/superseding-events</docs>
@@ -158,6 +159,17 @@ public enum EventFlags {
   /// </summary>
   /// <docs>resilience/stream-integrity#the-first-hop-names-the-origin</docs>
   AnsweredByWriter = 1 << 9,
+
+  /// <summary>
+  /// Storage flag: this event's <strong>body is not inline</strong> (#2435). Its body row holds a locator
+  /// (<see cref="EventBodyLocatorKind"/>) instead of the content, so a reader that holds the envelope knows it must
+  /// resolve the body (<see cref="EventBodyResolver"/>) without reading the body row first, and every other read pays
+  /// nothing. Set where the locator is written (the superseded-event reaper, when it turns an older copy into a marker),
+  /// never by a writer of events and never on the wire: the locator is local storage, so the bit is removed from the
+  /// flags of an event that is sent to another service. No digest or eligibility rule reads it.
+  /// </summary>
+  /// <docs>fundamentals/events/body-locator#the-flag</docs>
+  BodyNotInline = 1 << 10,
 
   // Future flags add new values here without requiring schema migrations.
 }

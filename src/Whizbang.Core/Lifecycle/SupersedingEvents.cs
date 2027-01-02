@@ -94,6 +94,37 @@ public static class SupersedingEvents {
     }
   }
 
+  // The layout each type declares on its attribute (#2435); a type that declares none is not listed.
+  private static readonly ConcurrentDictionary<Type, SupersedeLayout> _layouts = new();
+
+  /// <summary>
+  /// Declares the <see cref="Attributes.SupersedingAttribute.Layout"/> of a superseding event type (#2435). Called by
+  /// generated code, for a type whose attribute names a layout other than <see cref="SupersedeLayout.Default"/>.
+  /// </summary>
+  /// <param name="eventType">The event type.</param>
+  /// <param name="layout">The declared layout.</param>
+  /// <remarks>The first declaration of a type is kept: a type's layout is declared once, at compile time.</remarks>
+  /// <docs>fundamentals/events/superseding-events#layouts</docs>
+  /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Lifecycle/SupersedingEventsTests.cs:DeclaredLayoutOf_IsTheLayoutDeclaredForTheType_OrTheDefault_AndTheFirstDeclarationIsKeptAsync</tests>
+  [EditorBrowsable(EditorBrowsableState.Never)]
+  public static void DeclareLayout(Type eventType, SupersedeLayout layout) {
+    ArgumentNullException.ThrowIfNull(eventType);
+    _layouts.TryAdd(eventType, layout);
+  }
+
+  /// <summary>
+  /// The layout <paramref name="eventType"/> declares on its attribute (#2435), or <see cref="SupersedeLayout.Default"/>
+  /// when it declares none. Configuration may override it: <see cref="SupersedeLayouts"/> holds the resolved layout.
+  /// </summary>
+  /// <param name="eventType">The event type.</param>
+  /// <returns>The declared layout.</returns>
+  /// <docs>fundamentals/events/superseding-events#layouts</docs>
+  /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Lifecycle/SupersedingEventsTests.cs:DeclaredLayoutOf_IsTheLayoutDeclaredForTheType_OrTheDefault_AndTheFirstDeclarationIsKeptAsync</tests>
+  public static SupersedeLayout DeclaredLayoutOf(Type eventType) {
+    ArgumentNullException.ThrowIfNull(eventType);
+    return _layouts.TryGetValue(eventType, out var layout) ? layout : SupersedeLayout.Default;
+  }
+
   /// <summary><see langword="true"/> when <paramref name="eventType"/> was registered as superseding.</summary>
   /// <param name="eventType">The event type.</param>
   /// <returns>Whether events of the type supersede each other.</returns>

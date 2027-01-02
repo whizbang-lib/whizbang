@@ -179,6 +179,8 @@ internal static class ProcessWideOptionsBinding {
 #pragma warning restore IL2026
       }));
 
+    AddSupersedingLayouts(services);
+
     // The IOptions<WhizbangCoreOptions> view (read by the EF Core lens queries and work coordinator)
     // is a separate object from the singleton AddWhizbang registers; both read the same section.
     services.AddOptions<WhizbangCoreOptions>();
@@ -228,6 +230,33 @@ internal static class ProcessWideOptionsBinding {
     services.AddOptions<RetiredEventTypesOptions>().ValidateOnStart();
     services.TryAddEnumerable(ServiceDescriptor.Singleton<IValidateOptions<RetiredEventTypesOptions>, RetiredEventTypesOptionsValidator>());
     services.TryAddEnumerable(ServiceDescriptor.Singleton<IConfigureOptions<RetiredEventTypesOptions>, RetiredEventTypesBinding>());
+  }
+
+  /// <summary>
+  /// Registers <see cref="SupersedingLayoutOptions"/>, bound from <c>Whizbang:EventStore:Superseding</c> and validated when
+  /// the host starts (#2435), the layouts resolved from it (<see cref="Lifecycle.SupersedeLayouts"/>) and the startup
+  /// report that names them. Idempotent: the binding, the validator and the report are each registered once however often
+  /// this runs, so <see cref="SupersedingLayoutOptions.Types"/>, a dictionary the binder adds to, is bound once.
+  /// </summary>
+  /// <docs>fundamentals/events/superseding-events#layouts</docs>
+  /// <tests>tests/Whizbang.Core.Tests/Configuration/ProcessWideOptionsBindingTests.cs:SupersedingLayouts_BindPerType_AndALayoutThatIsNotBuiltStopsTheHostNamingTheSettingAsync</tests>
+  internal static void AddSupersedingLayouts(IServiceCollection services) {
+    services.AddOptions<SupersedingLayoutOptions>().ValidateOnStart();
+    services.TryAddEnumerable(ServiceDescriptor.Singleton<IValidateOptions<SupersedingLayoutOptions>, Lifecycle.SupersedingLayoutOptionsValidator>());
+    services.TryAddEnumerable(ServiceDescriptor.Singleton<IConfigureOptions<SupersedingLayoutOptions>, SupersedingLayoutBinding>());
+    services.TryAddSingleton(sp => Lifecycle.SupersedeLayouts.Resolve(sp.GetRequiredService<IOptions<SupersedingLayoutOptions>>().Value));
+    services.TryAddEnumerable(ServiceDescriptor.Singleton<Microsoft.Extensions.Hosting.IHostedService, Lifecycle.SupersedeLayoutStartupReport>(
+      sp => new Lifecycle.SupersedeLayoutStartupReport(sp)));
+  }
+
+  /// <summary>Applies <c>Whizbang:EventStore:Superseding</c> to <see cref="SupersedingLayoutOptions"/>.</summary>
+  /// <param name="services">The provider the host's configuration is read from.</param>
+  private sealed class SupersedingLayoutBinding(IServiceProvider services) : IConfigureOptions<SupersedingLayoutOptions> {
+    public void Configure(SupersedingLayoutOptions options) {
+#pragma warning disable IL2026 // intercepted: the binder source generator compiles this call to typed assignments (BindingExtensions.g.cs); format's analyzer pass does not see the generator's suppressor
+      Section(services, SupersedingLayoutOptions.SECTION).Bind(options);
+#pragma warning restore IL2026
+    }
   }
 
   /// <summary>Applies <c>Whizbang:EventStore:RetiredTypes</c> to <see cref="RetiredEventTypesOptions"/>.</summary>

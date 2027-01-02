@@ -2107,6 +2107,11 @@ public partial class PerspectiveWorker(
   /// dead-letter filter (<see cref="FilterDeadLetteredAsync"/>) moves the row once its failures pass
   /// <see cref="PerspectiveWorkerOptions.MaxPerspectiveEventAttempts"/>.
   /// </description></item>
+  /// <item><description>
+  /// <b>A marker the read passes over</b> (<see cref="StreamEventData.MARKER_PASSED_OVER"/>, #2435) is no failure: the
+  /// event gave up its body to a newer copy of its key. Its row is completed without applying and logged at Debug
+  /// (EventId 106).
+  /// </description></item>
   /// </list>
   /// Before, the read cast the missing body and threw, so the whole batch was lost, released, and leased again with the
   /// same row in it: nothing was ever recorded against the row, and every batch it joined failed.
@@ -2115,6 +2120,7 @@ public partial class PerspectiveWorker(
   /// <tests>tests/Whizbang.Core.Component.Tests/Workers/PerspectiveWorkerUnreadableFetchedRowTests.cs</tests>
   /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/ReapedBodyBatchIsolationTests.cs:AReapedStreamSharingABatch_FailsOnlyItself_AndIsDeadLetteredOnFirstSightAsync</tests>
   /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/ReapedBodyBatchIsolationTests.cs:AStreamMissingASourcedBody_FailsOnlyItself_IsRetriedBoundedly_AndIsDeadLetteredAtErrorAsync</tests>
+  /// <tests>tests/Whizbang.Core.Component.Tests/Workers/PerspectiveWorkerUnreadableFetchedRowTests.cs:AMarkerTheReadPassesOver_IsCompletedWithoutApplying_AndNeitherFailedNorDeadLetteredAsync</tests>
   internal async Task<List<StreamEventData>> FailRowsReadWithoutTheirEventAsync(
       List<StreamEventData> rows, CancellationToken cancellationToken) {
     List<StreamEventData>? readable = null;
@@ -2125,6 +2131,13 @@ public partial class PerspectiveWorker(
         continue;
       }
       readable ??= rows.GetRange(0, i);
+      if (string.Equals(row.UnreadableReason, StreamEventData.MARKER_PASSED_OVER, StringComparison.Ordinal)) {
+        // #2435: not a failure. The event gave up its body to a newer copy of its key, and the read passes over it (its
+        // type skips markers, or no copy of its key is stored whole any more): the row is completed without applying.
+        _completeCollectiveSinkWorkRows([row.EventWorkId]);
+        LogMarkerPassedOver(_logger, row.PerspectiveName, row.StreamId, row.EventId, row.Version, row.EventType);
+        continue;
+      }
       var error = $"Perspective {row.PerspectiveName} cannot read event {row.EventId} (version {row.Version}, type {row.EventType}) "
         + $"of stream {row.StreamId}: {row.UnreadableReason}";
       if (string.Equals(row.UnreadableReason, StreamEventData.BODY_REAPED, StringComparison.Ordinal)) {
@@ -2199,6 +2212,15 @@ public partial class PerspectiveWorker(
             + "is registered, or the move failed). It is failed for the bounded retry instead")]
   static partial void LogReapedRowNotDeadLettered(ILogger logger, Exception? exception, string? perspectiveName, Guid streamId,
     Guid eventId, long? version, string eventType);
+
+  [System.Diagnostics.CodeAnalysis.SuppressMessage("Major Code Smell", "S107:Methods should not have too many parameters",
+    Justification = "A generated structured log message: each value is its own searchable property.")]
+  [LoggerMessage(EventId = 106, Level = LogLevel.Debug,
+    Message = "Perspective {PerspectiveName} passes over event {EventId} (version {Version}, type {EventType}) of stream {StreamId}: "
+            + "it gave up its body to a newer copy of its key, which the perspective applies at that copy's own position. "
+            + "The row is completed without applying")]
+  static partial void LogMarkerPassedOver(ILogger logger, string? perspectiveName, Guid streamId, Guid eventId, long? version,
+    string eventType);
 
   /// <summary>
   /// Reads the fetched rows into typed envelopes. When the read throws for the batch (a store or decorator that does not skip a row
@@ -2780,6 +2802,7 @@ public partial class PerspectiveWorker(
       Flags = envelope.Flags,
       LocalCommitSequence = envelope.LocalCommitSequence,
       LocalStreamVersion = envelope.LocalStreamVersion,
+      BodyMarker = envelope.BodyMarker,
     };
   }
 

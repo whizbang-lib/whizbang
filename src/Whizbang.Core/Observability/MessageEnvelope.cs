@@ -252,6 +252,18 @@ public class MessageEnvelope<TMessage> : IMessageEnvelope<TMessage> {
   public long? LocalStreamVersion { get; set; }
 
   /// <summary>
+  /// The marker context of a read event (#2435): non-null when the stored event has no body of its own and
+  /// <see cref="Payload"/> is the body of another event, which the marker names. A superseded event read under
+  /// <see cref="Lifecycle.SupersedeLayout.EnvelopeOnly"/> carries the newest copy's value at its own position, id, version
+  /// and metadata; a perspective that must tell the two apart reads this. Null on every event read with its own body.
+  /// Populated by event-store reads; NOT serialized, derived from the local row at read time.
+  /// </summary>
+  /// <docs>fundamentals/events/body-locator#marker-replay</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/SupersededMarkerReadTests.cs:Read_AMarker_ReplaysTheNewerBodyAtItsOwnPosition_WithTheMarkerContextSetAsync</tests>
+  [System.Text.Json.Serialization.JsonIgnore]
+  public Messaging.EventBodyMarker? BodyMarker { get; set; }
+
+  /// <summary>
   /// True when the event is the first in its stream on the local store: the event at version 1, or at version 0 for a
   /// stream whose numbering began there (a version-1 event of a stream that also holds a version 0 is not first).
   /// Decided by the read from the event's own position, never by a perspective row, so every replay of the stream reads
@@ -386,6 +398,7 @@ public class MessageEnvelope<TMessage> : IMessageEnvelope<TMessage> {
     SourceStreamVersion = source.SourceStreamVersion,
     LocalCommitSequence = source.LocalCommitSequence,
     LocalStreamVersion = source.LocalStreamVersion,
+    BodyMarker = source.BodyMarker,
     Flags = source.Flags,
     Target = source.Target,
     StateOnly = source.StateOnly,

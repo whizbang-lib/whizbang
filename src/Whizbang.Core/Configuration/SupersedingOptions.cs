@@ -15,9 +15,10 @@ public sealed class SupersedingOptions {
   /// <summary>
   /// When <see langword="true"/> (the default), the maintenance cycle brings the events of a superseding type that were
   /// stored before the type was declared superseding under the same rule: it stamps their flag and key and queues every
-  /// one but the newest of each stream, type and key for the superseded-event reaper. Nothing is deleted here; the
-  /// reaper deletes a queued event only past every one of its gates (consumed, no cursor or snapshot on it, no
-  /// destruction hold, stamped, not debug mode). <see langword="false"/> leaves that history as it was stored.
+  /// one but the newest of each stream, type and key for the superseded-event reaper. Nothing is changed here; the
+  /// reaper acts on a queued event, by its type's layout (<see cref="SupersedingLayoutOptions"/>), only past every one of
+  /// its gates (consumed, no cursor or snapshot on it, no destruction hold, stamped, not debug mode).
+  /// <see langword="false"/> leaves that history as it was stored.
   /// </summary>
   public bool ReconcileHistory { get; set; } = true;
 }

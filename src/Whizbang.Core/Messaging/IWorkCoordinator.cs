@@ -7595,6 +7595,24 @@ public record StreamEventData {
   public const string BODY_MISSING = "the event is not ephemeral and has no stored body; nothing in the framework deletes it";
 
   /// <summary>
+  /// What a driver says, in <see cref="UnreadableReason"/>, about a marker the read passes over (#2435): an event that
+  /// gave up its body to a newer copy of its key, whose type is set to <see cref="Lifecycle.MarkerReplay.Skip"/> or whose
+  /// key has no copy stored whole any more. Not a failure: the perspective worker completes the row without applying it.
+  /// </summary>
+  /// <docs>fundamentals/events/body-locator#marker-replay</docs>
+  public const string MARKER_PASSED_OVER = "the event gave up its body to a newer copy of its key, and the read passes over it";
+
+  /// <summary>
+  /// The marker context of the row's event (#2435): non-null when <see cref="EventData"/> and <see cref="EventType"/> are
+  /// those of another event, the newest copy of the row's key that is stored whole, read at this row's event. The drain
+  /// carries it onto the envelope (<see cref="Observability.MessageEnvelope{T}.BodyMarker"/>). Null for an event read with
+  /// its own body.
+  /// </summary>
+  /// <docs>fundamentals/events/body-locator#marker-replay</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/SupersededMarkerReadTests.cs:TheDrainFetch_ReadsAMarkerAsTheNewerBody_WithTheMarkerContext_AndPassesOverOneItsTypeSkipsAsync</tests>
+  public EventBodyMarker? BodyMarker { get; init; }
+
+  /// <summary>
   /// Why the row's event cannot be read, when the read could tell (#2591): <see cref="BODY_REAPED"/> for an ephemeral event
   /// whose body the reap deleted, <see cref="BODY_MISSING"/> for any other event without a body. Null for a readable row.
   /// Such a row carries its identity (stream, event, work id, perspective, counts) and an empty <see cref="EventData"/>.

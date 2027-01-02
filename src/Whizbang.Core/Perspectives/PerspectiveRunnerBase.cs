@@ -2066,7 +2066,7 @@ public abstract partial class PerspectiveRunnerBase<TPerspective, TModel> : IPer
   private (TModel? Model, global::Whizbang.Core.Perspectives.ModelAction Action) _tryApplyOnDeleted(
       TPerspective perspective, Guid streamId, TModel deletedModel, MessageEnvelope<IEvent> envelope) {
     try {
-      return _applyEvent(perspective, deletedModel, envelope.Payload, envelope.IsFirstInLocalStream);
+      return _applyEvent(perspective, deletedModel, envelope.Payload, envelope.IsFirstInLocalStream, envelope.BodyMarker);
     } catch (Exception applyEx) when (applyEx is not OperationCanceledException) {
       _logger.LogDebug(
           applyEx,
@@ -2084,7 +2084,7 @@ public abstract partial class PerspectiveRunnerBase<TPerspective, TModel> : IPer
   /// </summary>
   private void _foldOntoPurged(ApplyState state, MessageEnvelope<IEvent> envelope) {
     var @event = envelope.Payload;
-    var resurrection = _tryResurrect(state.Perspective, state.StreamId, @event, envelope.IsFirstInLocalStream);
+    var resurrection = _tryResurrect(state.Perspective, state.StreamId, @event, envelope.IsFirstInLocalStream, envelope.BodyMarker);
     state.ProcessedEvents.Add(envelope);
     state.LastSuccessfulEventId = envelope.MessageId.Value;
     state.LastSuccessfulEventAt = _eventTime(envelope);
@@ -2113,7 +2113,7 @@ public abstract partial class PerspectiveRunnerBase<TPerspective, TModel> : IPer
       out global::Whizbang.Core.Perspectives.ModelAction action) {
     var perspective = state.Perspective;
     try {
-      (appliedModel, action) = _applyEvent(perspective, state.UpdatedModel, envelope.Payload, envelope.IsFirstInLocalStream);
+      (appliedModel, action) = _applyEvent(perspective, state.UpdatedModel, envelope.Payload, envelope.IsFirstInLocalStream, envelope.BodyMarker);
       return true;
     } catch (Exception applyEx) {
       _logger.LogError(
@@ -2922,9 +2922,11 @@ public abstract partial class PerspectiveRunnerBase<TPerspective, TModel> : IPer
       TPerspective perspective,
       TModel? currentModel,
       IEvent @event,
-      bool isFirstEventInStream) {
+      bool isFirstEventInStream,
+      global::Whizbang.Core.Messaging.EventBodyMarker? bodyMarker) {
 
-    using var applyContext = global::Whizbang.Core.Perspectives.ApplyContext.Enter(isFirstEventInStream);
+    // #2435: a marker is applied as the event it points at; the context says so, for a perspective that must tell.
+    using var applyContext = global::Whizbang.Core.Perspectives.ApplyContext.Enter(isFirstEventInStream, bodyMarker);
     return ApplyEventCore(perspective, currentModel, @event);
   }
 
@@ -2939,9 +2941,10 @@ public abstract partial class PerspectiveRunnerBase<TPerspective, TModel> : IPer
       TPerspective perspective,
       Guid streamId,
       IEvent @event,
-      bool isFirstEventInStream) {
+      bool isFirstEventInStream,
+      global::Whizbang.Core.Messaging.EventBodyMarker? bodyMarker) {
     try {
-      var (model, action) = _applyEvent(perspective, CreateEmptyModel(streamId), @event, isFirstEventInStream);
+      var (model, action) = _applyEvent(perspective, CreateEmptyModel(streamId), @event, isFirstEventInStream, bodyMarker);
       return action == global::Whizbang.Core.Perspectives.ModelAction.Resurrect ? model : null;
     } catch (Exception applyEx) when (applyEx is not OperationCanceledException) {
       _logger.LogDebug(
@@ -4297,7 +4300,7 @@ public abstract partial class PerspectiveRunnerBase<TPerspective, TModel> : IPer
   private void _foldReplayOntoPurged(ReplayRun run, MessageEnvelope<IEvent> envelope) {
     var outcome = run.Outcome;
     var @event = envelope.Payload;
-    var resurrection = _tryResurrect(run.Perspective, outcome.StreamId, @event, envelope.IsFirstInLocalStream);
+    var resurrection = _tryResurrect(run.Perspective, outcome.StreamId, @event, envelope.IsFirstInLocalStream, envelope.BodyMarker);
     outcome.LastSuccessfulEventId = envelope.MessageId.Value;
     outcome.LastSuccessfulEventAt = _eventTime(envelope);
     outcome.EventsProcessed++;
@@ -4327,7 +4330,7 @@ public abstract partial class PerspectiveRunnerBase<TPerspective, TModel> : IPer
     var outcome = run.Outcome;
     var perspective = run.Perspective;
     try {
-      (appliedModel, action) = _applyEvent(perspective, outcome.UpdatedModel, envelope.Payload, envelope.IsFirstInLocalStream);
+      (appliedModel, action) = _applyEvent(perspective, outcome.UpdatedModel, envelope.Payload, envelope.IsFirstInLocalStream, envelope.BodyMarker);
       return true;
     } catch (Exception applyEx) {
       _logger.LogError(
@@ -4867,7 +4870,7 @@ public abstract partial class PerspectiveRunnerBase<TPerspective, TModel> : IPer
   /// </summary>
   private TModel? _applyAlone(TPerspective perspective, Guid streamId, MessageEnvelope<IEvent> envelope) {
     try {
-      return _applyEvent(perspective, CreateEmptyModel(streamId), envelope.Payload, envelope.IsFirstInLocalStream).Item1;
+      return _applyEvent(perspective, CreateEmptyModel(streamId), envelope.Payload, envelope.IsFirstInLocalStream, envelope.BodyMarker).Item1;
     } catch (Exception applyEx) when (applyEx is not OperationCanceledException) {
       _logger.LogDebug(
           applyEx,

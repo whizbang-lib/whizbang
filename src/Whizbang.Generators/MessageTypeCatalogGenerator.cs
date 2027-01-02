@@ -157,7 +157,8 @@ public class MessageTypeCatalogGenerator : IIncrementalGenerator {
         IsSuperseding: superseding.IsSuperseding,
         SupersedingKey: superseding.Key,
         SupersedingKeyJsonName: superseding.KeyJsonName,
-        SupersedingGroup: superseding.Group
+        SupersedingGroup: superseding.Group,
+        SupersedingLayout: superseding.Layout
     );
   }
 
@@ -526,6 +527,13 @@ public class MessageTypeCatalogGenerator : IIncrementalGenerator {
           $"\"{info.SupersedingKey}\", {keyJsonName}";
       source.AppendLine(
         $"    global::Whizbang.Core.Lifecycle.SupersedingEvents.Register(typeof({info.TypeName}), {_withGroup(registration, info)});");
+      // The layout its attribute names (#2435), by number, so a layout a later release adds needs no generator change. A
+      // type that names none declares none, so its generated code stays as it was.
+      if (info.SupersedingLayout != 0) {
+        source.AppendLine(
+          $"    global::Whizbang.Core.Lifecycle.SupersedingEvents.DeclareLayout(typeof({info.TypeName}), " +
+          $"(global::Whizbang.Core.Lifecycle.SupersedeLayout){info.SupersedingLayout.ToString(System.Globalization.CultureInfo.InvariantCulture)});");
+      }
     }
     source.AppendLine("  }");
     source.AppendLine("}");
@@ -659,5 +667,6 @@ internal sealed record MessageTypeCatalogEntryInfo(
     bool IsSuperseding = false,
     string? SupersedingKey = null,
     string? SupersedingKeyJsonName = null,
-    string? SupersedingGroup = null
+    string? SupersedingGroup = null,
+    int SupersedingLayout = 0
 );

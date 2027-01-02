@@ -67,7 +67,8 @@ public abstract partial class PerspectiveRunnerBase<TPerspective, TModel> {
     var folded = new HashSet<Guid>();
     foreach (var envelope in StreamOrder.InStreamOrder(committed)) {
       folded.Add(envelope.MessageId.Value);
-      _foldOnRead(fold, envelope.MessageId.Value, envelope.Payload, envelope.IsFirstInLocalStream, envelope.GetCurrentScope()?.Scope);
+      _foldOnRead(fold, envelope.MessageId.Value, envelope.Payload, envelope.IsFirstInLocalStream, envelope.GetCurrentScope()?.Scope,
+        envelope.BodyMarker);
     }
     // The unit of work's own events, after the committed ones, in the order it emitted them. The first of them is the
     // stream's first event only when nothing at all was read before it.
@@ -138,7 +139,9 @@ public abstract partial class PerspectiveRunnerBase<TPerspective, TModel> {
   /// it, from an empty model. An Apply that throws is a transient read error, never a skipped event: the live apply skips
   /// it and moves on, but a read that skipped it would answer with a model the stream does not have.
   /// </summary>
-  private void _foldOnRead(StreamFoldState fold, Guid eventId, IEvent @event, bool isFirstEventInStream, PerspectiveScope? scope) {
+  private void _foldOnRead(
+      StreamFoldState fold, Guid eventId, IEvent @event, bool isFirstEventInStream, PerspectiveScope? scope,
+      global::Whizbang.Core.Messaging.EventBodyMarker? bodyMarker = null) {
     // #2674: the scope the row would take, tracked as the live apply tracks it (_foldEvent, _applyScopeEvent).
     if (scope is not null) {
       fold.LastScope = scope;
@@ -152,7 +155,7 @@ public abstract partial class PerspectiveRunnerBase<TPerspective, TModel> {
     TModel? applied;
     ModelAction action;
     try {
-      (applied, action) = _applyEvent(fold.Perspective, current, @event, isFirstEventInStream);
+      (applied, action) = _applyEvent(fold.Perspective, current, @event, isFirstEventInStream, bodyMarker);
     } catch (Exception applyEx) when (applyEx is not OperationCanceledException) {
       throw new StreamModelReadException(
         typeof(TModel), fold.StreamId, eventId,
