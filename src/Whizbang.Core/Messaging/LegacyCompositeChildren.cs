@@ -31,7 +31,7 @@ public interface ILegacyCompositeChildren {
   /// <summary>
   /// The store's legacy composite children by state, per origin, tenant and type, with a count and a sample of ids. Read
   /// only, and bounded by <see cref="LegacyCompositeChildOptions.MaxRowsRead"/> rows of each source per origin, so it is safe to run on
-  /// a busy store. The integrity health report states its eligible duplicates too: each maintenance cycle runs it once and
+  /// a busy store. The integrity health report states its eligible duplicates too: each maintenance cycle runs it for each origin and
   /// records, per origin, the count an operator can clear now as the health fact
   /// <see cref="Observability.IntegrityHealthFacts.LEGACY_CHILD_ELIGIBLE_DUPLICATES"/>, which the report, its gauge and its
   /// log read. The waiting children are no health fact (waiting is their normal state between the origin's daily re-asks,
