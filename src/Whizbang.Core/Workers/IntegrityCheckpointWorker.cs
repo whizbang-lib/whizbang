@@ -193,8 +193,9 @@ public sealed partial class IntegrityCheckpointWorker(
     await tracker.EnsureHydratedAsync(coordinator, cancellationToken).ConfigureAwait(false);
     // #3497: a consumer that just started, or just took the duty, has not yet read the checkpoints that waited for it. It
     // gives them the two intervals the bound allows any checkpoint to arrive in.
-    _watchingSince ??= now;
-    if (now - _watchingSince <= TimeSpan.FromSeconds(_options.CheckpointIntervalSeconds * 2L)) {
+    var watchingSince = _watchingSince ?? now;
+    _watchingSince = watchingSince;
+    if (now - watchingSince <= TimeSpan.FromSeconds(_options.CheckpointIntervalSeconds * 2L)) {
       return;
     }
     var staleAfter = _options.GetOriginSilenceBound();
