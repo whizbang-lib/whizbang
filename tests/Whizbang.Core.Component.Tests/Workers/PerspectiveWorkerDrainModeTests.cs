@@ -570,6 +570,9 @@ public partial class PerspectiveWorkerDrainModeTests {
     private int _runWithEventsCount;
     public int RunWithEventsCallCount => Volatile.Read(ref _runWithEventsCount);
 
+    /// <summary>The ambient activity while the runner applied: what an apply span of the runner is parented under.</summary>
+    public System.Diagnostics.Activity? ActivityWhileApplying { get; set; }
+
     public IPerspectiveRunner? GetRunner(string perspectiveName, IServiceProvider serviceProvider) =>
       new DrainModePerspectiveRunner(this);
 
@@ -591,6 +594,7 @@ public partial class PerspectiveWorkerDrainModeTests {
 
       public Task<PerspectiveCursorCompletion> RunWithEventsAsync(Guid streamId, string perspectiveName, Guid? lastProcessedEventId, IReadOnlyList<MessageEnvelope<IEvent>> events, CancellationToken cancellationToken = default) {
         Interlocked.Increment(ref registry._runWithEventsCount);
+        registry.ActivityWhileApplying = System.Diagnostics.Activity.Current;
         return Task.FromResult(new PerspectiveCursorCompletion { StreamId = streamId, PerspectiveName = perspectiveName, LastEventId = Guid.NewGuid(), Status = PerspectiveProcessingStatus.Completed });
       }
 
