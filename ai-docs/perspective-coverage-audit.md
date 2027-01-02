@@ -35,7 +35,7 @@ repeats the scan against the migrated database and the sources, and fails on a p
 
 | What removes it | Cursor | Work row | Why it is safe |
 |---|---|---|---|
-| `_wh_evict_perspective_row_companions` | yes | | listed by the trigger; the eviction record covers it at the next audit. 1955 records the highest sequence folded, and the audit corrects an earlier record before it lists the pair as a gap (1956) |
+| `_wh_evict_perspective_row_companions` | yes | | listed by the trigger; the eviction record covers it at the next audit. 1955 records the highest sequence folded, and the audit corrects an earlier record before it lists the pair as a gap (1956). 1985 judges what was folded in replay order; a record 1955 left too low is not raised, and heals with one rebuild |
 | `_wh_remove_purged_row_companions` | yes | | listed by the trigger; the purge marker covers it |
 | `wh_archive_stream` | yes, parked | processed only | listed by the trigger; no event is left. A restore lists what the parked cursors do not cover |
 | `wh_purge_streams` | yes | yes | listed by the trigger; no event is left, and a marker stays |

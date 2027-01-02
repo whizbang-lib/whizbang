@@ -246,6 +246,93 @@ public class ConvergenceLocalRebuildTests {
   }
 
   /// <summary>
+  /// #3524: received accounts with no origin stream versions, which a replay folds out of version order, evicted by
+  /// retention. Half of them carry a record an earlier release left below an event the row had folded. Liveness: those are
+  /// reported and rebuilt once, and from then on no audit reports a gap, queues a rebuild or brings a row back. Judged by
+  /// version, every eviction left the same low record, and the rebuilds never ended.
+  /// </summary>
+  [Test]
+  [Arguments(1)]                    // past the threshold: the bulk catch-up
+  [Arguments(1000)]                 // under it: the per-audit rebuilds
+  public async Task RowsRetentionEvicted_FromStreamsReplayedOutOfVersionOrder_SettleAndStayEvictedAsync(int threshold) {
+    const int STREAMS = 6;
+    var options = new StreamIntegrityOptions {
+      RepairMode = IntegrityRepairMode.AutoRepairCapped,
+      MaxAutoRebuildsPerAudit = 100,
+      AuditSettleWindowMinutes = 0,
+      CoverageCatchUpThreshold = threshold,
+      CoverageCatchUpBatchStreams = CATCH_UP_BATCH,
+      CoverageWalkTurnWait = TimeSpan.FromTicks(1),
+    };
+    await using var h = await CollectiveHarness.CreateAsync(services => {
+      _auditServices(services);
+      services.AddSingleton(Microsoft.Extensions.Options.Options.Create(options));
+    });
+    var origin = Guid.CreateVersion7();
+    var streams = new List<Guid>();
+    for (var i = 0; i < STREAMS; i++) {
+      var (account, events) = await h.OpenCreditedAsync(i + 1m, 1m, 2m);
+      // Replay order: the opening, then the credits from last to first, so a rebuild leaves the cursor on version 2.
+      long[] originSequences = [10, 40, 30, 20];
+      for (var e = 0; e < events.Length; e++) {
+        await h.ExecuteAsync("UPDATE wh_event_store SET origin_service_id = @o, origin_commit_sequence = @n, origin_stream_version = NULL WHERE event_id = @e",
+          ("o", origin), ("n", originSequences[e]), ("e", events[e]));
+      }
+      await h.RebuildAsync(account);
+      await h.RebuildAsync(account, CollectiveHarness.LEDGERS);   // the host's other perspective of these events owes nothing
+      streams.Add(account);
+    }
+    await h.ExecuteAsync("""
+      INSERT INTO wh_message_associations (message_type, normalized_message_type, association_type, target_name, service_name)
+      SELECT DISTINCT es.event_type, es.event_type, 'perspective', @accounts, 'svc-local-rebuild' FROM wh_event_store es
+      ON CONFLICT DO NOTHING
+      """, ("accounts", CollectiveHarness.ACCOUNTS));
+    var audit = new IntegrityAuditWorker(h.Services.GetRequiredService<IServiceScopeFactory>(),
+      Microsoft.Extensions.Options.Options.Create(options), NullLogger<IntegrityAuditWorker>.Instance);
+    var queue = new RebuildBackgroundWorker(h.Services.GetRequiredService<RebuildBackgroundQueue>(),
+      h.Services.GetRequiredService<IServiceScopeFactory>(), NullLogger<RebuildBackgroundWorker>.Instance,
+      Microsoft.Extensions.Options.Options.Create(new Whizbang.Core.Operations.OperationLedgerOptions()), null, null);
+    async Task cycleAsync() {
+      await h.ExecuteAsync("DELETE FROM wh_settings WHERE setting_key = 'integrity_audit_last_run'");
+      await audit.RunAuditOnceAsync(CancellationToken.None);
+      _ = await queue.RunOnceAsync(CancellationToken.None);
+    }
+    Task<long> rowsAsync() => h.ScalarAsync<long>($"SELECT count(*) FROM {h.AccountTable}");
+    Task<long> cursorsOnVersionTwoAsync() => h.ScalarAsync<long>("""
+      SELECT count(*) FROM wh_perspective_cursors c JOIN wh_event_store e ON e.event_id = c.last_event_id
+      WHERE c.perspective_name = @p AND e.version = (SELECT min(f.version) + 1 FROM wh_event_store f WHERE f.stream_id = e.stream_id)
+      """, ("p", CollectiveHarness.ACCOUNTS));
+    async Task evictAsync() {
+      foreach (var stream in streams) {
+        await h.EvictAsync(stream);
+      }
+    }
+    var folded = await rowsAsync();
+    var outOfOrder = await cursorsOnVersionTwoAsync();
+
+    await evictAsync();
+    // As 1955 wrote them: just below the lowest event past the cursor by version.
+    await h.ExecuteAsync("""
+      UPDATE wh_perspective_evictions ev SET position_rule = 1, folded_through =
+        (SELECT min(e.commit_sequence) - 1 FROM wh_event_store e WHERE e.stream_id = ev.stream_id
+           AND e.version > (SELECT min(f.version) + 1 FROM wh_event_store f WHERE f.stream_id = ev.stream_id))
+      WHERE ev.stream_id = ANY(@low)
+      """, ("low", streams.Take(STREAMS / 2).ToArray()));
+    var rows = new List<long>();
+    for (var cycle = 1; cycle <= 4; cycle++) {
+      await cycleAsync();
+      rows.Add(await rowsAsync());
+      await evictAsync();
+    }
+    var reported = h.Services.GetRequiredService<PublishedEventLog>().OfKind<PerspectiveCoverageGapDetected>().Count;
+
+    await Assert.That(folded).IsEqualTo((long)STREAMS).Because("precondition: every account was folded before it was evicted");
+    await Assert.That(outOfOrder).IsEqualTo((long)STREAMS).Because("precondition: each rebuild left the cursor below the highest version");
+    await Assert.That(string.Join(", ", rows)).IsEqualTo($"{STREAMS / 2}, 0, 0, 0")
+      .Because($"only the records an earlier release wrote too low cost a rebuild, and one each; {reported} gap report(s)");
+  }
+
+  /// <summary>
   /// #3496: a store no audit can read whole within its time, and a maintainer that changes at every cycle: each audit reads
   /// one stream, in a new process. Liveness: the gaps reach zero within one audit per stream of the store, and a few. The
   /// position of the walk was held in memory, so each new maintainer started over at the first stream, and the gaps past it
