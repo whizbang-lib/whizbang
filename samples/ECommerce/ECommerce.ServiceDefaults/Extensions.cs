@@ -10,6 +10,7 @@ using Microsoft.Extensions.ServiceDiscovery;
 using OpenTelemetry;
 using OpenTelemetry.Metrics;
 using OpenTelemetry.Trace;
+using Whizbang.Core.Startup;
 using Whizbang.Observability.DependencyInjection;
 
 namespace Microsoft.Extensions.Hosting;
@@ -99,10 +100,11 @@ public static class Extensions {
 
   /// <summary>
   /// Writes the service's topology manifest to a file at startup when Telemetry:TopologyDumpDirectory is set.
+  /// Hosted with its start point, like every worker in a sample: it starts once the service accepts commands.
   /// </summary>
   public static IHostApplicationBuilder AddTopologyManifestDump(this IHostApplicationBuilder builder) {
     if (!string.IsNullOrWhiteSpace(builder.Configuration[TopologyManifestDump.DIRECTORY_KEY])) {
-      builder.Services.AddHostedService<TopologyManifestDump>();
+      builder.Services.AddWhizbangWorker<TopologyManifestDump>();
     }
 
     return builder;
