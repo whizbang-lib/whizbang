@@ -1002,4 +1002,18 @@ public sealed partial class IntegrityAuditWorker(
     Message = "SEAL RE-CHECK: {EpochsDrifted} of {EpochsChecked} sealed epoch(s) DRIFTED and were left as sealed " +
               "(SealRecheck:OnDrift is ReportOnly); an unaccounted write path touched sealed history, and answers served from those seals disagree with the store")]
   static partial void LogEpochDriftReported(ILogger logger, int epochsDrifted, int epochsChecked);
+
+  [LoggerMessage(EventId = 113, Level = LogLevel.Information,
+    Message = "Integrity audit: {Coverage}. This audit judged {NewEvents} new event(s) in {Queries} query(ies) (#3496)")]
+  static partial void LogCoverageVerification(ILogger logger, CoverageVerificationStatus coverage, long newEvents, int queries);
+
+  [LoggerMessage(EventId = 114, Level = LogLevel.Information,
+    Message = "Integrity audit completed a full coverage pass over the store in {Elapsed}: it found {Gaps} gap(s), which are on the open list (#3496)")]
+  static partial void LogCoverageFullPassCompleted(ILogger logger, TimeSpan elapsed, long gaps);
+
+  [LoggerMessage(EventId = 115, Level = LogLevel.Warning,
+    Message = "Integrity audit: the full coverage pass has run {Overdue} over its period of {Period}: the store is too large " +
+              "for the audits within it, each of which walks for at most {Budget}. Raise CoverageWalkBudgetPerAudit or " +
+              "CoverageFullPassPeriod, or lower AuditIntervalMinutes. New events and the open list are still judged at every audit (#3496)")]
+  static partial void LogCoverageFullPassOverdue(ILogger logger, TimeSpan period, TimeSpan overdue, TimeSpan budget);
 }
