@@ -23,6 +23,7 @@ namespace Whizbang.Data.Postgres.DataProtection;
 /// <param name="timeProvider">The clock a tombstone is dated on; the system clock when <see langword="null"/>.</param>
 /// <docs>fundamentals/security/subject-data-protection#the-erasure-cascade</docs>
 /// <tests>tests/Whizbang.Data.Postgres.DataProtection.Integration.Tests/ErasureCascadeTests.cs</tests>
+/// <tests>tests/Whizbang.Data.Postgres.DataProtection.Integration.Tests/SupersededMarkerProtectionTests.cs:ReadEvents_OfASubjectWithAConvertedCopy_ReturnsTheWholeCopy_AndPassesOverTheMarkerAsync</tests>
 [System.Diagnostics.CodeAnalysis.SuppressMessage("Security", "S2077:Formatting SQL queries is security-sensitive",
   Justification = "Only identifiers are formatted in: the schema prefix, quoted, and perspective table names read from the generated registry and checked as bare identifiers. Every value is a bound parameter.")]
 public sealed class PostgresSubjectErasureStore(
@@ -177,10 +178,12 @@ public sealed class PostgresSubjectErasureStore(
   public async ValueTask<IReadOnlyList<SealedDocument>> ReadEventsAsync(IReadOnlyCollection<Guid> subjects, CancellationToken cancellationToken = default) {
     ArgumentNullException.ThrowIfNull(subjects);
     // && on the partial GIN index idx_event_store_subject_ids (932), as the locator reads it; the body is the event's.
+    // #2435: a copy that gave up its body to a newer copy of its key holds nothing to re-seal, and is left out; the newest
+    // whole copy of its key carries the content, and is read here as itself.
     return await _documentsAsync(
       $"SELECT es.event_id, NULL::uuid, eb.event_data::text FROM {_prefix}wh_event_store es "
       + $"JOIN {_prefix}wh_event_body eb ON eb.event_id = es.event_id "
-      + "WHERE es.subject_ids IS NOT NULL AND es.subject_ids && $1",
+      + "WHERE es.subject_ids IS NOT NULL AND es.subject_ids && $1 AND eb.event_data IS NOT NULL",
       [_uuids(subjects)], SealedDocumentKind.Event, EVENTS, cancellationToken).ConfigureAwait(false);
   }
 
