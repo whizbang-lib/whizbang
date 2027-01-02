@@ -204,13 +204,16 @@ public class MessageContractAnalyzer : DiagnosticAnalyzer {
 
   private static string _number(int number) => number.ToString(CultureInfo.InvariantCulture);
 
-  private static string _because(ContractLockProblem problem) => problem switch {
-    ContractLockProblem.Empty => "it is empty. Restore it from Git.",
-    ContractLockProblem.Conflict => "it still has a Git conflict. Keep the version that was merged first, give the other change the next version, and lock again.",
-    ContractLockProblem.NewerFormat => "a newer version of Whizbang wrote it. Update the Whizbang packages in this project.",
-    ContractLockProblem.Edited => "its content isn't what was locked. Restore it from Git: locks are written by the lock command, never by hand.",
-    ContractLockProblem.Misplaced => "its name gives another version than its content. Restore it from Git.",
-    ContractLockProblem.Duplicate => "another file already holds the same version of the same message. Keep the one that was merged first.",
-    _ => "it isn't a whole lock file. Restore it from Git.",
+  // What is wrong with a lock file that says more than that it isn't whole.
+  private static readonly Dictionary<ContractLockProblem, string> _reasons = new() {
+    [ContractLockProblem.Empty] = "it is empty. Restore it from Git.",
+    [ContractLockProblem.Conflict] = "it still has a Git conflict. Keep the version that was merged first, give the other change the next version, and lock again.",
+    [ContractLockProblem.NewerFormat] = "a newer version of Whizbang wrote it. Update the Whizbang packages in this project.",
+    [ContractLockProblem.Edited] = "its content isn't what was locked. Restore it from Git: locks are written by the lock command, never by hand.",
+    [ContractLockProblem.Misplaced] = "its name gives another version than its content. Restore it from Git.",
+    [ContractLockProblem.Duplicate] = "another file already holds the same version of the same message. Keep the one that was merged first.",
   };
+
+  private static string _because(ContractLockProblem problem) =>
+    _reasons.TryGetValue(problem, out var reason) ? reason : "it isn't a whole lock file. Restore it from Git.";
 }
