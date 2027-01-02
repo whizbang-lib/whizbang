@@ -308,7 +308,7 @@ public sealed partial class IntegrityCheckpointReceptor {
     confirmation.Confirmed++;
 
     // Log the confirmation before the publish gate (a capped report must not lose its log
-    // line): but WARN only on the window's FIRST confirmation (#667). An origin that
+    // line), but WARN only on the window's FIRST confirmation (#667). An origin that
     // keeps checkpointing the same watermark re-registers the same deficit every cycle:
     // per-cycle repeats of an identical warning bury the log precisely when there is most
     // to read. Re-confirmations stay visible at Debug and countable on the meter.
