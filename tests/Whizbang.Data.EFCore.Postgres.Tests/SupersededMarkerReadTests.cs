@@ -233,8 +233,8 @@ public class SupersededMarkerReadTests : EFCoreTestBase {
 
     await Assert.That(read.Select(e => e.MessageId.Value)).IsEquivalentTo([other.MessageId.Value])
       .Because("a marker with nothing to read is passed over, as a reaped body is");
-    var warning = logs.Entries.Single(e => e.Level == LogLevel.Warning);
-    await Assert.That(warning.Message).Contains(older.MessageId.Value.ToString())
+    var warning = logs.Entries.Single(e => e.Level == LogLevel.Warning).Message;
+    await Assert.That(warning).Contains(older.MessageId.Value.ToString())
       .Because("the read never passes over a stored event silently");
   }
 

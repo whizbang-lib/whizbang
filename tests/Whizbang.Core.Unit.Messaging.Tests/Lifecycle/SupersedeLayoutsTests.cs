@@ -82,6 +82,27 @@ public class SupersedeLayoutsTests {
     await Assert.That((declared.Layout, declared.Source)).IsEqualTo((SupersedeLayout.Default, SupersedeLayoutSource.Configuration));
   }
 
+  /// <summary>
+  /// Resolving is not validating: a configured layout this release does not build is resolved as written, with where it
+  /// came from, and it is the validator that stops the host on it. An entry with no settings object at all is ignored.
+  /// </summary>
+  [Test]
+  public async Task Resolve_ALayoutThatIsNotBuilt_IsResolvedAsWritten_AndAnEntryWithNoSettingsIsIgnoredAsync() {
+    var options = new SupersedingLayoutOptions();
+    options.Types[PLAIN] = new SupersedingTypeOptions { Layout = SupersedeLayout.Layered };
+    options.Types[DECLARED] = null!;
+
+    var layouts = SupersedeLayouts.Resolve(options, [typeof(Plain), typeof(Declared)], _declared);
+    var plain = layouts.Types.Single(t => t.EventType == typeof(Plain));
+    var declared = layouts.Types.Single(t => t.EventType == typeof(Declared));
+
+    await Assert.That((plain.Layout, plain.Source)).IsEqualTo((SupersedeLayout.Layered, SupersedeLayoutSource.Configuration));
+    await Assert.That(plain.Reason).IsEqualTo($"set by {TYPES}:{PLAIN}:Layout");
+    await Assert.That((declared.Layout, declared.Source)).IsEqualTo((SupersedeLayout.EnvelopeOnly, SupersedeLayoutSource.Attribute))
+      .Because("an entry that binds to nothing overrides nothing");
+    await Assert.That(SupersedeLayouts.Validate(options, [typeof(Plain), typeof(Declared)], _declared).Count).IsEqualTo(1);
+  }
+
   [Test]
   public async Task Resolve_EachReason_SaysWhereTheLayoutCameFrom_AndWhatItDoesAsync() {
     var options = new SupersedingLayoutOptions();
