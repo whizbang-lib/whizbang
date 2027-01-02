@@ -440,9 +440,16 @@
           "HotChocolate.Types.Abstractions": "16.8.2"
         }
       },
+      "SoftwareExtravaganza.Whizbang.Contracts": {
+        "type": "Project",
+        "dependencies": {
+          "SoftwareExtravaganza.Whizbang.Rules": "[0.100.0-local.111, )"
+        }
+      },
       "SoftwareExtravaganza.Whizbang.Core": {
         "type": "Project",
         "dependencies": {
+          "SoftwareExtravaganza.Whizbang.Contracts": "[0.100.0-local.111, )",
           "SoftwareExtravaganza.Whizbang.Rules": "[0.100.0-local.111, )"
         }
       },
@@ -895,9 +902,16 @@
           "HotChocolate.Types.Abstractions": "16.8.2"
         }
       },
+      "SoftwareExtravaganza.Whizbang.Contracts": {
+        "type": "Project",
+        "dependencies": {
+          "SoftwareExtravaganza.Whizbang.Rules": "[0.100.0-local.111, )"
+        }
+      },
       "SoftwareExtravaganza.Whizbang.Core": {
         "type": "Project",
         "dependencies": {
+          "SoftwareExtravaganza.Whizbang.Contracts": "[0.100.0-local.111, )",
           "SoftwareExtravaganza.Whizbang.Rules": "[0.100.0-local.111, )"
         }
       },

@@ -110,6 +110,30 @@ public class RabbitMQInfrastructureProvisionerManifestTests {
       .Contains("whizbang.core.minting.#");
   }
 
+  /// <summary>
+  /// #3539: with <see cref="RabbitMQOptions.DefaultQueueName"/> set, the transport consumes that queue for every
+  /// exchange, so the provisioner must declare and bind that queue. It used to declare <c>{service}-{exchange}</c>
+  /// whatever the option said: a bound queue nobody consumed, and the consumed queue left to the transport.
+  /// </summary>
+  [Test]
+  public async Task ProvisionManifest_WithADefaultQueueName_DeclaresTheQueueTheTransportConsumesAsync() {
+    const string defaultQueue = "orders-queue";
+    var options = new RabbitMQOptions { DefaultQueueName = defaultQueue };
+    var (provisioner, channel, _) = _fixture(options);
+    var manifest = _namespaceManifest();
+
+    await provisioner.ProvisionManifestAsync(manifest);
+
+    foreach (var exchange in manifest.Subscriptions.Select(s => s.Topic)) {
+      var consumed = Whizbang.Contracts.TransportNames.RabbitMqQueue(options.DefaultQueueName, SERVICE_NAME, exchange);
+      await Assert.That(consumed).IsEqualTo(defaultQueue).Because("precondition: the transport consumes the default queue");
+      await Assert.That(channel.QueueBindings.Select(b => (b.Queue, b.Exchange))).Contains((consumed, exchange))
+        .Because($"the queue consumed from {exchange} is the queue provisioned for it");
+    }
+    await Assert.That(channel.ExistingQueues.Where(q => q.StartsWith(SERVICE_NAME + "-", StringComparison.Ordinal) && !q.EndsWith(".dlq", StringComparison.Ordinal))).IsEmpty()
+      .Because("no queue is declared under a name the transport does not consume");
+  }
+
   [Test]
   public async Task ProvisionManifest_QueueArguments_MatchTransportConventionAsync() {
     // Args parity lock: the transport declares subscription queues with the dead-letter

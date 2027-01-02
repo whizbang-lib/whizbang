@@ -1122,7 +1122,7 @@ public class EFCoreWorkCoordinator<TDbContext>(
         cmd.CommandText = $"""
           SELECT
             (SELECT COUNT(*) FROM (
-               SELECT 1 FROM {schema}.wh_integrity_ledger
+               SELECT 1 FROM {PgIdentifier.Quote(schema)}.wh_integrity_ledger
                WHERE is_deficit
                  AND stream_id <> '00000000-0000-0000-0000-000000000000'::uuid
                  AND unhealable_at IS NULL
@@ -1131,7 +1131,7 @@ public class EFCoreWorkCoordinator<TDbContext>(
                LIMIT @p_limit) b),
             ARRAY(
               SELECT EXISTS (
-                SELECT 1 FROM {schema}.wh_integrity_ledger l
+                SELECT 1 FROM {PgIdentifier.Quote(schema)}.wh_integrity_ledger l
                 WHERE l.origin_service_id = @p_origin_service_id
                   AND l.tenant_scope = COALESCE(k.scope, '')
                   AND l.event_type = k.event_type
@@ -1164,7 +1164,7 @@ public class EFCoreWorkCoordinator<TDbContext>(
       DateTimeOffset at, long opened, long closed, DateTimeOffset keepSince, CancellationToken cancellationToken = default) {
     try {
       return await _withCoordinatorCommandAsync(async (cmd, schema) => {
-        cmd.CommandText = $"SELECT {schema}.wh_integrity_ledger_tally_add(@p_at, @p_opened, @p_closed, @p_keep)";
+        cmd.CommandText = $"SELECT {PgIdentifier.Quote(schema)}.wh_integrity_ledger_tally_add(@p_at, @p_opened, @p_closed, @p_keep)";
         cmd.Parameters.Add(new Npgsql.NpgsqlParameter("p_at", at));
         cmd.Parameters.Add(new Npgsql.NpgsqlParameter("p_opened", opened));
         cmd.Parameters.Add(new Npgsql.NpgsqlParameter("p_closed", closed));
@@ -1187,7 +1187,7 @@ public class EFCoreWorkCoordinator<TDbContext>(
   public async Task<IntegrityLedgerTally?> GetIntegrityLedgerTallyAsync(DateTimeOffset since, CancellationToken cancellationToken = default) {
     try {
       return await _withCoordinatorCommandAsync<IntegrityLedgerTally?>(async (cmd, schema) => {
-        cmd.CommandText = $"SELECT opened, closed FROM {schema}.wh_integrity_ledger_tally_since(@p_since)";
+        cmd.CommandText = $"SELECT opened, closed FROM {PgIdentifier.Quote(schema)}.wh_integrity_ledger_tally_since(@p_since)";
         cmd.Parameters.Add(new Npgsql.NpgsqlParameter(P_SINCE, since));
         await using var reader = await cmd.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
         _ = await reader.ReadAsync(cancellationToken).ConfigureAwait(false);   // one row, always
@@ -1213,7 +1213,7 @@ public class EFCoreWorkCoordinator<TDbContext>(
                local_fingerprint, peer_semantics_version, peer_eligibility_sql_version, peer_fingerprint, halted_at, alerted_at,
                peer_min_semantics_version, peer_max_semantics_version, peer_min_eligibility_sql_version,
                peer_max_eligibility_sql_version
-        FROM {schema}.wh_integrity_pair_halts WHERE resumed_at IS NULL ORDER BY peer, side
+        FROM {PgIdentifier.Quote(schema)}.wh_integrity_pair_halts WHERE resumed_at IS NULL ORDER BY peer, side
         """;
       var halts = new List<IntegrityPairHaltRecord>();
       await using var reader = await cmd.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
@@ -1235,7 +1235,7 @@ public class EFCoreWorkCoordinator<TDbContext>(
     ArgumentNullException.ThrowIfNull(halt);
     return _withCoordinatorCommandAsync<IntegrityPairHaltRecord?>(async (cmd, schema) => {
       cmd.CommandText = $"""
-        SELECT halted_at, alerted_at FROM {schema}.wh_integrity_pair_halt_record_with_range(
+        SELECT halted_at, alerted_at FROM {PgIdentifier.Quote(schema)}.wh_integrity_pair_halt_record_with_range(
           @p_peer, @p_side, @p_reason, @p_types, @p_local_semantics, @p_local_sql, @p_local_fingerprint,
           @p_peer_semantics, @p_peer_sql, @p_peer_fingerprint, @p_at,
           @p_peer_min_semantics, @p_peer_max_semantics, @p_peer_min_sql, @p_peer_max_sql)
@@ -1285,7 +1285,7 @@ public class EFCoreWorkCoordinator<TDbContext>(
 
   private Task<bool> _recordPairHaltStampAsync(string function, string peer, IntegrityPairSide side, DateTimeOffset at, CancellationToken cancellationToken) =>
     _withCoordinatorCommandAsync(async (cmd, schema) => {
-      cmd.CommandText = $"SELECT {schema}.{function}(@p_peer, @p_side, @p_at)";
+      cmd.CommandText = $"SELECT {PgIdentifier.Quote(schema)}.{function}(@p_peer, @p_side, @p_at)";
       cmd.Parameters.Add(new Npgsql.NpgsqlParameter("p_peer", peer));
       cmd.Parameters.Add(new Npgsql.NpgsqlParameter("p_side", (short)side));
       cmd.Parameters.Add(new Npgsql.NpgsqlParameter("p_at", at));
@@ -1300,10 +1300,10 @@ public class EFCoreWorkCoordinator<TDbContext>(
       // pending gap).
       cmd.CommandText = $"""
         SELECT origin_service_id, origin_service_name, request_topic, last_checkpoint_at
-        FROM {schema}.wh_integrity_known_origins ORDER BY origin_service_id;
+        FROM {PgIdentifier.Quote(schema)}.wh_integrity_known_origins ORDER BY origin_service_id;
         SELECT origin_service_id, origin_service_name, tenant_scope, event_type, from_commit_sequence,
                to_commit_sequence, expected_count
-        FROM {schema}.wh_integrity_pending_gaps ORDER BY 1, 3, 4, 5, 6;
+        FROM {PgIdentifier.Quote(schema)}.wh_integrity_pending_gaps ORDER BY 1, 3, 4, 5, 6;
         """;
       var origins = new List<IntegrityKnownOrigin>();
       var pending = new List<IntegrityGapTracker.PendingGap>();
@@ -1338,7 +1338,7 @@ public class EFCoreWorkCoordinator<TDbContext>(
       return await _withCoordinatorCommandAsync<Guid?>(async (cmd, schema) => {
         // #2211: read and forgotten in one statement, so a cursor is used by one drill-down only.
         cmd.CommandText = $"""
-          DELETE FROM {schema}.wh_integrity_drill_cursors
+          DELETE FROM {PgIdentifier.Quote(schema)}.wh_integrity_drill_cursors
           WHERE origin_service_id = @p_origin AND window_since = @p_since
           RETURNING resume_after_stream_id
           """;
@@ -1370,7 +1370,7 @@ public class EFCoreWorkCoordinator<TDbContext>(
       return await _withCoordinatorCommandAsync<Guid?>(async (cmd, schema) => {
         cmd.CommandText = $"""
           WITH taken AS (
-            DELETE FROM {schema}.wh_integrity_drill_type_cursors c
+            DELETE FROM {PgIdentifier.Quote(schema)}.wh_integrity_drill_type_cursors c
             WHERE c.origin_service_id = @p_origin AND c.window_since = @p_since AND c.event_type = ANY(@p_types)
             RETURNING c.event_type, c.resume_after_stream_id
           )
@@ -1408,12 +1408,12 @@ public class EFCoreWorkCoordinator<TDbContext>(
       _ = await _withCoordinatorCommandAsync<int>(async (cmd, schema) => {
         cmd.CommandText = $"""
           WITH dead AS (
-            DELETE FROM {schema}.wh_integrity_drill_type_cursors c
-            USING {schema}.wh_integrity_seals s
+            DELETE FROM {PgIdentifier.Quote(schema)}.wh_integrity_drill_type_cursors c
+            USING {PgIdentifier.Quote(schema)}.wh_integrity_seals s
             WHERE c.origin_service_id = @p_origin AND s.origin_service_id = @p_origin AND c.window_since < s.sealed_through
               AND c.window_since <> @p_since
           )
-          INSERT INTO {schema}.wh_integrity_drill_type_cursors
+          INSERT INTO {PgIdentifier.Quote(schema)}.wh_integrity_drill_type_cursors
             (origin_service_id, window_since, event_type, resume_after_stream_id, saved_at)
           SELECT @p_origin, @p_since, t, @p_resume, @p_now FROM unnest(@p_types) AS t
           ON CONFLICT (origin_service_id, window_since, event_type) DO UPDATE SET
@@ -1448,12 +1448,12 @@ public class EFCoreWorkCoordinator<TDbContext>(
         // are never read again (the audit starts at the seal), so they go in the same statement.
         cmd.CommandText = $"""
           WITH dead AS (
-            DELETE FROM {schema}.wh_integrity_drill_cursors c
-            USING {schema}.wh_integrity_seals s
+            DELETE FROM {PgIdentifier.Quote(schema)}.wh_integrity_drill_cursors c
+            USING {PgIdentifier.Quote(schema)}.wh_integrity_seals s
             WHERE c.origin_service_id = @p_origin AND s.origin_service_id = @p_origin AND c.window_since < s.sealed_through
               AND c.window_since <> @p_since
           )
-          INSERT INTO {schema}.wh_integrity_drill_cursors (origin_service_id, window_since, resume_after_stream_id, saved_at)
+          INSERT INTO {PgIdentifier.Quote(schema)}.wh_integrity_drill_cursors (origin_service_id, window_since, resume_after_stream_id, saved_at)
           VALUES (@p_origin, @p_since, @p_resume, @p_now)
           ON CONFLICT (origin_service_id, window_since) DO UPDATE SET
             resume_after_stream_id = EXCLUDED.resume_after_stream_id,
@@ -1485,7 +1485,7 @@ public class EFCoreWorkCoordinator<TDbContext>(
       // heap-only. An origin that announces no address keeps the known one.
       // #2261: the highest watermark announced is kept (GREATEST ignores a NULL), so a late checkpoint never lowers it.
       cmd.CommandText = $"""
-        INSERT INTO {schema}.wh_integrity_known_origins AS k
+        INSERT INTO {PgIdentifier.Quote(schema)}.wh_integrity_known_origins AS k
           (origin_service_id, origin_service_name, request_topic, last_checkpoint_at, last_commit_sequence)
         VALUES (@p_origin, @p_name, @p_topic, @p_at, @p_latest)
         ON CONFLICT (origin_service_id) DO UPDATE SET
@@ -1518,14 +1518,14 @@ public class EFCoreWorkCoordinator<TDbContext>(
             AS g(origin_service_name, tenant_scope, event_type, from_commit_sequence, to_commit_sequence, expected_count)
         ),
         gone AS (
-          DELETE FROM {schema}.wh_integrity_pending_gaps p
+          DELETE FROM {PgIdentifier.Quote(schema)}.wh_integrity_pending_gaps p
           WHERE p.origin_service_id = @p_origin
             AND NOT EXISTS (SELECT 1 FROM kept g
                             WHERE g.tenant_scope = p.tenant_scope AND g.event_type = p.event_type
                               AND g.from_commit_sequence = p.from_commit_sequence
                               AND g.to_commit_sequence = p.to_commit_sequence)
         )
-        INSERT INTO {schema}.wh_integrity_pending_gaps AS kp
+        INSERT INTO {PgIdentifier.Quote(schema)}.wh_integrity_pending_gaps AS kp
           (origin_service_id, origin_service_name, tenant_scope, event_type, from_commit_sequence, to_commit_sequence,
            expected_count)
         SELECT @p_origin, g.origin_service_name, g.tenant_scope, g.event_type, g.from_commit_sequence,
@@ -1573,7 +1573,7 @@ public class EFCoreWorkCoordinator<TDbContext>(
       // already the recorded one is not rewritten. #2861: the event names what one comparison found missing, so a row
       // whose window joins several comparisons (a window with no known digest, migration 973) keeps none.
       cmd.CommandText = $"""
-        UPDATE {schema}.wh_integrity_ledger l
+        UPDATE {PgIdentifier.Quote(schema)}.wh_integrity_ledger l
         SET missing_event_id = m.missing_event_id
         FROM unnest(@p_tenants::text[], @p_types::text[], @p_streams::uuid[], @p_missing::uuid[])
           AS m(tenant_scope, event_type, stream_id, missing_event_id)
@@ -1610,7 +1610,7 @@ public class EFCoreWorkCoordinator<TDbContext>(
     return _withCoordinatorCommandAsync<int>(async (cmd, schema) => {
       // One statement for the comparison's deficits, each row found by its primary key (491).
       cmd.CommandText = $"""
-        UPDATE {schema}.wh_integrity_ledger l
+        UPDATE {PgIdentifier.Quote(schema)}.wh_integrity_ledger l
         SET trace_parent = @p_trace_parent, trace_request_id = @p_trace_request_id
         FROM unnest(@p_tenants::text[], @p_types::text[], @p_streams::uuid[]) AS m(tenant_scope, event_type, stream_id)
         WHERE l.origin_service_id = @p_origin AND l.tenant_scope = m.tenant_scope
@@ -1648,7 +1648,7 @@ public class EFCoreWorkCoordinator<TDbContext>(
       // 493: each row by its primary key; a row the answer of answered_at filled (not unhealable) and not yet counted
       // since that answer is counted and stamped, so the comparisons that follow do not count it again.
       cmd.CommandText = $"""
-        UPDATE {schema}.wh_integrity_ledger l
+        UPDATE {PgIdentifier.Quote(schema)}.wh_integrity_ledger l
         SET counted_short_at = @p_now
         FROM unnest(@p_tenants::text[], @p_types::text[], @p_streams::uuid[]) AS m(tenant_scope, event_type, stream_id)
         WHERE l.origin_service_id = @p_origin AND l.tenant_scope = m.tenant_scope
@@ -1706,7 +1706,7 @@ public class EFCoreWorkCoordinator<TDbContext>(
       // holds streams, at most cap + 1 entries of idx_integrity_cuts_awaiting_seal_origin (a row with an origin).
       cmd.CommandText = $"""
         SELECT t.task, NULL::uuid AS origin, (SELECT COUNT(*) FROM (
-                          SELECT 1 FROM {schema}.wh_integrity_cuts_awaiting_seal c WHERE c.task = t.task
+                          SELECT 1 FROM {PgIdentifier.Quote(schema)}.wh_integrity_cuts_awaiting_seal c WHERE c.task = t.task
                           LIMIT GREATEST(@p_cap, 1)::BIGINT + 1) x) AS held
         FROM (VALUES ('truncate'), ('archive')) AS t(task)
         UNION ALL
@@ -1736,10 +1736,10 @@ public class EFCoreWorkCoordinator<TDbContext>(
       // it was first answered at. The answer is the generation the rules last changed at, or null when never.
       cmd.CommandText = $"""
         WITH prev AS (
-          SELECT p.setting_value FROM {schema}.wh_settings p WHERE p.setting_key = 'integrity_rules_fingerprint'
+          SELECT p.setting_value FROM {PgIdentifier.Quote(schema)}.wh_settings p WHERE p.setting_key = 'integrity_rules_fingerprint'
         ),
         changed AS (
-          INSERT INTO {schema}.wh_settings AS s (setting_key, setting_value, value_type, description)
+          INSERT INTO {PgIdentifier.Quote(schema)}.wh_settings AS s (setting_key, setting_value, value_type, description)
           VALUES ('integrity_rules_fingerprint', @p_fingerprint, 'string',
                   'The rule fingerprint this origin last answered with (#2365).')
           ON CONFLICT (setting_key) DO UPDATE SET setting_value = EXCLUDED.setting_value
@@ -1747,7 +1747,7 @@ public class EFCoreWorkCoordinator<TDbContext>(
           RETURNING 1
         ),
         noted AS (
-          INSERT INTO {schema}.wh_settings AS s (setting_key, setting_value, value_type, description)
+          INSERT INTO {PgIdentifier.Quote(schema)}.wh_settings AS s (setting_key, setting_value, value_type, description)
           SELECT 'integrity_rules_changed_generation', @p_generation::text, 'string',
                  'The origin generation this service''s rule fingerprint last changed at (#2365).'
           WHERE EXISTS (SELECT 1 FROM changed) AND EXISTS (SELECT 1 FROM prev)
@@ -1756,7 +1756,7 @@ public class EFCoreWorkCoordinator<TDbContext>(
         )
         SELECT COALESCE(
           (SELECT n.setting_value FROM noted n),
-          (SELECT g.setting_value FROM {schema}.wh_settings g WHERE g.setting_key = 'integrity_rules_changed_generation'))::BIGINT
+          (SELECT g.setting_value FROM {PgIdentifier.Quote(schema)}.wh_settings g WHERE g.setting_key = 'integrity_rules_changed_generation'))::BIGINT
         """;
       cmd.Parameters.Add(new Npgsql.NpgsqlParameter("p_fingerprint", rulesFingerprint));
       cmd.Parameters.Add(new Npgsql.NpgsqlParameter(P_GENERATION, currentGeneration));
@@ -1793,7 +1793,7 @@ public class EFCoreWorkCoordinator<TDbContext>(
         SELECT c.origin_service_id, c.tenant_scope, c.event_type, c.stream_id, c.window_from, c.window_until, l.missing_event_id,
                l.trace_parent, l.trace_request_id, l.walk_after
         FROM {qualified}(@p_origin_ids,@p_now,@p_base_backoff_secs,@p_max_attempts,@p_limit) c
-        LEFT JOIN {schema}.wh_integrity_ledger l
+        LEFT JOIN {PgIdentifier.Quote(schema)}.wh_integrity_ledger l
           ON l.origin_service_id = c.origin_service_id AND l.tenant_scope = c.tenant_scope
          AND l.event_type = c.event_type AND l.stream_id = c.stream_id
         """;
@@ -2734,7 +2734,7 @@ public class EFCoreWorkCoordinator<TDbContext>(
   /// cannot be read fails the drain's tick, which claims nothing and retries, so the cap never opens on a failure.</remarks>
   public Task<int> IntegrityCountAnswerPendingAsync(DateTimeOffset now, int limit, CancellationToken cancellationToken = default) =>
     _withCoordinatorCommandAsync(async (cmd, schema) => {
-      cmd.CommandText = $"SELECT {schema}.wh_integrity_count_answer_pending(@p_now, @p_limit)";
+      cmd.CommandText = $"SELECT {PgIdentifier.Quote(schema)}.wh_integrity_count_answer_pending(@p_now, @p_limit)";
       cmd.Parameters.Add(new Npgsql.NpgsqlParameter(P_NOW, now));
       cmd.Parameters.Add(new Npgsql.NpgsqlParameter(P_LIMIT, limit));
       return Convert.ToInt32(await cmd.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false),
@@ -3292,7 +3292,7 @@ public class EFCoreWorkCoordinator<TDbContext>(
         (Npgsql.NpgsqlConnection)_dbContext.Database.GetDbConnection(), cancellationToken);
     await using var cmd = __scope.Connection.CreateCoordinatorCommand();
 #pragma warning disable S2077 // Schema-qualified table name built from a validated schema constant; no argument.
-    cmd.CommandText = $"SELECT domain, owner_service_id, owner_service_name, request_topic FROM {schema}.wh_integrity_domain_claims ORDER BY domain, owner_service_id";
+    cmd.CommandText = $"SELECT domain, owner_service_id, owner_service_name, request_topic FROM {PgIdentifier.Quote(schema)}.wh_integrity_domain_claims ORDER BY domain, owner_service_id";
 #pragma warning restore S2077
     return await _readDomainClaimsAsync(cmd, cancellationToken).ConfigureAwait(false);
   }
@@ -3311,7 +3311,7 @@ public class EFCoreWorkCoordinator<TDbContext>(
         (Npgsql.NpgsqlConnection)_dbContext.Database.GetDbConnection(), cancellationToken);
     await using var cmd = __scope.Connection.CreateCoordinatorCommand();
 #pragma warning disable S2077 // Schema-qualified function name built from a validated schema constant; the ids are a bound parameter.
-    cmd.CommandText = $"SELECT event_id, origin_service_id FROM {schema}.wh_first_hop_origins($1)";
+    cmd.CommandText = $"SELECT event_id, origin_service_id FROM {PgIdentifier.Quote(schema)}.wh_first_hop_origins($1)";
 #pragma warning restore S2077
     cmd.Parameters.Add(new Npgsql.NpgsqlParameter { NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Array | NpgsqlTypes.NpgsqlDbType.Uuid, Value = eventIds.ToArray() });
     await using var reader = await cmd.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
@@ -4526,7 +4526,7 @@ public class EFCoreWorkCoordinator<TDbContext>(
   /// <inheritdoc />
   public Task<long?> GetIntegritySealGenerationAsync(Guid originServiceId, CancellationToken cancellationToken = default) =>
     _withCoordinatorCommandAsync(async (cmd, schema) => {
-      cmd.CommandText = $"SELECT origin_generation FROM {schema}.wh_integrity_seals WHERE origin_service_id = @p_origin";
+      cmd.CommandText = $"SELECT origin_generation FROM {PgIdentifier.Quote(schema)}.wh_integrity_seals WHERE origin_service_id = @p_origin";
       cmd.Parameters.Add(new Npgsql.NpgsqlParameter(P_ORIGIN, originServiceId));
       var result = await cmd.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false);
       return result is long generation ? (long?)generation : null;
@@ -4637,12 +4637,12 @@ public class EFCoreWorkCoordinator<TDbContext>(
         SELECT f.tenant, f.event_type, f.stream_id, bit_xor(f.lo), bit_xor(f.hi), SUM(f.n)::int, bit_xor(f.ilo), bit_xor(f.ihi)
         FROM (
           SELECT COALESCE(es.scope->>'t', '') AS tenant, {DigestRuleSql.DIGEST_TYPE_ES} AS event_type, es.stream_id,
-                 {schema}._wh_digest_lane({digestId}, 0) AS lo,
-                 {schema}._wh_digest_lane({digestId}, 1) AS hi,
+                 {PgIdentifier.Quote(schema)}._wh_digest_lane({digestId}, 0) AS lo,
+                 {PgIdentifier.Quote(schema)}._wh_digest_lane({digestId}, 1) AS hi,
                  1 AS n,
-                 {schema}._wh_digest_lane({digestId}, 2) AS ilo,
-                 {schema}._wh_digest_lane({digestId}, 3) AS ihi
-          FROM {schema}.wh_event_store es
+                 {PgIdentifier.Quote(schema)}._wh_digest_lane({digestId}, 2) AS ilo,
+                 {PgIdentifier.Quote(schema)}._wh_digest_lane({digestId}, 3) AS ihi
+          FROM {PgIdentifier.Quote(schema)}.wh_event_store es
           WHERE es.origin_service_id = @p_origin
             AND es.stream_id = ANY(@p_streams::uuid[])
             AND ((@p_since::bigint) IS NULL OR es.origin_commit_sequence >= @p_since)
@@ -4652,7 +4652,7 @@ public class EFCoreWorkCoordinator<TDbContext>(
             AND es.created_at < COALESCE(@p_settled_before::timestamptz, NOW() - @p_settle::interval)
           UNION ALL
           SELECT c_tenant, c_type, c_stream, c_l0, c_l1, 0, c_l2, c_l3
-          FROM {schema}._wh_placed_child_corrections(@p_origin, COALESCE(@p_since::bigint, 0), COALESCE(@p_until::bigint, 9223372036854775807), NULL,
+          FROM {PgIdentifier.Quote(schema)}._wh_placed_child_corrections(@p_origin, COALESCE(@p_since::bigint, 0), COALESCE(@p_until::bigint, 9223372036854775807), NULL,
                  COALESCE(@p_settled_before::timestamptz, NOW() - @p_settle::interval), @p_streams)
           UNION ALL
           {CarriedDigestSql(schema, "d.origin_service_id = @p_origin AND d.stream_id = ANY(@p_streams::uuid[]) AND (@p_since::bigint) IS NULL AND (@p_until::bigint) IS NULL", byType: false)}
@@ -4660,19 +4660,19 @@ public class EFCoreWorkCoordinator<TDbContext>(
           {PlacedCarriedWindowSql(schema, "COALESCE(@p_settled_before::timestamptz, NOW() - @p_settle::interval)")}
           UNION ALL
           SELECT COALESCE(p.scope_tenant, ''), p.event_type, p.stream_id,
-                 {schema}._wh_digest_lane(p.event_id, 0) # {schema}._wh_digest_lane(p.origin_event_id, 0),
-                 {schema}._wh_digest_lane(p.event_id, 1) # {schema}._wh_digest_lane(p.origin_event_id, 1),
+                 {PgIdentifier.Quote(schema)}._wh_digest_lane(p.event_id, 0) # {PgIdentifier.Quote(schema)}._wh_digest_lane(p.origin_event_id, 0),
+                 {PgIdentifier.Quote(schema)}._wh_digest_lane(p.event_id, 1) # {PgIdentifier.Quote(schema)}._wh_digest_lane(p.origin_event_id, 1),
                  0,
-                 {schema}._wh_digest_lane(p.event_id, 2) # {schema}._wh_digest_lane(p.origin_event_id, 2),
-                 {schema}._wh_digest_lane(p.event_id, 3) # {schema}._wh_digest_lane(p.origin_event_id, 3)
-          FROM {schema}.wh_placed_child_origin_ids p
+                 {PgIdentifier.Quote(schema)}._wh_digest_lane(p.event_id, 2) # {PgIdentifier.Quote(schema)}._wh_digest_lane(p.origin_event_id, 2),
+                 {PgIdentifier.Quote(schema)}._wh_digest_lane(p.event_id, 3) # {PgIdentifier.Quote(schema)}._wh_digest_lane(p.origin_event_id, 3)
+          FROM {PgIdentifier.Quote(schema)}.wh_placed_child_origin_ids p
           WHERE (@p_since::bigint) IS NULL AND (@p_until::bigint) IS NULL
             AND p.origin_service_id = @p_origin
             AND p.stream_id = ANY(@p_streams::uuid[])
             AND p.event_type IS NOT NULL
-            AND NOT EXISTS (SELECT 1 FROM {schema}.wh_event_store es WHERE es.event_id = p.event_id)
-            AND NOT EXISTS (SELECT 1 FROM {schema}.wh_integrity_exclusions x WHERE x.event_id = p.event_id)
-            AND EXISTS (SELECT 1 FROM {schema}.wh_stream_digests d
+            AND NOT EXISTS (SELECT 1 FROM {PgIdentifier.Quote(schema)}.wh_event_store es WHERE es.event_id = p.event_id)
+            AND NOT EXISTS (SELECT 1 FROM {PgIdentifier.Quote(schema)}.wh_integrity_exclusions x WHERE x.event_id = p.event_id)
+            AND EXISTS (SELECT 1 FROM {PgIdentifier.Quote(schema)}.wh_stream_digests d
                         WHERE d.origin_service_id = @p_origin AND d.scope_tenant = COALESCE(p.scope_tenant, '')
                           AND d.event_type = p.event_type AND d.stream_id = p.stream_id
                           AND (d.carried_count <> 0 OR (d.carried_at IS NOT NULL AND d.carried_count IS NULL)))
@@ -4722,10 +4722,10 @@ public class EFCoreWorkCoordinator<TDbContext>(
       // 1277, whose place no record holds), which would read as a deficit no repair can fill.
       cmd.CommandText = $"""
         SELECT s.id FROM unnest(@p_streams::uuid[]) AS s(id)
-        WHERE EXISTS (SELECT 1 FROM {schema}.wh_archive_manifest m WHERE m.stream_id = s.id)
-           OR EXISTS (SELECT 1 FROM {schema}.wh_event_archive x
+        WHERE EXISTS (SELECT 1 FROM {PgIdentifier.Quote(schema)}.wh_archive_manifest m WHERE m.stream_id = s.id)
+           OR EXISTS (SELECT 1 FROM {PgIdentifier.Quote(schema)}.wh_event_archive x
                       WHERE x.stream_id = s.id AND x.origin_service_id = @p_origin AND COALESCE(x.flags, 0) & 128 <> 0)
-           OR EXISTS (SELECT 1 FROM {schema}.wh_event_archive x
+           OR EXISTS (SELECT 1 FROM {PgIdentifier.Quote(schema)}.wh_event_archive x
                       WHERE x.stream_id = s.id AND x.origin_service_id IS NULL AND x.commit_sequence IS NULL)
         """;
       var unfoldable = new List<Guid>();
@@ -4740,9 +4740,9 @@ public class EFCoreWorkCoordinator<TDbContext>(
         SELECT f.tenant, f.event_type, f.stream_id, bit_xor(f.lo), bit_xor(f.hi), SUM(f.n)::int, bit_xor(f.ilo), bit_xor(f.ihi)
         FROM (
           SELECT COALESCE(es.scope->>'t', '') AS tenant, {DigestRuleSql.DIGEST_TYPE_ES} AS event_type, es.stream_id,
-                 {schema}._wh_digest_lane({digestId}, 0) AS lo, {schema}._wh_digest_lane({digestId}, 1) AS hi, 1 AS n,
-                 {schema}._wh_digest_lane({digestId}, 2) AS ilo, {schema}._wh_digest_lane({digestId}, 3) AS ihi
-          FROM {schema}.wh_event_store es
+                 {PgIdentifier.Quote(schema)}._wh_digest_lane({digestId}, 0) AS lo, {PgIdentifier.Quote(schema)}._wh_digest_lane({digestId}, 1) AS hi, 1 AS n,
+                 {PgIdentifier.Quote(schema)}._wh_digest_lane({digestId}, 2) AS ilo, {PgIdentifier.Quote(schema)}._wh_digest_lane({digestId}, 3) AS ihi
+          FROM {PgIdentifier.Quote(schema)}.wh_event_store es
           WHERE es.origin_service_id = @p_origin
             AND es.stream_id = ANY(@p_streams::uuid[])
             AND es.origin_commit_sequence >= @p_since AND es.origin_commit_sequence < @p_until
@@ -4751,9 +4751,9 @@ public class EFCoreWorkCoordinator<TDbContext>(
             AND es.created_at < NOW() - @p_settle::interval
           UNION ALL
           SELECT COALESCE(a.scope->>'t', ''), a.event_type::text, a.stream_id,
-                 {schema}._wh_digest_lane(a.event_id, 0), {schema}._wh_digest_lane(a.event_id, 1), 1,
-                 {schema}._wh_digest_lane(a.event_id, 2), {schema}._wh_digest_lane(a.event_id, 3)
-          FROM {schema}.wh_event_archive a
+                 {PgIdentifier.Quote(schema)}._wh_digest_lane(a.event_id, 0), {PgIdentifier.Quote(schema)}._wh_digest_lane(a.event_id, 1), 1,
+                 {PgIdentifier.Quote(schema)}._wh_digest_lane(a.event_id, 2), {PgIdentifier.Quote(schema)}._wh_digest_lane(a.event_id, 3)
+          FROM {PgIdentifier.Quote(schema)}.wh_event_archive a
           WHERE a.origin_service_id = @p_origin
             AND a.stream_id = ANY(@p_streams::uuid[])
             AND a.origin_commit_sequence >= @p_since AND a.origin_commit_sequence < @p_until
@@ -4761,18 +4761,18 @@ public class EFCoreWorkCoordinator<TDbContext>(
             AND a.created_at < NOW() - @p_settle::interval
           UNION ALL
           SELECT c_tenant, c_type, c_stream, c_l0, c_l1, 0, c_l2, c_l3
-          FROM {schema}._wh_placed_child_corrections(@p_origin, @p_since, @p_until, NULL, NOW() - @p_settle::interval, @p_streams)
+          FROM {PgIdentifier.Quote(schema)}._wh_placed_child_corrections(@p_origin, @p_since, @p_until, NULL, NOW() - @p_settle::interval, @p_streams)
           UNION ALL
           {PlacedCarriedWindowSql(schema, "NOW() - @p_settle::interval")}
           UNION ALL
           SELECT COALESCE(a.scope->>'t', ''), a.event_type::text, a.stream_id,
-                 {schema}._wh_digest_lane(a.event_id, 0) # {schema}._wh_digest_lane(p.origin_event_id, 0),
-                 {schema}._wh_digest_lane(a.event_id, 1) # {schema}._wh_digest_lane(p.origin_event_id, 1),
+                 {PgIdentifier.Quote(schema)}._wh_digest_lane(a.event_id, 0) # {PgIdentifier.Quote(schema)}._wh_digest_lane(p.origin_event_id, 0),
+                 {PgIdentifier.Quote(schema)}._wh_digest_lane(a.event_id, 1) # {PgIdentifier.Quote(schema)}._wh_digest_lane(p.origin_event_id, 1),
                  0,
-                 {schema}._wh_digest_lane(a.event_id, 2) # {schema}._wh_digest_lane(p.origin_event_id, 2),
-                 {schema}._wh_digest_lane(a.event_id, 3) # {schema}._wh_digest_lane(p.origin_event_id, 3)
-          FROM {schema}.wh_placed_child_origin_ids p
-          JOIN {schema}.wh_event_archive a ON a.event_id = p.event_id
+                 {PgIdentifier.Quote(schema)}._wh_digest_lane(a.event_id, 2) # {PgIdentifier.Quote(schema)}._wh_digest_lane(p.origin_event_id, 2),
+                 {PgIdentifier.Quote(schema)}._wh_digest_lane(a.event_id, 3) # {PgIdentifier.Quote(schema)}._wh_digest_lane(p.origin_event_id, 3)
+          FROM {PgIdentifier.Quote(schema)}.wh_placed_child_origin_ids p
+          JOIN {PgIdentifier.Quote(schema)}.wh_event_archive a ON a.event_id = p.event_id
           WHERE p.origin_service_id = @p_origin
             AND p.origin_commit_sequence >= @p_since AND p.origin_commit_sequence < @p_until
             AND a.origin_service_id = @p_origin
@@ -4848,14 +4848,14 @@ public class EFCoreWorkCoordinator<TDbContext>(
       ? $"""
           UNION ALL
           SELECT COALESCE(es.scope->>'t', '') AS tenant, es.event_type AS event_type, es.stream_id,
-                 {schema}._wh_digest_lane(p.event_id, 0) # {schema}._wh_digest_lane(p.origin_event_id, 0) AS lo,
-                 {schema}._wh_digest_lane(p.event_id, 1) # {schema}._wh_digest_lane(p.origin_event_id, 1) AS hi,
+                 {PgIdentifier.Quote(schema)}._wh_digest_lane(p.event_id, 0) # {PgIdentifier.Quote(schema)}._wh_digest_lane(p.origin_event_id, 0) AS lo,
+                 {PgIdentifier.Quote(schema)}._wh_digest_lane(p.event_id, 1) # {PgIdentifier.Quote(schema)}._wh_digest_lane(p.origin_event_id, 1) AS hi,
                  0 AS n,
-                 {schema}._wh_digest_lane(p.event_id, 2) # {schema}._wh_digest_lane(p.origin_event_id, 2) AS ilo,
-                 {schema}._wh_digest_lane(p.event_id, 3) # {schema}._wh_digest_lane(p.origin_event_id, 3) AS ihi
+                 {PgIdentifier.Quote(schema)}._wh_digest_lane(p.event_id, 2) # {PgIdentifier.Quote(schema)}._wh_digest_lane(p.origin_event_id, 2) AS ilo,
+                 {PgIdentifier.Quote(schema)}._wh_digest_lane(p.event_id, 3) # {PgIdentifier.Quote(schema)}._wh_digest_lane(p.origin_event_id, 3) AS ihi
           FROM unnest(@p_streams::uuid[], @p_floors::bigint[], @p_below::bigint[]) AS c(stream_id, through_version, below_sequence)
-          JOIN {schema}.wh_event_store es ON es.stream_id = c.stream_id
-          JOIN {schema}.wh_placed_child_origin_ids p ON p.event_id = es.event_id
+          JOIN {PgIdentifier.Quote(schema)}.wh_event_store es ON es.stream_id = c.stream_id
+          JOIN {PgIdentifier.Quote(schema)}.wh_placed_child_origin_ids p ON p.event_id = es.event_id
           WHERE es.origin_service_id = @p_origin
             AND p.origin_service_id = @p_origin
             AND es.origin_commit_sequence = p.origin_commit_sequence
@@ -4871,13 +4871,13 @@ public class EFCoreWorkCoordinator<TDbContext>(
       SELECT f.tenant, f.event_type, f.stream_id, bit_xor(f.lo), bit_xor(f.hi), SUM(f.n)::int, bit_xor(f.ilo), bit_xor(f.ihi)
       FROM (
         SELECT COALESCE(es.scope->>'t', '') AS tenant, {DigestRuleSql.DIGEST_TYPE_ES} AS event_type, es.stream_id,
-               {schema}._wh_digest_lane({digestId}, 0) AS lo,
-               {schema}._wh_digest_lane({digestId}, 1) AS hi,
+               {PgIdentifier.Quote(schema)}._wh_digest_lane({digestId}, 0) AS lo,
+               {PgIdentifier.Quote(schema)}._wh_digest_lane({digestId}, 1) AS hi,
                1 AS n,
-               {schema}._wh_digest_lane({digestId}, 2) AS ilo,
-               {schema}._wh_digest_lane({digestId}, 3) AS ihi
+               {PgIdentifier.Quote(schema)}._wh_digest_lane({digestId}, 2) AS ilo,
+               {PgIdentifier.Quote(schema)}._wh_digest_lane({digestId}, 3) AS ihi
         FROM unnest(@p_streams::uuid[], @p_floors::bigint[], @p_below::bigint[]) AS c(stream_id, through_version, below_sequence)
-        JOIN {schema}.wh_event_store es ON es.stream_id = c.stream_id
+        JOIN {PgIdentifier.Quote(schema)}.wh_event_store es ON es.stream_id = c.stream_id
         WHERE es.origin_service_id = @p_origin
           -- #2927 (1035): by the origin's position when held with it, below the lowest the origin still holds (every one
           -- when it holds none); otherwise by the origin's stream version, never by this service's own numbering.
@@ -5056,8 +5056,8 @@ public class EFCoreWorkCoordinator<TDbContext>(
     try {
       return await _withCoordinatorCommandAsync<IntegrityEpochGrid?>(async (cmd, schema) => {
         // #2927: the local lane's frontier: its pinned width and the last epoch sealed (-1 or no row: none yet).
-        cmd.CommandText = $"SELECT f.epoch_width, {schema}.wh_epoch_start(f.closed_through_epoch + 1, f.epoch_width) " +
-          $"FROM {schema}.wh_digest_epoch_frontiers f " +
+        cmd.CommandText = $"SELECT f.epoch_width, {PgIdentifier.Quote(schema)}.wh_epoch_start(f.closed_through_epoch + 1, f.epoch_width) " +
+          $"FROM {PgIdentifier.Quote(schema)}.wh_digest_epoch_frontiers f " +
           "WHERE f.origin_service_id = '00000000-0000-0000-0000-000000000000'::uuid AND f.epoch_width > 0 AND f.closed_through_epoch >= 0";
         await using var reader = await cmd.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
         return await reader.ReadAsync(cancellationToken).ConfigureAwait(false)
@@ -5271,12 +5271,12 @@ public class EFCoreWorkCoordinator<TDbContext>(
 #pragma warning disable S2077, RCS1158 // Validated schema constant, every value bound; shared by every generic instantiation.
   internal static string UnsequencedByStreamSql(string schema) => $"""
         SELECT COALESCE(es.scope->>'t', '') AS tenant, es.event_type, es.stream_id,
-               bit_xor({schema}._wh_digest_lane(es.event_id, 0)) AS digest_lo,
-               bit_xor({schema}._wh_digest_lane(es.event_id, 1)) AS digest_hi,
+               bit_xor({PgIdentifier.Quote(schema)}._wh_digest_lane(es.event_id, 0)) AS digest_lo,
+               bit_xor({PgIdentifier.Quote(schema)}._wh_digest_lane(es.event_id, 1)) AS digest_hi,
                COUNT(*)::int,
-               bit_xor({schema}._wh_digest_lane(es.event_id, 2)) AS id_lo,
-               bit_xor({schema}._wh_digest_lane(es.event_id, 3)) AS id_hi
-        FROM {schema}.wh_event_store es
+               bit_xor({PgIdentifier.Quote(schema)}._wh_digest_lane(es.event_id, 2)) AS id_lo,
+               bit_xor({PgIdentifier.Quote(schema)}._wh_digest_lane(es.event_id, 3)) AS id_hi
+        FROM {PgIdentifier.Quote(schema)}.wh_event_store es
         WHERE es.stream_id = ANY(@p_streams::uuid[])
           AND es.origin_service_id = @p_origin
           AND es.origin_commit_sequence IS NULL
@@ -5298,7 +5298,7 @@ public class EFCoreWorkCoordinator<TDbContext>(
   /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/UnsequencedHeldFoldCostSqlTests.cs:ByType_ALargeHistory_CostsWhatASmallOneDoes_ForTheSameNewWorkAsync</tests>
   internal static string UnsequencedByTypeSql(string schema) => $"""
         SELECT d.scope_tenant AS tenant, d.event_type, d.digest_lo, d.digest_hi, d.event_count
-        FROM {schema}.wh_unsequenced_received_type_digests(@p_origin, @p_types::text[], @p_settle::interval) d
+        FROM {PgIdentifier.Quote(schema)}.wh_unsequenced_received_type_digests(@p_origin, @p_types::text[], @p_settle::interval) d
         """;
 #pragma warning restore S2077, RCS1158
 
@@ -5306,7 +5306,7 @@ public class EFCoreWorkCoordinator<TDbContext>(
   /// <inheritdoc />
   public Task<long> GetIntegritySealAsync(Guid originServiceId, CancellationToken cancellationToken = default) =>
     _withCoordinatorCommandAsync(async (cmd, schema) => {
-      cmd.CommandText = $"SELECT sealed_through FROM {schema}.wh_integrity_seals WHERE origin_service_id = @p_origin";
+      cmd.CommandText = $"SELECT sealed_through FROM {PgIdentifier.Quote(schema)}.wh_integrity_seals WHERE origin_service_id = @p_origin";
       cmd.Parameters.Add(new Npgsql.NpgsqlParameter(P_ORIGIN, originServiceId));
       var result = await cmd.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false);
       return ScalarResult.LongOrZero(result);
@@ -5316,7 +5316,7 @@ public class EFCoreWorkCoordinator<TDbContext>(
   /// <remarks>One primary-key read of <c>wh_integrity_known_origins</c> (#2961).</remarks>
   public Task<long?> GetIntegrityAnnouncedHeadAsync(Guid originServiceId, CancellationToken cancellationToken = default) =>
     _withCoordinatorCommandAsync(async (cmd, schema) => {
-      cmd.CommandText = $"SELECT last_commit_sequence FROM {schema}.wh_integrity_known_origins WHERE origin_service_id = @p_origin";
+      cmd.CommandText = $"SELECT last_commit_sequence FROM {PgIdentifier.Quote(schema)}.wh_integrity_known_origins WHERE origin_service_id = @p_origin";
       cmd.Parameters.Add(new Npgsql.NpgsqlParameter(P_ORIGIN, originServiceId));
       return await cmd.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false) as long?;
     }, cancellationToken);
@@ -6655,7 +6655,7 @@ public class EFCoreWorkCoordinator<TDbContext>(
     // the transport, so a packed vector never leaves.
     var columns = $"""
       es.event_id, es.stream_id, es.version::bigint AS version, es.commit_sequence,
-             es.event_type, {schema}.wh_event_body_wire_form(es.event_type, eb.event_data)::text AS event_data,
+             es.event_type, {PgIdentifier.Quote(schema)}.wh_event_body_wire_form(es.event_type, eb.event_data)::text AS event_data,
              eb.metadata::text AS metadata, es.scope::text AS scope, COALESCE(es.flags, 0) AS flags,
              es.derivation_fingerprint
       """;
@@ -6684,8 +6684,8 @@ public class EFCoreWorkCoordinator<TDbContext>(
         FROM (SELECT DISTINCT {normalize}(t) AS name FROM unnest(@p_types::text[]) AS t) AS types
         CROSS JOIN LATERAL (
           SELECT {columns}
-          FROM {schema}.wh_event_store es
-          JOIN {schema}.wh_event_body eb ON eb.event_id = es.event_id
+          FROM {PgIdentifier.Quote(schema)}.wh_event_store es
+          JOIN {PgIdentifier.Quote(schema)}.wh_event_body eb ON eb.event_id = es.event_id
           WHERE es.event_type = types.name
             AND es.commit_sequence IS NOT NULL
             AND es.commit_sequence > COALESCE(@p_from_seq::bigint, -1)
@@ -6698,8 +6698,8 @@ public class EFCoreWorkCoordinator<TDbContext>(
     } else {
       sql = $"""
         SELECT {columns}
-        FROM {schema}.wh_event_store es
-        JOIN {schema}.wh_event_body eb ON eb.event_id = es.event_id
+        FROM {PgIdentifier.Quote(schema)}.wh_event_store es
+        JOIN {PgIdentifier.Quote(schema)}.wh_event_body eb ON eb.event_id = es.event_id
         WHERE ((@p_types::text[]) IS NULL OR es.event_type IN (SELECT {normalize}(t) FROM unnest(@p_types::text[]) AS t))
           AND (@p_from_seq::bigint IS NULL OR es.commit_sequence > @p_from_seq)
           AND ((@p_after_stream::uuid) IS NULL OR (es.stream_id, es.version) > (@p_after_stream::uuid, @p_after_version::bigint))
@@ -7063,10 +7063,10 @@ public class EFCoreWorkCoordinator<TDbContext>(
     long insertOrderHead;
     await using (var read = conn.CreateCoordinatorCommand()) {
       read.CommandText =
-        $"SELECT COALESCE((SELECT MAX(commit_sequence) FROM {schema}.wh_event_store), 0), " +
+        $"SELECT COALESCE((SELECT MAX(commit_sequence) FROM {PgIdentifier.Quote(schema)}.wh_event_store), 0), " +
         $"       (SELECT setting_value FROM {settings} WHERE setting_key = @p_key), " +
         $"       (SELECT setting_value FROM {settings} WHERE setting_key = @p_floor_key), " +
-        $"       (SELECT CASE WHEN is_called THEN last_value ELSE last_value - 1 END FROM {schema}.wh_event_insert_order_seq)";
+        $"       (SELECT CASE WHEN is_called THEN last_value ELSE last_value - 1 END FROM {PgIdentifier.Quote(schema)}.wh_event_insert_order_seq)";
       read.Parameters.Add(new Npgsql.NpgsqlParameter(P_KEY, WATERMARK_KEY));
       read.Parameters.Add(new Npgsql.NpgsqlParameter(P_FLOOR_KEY, HISTORY_FLOOR_KEY));
       await using var reader = await read.ExecuteReaderAsync(cancellationToken);
@@ -7154,7 +7154,7 @@ public class EFCoreWorkCoordinator<TDbContext>(
       await using var count = conn.CreateCoordinatorCommand();
       count.CommandText = $"""
         SELECT COALESCE(es.scope->>'t', '') AS tenant, es.event_type, COUNT(*)::int
-        FROM {schema}.wh_event_store es
+        FROM {PgIdentifier.Quote(schema)}.wh_event_store es
         WHERE es.commit_sequence > @p_from AND es.commit_sequence <= @p_to
           AND es.insert_order > @p_floor
           AND {DigestRuleSql.CountedEs}
@@ -7219,7 +7219,7 @@ public class EFCoreWorkCoordinator<TDbContext>(
     // (__INTEGRITY_COUNTED__, #2352): audit records (#1554) and at-most-once events are left out on both halves.
     cmd.CommandText = $"""
       SELECT COALESCE(es.scope->>'t', '') AS tenant, es.event_type, COUNT(*)::int
-      FROM {schema}.wh_event_store es
+      FROM {PgIdentifier.Quote(schema)}.wh_event_store es
       WHERE es.origin_service_id = @p_origin
         AND es.origin_commit_sequence > @p_from AND es.origin_commit_sequence <= @p_to
         AND {DigestRuleSql.CountedEs}
@@ -7269,7 +7269,7 @@ public class EFCoreWorkCoordinator<TDbContext>(
   public Task<IReadOnlyList<ConsumedTypeRegistration>> GetConsumedTypeRegistrationsAsync(
     CancellationToken cancellationToken = default) =>
     _withCoordinatorCommandAsync<IReadOnlyList<ConsumedTypeRegistration>>(async (cmd, schema) => {
-      cmd.CommandText = $"SELECT event_type, backfill_status FROM {schema}.wh_consumed_types ORDER BY event_type";
+      cmd.CommandText = $"SELECT event_type, backfill_status FROM {PgIdentifier.Quote(schema)}.wh_consumed_types ORDER BY event_type";
 
       var results = new List<ConsumedTypeRegistration>();
       await using var reader = await cmd.ExecuteReaderAsync(cancellationToken);
@@ -7295,7 +7295,7 @@ public class EFCoreWorkCoordinator<TDbContext>(
       // ON CONFLICT DO NOTHING: idempotent + multi-instance safe — the first booting instance wins
       // each row; a row already registered (any status) is never demoted or re-pended.
       cmd.CommandText =
-        $"INSERT INTO {schema}.wh_consumed_types (event_type, backfill_status) " +
+        $"INSERT INTO {PgIdentifier.Quote(schema)}.wh_consumed_types (event_type, backfill_status) " +
         "SELECT t, @p_status FROM unnest(@p_types::text[]) AS t " +
         "ON CONFLICT (event_type) DO NOTHING";
       cmd.Parameters.Add(new Npgsql.NpgsqlParameter(P_TYPES, NpgsqlTypes.NpgsqlDbType.Array | NpgsqlTypes.NpgsqlDbType.Text) {
@@ -7319,7 +7319,7 @@ public class EFCoreWorkCoordinator<TDbContext>(
     await _withCoordinatorCommandAsync(async (cmd, schema) => {
       // Only Pending rows transition — Baseline never backfills, Requested never re-stamps.
       cmd.CommandText =
-        $"UPDATE {schema}.wh_consumed_types SET backfill_status = @p_requested, backfill_requested_at = NOW() " +
+        $"UPDATE {PgIdentifier.Quote(schema)}.wh_consumed_types SET backfill_status = @p_requested, backfill_requested_at = NOW() " +
         "WHERE event_type = ANY(@p_types::text[]) AND backfill_status = @p_pending";
       cmd.Parameters.Add(new Npgsql.NpgsqlParameter("p_requested", NpgsqlTypes.NpgsqlDbType.Smallint) {
         Value = (short)ConsumedTypeBackfillStatus.Requested
@@ -7406,10 +7406,10 @@ public class EFCoreWorkCoordinator<TDbContext>(
       cmd.CommandText =
         "SELECT max(h.head) FROM unnest(@p_types::text[]) AS t CROSS JOIN LATERAL (" +
         "SELECT GREATEST(" +
-        $"(SELECT max(es.commit_sequence) FROM {schema}.wh_event_store es WHERE es.event_type = n.name AND es.commit_sequence IS NOT NULL), " +
-        $"(SELECT max(a.commit_sequence) FROM {schema}.wh_event_archive a WHERE a.event_type = n.name " +
+        $"(SELECT max(es.commit_sequence) FROM {PgIdentifier.Quote(schema)}.wh_event_store es WHERE es.event_type = n.name AND es.commit_sequence IS NOT NULL), " +
+        $"(SELECT max(a.commit_sequence) FROM {PgIdentifier.Quote(schema)}.wh_event_archive a WHERE a.event_type = n.name " +
         "AND a.origin_service_id IS NULL AND a.commit_sequence IS NOT NULL), " +
-        $"(SELECT max(p.commit_sequence) FROM {schema}.wh_archived_event_positions p WHERE p.event_type = n.name)) AS head " +
+        $"(SELECT max(p.commit_sequence) FROM {PgIdentifier.Quote(schema)}.wh_archived_event_positions p WHERE p.event_type = n.name)) AS head " +
         $"FROM (SELECT {normalize}(t) AS name) AS n) AS h";
       cmd.Parameters.Add(new Npgsql.NpgsqlParameter(P_TYPES, NpgsqlTypes.NpgsqlDbType.Array | NpgsqlTypes.NpgsqlDbType.Text) {
         Value = eventTypes.ToArray()
@@ -7505,12 +7505,12 @@ public class EFCoreWorkCoordinator<TDbContext>(
         SELECT f.tenant, f.event_type, f.stream_id, bit_xor(f.lo), bit_xor(f.hi), SUM(f.n)::int, bit_xor(f.ilo), bit_xor(f.ihi)
         FROM (
           SELECT COALESCE(es.scope->>'t', '') AS tenant, {DigestRuleSql.DIGEST_TYPE_ES} AS event_type, es.stream_id,
-                 {schema}._wh_digest_lane({digestId}, 0) AS lo,
-                 {schema}._wh_digest_lane({digestId}, 1) AS hi,
+                 {PgIdentifier.Quote(schema)}._wh_digest_lane({digestId}, 0) AS lo,
+                 {PgIdentifier.Quote(schema)}._wh_digest_lane({digestId}, 1) AS hi,
                  1 AS n,
-                 {schema}._wh_digest_lane({digestId}, 2) AS ilo,
-                 {schema}._wh_digest_lane({digestId}, 3) AS ihi
-          FROM {schema}.wh_event_store es
+                 {PgIdentifier.Quote(schema)}._wh_digest_lane({digestId}, 2) AS ilo,
+                 {PgIdentifier.Quote(schema)}._wh_digest_lane({digestId}, 3) AS ihi
+          FROM {PgIdentifier.Quote(schema)}.wh_event_store es
           WHERE ((@p_origin::uuid) IS NULL AND es.origin_service_id IS NULL
                  OR es.origin_service_id = @p_origin)
             AND ((@p_types::text[]) IS NULL OR {DigestRuleSql.DIGEST_TYPE_ES} IN (SELECT {BuildSchemaQualifiedName(schema, NORMALIZE_EVENT_TYPE_FUNCTION)}(t) FROM unnest(@p_types::text[]) AS t))
@@ -7649,7 +7649,7 @@ public class EFCoreWorkCoordinator<TDbContext>(
       // the checkpoint heartbeat must cover even when the current window is quiet.
       cmd.CommandText = $"""
         SELECT DISTINCT event_type
-        FROM {schema}.wh_stream_digests
+        FROM {PgIdentifier.Quote(schema)}.wh_stream_digests
         WHERE origin_service_id = '{ZERO_ORIGIN_UUID}'::uuid
         ORDER BY 1
         """;
@@ -7675,7 +7675,7 @@ public class EFCoreWorkCoordinator<TDbContext>(
       var normalizeFn = BuildSchemaQualifiedName(schema, NORMALIZE_EVENT_TYPE_FUNCTION);
       cmd.CommandText = $"""
         SELECT scope_tenant, event_type, stream_id, digest_lo, digest_hi, event_count, updated_at, id_lo, id_hi
-        FROM {schema}.wh_stream_digests
+        FROM {PgIdentifier.Quote(schema)}.wh_stream_digests
         WHERE origin_service_id = COALESCE(@p_origin::uuid, '{ZERO_ORIGIN_UUID}'::uuid)
           AND ((@p_types::text[]) IS NULL OR event_type IN (SELECT {normalizeFn}(t) FROM unnest(@p_types::text[]) AS t))
         ORDER BY 1, 2, 3
@@ -7699,7 +7699,7 @@ public class EFCoreWorkCoordinator<TDbContext>(
       cmd.CommandText = $"""
         SELECT scope_tenant, event_type, bit_xor(digest_lo), bit_xor(digest_hi),
                SUM(event_count)::int, MAX(updated_at)
-        FROM {schema}.wh_stream_digests
+        FROM {PgIdentifier.Quote(schema)}.wh_stream_digests
         WHERE origin_service_id = COALESCE(@p_origin::uuid, '{ZERO_ORIGIN_UUID}'::uuid)
           AND ((@p_types::text[]) IS NULL OR event_type IN (SELECT {normalizeFn}(t) FROM unnest(@p_types::text[]) AS t))
         GROUP BY 1, 2
@@ -7814,9 +7814,9 @@ public class EFCoreWorkCoordinator<TDbContext>(
     // whole table in one statement.
     cmd.CommandText = $"""
       WITH heal AS (
-        SELECT h.kind FROM {schema}._wh_heal_stream_digests(NULL, @p_settle::interval, false) h
+        SELECT h.kind FROM {PgIdentifier.Quote(schema)}._wh_heal_stream_digests(NULL, @p_settle::interval, false) h
       )
-      SELECT (SELECT COUNT(*)::int FROM {schema}.wh_stream_digests
+      SELECT (SELECT COUNT(*)::int FROM {PgIdentifier.Quote(schema)}.wh_stream_digests
               WHERE updated_at < NOW() - @p_settle::interval),
              (SELECT COUNT(*)::int FROM heal WHERE kind = 'drift_updated'),
              (SELECT COUNT(*)::int FROM heal WHERE kind = 'drift_removed'),
@@ -7844,9 +7844,9 @@ public class EFCoreWorkCoordinator<TDbContext>(
 #pragma warning disable S2077, RCS1158 // Validated schema constant, every value bound; shared by every generic instantiation.
   internal static string PlacedCarriedWindowSql(string schema, string settledCutoff) =>
     "SELECT u.scope_tenant, u.event_type, u.stream_id, " +
-    $"{schema}._wh_digest_lane(u.digest_id, 0), {schema}._wh_digest_lane(u.digest_id, 1), 1, " +
-    $"{schema}._wh_digest_lane(u.digest_id, 2), {schema}._wh_digest_lane(u.digest_id, 3) " +
-    $"FROM {schema}.wh_unplaced_carried_events u " +
+    $"{PgIdentifier.Quote(schema)}._wh_digest_lane(u.digest_id, 0), {PgIdentifier.Quote(schema)}._wh_digest_lane(u.digest_id, 1), 1, " +
+    $"{PgIdentifier.Quote(schema)}._wh_digest_lane(u.digest_id, 2), {PgIdentifier.Quote(schema)}._wh_digest_lane(u.digest_id, 3) " +
+    $"FROM {PgIdentifier.Quote(schema)}.wh_unplaced_carried_events u " +
     "WHERE u.origin_service_id = @p_origin AND u.stream_id = ANY(@p_streams::uuid[]) " +
     "AND NOT ((@p_since::bigint) IS NULL AND (@p_until::bigint) IS NULL) " +
     "AND u.placed_position >= COALESCE(@p_since::bigint, 0) " +
@@ -7884,19 +7884,19 @@ public class EFCoreWorkCoordinator<TDbContext>(
     var digestId = DigestRuleSql.DigestIdEs(schema);
     return "SELECT d.scope_tenant, d.event_type, d.stream_id, d.carried_lo, d.carried_hi, d.carried_count, " +
       "d.carried_id_lo, d.carried_id_hi " +
-      $"FROM {schema}.wh_stream_digests d " +
+      $"FROM {PgIdentifier.Quote(schema)}.wh_stream_digests d " +
       $"WHERE {predicate} AND d.carried_count <> 0" + types +
       // #2927 (the accepted rule): the detail rolled off; the bucket without its live events is what the cut removed. Adding
       // nothing here would leave the cut events as a surplus at every consumer that holds them, which nothing heals.
       " UNION ALL " +
       "SELECT d.scope_tenant, d.event_type, d.stream_id, d.digest_lo # COALESCE(lv.lo, 0), d.digest_hi # COALESCE(lv.hi, 0), " +
       "d.event_count - COALESCE(lv.n, 0), COALESCE(d.id_lo, 0) # COALESCE(lv.ilo, 0), COALESCE(d.id_hi, 0) # COALESCE(lv.ihi, 0) " +
-      $"FROM {schema}.wh_stream_digests d " +
+      $"FROM {PgIdentifier.Quote(schema)}.wh_stream_digests d " +
       "LEFT JOIN LATERAL (" +
-      $"SELECT bit_xor({schema}._wh_digest_lane({digestId}, 0)) AS lo, bit_xor({schema}._wh_digest_lane({digestId}, 1)) AS hi, " +
-      $"COUNT(*)::int AS n, bit_xor({schema}._wh_digest_lane({digestId}, 2)) AS ilo, " +
-      $"bit_xor({schema}._wh_digest_lane({digestId}, 3)) AS ihi " +
-      $"FROM {schema}.wh_event_store es " +
+      $"SELECT bit_xor({PgIdentifier.Quote(schema)}._wh_digest_lane({digestId}, 0)) AS lo, bit_xor({PgIdentifier.Quote(schema)}._wh_digest_lane({digestId}, 1)) AS hi, " +
+      $"COUNT(*)::int AS n, bit_xor({PgIdentifier.Quote(schema)}._wh_digest_lane({digestId}, 2)) AS ilo, " +
+      $"bit_xor({PgIdentifier.Quote(schema)}._wh_digest_lane({digestId}, 3)) AS ihi " +
+      $"FROM {PgIdentifier.Quote(schema)}.wh_event_store es " +
       "WHERE es.stream_id = d.stream_id " +
       "AND COALESCE(es.origin_service_id, '00000000-0000-0000-0000-000000000000'::uuid) = d.origin_service_id " +
       $"AND COALESCE(es.scope->>'t', '') = d.scope_tenant AND {DigestRuleSql.DIGEST_TYPE_ES} = d.event_type " +
@@ -7963,10 +7963,10 @@ public class EFCoreWorkCoordinator<TDbContext>(
 
     var sql = $"""
       SELECT
-        (SELECT COUNT(*) FROM {schema}.wh_perspective_events WHERE processed_at IS NULL)::bigint as "PendingPerspectiveEvents",
-        (SELECT COUNT(*) FROM {schema}.wh_outbox WHERE processed_at IS NULL)::bigint as "PendingOutbox",
-        (SELECT COUNT(*) FROM {schema}.wh_inbox_state WHERE processed_at IS NULL)::bigint as "PendingInbox",
-        (SELECT COUNT(*) FROM {schema}.wh_active_streams)::bigint as "ActiveStreams"
+        (SELECT COUNT(*) FROM {PgIdentifier.Quote(schema)}.wh_perspective_events WHERE processed_at IS NULL)::bigint as "PendingPerspectiveEvents",
+        (SELECT COUNT(*) FROM {PgIdentifier.Quote(schema)}.wh_outbox WHERE processed_at IS NULL)::bigint as "PendingOutbox",
+        (SELECT COUNT(*) FROM {PgIdentifier.Quote(schema)}.wh_inbox_state WHERE processed_at IS NULL)::bigint as "PendingInbox",
+        (SELECT COUNT(*) FROM {PgIdentifier.Quote(schema)}.wh_active_streams)::bigint as "ActiveStreams"
       """;
 
     var result = await _dbContext.Database
@@ -9592,7 +9592,7 @@ public class EFCoreWorkCoordinator<TDbContext>(
     var connection = __scope.Connection;
 
     await using var command = connection.CreateCoordinatorCommand();
-    command.CommandText = $"SELECT * FROM \"{schema}\".purge_orphan_inbox(@handled_types)";
+    command.CommandText = $"SELECT * FROM {PgIdentifier.Quote(schema)}.purge_orphan_inbox(@handled_types)";
     var param = command.CreateParameter();
     param.ParameterName = "handled_types";
     param.NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Array | NpgsqlTypes.NpgsqlDbType.Text;
@@ -9618,7 +9618,7 @@ public class EFCoreWorkCoordinator<TDbContext>(
         (Npgsql.NpgsqlConnection)_dbContext.Database.GetDbConnection(), cancellationToken);
     await using var command = __scope.Connection.CreateCoordinatorCommand();
 #pragma warning disable S2077 // Schema-qualified table names built from a validated schema constant.
-    command.CommandText = Whizbang.Data.Postgres.PendingInboxTypesSql.Query($"\"{schema}\".");
+    command.CommandText = Whizbang.Data.Postgres.PendingInboxTypesSql.Query($"{PgIdentifier.Quote(schema)}.");
 #pragma warning restore S2077
     await using var reader = await command.ExecuteReaderAsync(cancellationToken);
     var types = new List<string>();
@@ -9640,7 +9640,7 @@ public class EFCoreWorkCoordinator<TDbContext>(
     // both coordinators implement this sweep, and only one of them was redirected the first time.
     => _discardPendingAsync(
       static schema =>
-        $"DELETE FROM \"{schema}\".wh_inbox r USING \"{schema}\".wh_inbox_state s "
+        $"DELETE FROM {PgIdentifier.Quote(schema)}.wh_inbox r USING {PgIdentifier.Quote(schema)}.wh_inbox_state s "
         + "WHERE s.message_id = r.message_id AND s.processed_at IS NULL AND s.instance_id IS NULL "
         + "AND EXISTS (SELECT 1 FROM unnest(@type_names) AS t(name) WHERE strpos(r.message_type, t.name) > 0)",
       typeof(InboxRecord), messageTypeNames, cancellationToken);
@@ -9651,7 +9651,7 @@ public class EFCoreWorkCoordinator<TDbContext>(
       CancellationToken cancellationToken = default)
     => _discardPendingAsync(
       static schema =>
-        $"DELETE FROM \"{schema}\".{OUTBOX_TABLE} r "
+        $"DELETE FROM {PgIdentifier.Quote(schema)}.{OUTBOX_TABLE} r "
         + "WHERE r.processed_at IS NULL AND r.instance_id IS NULL "
         + "AND EXISTS (SELECT 1 FROM unnest(@type_names) AS t(name) WHERE strpos(r.message_type, t.name) > 0)",
       typeof(OutboxRecord), messageTypeNames, cancellationToken);

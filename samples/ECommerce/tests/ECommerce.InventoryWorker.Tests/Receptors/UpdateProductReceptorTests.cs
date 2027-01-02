@@ -16,9 +16,8 @@ public class UpdateProductReceptorTests {
   [Test]
   public async Task HandleAsync_WithAllPropertiesUpdated_ReturnsProductUpdatedEventAsync() {
     // Arrange
-    var dispatcher = new TestDispatcher();
     var logger = new TestLogger<UpdateProductReceptor>();
-    var receptor = new UpdateProductReceptor(dispatcher, logger);
+    var receptor = new UpdateProductReceptor(logger);
 
     var productId = Guid.CreateVersion7();
     var command = new UpdateProductCommand {
@@ -45,9 +44,8 @@ public class UpdateProductReceptorTests {
   [Test]
   public async Task HandleAsync_WithOnlyNameUpdated_ReturnsEventWithOtherPropertiesNullAsync() {
     // Arrange
-    var dispatcher = new TestDispatcher();
     var logger = new TestLogger<UpdateProductReceptor>();
-    var receptor = new UpdateProductReceptor(dispatcher, logger);
+    var receptor = new UpdateProductReceptor(logger);
 
     var productId = Guid.CreateVersion7();
     var command = new UpdateProductCommand {
@@ -73,9 +71,8 @@ public class UpdateProductReceptorTests {
   [Test]
   public async Task HandleAsync_WithAllPropertiesNull_ReturnsEventWithNullsAsync() {
     // Arrange
-    var dispatcher = new TestDispatcher();
     var logger = new TestLogger<UpdateProductReceptor>();
-    var receptor = new UpdateProductReceptor(dispatcher, logger);
+    var receptor = new UpdateProductReceptor(logger);
 
     var productId = Guid.CreateVersion7();
     var command = new UpdateProductCommand {
@@ -99,11 +96,10 @@ public class UpdateProductReceptorTests {
   }
 
   [Test]
-  public async Task HandleAsync_PublishesProductUpdatedEventAsync() {
+  public async Task HandleAsync_ReturnsProductUpdatedEventToBeCascadedAsync() {
     // Arrange
-    var dispatcher = new TestDispatcher();
     var logger = new TestLogger<UpdateProductReceptor>();
-    var receptor = new UpdateProductReceptor(dispatcher, logger);
+    var receptor = new UpdateProductReceptor(logger);
 
     var productId = Guid.CreateVersion7();
     var command = new UpdateProductCommand {
@@ -116,23 +112,19 @@ public class UpdateProductReceptorTests {
     };
 
     // Act
-    await receptor.HandleAsync(command);
+    var cascadedEvent = await receptor.HandleAsync(command);
 
-    // Assert
-    await Assert.That(dispatcher.PublishedEvents).Count().IsEqualTo(1);
-    await Assert.That(dispatcher.PublishedEvents[0]).IsTypeOf<ProductUpdatedEvent>();
-
-    var publishedEvent = (ProductUpdatedEvent)dispatcher.PublishedEvents[0];
-    await Assert.That(publishedEvent.ProductId).IsEqualTo(productId);
-    await Assert.That(publishedEvent.Name).IsEqualTo("Published");
+    // Assert: the returned event is the one Whizbang cascades. The receptor takes no dispatcher, so it cannot
+    // publish a second copy of it.
+    await Assert.That(cascadedEvent.ProductId).IsEqualTo(productId);
+    await Assert.That(cascadedEvent.Name).IsEqualTo("Published");
   }
 
   [Test]
   public async Task HandleAsync_SetsUpdatedAtTimestampAsync() {
     // Arrange
-    var dispatcher = new TestDispatcher();
     var logger = new TestLogger<UpdateProductReceptor>();
-    var receptor = new UpdateProductReceptor(dispatcher, logger);
+    var receptor = new UpdateProductReceptor(logger);
 
     var beforeCall = DateTime.UtcNow;
 
@@ -159,9 +151,8 @@ public class UpdateProductReceptorTests {
   [Test]
   public async Task HandleAsync_LogsInformation_AboutProductUpdateAsync() {
     // Arrange
-    var dispatcher = new TestDispatcher();
     var logger = new TestLogger<UpdateProductReceptor>();
-    var receptor = new UpdateProductReceptor(dispatcher, logger);
+    var receptor = new UpdateProductReceptor(logger);
 
     var productId = Guid.CreateVersion7();
     var command = new UpdateProductCommand {
@@ -183,9 +174,8 @@ public class UpdateProductReceptorTests {
   [Test]
   public async Task HandleAsync_WithCancellationToken_CompletesSuccessfullyAsync() {
     // Arrange
-    var dispatcher = new TestDispatcher();
     var logger = new TestLogger<UpdateProductReceptor>();
-    var receptor = new UpdateProductReceptor(dispatcher, logger);
+    var receptor = new UpdateProductReceptor(logger);
 
     var productId = Guid.CreateVersion7();
     var command = new UpdateProductCommand {
@@ -209,9 +199,8 @@ public class UpdateProductReceptorTests {
   [Test]
   public async Task HandleAsync_WithPriceUpdate_MapsCorrectlyAsync() {
     // Arrange
-    var dispatcher = new TestDispatcher();
     var logger = new TestLogger<UpdateProductReceptor>();
-    var receptor = new UpdateProductReceptor(dispatcher, logger);
+    var receptor = new UpdateProductReceptor(logger);
 
     var productId = Guid.CreateVersion7();
     var command = new UpdateProductCommand {

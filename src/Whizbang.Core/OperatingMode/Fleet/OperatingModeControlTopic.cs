@@ -25,7 +25,7 @@ namespace Whizbang.Core.OperatingMode.Fleet;
 /// <tests>tests/Whizbang.Core.Tests/OperatingMode/Fleet/OperatingModeControlTopicTests.cs</tests>
 public static class OperatingModeControlTopic {
   /// <summary>The topic's name.</summary>
-  public const string NAME = "whizbang.operating-mode";
+  public const string NAME = Whizbang.Contracts.TransportNames.OPERATING_MODE_TOPIC;
 
   /// <summary>Every control-plane message type, by the name the wire carries.</summary>
   private static readonly FrozenDictionary<string, Type> _types = new[] {

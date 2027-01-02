@@ -225,4 +225,78 @@ public class MessageDiscardPolicyCoverageTests {
       .Because("past the cap, even a genuinely NEW type must be treated as a repeat (logged at Debug) — " +
                "the alternative is the unbounded dictionary growth this cap exists to stop");
   }
+
+  // ---------------------------------------------------------------------------------------------
+  // A per-message value is never a metric tag (#3544): it is one series per message.
+  // ---------------------------------------------------------------------------------------------
+
+  /// <summary>
+  /// The inbox and outbox gates hand the discarded message's id to the record. On the counter it would be one
+  /// series per message, growing without bound; it belongs on the log record, which is the one place a reader
+  /// looks up a single message.
+  /// </summary>
+  [Test]
+  public async Task RecordDiscard_WithAMessageId_KeepsItOffTheCounterAndWritesItToTheLogAsync() {
+    var messageId = Guid.Parse("01940000-0000-7000-8000-00000000d15c");
+    using var meter = new Meter("Whizbang.Tests.MessageDiscardPolicyCoverageTests.MessageId");
+    var logger = new RecordingLogger<MessageDiscardPolicy>();
+    var policy = _policyOn(logger, meter);
+    var tagSnapshots = _listenToSkipped(meter, out var listener);
+    using var _ = listener;
+    var decision = new MessageDiscardDecision(ShouldDiscard: true, MessageDiscardReason.NoLocalConsumer, Detail: null);
+
+    policy.RecordDiscard(MessageDiscardGate.Inbox, decision, "Test.Contracts.SkippedType",
+      new Dictionary<string, object?> { [MessageDiscardPolicy.MESSAGE_ID_TAG] = messageId, ["entity"] = "orders" });
+    listener.RecordObservableInstruments();
+
+    await Assert.That(tagSnapshots.Count).IsEqualTo(1);
+    await Assert.That(tagSnapshots[0].ContainsKey("message_id")).IsFalse()
+      .Because("a message id on a counter is one series per message");
+    await Assert.That(tagSnapshots[0]["entity"]).IsEqualTo("orders")
+      .Because("a bounded tag a caller adds is still recorded");
+    await Assert.That(logger.Entries.Single().Message).Contains($"MessageId={messageId}")
+      .Because("the id is what a reader needs to find the one message, so the log record carries it");
+  }
+
+  /// <summary>A discard recorded with no message id says so in the log, and tags what it was given.</summary>
+  [Test]
+  public async Task RecordDiscard_WithoutAMessageId_LogsThatNoneWasGivenAsync() {
+    using var meter = new Meter("Whizbang.Tests.MessageDiscardPolicyCoverageTests.NoMessageId");
+    var logger = new RecordingLogger<MessageDiscardPolicy>();
+    var policy = _policyOn(logger, meter);
+    var tagSnapshots = _listenToSkipped(meter, out var listener);
+    using var _ = listener;
+    var decision = new MessageDiscardDecision(ShouldDiscard: true, MessageDiscardReason.NoLocalConsumer, Detail: null);
+
+    policy.RecordDiscard(MessageDiscardGate.Receive, decision, "Test.Contracts.SkippedType",
+      new Dictionary<string, object?> { ["entity"] = "orders" });
+    listener.RecordObservableInstruments();
+
+    await Assert.That(tagSnapshots.Single()["entity"]).IsEqualTo("orders");
+    await Assert.That(logger.Entries.Single().Message).Contains("MessageId=(none)");
+  }
+
+  private static MessageDiscardPolicy _policyOn(RecordingLogger<MessageDiscardPolicy> logger, Meter meter) =>
+    new(registry: new TestRegistry(), logger: logger, meter: meter, routingOptions: Options.Create(new RoutingOptions()),
+      markerResolver: new EventMarkerResolver(NullMessageTypeCatalog.Instance),
+      retired: Options.Create(new RetiredEventTypesOptions()), catalog: NullMessageTypeCatalog.Instance);
+
+  /// <summary>The tags of every counted <c>whizbang.message.skipped</c> measurement of <paramref name="meter"/>.</summary>
+  private static List<IReadOnlyDictionary<string, object?>> _listenToSkipped(Meter meter, out MeterListener listener) {
+    var tagSnapshots = new List<IReadOnlyDictionary<string, object?>>();
+    listener = new MeterListener {
+      InstrumentPublished = (instrument, l) => {
+        if (instrument.Meter == meter && instrument.Name == MessageDiscardPolicy.COUNTER_NAME) { l.EnableMeasurementEvents(instrument); }
+      },
+    };
+    listener.SetMeasurementEventCallback<long>((_, value, tags, _) => {
+      // A passive counter reports every declared series at collection; only a counted one is a discard.
+      if (value == 0) { return; }
+      var snapshot = new Dictionary<string, object?>(tags.Length);
+      foreach (var t in tags) { snapshot[t.Key] = t.Value; }
+      tagSnapshots.Add(snapshot);
+    });
+    listener.Start();
+    return tagSnapshots;
+  }
 }

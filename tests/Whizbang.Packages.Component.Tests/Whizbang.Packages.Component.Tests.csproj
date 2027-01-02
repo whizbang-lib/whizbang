@@ -30,6 +30,7 @@
     <ProjectReference Include="../../src/Whizbang.Central.AzureKeyVault/Whizbang.Central.AzureKeyVault.csproj" />
     <ProjectReference Include="../../src/Whizbang.Central.Client/Whizbang.Central.Client.csproj" />
     <ProjectReference Include="../../src/Whizbang.Central/Whizbang.Central.csproj" />
+    <ProjectReference Include="../../src/Whizbang.Contracts/Whizbang.Contracts.csproj" />
     <ProjectReference Include="../../src/Whizbang.Core/Whizbang.Core.csproj" />
     <ProjectReference Include="../../src/Whizbang.Data.Dapper.Custom/Whizbang.Data.Dapper.Custom.csproj" />
     <ProjectReference Include="../../src/Whizbang.Data.Dapper.Postgres/Whizbang.Data.Dapper.Postgres.csproj" />

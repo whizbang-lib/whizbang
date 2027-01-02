@@ -3,17 +3,24 @@
 
 using ECommerce.Contracts.Commands;
 using ECommerce.Contracts.Events;
+using ECommerce.PaymentWorker.Payments;
 using Microsoft.Extensions.Logging;
 using Whizbang.Core;
 
 namespace ECommerce.PaymentWorker.Receptors;
 
 /// <summary>
-/// Handles ProcessPaymentCommand and publishes PaymentProcessedEvent or PaymentFailedEvent
+/// Handles ProcessPaymentCommand and returns the payment's outcome: PaymentProcessedEvent or PaymentFailedEvent.
 /// </summary>
-public class ProcessPaymentReceptor(IDispatcher dispatcher, ILogger<ProcessPaymentReceptor> logger) : IReceptor<ProcessPaymentCommand, PaymentProcessedEvent> {
+/// <remarks>
+/// A declined payment is an outcome of the order, not a fault of the service, so it is returned as an event like a
+/// successful one and the command is handled once either way. Whizbang cascades whichever event is returned; the
+/// receptor publishes nothing itself.
+/// </remarks>
+/// <docs>fundamentals/dispatcher/message-cascade</docs>
+public class ProcessPaymentReceptor(IPaymentGateway gateway, ILogger<ProcessPaymentReceptor> logger) : IReceptor<ProcessPaymentCommand, IEvent> {
 
-  public async ValueTask<PaymentProcessedEvent> HandleAsync(
+  public async ValueTask<IEvent> HandleAsync(
     ProcessPaymentCommand message,
     CancellationToken cancellationToken = default) {
 
@@ -23,48 +30,32 @@ public class ProcessPaymentReceptor(IDispatcher dispatcher, ILogger<ProcessPayme
       message.CustomerId,
       message.OrderId);
 
-    // Simulate payment processing logic
-    // In a real system, this would call a payment gateway API
-    var random = new Random();
-    var shouldSucceed = random.Next(100) < 90; // 90% success rate for demo
+    var authorization = await gateway.AuthorizeAsync(message, cancellationToken);
 
-    if (shouldSucceed) {
-      // Payment successful
-      var paymentProcessed = new PaymentProcessedEvent {
-        OrderId = message.OrderId,
-        CustomerId = message.CustomerId,
-        Amount = message.Amount,
-        TransactionId = $"TXN-{Guid.NewGuid():N}"
-      };
-
-      // Publish success event
-      await dispatcher.PublishAsync(paymentProcessed);
-
+    if (authorization.TransactionId is { } transactionId) {
       logger.LogInformation(
         "Payment processed successfully for order {OrderId} with transaction {TransactionId}",
         message.OrderId,
-        paymentProcessed.TransactionId);
+        transactionId);
 
-      return paymentProcessed;
-    } else {
-      // Payment failed
-      var paymentFailed = new PaymentFailedEvent {
+      return new PaymentProcessedEvent {
         OrderId = message.OrderId,
         CustomerId = message.CustomerId,
-        Reason = "Insufficient funds"
+        Amount = message.Amount,
+        TransactionId = transactionId
       };
-
-      // Publish failure event
-      await dispatcher.PublishAsync(paymentFailed);
-
-      logger.LogWarning(
-        "Payment failed for order {OrderId}: {Reason}",
-        message.OrderId,
-        paymentFailed.Reason);
-
-      // We still need to return a PaymentProcessedEvent to satisfy the interface
-      // In a real system, you might use a Result<T> type or throw an exception
-      throw new InvalidOperationException($"Payment failed: {paymentFailed.Reason}");
     }
+
+    var reason = authorization.DeclineReason ?? "Declined";
+    logger.LogWarning(
+      "Payment failed for order {OrderId}: {Reason}",
+      message.OrderId,
+      reason);
+
+    return new PaymentFailedEvent {
+      OrderId = message.OrderId,
+      CustomerId = message.CustomerId,
+      Reason = reason
+    };
   }
 }

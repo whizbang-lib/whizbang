@@ -387,6 +387,7 @@ public sealed class PoisonMessageDetector : IPoisonMessageDetector {
 
   private static string _gateTag(PoisonQuarantineGate gate) => gate switch {
     PoisonQuarantineGate.Receive => "receive",
+    // not a transport name: the gate's metric label
     PoisonQuarantineGate.Inbox => "inbox",
     _ => gate.ToString(),
   };

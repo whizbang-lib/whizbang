@@ -16,9 +16,8 @@ public class AdjustInventoryReceptorTests {
   [Test]
   public async Task HandleAsync_WithValidCommand_ReturnsInventoryAdjustedEventAsync() {
     // Arrange
-    var dispatcher = new TestDispatcher();
     var logger = new TestLogger<AdjustInventoryReceptor>();
-    var receptor = new AdjustInventoryReceptor(dispatcher, logger);
+    var receptor = new AdjustInventoryReceptor(logger);
 
     var productId = Guid.CreateVersion7();
     var command = new AdjustInventoryCommand {
@@ -39,11 +38,10 @@ public class AdjustInventoryReceptorTests {
   }
 
   [Test]
-  public async Task HandleAsync_PublishesInventoryAdjustedEventAsync() {
+  public async Task HandleAsync_ReturnsInventoryAdjustedEventToBeCascadedAsync() {
     // Arrange
-    var dispatcher = new TestDispatcher();
     var logger = new TestLogger<AdjustInventoryReceptor>();
-    var receptor = new AdjustInventoryReceptor(dispatcher, logger);
+    var receptor = new AdjustInventoryReceptor(logger);
 
     var productId = Guid.CreateVersion7();
     var command = new AdjustInventoryCommand {
@@ -54,24 +52,20 @@ public class AdjustInventoryReceptorTests {
     };
 
     // Act
-    await receptor.HandleAsync(command);
+    var cascadedEvent = await receptor.HandleAsync(command);
 
-    // Assert
-    await Assert.That(dispatcher.PublishedEvents).Count().IsEqualTo(1);
-    await Assert.That(dispatcher.PublishedEvents[0]).IsTypeOf<InventoryAdjustedEvent>();
-
-    var publishedEvent = (InventoryAdjustedEvent)dispatcher.PublishedEvents[0];
-    await Assert.That(publishedEvent.ProductId).IsEqualTo(productId);
-    await Assert.That(publishedEvent.QuantityChange).IsEqualTo(10);
-    await Assert.That(publishedEvent.Reason).IsEqualTo("Inventory correction");
+    // Assert: the returned event is the one Whizbang cascades. The receptor takes no dispatcher, so it cannot
+    // publish a second copy of it.
+    await Assert.That(cascadedEvent.ProductId).IsEqualTo(productId);
+    await Assert.That(cascadedEvent.QuantityChange).IsEqualTo(10);
+    await Assert.That(cascadedEvent.Reason).IsEqualTo("Inventory correction");
   }
 
   [Test]
   public async Task HandleAsync_WithNegativeAdjustment_MapsCorrectlyAsync() {
     // Arrange
-    var dispatcher = new TestDispatcher();
     var logger = new TestLogger<AdjustInventoryReceptor>();
-    var receptor = new AdjustInventoryReceptor(dispatcher, logger);
+    var receptor = new AdjustInventoryReceptor(logger);
 
     var productId = Guid.CreateVersion7();
     var command = new AdjustInventoryCommand {
@@ -91,9 +85,8 @@ public class AdjustInventoryReceptorTests {
   [Test]
   public async Task HandleAsync_WithPositiveAdjustment_MapsCorrectlyAsync() {
     // Arrange
-    var dispatcher = new TestDispatcher();
     var logger = new TestLogger<AdjustInventoryReceptor>();
-    var receptor = new AdjustInventoryReceptor(dispatcher, logger);
+    var receptor = new AdjustInventoryReceptor(logger);
 
     var productId = Guid.CreateVersion7();
     var command = new AdjustInventoryCommand {
@@ -113,9 +106,8 @@ public class AdjustInventoryReceptorTests {
   [Test]
   public async Task HandleAsync_SetsAdjustedAtTimestampAsync() {
     // Arrange
-    var dispatcher = new TestDispatcher();
     var logger = new TestLogger<AdjustInventoryReceptor>();
-    var receptor = new AdjustInventoryReceptor(dispatcher, logger);
+    var receptor = new AdjustInventoryReceptor(logger);
 
     var beforeCall = DateTime.UtcNow;
 
@@ -140,9 +132,8 @@ public class AdjustInventoryReceptorTests {
   [Test]
   public async Task HandleAsync_LogsInformation_AboutAdjustmentAsync() {
     // Arrange
-    var dispatcher = new TestDispatcher();
     var logger = new TestLogger<AdjustInventoryReceptor>();
-    var receptor = new AdjustInventoryReceptor(dispatcher, logger);
+    var receptor = new AdjustInventoryReceptor(logger);
 
     var productId = Guid.CreateVersion7();
     var command = new AdjustInventoryCommand {
@@ -162,9 +153,8 @@ public class AdjustInventoryReceptorTests {
   [Test]
   public async Task HandleAsync_WithCancellationToken_CompletesSuccessfullyAsync() {
     // Arrange
-    var dispatcher = new TestDispatcher();
     var logger = new TestLogger<AdjustInventoryReceptor>();
-    var receptor = new AdjustInventoryReceptor(dispatcher, logger);
+    var receptor = new AdjustInventoryReceptor(logger);
 
     var productId = Guid.CreateVersion7();
     var command = new AdjustInventoryCommand {
@@ -186,9 +176,8 @@ public class AdjustInventoryReceptorTests {
   [Test]
   public async Task HandleAsync_MapsNewTotalQuantityCorrectlyAsync() {
     // Arrange
-    var dispatcher = new TestDispatcher();
     var logger = new TestLogger<AdjustInventoryReceptor>();
-    var receptor = new AdjustInventoryReceptor(dispatcher, logger);
+    var receptor = new AdjustInventoryReceptor(logger);
 
     var productId = Guid.CreateVersion7();
     var command = new AdjustInventoryCommand {
@@ -208,9 +197,8 @@ public class AdjustInventoryReceptorTests {
   [Test]
   public async Task HandleAsync_WithZeroAdjustment_MapsCorrectlyAsync() {
     // Arrange
-    var dispatcher = new TestDispatcher();
     var logger = new TestLogger<AdjustInventoryReceptor>();
-    var receptor = new AdjustInventoryReceptor(dispatcher, logger);
+    var receptor = new AdjustInventoryReceptor(logger);
 
     var productId = Guid.CreateVersion7();
     var command = new AdjustInventoryCommand {

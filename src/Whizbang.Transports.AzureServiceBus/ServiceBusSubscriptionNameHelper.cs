@@ -4,8 +4,9 @@
 namespace Whizbang.Transports.AzureServiceBus;
 
 /// <summary>
-/// Helper for generating valid Azure Service Bus subscription names.
-/// Sanitizes invalid characters and ensures names conform to ASB requirements.
+/// The Azure Service Bus subscription name of a subscriber on a topic. The rule itself is in the shared contracts
+/// (<see cref="Whizbang.Contracts.TransportNames.AzureServiceBusSubscription"/>, #3539), so a tool that reads a running
+/// system computes the same name without this assembly or the broker SDK.
 /// </summary>
 /// <remarks>
 /// Azure Service Bus subscription names:
@@ -16,8 +17,6 @@ namespace Whizbang.Transports.AzureServiceBus;
 /// <docs>messaging/transports/azure-service-bus#subscription-naming</docs>
 /// <tests>tests/Whizbang.Transports.AzureServiceBus.Tests/ServiceBusSubscriptionNameHelperTests.cs</tests>
 public static class ServiceBusSubscriptionNameHelper {
-  private const int MAX_SUBSCRIPTION_NAME_LENGTH = 50;
-
   /// <summary>
   /// Generates a valid Azure Service Bus subscription name from subscriber and topic names.
   /// </summary>
@@ -28,51 +27,6 @@ public static class ServiceBusSubscriptionNameHelper {
   /// <tests>tests/Whizbang.Transports.AzureServiceBus.Tests/ServiceBusSubscriptionNameHelperTests.cs:GenerateSubscriptionNameWithValidNamesReturnsExpectedFormatAsync</tests>
   /// <tests>tests/Whizbang.Transports.AzureServiceBus.Tests/ServiceBusSubscriptionNameHelperTests.cs:GenerateSubscriptionNameWithWildcardSanitizesCorrectlyAsync</tests>
   /// <tests>tests/Whizbang.Transports.AzureServiceBus.Tests/ServiceBusSubscriptionNameHelperTests.cs:GenerateSubscriptionNameExceedsMaxLengthTruncatesTo50CharsAsync</tests>
-  public static string GenerateSubscriptionName(string subscriberName, string topicName) {
-    ArgumentException.ThrowIfNullOrWhiteSpace(subscriberName);
-    ArgumentException.ThrowIfNullOrWhiteSpace(topicName);
-
-    // Combine names with hyphen separator
-    var rawName = $"{subscriberName}-{topicName}";
-
-    // Sanitize the combined name
-    var sanitized = _sanitizeSubscriptionName(rawName);
-
-    // Truncate to max length if needed
-    if (sanitized.Length > MAX_SUBSCRIPTION_NAME_LENGTH) {
-      sanitized = sanitized[..MAX_SUBSCRIPTION_NAME_LENGTH];
-
-      // Ensure we don't end with a hyphen after truncation
-      sanitized = sanitized.TrimEnd('-');
-    }
-
-    return sanitized;
-  }
-
-  /// <summary>
-  /// Sanitizes a string to be a valid Azure Service Bus subscription name.
-  /// </summary>
-  /// <param name="name">The raw name to sanitize.</param>
-  /// <returns>A sanitized name suitable for use as an ASB subscription name.</returns>
-  private static string _sanitizeSubscriptionName(string name) {
-    // Lowercase for consistency
-    var sanitized = name.ToLowerInvariant();
-
-    // Replace invalid characters with hyphens
-    // Invalid chars: #, *, /, \, ,
-    sanitized = sanitized
-      .Replace("#", "-")
-      .Replace("*", "-")
-      .Replace("/", "-")
-      .Replace("\\", "-")
-      .Replace(",", "-");
-
-    // Remove consecutive hyphens (collapse to single hyphen)
-    while (sanitized.Contains("--", StringComparison.Ordinal)) {
-      sanitized = sanitized.Replace("--", "-");
-    }
-
-    // Trim leading/trailing hyphens
-    return sanitized.Trim('-');
-  }
+  public static string GenerateSubscriptionName(string subscriberName, string topicName) =>
+    Whizbang.Contracts.TransportNames.AzureServiceBusSubscription(subscriberName, topicName);
 }

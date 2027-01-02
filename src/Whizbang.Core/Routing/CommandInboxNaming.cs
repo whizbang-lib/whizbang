@@ -1,6 +1,7 @@
 // Copyright (c) whizbang-lib contributors.
 // SPDX-License-Identifier: MIT
 
+using Whizbang.Contracts;
 using Whizbang.Core.Transports;
 
 namespace Whizbang.Core.Routing;
@@ -17,10 +18,10 @@ namespace Whizbang.Core.Routing;
 /// <tests>tests/Whizbang.Core.Unit.Workers.Tests/Routing/CommandInboxNamingTests.cs</tests>
 public static class CommandInboxNaming {
   /// <summary>Prefix for per-namespace command inbox entities.</summary>
-  private const string PER_NAMESPACE_TOPIC_PREFIX = "inbox.";
+  private const string PER_NAMESPACE_TOPIC_PREFIX = TransportNames.COMMAND_INBOX_TOPIC_PREFIX;
 
   /// <summary>The system broadcast inbox entity every service subscribes to.</summary>
-  private const string SYSTEM_BROADCAST_INBOX_TOPIC = "inbox.whizbang";
+  private const string SYSTEM_BROADCAST_INBOX_TOPIC = TransportNames.SYSTEM_BROADCAST_TOPIC;
 
   /// <summary>
   /// The control-class broadcast entity (topology arc phase 9). Carries the SUPERSEDABLE control
@@ -28,13 +29,13 @@ public static class CommandInboxNaming {
   /// (<c>ControlClassOptions.SessionlessSubscriptions</c>) so the class can be provisioned
   /// sessionless while durable system commands keep their session-ordered entity.
   /// </summary>
-  private const string CONTROL_BROADCAST_INBOX_TOPIC = "inbox.whizbang.control";
+  private const string CONTROL_BROADCAST_INBOX_TOPIC = TransportNames.CONTROL_BROADCAST_TOPIC;
 
   /// <summary>
   /// Prefix of each service's own control inbox (#2090): <c>inbox.whizbang.service.&lt;service&gt;</c>. Only that service
   /// subscribes to it, so directed integrity traffic addressed to it reaches it and no other service, structurally.
   /// </summary>
-  private const string SERVICE_CONTROL_TOPIC_PREFIX = "inbox.whizbang.service.";
+  private const string SERVICE_CONTROL_TOPIC_PREFIX = TransportNames.SERVICE_CONTROL_TOPIC_PREFIX;
 
   /// <summary>The framework-reserved contract-namespace subtree (lowercase-invariant).</summary>
   private const string FRAMEWORK_RESERVED_NAMESPACE = "whizbang.core";
@@ -67,8 +68,7 @@ public static class CommandInboxNaming {
   /// <docs>fundamentals/dispatcher/routing#service-control-inbox</docs>
   /// <tests>tests/Whizbang.Core.Unit.Workers.Tests/Routing/CommandInboxNamingTests.cs:ServiceControlTopicFor_IsTheServicesOwnLowercaseControlEntityAsync</tests>
   /// <tests>tests/Whizbang.Core.Unit.Workers.Tests/Routing/CommandInboxNamingTests.cs:ServiceControlTopicFor_ReplacesCharactersAnEntityNameCannotCarryAsync</tests>
-  public static string ServiceControlTopicFor(string serviceName) =>
-    SERVICE_CONTROL_TOPIC_PREFIX + NormalizeServiceName(serviceName);
+  public static string ServiceControlTopicFor(string serviceName) => TransportNames.ServiceControlTopic(serviceName);
 
   /// <summary>
   /// A service's name in the one form every broker-facing use of it takes (#2847): trimmed, lowercase, with every
@@ -82,16 +82,7 @@ public static class CommandInboxNaming {
   /// <exception cref="ArgumentException">Thrown when the service name is null or whitespace.</exception>
   /// <docs>messaging/addressed-delivery#service-names</docs>
   /// <tests>tests/Whizbang.Core.Unit.Workers.Tests/Routing/CommandInboxNamingTests.cs:NormalizeServiceName_IsTheFormTheControlInboxAndTheRecipientPropertyShareAsync</tests>
-  public static string NormalizeServiceName(string serviceName) {
-    ArgumentException.ThrowIfNullOrWhiteSpace(serviceName);
-    var lowered = serviceName.Trim().ToLowerInvariant();
-    var chars = new char[lowered.Length];
-    for (var i = 0; i < lowered.Length; i++) {
-      var c = lowered[i];
-      chars[i] = char.IsAsciiLetterOrDigit(c) || c is '.' or '-' or '_' ? c : '-';
-    }
-    return new string(chars);
-  }
+  public static string NormalizeServiceName(string serviceName) => TransportNames.NormalizeServiceName(serviceName);
 
   /// <summary>
   /// Metadata key marking a <see cref="TransportDestination"/> as a consumer-provisioned
@@ -110,10 +101,7 @@ public static class CommandInboxNaming {
   /// <param name="contractNamespace">The command's contract (CLR) namespace.</param>
   /// <returns>The inbox entity name (e.g. <c>inbox.myapp.orders.commands</c>).</returns>
   /// <exception cref="ArgumentException">Thrown when the namespace is null or whitespace.</exception>
-  public static string TopicFor(string contractNamespace) {
-    ArgumentException.ThrowIfNullOrWhiteSpace(contractNamespace);
-    return PER_NAMESPACE_TOPIC_PREFIX + contractNamespace.ToLowerInvariant();
-  }
+  public static string TopicFor(string contractNamespace) => TransportNames.CommandInboxTopic(contractNamespace);
 
   /// <summary>
   /// True when the contract namespace sits in the framework-reserved subtree

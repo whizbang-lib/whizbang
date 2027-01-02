@@ -87,7 +87,7 @@ public sealed class SharedTopicInboxStrategy(string inboxTopic) : IInboxRoutingS
   /// Creates a shared topic inbox strategy with default topic name.
   /// </summary>
   public SharedTopicInboxStrategy()
-      : this("inbox") { }
+      : this(Whizbang.Contracts.TransportNames.SHARED_INBOX_TOPIC) { }
 
   /// <inheritdoc />
   public InboxSubscription GetSubscription(

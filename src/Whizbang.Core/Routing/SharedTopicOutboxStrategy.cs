@@ -32,7 +32,7 @@ public sealed class SharedTopicOutboxStrategy(string inboxTopic, ITopicRoutingSt
   /// <summary>
   /// The default inbox topic name for commands.
   /// </summary>
-  private const string DEFAULT_INBOX_TOPIC = "inbox";
+  private const string DEFAULT_INBOX_TOPIC = Whizbang.Contracts.TransportNames.SHARED_INBOX_TOPIC;
 
   /// <summary>
   /// Gets the default inbox topic name for commands.
@@ -85,6 +85,7 @@ public sealed class SharedTopicOutboxStrategy(string inboxTopic, ITopicRoutingSt
 
     // Get the full namespace from the message type
     var ns = _topicResolver.ResolveTopic(messageType, "", null);
+    // not a transport name: the routing key (the subject a subscription filters on), which the shared naming does not cover yet (#3539)
     var typeName = TypeNameFormatter.SimpleName(messageType).ToLowerInvariant();
 
     if (kind == MessageKind.Command) {

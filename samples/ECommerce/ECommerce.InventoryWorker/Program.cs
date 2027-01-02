@@ -73,9 +73,9 @@ builder.Services.AddSingleton<OrderedStreamProcessor>();
 _ = builder.Services
   .AddWhizbang()
   .WithRouting(routing => {
-    routing
-      .OwnDomains("ecommerce.inventory.commands")
-      .SubscribeTo("ecommerce.products.events");
+    // The events this worker reacts to need no SubscribeTo: the topic of every event namespace its receptors and
+    // perspectives handle (ecommerce.contracts.events) is subscribed automatically.
+    routing.OwnDomains("ecommerce.inventory.commands");
   })
   .WithEFCore<InventoryDbContext>()
   .WithDriver.Postgres
@@ -112,6 +112,12 @@ builder.Services.AddSingleton<IEventTypeProvider, ECommerce.Contracts.ECommerceE
 // AddWhizbang() hosts the perspective worker, starting at Accept commands.
 
 builder.Services.AddWhizbangWorker<Worker>();
+
+// Seeds the product catalog the first time the service starts (twelve products, each with a UUIDv7 id), so the
+// catalog and the order flow have something to work on. Hosted with its start point, like every worker: it sends
+// its commands once the service accepts commands.
+builder.Services.AddScoped<ProductCatalogSeeder>();
+builder.Services.AddWhizbangWorker<ProductSeedService>();
 
 var host = builder.Build();
 

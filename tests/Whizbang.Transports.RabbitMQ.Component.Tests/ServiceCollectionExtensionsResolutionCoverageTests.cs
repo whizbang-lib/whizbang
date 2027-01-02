@@ -32,12 +32,14 @@ public class ServiceCollectionExtensionsResolutionCoverageTests {
   [Test]
   public async Task AddRabbitMQTransport_BacklogPeek_ReportsDepthForManifestDerivedQueueAsync() {
     // The backlog-age duty samples whatever this factory hands it; if the DI wiring stops
-    // sharing the transport's own channel pool, or the queue-name derivation drifts from the
-    // "{ServiceName}-{topic}" convention the consumer actually subscribes with, operators get
-    // silent zeros (or errors) instead of a real depth reading.
+    // sharing the transport's own channel pool, or the queue name is not the one the consumer
+    // actually subscribes with, operators get silent zeros (or errors) instead of a real depth
+    // reading. #3539: the name is the transport's own rule, so the topic keeps its case as the
+    // transport keeps it (the sample used to lower-case it, a queue the transport never declared).
+    const string queue = "myservice-MyTopic";
     var channel = new FakeChannel();
-    channel.ExistingQueues.Add("myservice-mytopic");
-    channel.PassiveQueueDepths["myservice-mytopic"] = 7;
+    channel.ExistingQueues.Add(queue);
+    channel.PassiveQueueDepths[queue] = 7;
     var services = new ServiceCollection();
     services.AddSingleton<IConnection>(new FakeConnection(() => Task.FromResult<IChannel>(channel)));
     services.AddSingleton(new TopologyManifest(
@@ -52,9 +54,32 @@ public class ServiceCollectionExtensionsResolutionCoverageTests {
     var samples = await peek.PeekAsync(CancellationToken.None);
 
     var sample = samples.Single();
-    await Assert.That(sample.Entity).IsEqualTo("myservice-mytopic")
-      .Because("the queue name must follow the same {ServiceName}-{topic} convention the consumer subscribes with");
+    await Assert.That(sample.Entity).IsEqualTo(Whizbang.Contracts.TransportNames.RabbitMqQueue(null, "myservice", "MyTopic"))
+      .Because("the sampled queue is the queue the transport consumes, by the one rule both follow");
+    await Assert.That(sample.Entity).IsEqualTo(queue);
     await Assert.That(sample.Depth).IsEqualTo(7L);
+  }
+
+  [Test]
+  public async Task AddRabbitMQTransport_BacklogPeek_WithADefaultQueueName_SamplesThatQueueAsync() {
+    // #3539: with DefaultQueueName set the transport consumes that queue for every exchange, so that is the queue sampled.
+    var channel = new FakeChannel();
+    channel.ExistingQueues.Add("shared-queue");
+    channel.PassiveQueueDepths["shared-queue"] = 3;
+    var services = new ServiceCollection();
+    services.AddSingleton<IConnection>(new FakeConnection(() => Task.FromResult<IChannel>(channel)));
+    services.AddSingleton(new TopologyManifest(
+      "myservice",
+      [],
+      [new InboxSubscription("topic-a"), new InboxSubscription("topic-b")]));
+
+    services.AddRabbitMQTransport(CONNECTION_STRING, options => options.DefaultQueueName = "shared-queue");
+    await using var provider = services.BuildServiceProvider();
+
+    var samples = await provider.GetRequiredService<IBacklogPeek>().PeekAsync(CancellationToken.None);
+
+    await Assert.That(samples.Select(s => s.Entity)).IsEquivalentTo(["shared-queue"]);
+    await Assert.That(samples.Single().Depth).IsEqualTo(3L);
   }
 
   [Test]

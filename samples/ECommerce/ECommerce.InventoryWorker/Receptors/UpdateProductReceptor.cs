@@ -9,10 +9,10 @@ using Whizbang.Core;
 namespace ECommerce.InventoryWorker.Receptors;
 
 /// <summary>
-/// Handles UpdateProductCommand and publishes ProductUpdatedEvent
+/// Handles UpdateProductCommand and returns ProductUpdatedEvent, which Whizbang cascades.
 /// </summary>
-public class UpdateProductReceptor(IDispatcher dispatcher, ILogger<UpdateProductReceptor> logger) : IReceptor<UpdateProductCommand, ProductUpdatedEvent> {
-  public async ValueTask<ProductUpdatedEvent> HandleAsync(
+public class UpdateProductReceptor(ILogger<UpdateProductReceptor> logger) : IReceptor<UpdateProductCommand, ProductUpdatedEvent> {
+  public ValueTask<ProductUpdatedEvent> HandleAsync(
     UpdateProductCommand message,
     CancellationToken cancellationToken = default) {
 
@@ -20,23 +20,14 @@ public class UpdateProductReceptor(IDispatcher dispatcher, ILogger<UpdateProduct
       "Updating product {ProductId}",
       message.ProductId);
 
-    // Create ProductUpdatedEvent with nullable properties from command
-    var productUpdated = new ProductUpdatedEvent {
+    // Returned, not published: the returned event is the cascade.
+    return ValueTask.FromResult(new ProductUpdatedEvent {
       ProductId = message.ProductId,
       Name = message.Name,
       Description = message.Description,
       Price = message.Price,
       ImageUrl = message.ImageUrl,
       UpdatedAt = DateTime.UtcNow
-    };
-
-    // Publish the event
-    await dispatcher.PublishAsync(productUpdated);
-
-    logger.LogInformation(
-      "Product {ProductId} updated successfully",
-      message.ProductId);
-
-    return productUpdated;
+    });
   }
 }

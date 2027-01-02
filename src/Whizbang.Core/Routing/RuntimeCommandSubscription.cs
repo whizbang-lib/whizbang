@@ -74,7 +74,7 @@ public static class RuntimeCommandSubscriptionExtensions {
     foreach (var commandType in runtimeCommands.Select(command => command.CommandType)) {
       var name = Generated.WhizbangReceptorRegistryQuery.NormalizeTypeName(TypeNameFormatter.Format(commandType));
       if (!merged.Exists(h => string.Equals(h.MessageTypeName, name, StringComparison.Ordinal))) {
-        merged.Add(new HandledMessageInfo(name, TypeNameFormatter.NamespaceOf(commandType)!.ToLowerInvariant(), MessageKind.Command));
+        merged.Add(new HandledMessageInfo(name, Whizbang.Contracts.TransportNames.TopicEntity(TypeNameFormatter.NamespaceOf(commandType)!), MessageKind.Command));
       }
     }
     return merged;

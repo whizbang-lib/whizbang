@@ -48,7 +48,7 @@ namespace Whizbang.Core.Routing;
 /// pre-phase-9 single-broadcast-entity shape. Consulted LIVE, like the retirement flag.</param>
 public sealed class NamespaceInboxStrategy(
     RoutingOptions? routingOptions,
-    string sharedInboxTopic = "inbox",
+    string sharedInboxTopic = Whizbang.Contracts.TransportNames.SHARED_INBOX_TOPIC,
     ControlClassOptions? controlClass = null) : IInboxRoutingStrategy {
   /// <summary>Backing constant for <see cref="OwnedCommandInboxMetadataKey"/>.</summary>
   private const string OWNED_COMMAND_INBOX_METADATA_KEY = "OwnedCommandInbox";
@@ -125,7 +125,7 @@ public sealed class NamespaceInboxStrategy(
   /// <see cref="InboxRoutingOptionsBuilder.UseNamespaceInboxes"/> wires).
   /// </summary>
   /// <param name="sharedInboxTopic">Today's shared inbox topic. Default: "inbox".</param>
-  public NamespaceInboxStrategy(string sharedInboxTopic = "inbox")
+  public NamespaceInboxStrategy(string sharedInboxTopic = Whizbang.Contracts.TransportNames.SHARED_INBOX_TOPIC)
       : this(null, sharedInboxTopic) { }
 
   /// <summary>
@@ -189,7 +189,7 @@ public sealed class NamespaceInboxStrategy(
       if (handled.Kind != MessageKind.Command || string.IsNullOrWhiteSpace(handled.ContractNamespace)) {
         continue;
       }
-      var contractNamespace = handled.ContractNamespace.ToLowerInvariant();
+      var contractNamespace = Whizbang.Contracts.TransportNames.TopicEntity(handled.ContractNamespace);
       if (CommandInboxNaming.IsFrameworkReserved(contractNamespace)) {
         continue;
       }
@@ -280,6 +280,7 @@ public sealed class NamespaceInboxStrategy(
   /// <tests>tests/Whizbang.Core.Unit.Workers.Tests/Routing/NamespaceInboxStrategyTests.cs:GetSubscriptions_NestedCommandType_MatchesBothWireSpellingsAsync</tests>
   /// <tests>tests/Whizbang.Core.Unit.Workers.Tests/Routing/NamespaceInboxStrategyTests.cs:GetSubscriptions_TypeNameOutsideItsNamespace_UsesTheSimpleNameAsync</tests>
   internal static IEnumerable<string> CommandSubjectPatterns(string messageTypeName, string contractNamespace) {
+    // not a transport name: the routing key (the subject a subscription filters on), which the shared naming does not cover yet (#3539)
     var lowered = messageTypeName.ToLowerInvariant();
     var prefix = contractNamespace + ".";
     var lastDot = lowered.LastIndexOf('.');
@@ -313,10 +314,10 @@ public sealed class NamespaceInboxStrategy(
     namespaces.UnionWith(context.HandledMessages
       .Select(handled => handled.ContractNamespace)
       .Where(contractNamespace => !string.IsNullOrWhiteSpace(contractNamespace))
-      .Select(contractNamespace => contractNamespace.ToLowerInvariant()));
+      .Select(Whizbang.Contracts.TransportNames.TopicEntity));
     namespaces.UnionWith(context.ConsumedEventNamespaces
       .Where(consumed => !string.IsNullOrWhiteSpace(consumed))
-      .Select(consumed => consumed.ToLowerInvariant()));
+      .Select(Whizbang.Contracts.TransportNames.TopicEntity));
     return namespaces;
   }
 

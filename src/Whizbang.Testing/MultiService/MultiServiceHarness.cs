@@ -288,5 +288,5 @@ internal sealed class HarnessServiceInstanceProvider(string serviceName)
 
 public static class MultiServiceHarnessDefaults {
   /// <summary>The shared inbox/outbox topic every harness service subscribes to.</summary>
-  public const string SHARED_TOPIC = "inbox";
+  public const string SHARED_TOPIC = Whizbang.Contracts.TransportNames.SHARED_INBOX_TOPIC;
 }

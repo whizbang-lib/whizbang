@@ -1,15 +1,9 @@
 // Copyright (c) whizbang-lib contributors.
 // SPDX-License-Identifier: MIT
 
-using System.Runtime.CompilerServices;
 using ECommerce.Contracts.Commands;
-using ECommerce.Contracts.Events;
 using ECommerce.ShippingWorker.Receptors;
 using Microsoft.Extensions.Logging.Abstractions;
-using Whizbang.Core;
-using Whizbang.Core.Dispatch;
-using Whizbang.Core.Observability;
-using Whizbang.Core.ValueObjects;
 
 namespace ECommerce.ShippingWorker.Tests;
 
@@ -18,14 +12,13 @@ namespace ECommerce.ShippingWorker.Tests;
 /// </summary>
 public class CreateShipmentReceptorTests {
   [Test]
-  public async Task HandleAsync_CreatesShipment_ReturnsShipmentCreatedEventAsync() {
-    // Arrange
-    var dispatcher = new TestDispatcher();
-    var logger = NullLogger<CreateShipmentReceptor>.Instance;
-    var receptor = new CreateShipmentReceptor(dispatcher, logger);
+  public async Task HandleAsync_CreatesShipment_ReturnsShipmentCreatedEventToBeCascadedAsync() {
+    // Arrange: the receptor takes no dispatcher, so it cannot publish a second copy of the event it returns
+    var receptor = new CreateShipmentReceptor(NullLogger<CreateShipmentReceptor>.Instance);
 
     var command = new CreateShipmentCommand {
       OrderId = "order-123",
+      CustomerId = "customer-123",
       ShippingAddress = "123 Main St, City, State 12345"
     };
 
@@ -35,117 +28,22 @@ public class CreateShipmentReceptorTests {
     // Assert
     await Assert.That(result).IsNotNull();
     await Assert.That(result.OrderId).IsEqualTo("order-123");
-    await Assert.That(result.ShipmentId).StartsWith("SHIP-");
+    await Assert.That(result.CustomerId).IsEqualTo("customer-123");
     await Assert.That(result.TrackingNumber).StartsWith("TRK");
   }
 
   [Test]
-  public async Task HandleAsync_PublishesShipmentCreatedEvent_ViaDispatcherAsync() {
-    // Arrange
-    var dispatcher = new TestDispatcher();
-    var logger = NullLogger<CreateShipmentReceptor>.Instance;
-    var receptor = new CreateShipmentReceptor(dispatcher, logger);
-
+  public async Task HandleAsync_MintsAUuidV7ShipmentIdAsync() {
+    var receptor = new CreateShipmentReceptor(NullLogger<CreateShipmentReceptor>.Instance);
     var command = new CreateShipmentCommand {
       OrderId = "order-456",
+      CustomerId = "customer-456",
       ShippingAddress = "456 Oak Ave, Town, State 67890"
     };
 
-    // Act
-    await receptor.HandleAsync(command, CancellationToken.None);
+    var result = await receptor.HandleAsync(command, CancellationToken.None);
 
-    // Assert
-    await Assert.That(dispatcher.PublishedEvents).Count().IsEqualTo(1);
-    var publishedEvent = dispatcher.PublishedEvents[0] as ShipmentCreatedEvent;
-    await Assert.That(publishedEvent).IsNotNull();
-    await Assert.That(publishedEvent!.OrderId).IsEqualTo("order-456");
-  }
-
-  /// <summary>
-  /// Simple test double for IDispatcher that captures published events.
-  /// </summary>
-  private sealed class TestDispatcher : IDispatcher {
-    public List<object> PublishedEvents { get; } = [];
-
-    public Task<IDeliveryReceipt> PublishAsync<TEvent>(TEvent eventData) {
-      PublishedEvents.Add(eventData!);
-      return Task.FromResult<IDeliveryReceipt>(DeliveryReceipt.Delivered(MessageId.New(), "test"));
-    }
-
-    public Task<IDeliveryReceipt> SendAsync<TMessage>(TMessage message) where TMessage : notnull =>
-        Task.FromResult<IDeliveryReceipt>(DeliveryReceipt.Accepted(MessageId.New(), "test"));
-    public Task<IDeliveryReceipt> SendAsync(object message) =>
-        Task.FromResult<IDeliveryReceipt>(DeliveryReceipt.Accepted(MessageId.New(), "test"));
-    public Task<IDeliveryReceipt> SendAsync(object message, IMessageContext context, [CallerMemberName] string callerMemberName = "", [CallerFilePath] string callerFilePath = "", [CallerLineNumber] int callerLineNumber = 0) =>
-        Task.FromResult<IDeliveryReceipt>(DeliveryReceipt.Accepted(MessageId.New(), "test"));
-
-    public ValueTask<TResult> LocalInvokeAsync<TMessage, TResult>(TMessage message) where TMessage : notnull =>
-        ValueTask.FromResult(default(TResult)!);
-    public ValueTask<TResult> LocalInvokeAsync<TResult>(object message) =>
-        ValueTask.FromResult(default(TResult)!);
-    public ValueTask<TResult> LocalInvokeAsync<TMessage, TResult>(TMessage message, IMessageContext context, [CallerMemberName] string callerMemberName = "", [CallerFilePath] string callerFilePath = "", [CallerLineNumber] int callerLineNumber = 0) where TMessage : notnull =>
-        ValueTask.FromResult(default(TResult)!);
-    public ValueTask<TResult> LocalInvokeAsync<TResult>(object message, IMessageContext context, [CallerMemberName] string callerMemberName = "", [CallerFilePath] string callerFilePath = "", [CallerLineNumber] int callerLineNumber = 0) =>
-        ValueTask.FromResult(default(TResult)!);
-
-    public ValueTask LocalInvokeAsync<TMessage>(TMessage message) where TMessage : notnull =>
-        ValueTask.CompletedTask;
-    public ValueTask LocalInvokeAsync(object message) =>
-        ValueTask.CompletedTask;
-    public ValueTask LocalInvokeAsync<TMessage>(TMessage message, IMessageContext context, [CallerMemberName] string callerMemberName = "", [CallerFilePath] string callerFilePath = "", [CallerLineNumber] int callerLineNumber = 0) where TMessage : notnull =>
-        ValueTask.CompletedTask;
-    public ValueTask LocalInvokeAsync(object message, IMessageContext context, [CallerMemberName] string callerMemberName = "", [CallerFilePath] string callerFilePath = "", [CallerLineNumber] int callerLineNumber = 0) =>
-        ValueTask.CompletedTask;
-
-    public Task<IEnumerable<IDeliveryReceipt>> SendManyAsync<TMessage>(IEnumerable<TMessage> messages) where TMessage : notnull =>
-        Task.FromResult<IEnumerable<IDeliveryReceipt>>([]);
-    public Task<IEnumerable<IDeliveryReceipt>> SendManyAsync(IEnumerable<object> messages) =>
-        Task.FromResult<IEnumerable<IDeliveryReceipt>>([]);
-    public ValueTask<IEnumerable<TResult>> LocalInvokeManyAsync<TResult>(IEnumerable<object> messages) =>
-        ValueTask.FromResult<IEnumerable<TResult>>([]);
-    public ValueTask<IEnumerable<IDeliveryReceipt>> LocalSendManyAsync<TMessage>(IEnumerable<TMessage> messages) where TMessage : notnull => throw new NotImplementedException();
-    public ValueTask<IEnumerable<IDeliveryReceipt>> LocalSendManyAsync(IEnumerable<object> messages) => throw new NotImplementedException();
-    public Task<IEnumerable<IDeliveryReceipt>> PublishManyAsync<TEvent>(IEnumerable<TEvent> events) where TEvent : notnull => throw new NotImplementedException();
-    public Task<IEnumerable<IDeliveryReceipt>> PublishManyAsync(IEnumerable<object> events) => throw new NotImplementedException();
-
-    // DispatchOptions overloads
-    public Task<IDeliveryReceipt> SendAsync<TMessage>(TMessage message, DispatchOptions options) where TMessage : notnull =>
-        Task.FromResult<IDeliveryReceipt>(DeliveryReceipt.Accepted(MessageId.New(), "test"));
-    public Task<IDeliveryReceipt> SendAsync(object message, DispatchOptions options) =>
-        Task.FromResult<IDeliveryReceipt>(DeliveryReceipt.Accepted(MessageId.New(), "test"));
-    public Task<IDeliveryReceipt> SendAsync(object message, IMessageContext context, DispatchOptions options, [CallerMemberName] string callerMemberName = "", [CallerFilePath] string callerFilePath = "", [CallerLineNumber] int callerLineNumber = 0) =>
-        Task.FromResult<IDeliveryReceipt>(DeliveryReceipt.Accepted(MessageId.New(), "test"));
-    public ValueTask<TResult> LocalInvokeAsync<TResult>(object message, DispatchOptions options) =>
-        ValueTask.FromResult(default(TResult)!);
-    public ValueTask LocalInvokeAsync(object message, DispatchOptions options) =>
-        ValueTask.CompletedTask;
-    public Task<IDeliveryReceipt> PublishAsync<TEvent>(TEvent eventData, DispatchOptions options) {
-      PublishedEvents.Add(eventData!);
-      return Task.FromResult<IDeliveryReceipt>(DeliveryReceipt.Delivered(MessageId.New(), "test"));
-    }
-    public Task<bool> PublishOnceAsync<TEvent>(string claimKey, TEvent eventData, CancellationToken cancellationToken = default) =>
-        throw new NotImplementedException();
-    public Task CascadeMessageAsync(IMessage message, IMessageEnvelope? sourceEnvelope, DispatchModes mode, CancellationToken cancellationToken = default) =>
-        Task.CompletedTask;
-
-    public ValueTask<InvokeResult<TResult>> LocalInvokeWithReceiptAsync<TMessage, TResult>(TMessage message) where TMessage : notnull {
-      throw new NotImplementedException();
-    }
-
-    public ValueTask<InvokeResult<TResult>> LocalInvokeWithReceiptAsync<TResult>(object message) {
-      throw new NotImplementedException();
-    }
-
-    public ValueTask<InvokeResult<TResult>> LocalInvokeWithReceiptAsync<TMessage, TResult>(TMessage message, IMessageContext context, [CallerMemberName] string callerMemberName = "", [CallerFilePath] string callerFilePath = "", [CallerLineNumber] int callerLineNumber = 0) where TMessage : notnull {
-      throw new NotImplementedException();
-    }
-
-    public ValueTask<InvokeResult<TResult>> LocalInvokeWithReceiptAsync<TResult>(object message, IMessageContext context, [CallerMemberName] string callerMemberName = "", [CallerFilePath] string callerFilePath = "", [CallerLineNumber] int callerLineNumber = 0) {
-      throw new NotImplementedException();
-    }
-
-    public ValueTask<InvokeResult<TResult>> LocalInvokeWithReceiptAsync<TResult>(object message, DispatchOptions options) {
-      throw new NotImplementedException();
-    }
+    await Assert.That(result.ShipmentId).StartsWith("SHIP-");
+    await Assert.That(Guid.ParseExact(result.ShipmentId["SHIP-".Length..], "N").Version).IsEqualTo(7);
   }
 }

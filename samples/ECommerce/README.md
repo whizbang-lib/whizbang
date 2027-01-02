@@ -37,26 +37,57 @@ This sample implements a microservices-based e-commerce system using event-drive
    - REST API (FastEndpoints) at `/api/*`
    - GraphQL API (HotChocolate) at `/graphql`
    - Handles order creation and queries
-   - Publishes `OrderCreatedEvent` to Azure Service Bus
+   - Emits `OrderCreatedEvent`
 
 3. **InventoryWorker** (Background Service)
-   - Consumes `OrderCreatedEvent` from Azure Service Bus
-   - Processes inventory reservations
-   - Publishes `InventoryReservedEvent`
+   - Consumes `OrderCreatedEvent`
+   - Reserves inventory for each line of the order
+   - Emits `InventoryReservedEvent`
+   - Owns the product catalog, and seeds it with twelve products the first time it starts
 
 4. **PaymentWorker** (Background Service)
-   - Consumes `Order Created Event` from Azure Service Bus
-   - Processes payment transactions
-   - Publishes `PaymentProcessedEvent`
+   - Consumes `OrderCreatedEvent`
+   - Takes the payment
+   - Emits `PaymentProcessedEvent`, or `PaymentFailedEvent` when the payment is declined
 
 5. **ShippingWorker** (Background Service)
-   - Consumes `InventoryReservedEvent` and `PaymentProcessedEvent`
-   - Coordinates shipping fulfillment
-   - Publishes `ShipmentCreatedEvent`
+   - Consumes `PaymentProcessedEvent`
+   - Creates the shipment
+   - Emits `ShipmentCreatedEvent`
 
 6. **NotificationWorker** (Background Service)
-   - Consumes all events from Azure Service Bus
-   - Sends notifications (email, SMS, etc.)
+   - Consumes `OrderCreatedEvent`, `PaymentFailedEvent` and `ShipmentCreatedEvent`
+   - Sends the customer a notification for each and emits `NotificationSentEvent`
+
+### The Order Flow
+
+One order travels through every service. Each step is a receptor that **returns** the next message, and Whizbang
+cascades what a receptor returns: it stores a returned event and sends it to the other services, and it dispatches a
+returned command to the receptor that handles it.
+
+```
+POST /api/orders (OrderService.API)
+  CreateOrderCommand -> CreateOrderReceptor -> OrderCreatedEvent
+    InventoryWorker:    OrderInventoryReceptor    -> ReserveInventoryCommand (one per line) -> InventoryReservedEvent
+    PaymentWorker:      OrderPaymentReceptor      -> ProcessPaymentCommand -> PaymentProcessedEvent | PaymentFailedEvent
+    NotificationWorker: OrderNotificationReceptor -> SendNotificationCommand -> NotificationSentEvent
+  PaymentProcessedEvent
+    ShippingWorker:     PaymentShippingReceptor   -> CreateShipmentCommand -> ShipmentCreatedEvent
+  PaymentFailedEvent
+    NotificationWorker: PaymentFailedNotificationReceptor -> SendNotificationCommand -> NotificationSentEvent
+  ShipmentCreatedEvent
+    NotificationWorker: ShipmentNotificationReceptor      -> SendNotificationCommand -> NotificationSentEvent
+  every event -> BFF.API perspectives (the order, catalog and inventory read models)
+```
+
+- **A receptor emits each message once, by returning it.** No receptor here publishes the event it returns: doing both
+  stores and delivers the event twice, and every later step doubles again. See the docs site,
+  fundamentals/dispatcher/message-cascade.
+- **A declined payment is an outcome, not a fault.** `ProcessPaymentReceptor` returns `PaymentFailedEvent` rather than
+  throwing, so the command is handled once. The sample's payment provider (`SimulatedPaymentGateway`) approves every
+  payment up to 1000 and declines a larger one: order more than that to see a declined payment.
+- **Every id is a UUIDv7.** `ProductId`, `OrderId` and `CustomerId` refuse any other version, so a request has to carry
+  UUIDv7 values; the seeded products and every id the services mint are UUIDv7.
 
 ### Infrastructure
 
@@ -68,9 +99,14 @@ This sample implements a microservices-based e-commerce system using event-drive
   - `shippingdb`: Shipping service database
   - `notificationdb`: Notification service database
 
-- **Azure Service Bus**: Cross-service message transport
-  - Topic: `orders` - For order-related events
-  - Subscriptions: One per worker service for independent event consumption
+- **Azure Service Bus** (the default) or **RabbitMQ** (`-p:TransportProvider=RabbitMQ`): cross-service message transport
+  - `ecommerce.contracts.events`: every service publishes its events here (the topic of the events' namespace), and
+    every consuming service has its own subscription on it
+  - `inbox.ecommerce.contracts.commands`: commands, received by the services that handle one
+  - `inbox.whizbang`, `inbox.whizbang.service.<service>` and the `whizbang.*` topics: Whizbang's own coordination
+  - The names are derived by Whizbang's routing; no service names a topic by hand. `ECommerce.AppHost/FleetTopology.cs`
+    lists them all, and the AppHost declares the Azure Service Bus emulator's entities from that table (the emulator
+    cannot create one on demand). The RabbitMQ transport declares its own exchanges and queues
 
 - **SignalR**: Real-time WebSocket communication
   - BFF API hosts SignalR hub for pushing live updates to Angular UI
@@ -199,6 +235,19 @@ ECommerce/
 └── ECommerce.IntegrationTests/      # Integration tests (TUnit)
 ```
 
+## Settings the Sample Ships With
+
+Each service's `appsettings.json` carries three settings that let the six services run together out of the box:
+
+| Setting | Value | Why |
+|---|---|---|
+| `Whizbang:MessageSecurity:AllowAnonymous` | `true` | The sample has no authentication, so no message carries a security context. Whizbang refuses such a message by default (`SecurityContextRequiredException`). A real service leaves this off and sends its messages under the caller's context |
+| `ConnectionPool:MaxPoolSize` | `6` | A default PostgreSQL server accepts 100 connections, and Npgsql's default pool is 100 per service. Beside its pool each service holds up to 9 connections for Whizbang's own work (notifications, coordination, maintenance), so six services at `6 + 9` fit in 90 |
+| `Whizbang:WorkCoordinatorGate:MaxConcurrent` | `3` | The most message work a service runs at once. The default of 50 suits a pool of 100; against a pool of 6 the rest would wait for a connection |
+
+Raise the pool and the gate together when you run fewer services on the server, or raise the server's
+`max_connections`.
+
 ## Prerequisites
 
 The sample builds and runs on Windows, macOS and Linux. Check a machine with:
@@ -234,7 +283,7 @@ dotnet run
 
 This will:
 1. Start PostgreSQL containers for all service databases (including bffdb)
-2. Start Azure Service Bus emulator (Azurite)
+2. Start the Azure Service Bus emulator, with the topics and subscriptions of `FleetTopology.cs`
 3. Apply database migrations
 4. Start all 6 backend services (OrderService, BFF, 4 workers)
 5. Start the Angular UI at http://localhost:4200
@@ -310,22 +359,23 @@ dotnet run
 
 #### Using REST API (FastEndpoints)
 
+The ids in a request are UUIDv7 values. Use a product id from the seeded catalog (the inventory worker logs each
+product's id when it seeds it); the customer id can be any UUIDv7.
+
 ```bash
 # Create an order
 curl -X POST https://localhost:5000/api/orders \
   -H "Content-Type: application/json" \
   -d '{
-    "orderId": "ORDER-001",
-    "customerId": "CUST-123",
+    "customerId": "0198c2f0-5a0f-7b2d-8a0c-1e3d5f7a9b01",
     "lineItems": [
       {
-        "productId": "PROD-001",
-        "productName": "Widget",
+        "productId": "0198c2f0-5a10-7c3e-9b1d-2f4e6a8c0e12",
+        "productName": "Team Scarf",
         "quantity": 2,
-        "unitPrice": 19.99
+        "unitPrice": 22.99
       }
-    ],
-    "totalAmount": 39.98
+    ]
   }'
 ```
 
@@ -336,17 +386,15 @@ Navigate to `https://localhost:5000/graphql` in your browser to access the Graph
 ```graphql
 mutation {
   createOrder(
-    orderId: "ORDER-002"
-    customerId: "CUST-456"
+    customerId: "0198c2f0-5a0f-7b2d-8a0c-1e3d5f7a9b01"
     lineItems: [
       {
-        productId: "PROD-002"
-        productName: "Gadget"
+        productId: "0198c2f0-5a10-7c3e-9b1d-2f4e6a8c0e12"
+        productName: "Team Scarf"
         quantity: 1
-        unitPrice: 29.99
+        unitPrice: 22.99
       }
     ]
-    totalAmount: 29.99
   )
 }
 ```

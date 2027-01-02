@@ -148,8 +148,9 @@ public class ServiceBusInfrastructureProvisionerManifestTests {
   [Test]
   public async Task ProvisionManifest_BootManagementOpCount_BoundedAsync() {
     // Boot budget lock: ops must stay linear in entity count — at most 2 per topic
-    // (exists + create), 4 per subscription (exists + create + rule enumeration + rule
-    // create), and 1 drift enumeration per owned command inbox.
+    // (exists + create), 6 per subscription (exists + create + rule enumeration + rule
+    // create, and #3539's subscriber record: one read, and one write the first time), and 1
+    // drift enumeration per owned command inbox.
     var adminClient = new RecordingProvisioningAdminClient();
     var provisioner = _provisioner(adminClient);
     var manifest = _namespaceManifest();
@@ -163,7 +164,7 @@ public class ServiceBusInfrastructureProvisionerManifestTests {
     var subscriptionCount = manifest.Subscriptions.Count;
     var ownedInboxCount = manifest.Subscriptions.Count(s =>
       s.Metadata?.ContainsKey(NamespaceInboxStrategy.OwnedCommandInboxMetadataKey) == true);
-    var budget = (2 * topicCount) + (4 * subscriptionCount) + ownedInboxCount;
+    var budget = (2 * topicCount) + (6 * subscriptionCount) + ownedInboxCount;
     await Assert.That(adminClient.ManagementOpCount).IsLessThanOrEqualTo(budget)
       .Because($"boot management ops must stay within {budget} for {topicCount} topics + "
              + $"{subscriptionCount} subscriptions ({ownedInboxCount} owned command inboxes)");

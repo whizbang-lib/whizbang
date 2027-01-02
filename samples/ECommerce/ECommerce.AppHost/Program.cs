@@ -34,38 +34,20 @@ var messagingInfra = builder.AddAzureServiceBus("servicebus")
     .RunAsEmulator(configureContainer => configureContainer
         .WithLifetime(ContainerLifetime.Persistent));  // Keep container running (data in container)
 
-// Configure the "orders" topic with subscriptions for each worker service
-var ordersTopic = messagingInfra.AddServiceBusTopic("orders");
-ordersTopic.AddServiceBusSubscription("sub-payment-orders");
-ordersTopic.AddServiceBusSubscription("sub-shipping-orders");
-ordersTopic.AddServiceBusSubscription("sub-inventory-orders");
-ordersTopic.AddServiceBusSubscription("sub-notification-orders");
-ordersTopic.AddServiceBusSubscription("sub-bff-orders");
-
-// Configure the "products" topic with subscriptions
-var productsTopic = messagingInfra.AddServiceBusTopic("products");
-productsTopic.AddServiceBusSubscription("sub-bff-products");
-productsTopic.AddServiceBusSubscription("sub-inventory-products");
-
-// Configure the "payments" topic with BFF subscription
-var paymentsTopic = messagingInfra.AddServiceBusTopic("payments");
-paymentsTopic.AddServiceBusSubscription("sub-bff-payments");
-
-// Configure the "shipping" topic with BFF subscription
-var shippingTopic = messagingInfra.AddServiceBusTopic("shipping");
-shippingTopic.AddServiceBusSubscription("sub-bff-shipping");
-
-// Configure the "inbox" topic for point-to-point messaging (commands/queries)
-// Each service has its own subscription with CorrelationFilter: Destination = 'service-name'
-// Filters are provisioned by Aspire (emulator/Bicep) via WithDestinationFilter extension
-// Note: Subscription names must be globally unique across ALL topics in Aspire
-var inboxTopic = messagingInfra.AddServiceBusTopic("inbox");
-inboxTopic.AddServiceBusSubscription("sub-inbox-inventory").WithDestinationFilter("inventory-service");
-inboxTopic.AddServiceBusSubscription("sub-inbox-payment").WithDestinationFilter("payment-service");
-inboxTopic.AddServiceBusSubscription("sub-inbox-shipping").WithDestinationFilter("shipping-service");
-inboxTopic.AddServiceBusSubscription("sub-inbox-notification").WithDestinationFilter("notification-service");
-inboxTopic.AddServiceBusSubscription("sub-inbox-order").WithDestinationFilter("order-service");
-inboxTopic.AddServiceBusSubscription("sub-inbox-bff").WithDestinationFilter("bff-service");
+// The emulator cannot create a topic or a subscription on demand, so every entity the services use is declared here,
+// from the one table of the fleet's topology (FleetTopology.cs): each topic a service publishes to or subscribes to,
+// and one subscription per subscribing service, named as the transport names it. Each subscription takes every
+// message of its topic; the service discards what it has no handler for.
+foreach (var topic in ECommerce.AppHost.FleetTopology.Topics) {
+  var topicResource = messagingInfra.AddServiceBusTopic(ECommerce.AppHost.FleetTopology.ResourceNameOf(topic), topic.Name);
+  foreach (var service in ECommerce.AppHost.FleetTopology.SubscribersOf(topic)) {
+    topicResource
+      .AddServiceBusSubscription(
+        ECommerce.AppHost.FleetTopology.ResourceNameOf(service, topic),
+        Whizbang.Transports.AzureServiceBus.ServiceBusSubscriptionNameHelper.GenerateSubscriptionName(service.Name, topic.Name))
+      .WithTrueFilter();
+  }
+}
 
 #elif RABBITMQ
 // Add RabbitMQ for local development (persistent container)
@@ -74,39 +56,17 @@ var messagingInfra = builder.AddRabbitMQ("rabbitmq")
     .WithManagementPlugin()  // Enable management UI at http://localhost:15672
     .WithLifetime(ContainerLifetime.Persistent);  // Keep container running
 
-// Configure event exchanges (topic exchanges for pub/sub)
-messagingInfra.WithExchange("orders", "topic");
-messagingInfra.WithExchange("products", "topic");
-messagingInfra.WithExchange("payments", "topic");
-messagingInfra.WithExchange("shipping", "topic");
-
-// Configure inbox exchange (direct exchange for point-to-point messaging)
-messagingInfra.WithExchange("inbox", "direct");
-
-// Configure queue bindings for "orders" exchange
-messagingInfra.WithQueueBinding("payment-worker-queue", "orders", "#");
-messagingInfra.WithQueueBinding("shipping-worker-queue", "orders", "#");
-messagingInfra.WithQueueBinding("inventory-worker-queue", "orders", "#");
-messagingInfra.WithQueueBinding("notification-worker-queue", "orders", "#");
-messagingInfra.WithQueueBinding("bff-orders-queue", "orders", "#");
-
-// Configure queue bindings for "products" exchange
-messagingInfra.WithQueueBinding("bff-products-queue", "products", "#");
-messagingInfra.WithQueueBinding("inventory-products-queue", "products", "#");
-
-// Configure queue bindings for "payments" exchange
-messagingInfra.WithQueueBinding("bff-payments-queue", "payments", "#");
-
-// Configure queue bindings for "shipping" exchange
-messagingInfra.WithQueueBinding("bff-shipping-queue", "shipping", "#");
-
-// Configure inbox queue bindings (direct exchange with service-specific routing keys)
-messagingInfra.WithQueueBinding("inventory-inbox-queue", "inbox", "inventory-service");
-messagingInfra.WithQueueBinding("payment-inbox-queue", "inbox", "payment-service");
-messagingInfra.WithQueueBinding("shipping-inbox-queue", "inbox", "shipping-service");
-messagingInfra.WithQueueBinding("notification-inbox-queue", "inbox", "notification-service");
-messagingInfra.WithQueueBinding("order-inbox-queue", "inbox", "order-service");
-messagingInfra.WithQueueBinding("bff-inbox-queue", "inbox", "bff-service");
+// The RabbitMQ transport declares its own exchanges, queues and bindings when a service starts, so nothing here is
+// needed for the services to run. These declarations describe the fleet's topology (FleetTopology.cs) on the
+// resource: each exchange a service publishes to or consumes from, and each service's queue on it. The queue names
+// are the transport's; its bindings are narrower than "#" where a queue takes only some routing keys (a command
+// inbox is bound once per command the service handles).
+foreach (var topic in ECommerce.AppHost.FleetTopology.Topics) {
+  messagingInfra.WithExchange(topic.Name, "topic");
+  foreach (var service in ECommerce.AppHost.FleetTopology.SubscribersOf(topic)) {
+    messagingInfra.WithQueueBinding($"{service.Name}-{topic.Name}", topic.Name, "#");
+  }
+}
 
 #endif
 

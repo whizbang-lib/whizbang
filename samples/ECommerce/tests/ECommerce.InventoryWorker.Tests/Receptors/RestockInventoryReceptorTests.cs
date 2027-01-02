@@ -20,10 +20,9 @@ public class RestockInventoryReceptorTests {
   [Test]
   public async Task HandleAsync_WithValidCommand_ReturnsInventoryRestockedEventAsync() {
     // Arrange
-    var dispatcher = new TestDispatcher();
     var inventory = new TestInventoryStreamModel();
     var logger = new TestLogger<RestockInventoryReceptor>();
-    var receptor = new RestockInventoryReceptor(dispatcher, inventory, logger);
+    var receptor = new RestockInventoryReceptor(inventory, logger);
 
     var productId = Guid.CreateVersion7();
     var command = new RestockInventoryCommand {
@@ -42,12 +41,11 @@ public class RestockInventoryReceptorTests {
   }
 
   [Test]
-  public async Task HandleAsync_PublishesInventoryRestockedEventAsync() {
+  public async Task HandleAsync_ReturnsInventoryRestockedEventToBeCascadedAsync() {
     // Arrange
-    var dispatcher = new TestDispatcher();
     var inventory = new TestInventoryStreamModel();
     var logger = new TestLogger<RestockInventoryReceptor>();
-    var receptor = new RestockInventoryReceptor(dispatcher, inventory, logger);
+    var receptor = new RestockInventoryReceptor(inventory, logger);
 
     var productId = Guid.CreateVersion7();
     var command = new RestockInventoryCommand {
@@ -57,24 +55,20 @@ public class RestockInventoryReceptorTests {
     };
 
     // Act
-    await receptor.HandleAsync(command);
+    var cascadedEvent = await receptor.HandleAsync(command);
 
-    // Assert
-    await Assert.That(dispatcher.PublishedEvents).Count().IsEqualTo(1);
-    await Assert.That(dispatcher.PublishedEvents[0]).IsTypeOf<InventoryRestockedEvent>();
-
-    var publishedEvent = (InventoryRestockedEvent)dispatcher.PublishedEvents[0];
-    await Assert.That(publishedEvent.ProductId).IsEqualTo(productId);
-    await Assert.That(publishedEvent.QuantityAdded).IsEqualTo(100);
+    // Assert: the returned event is the one Whizbang cascades. The receptor takes no dispatcher, so it cannot
+    // publish a second copy of it.
+    await Assert.That(cascadedEvent.ProductId).IsEqualTo(productId);
+    await Assert.That(cascadedEvent.QuantityAdded).IsEqualTo(100);
   }
 
   [Test]
   public async Task HandleAsync_SetsRestockedAtTimestampAsync() {
     // Arrange
-    var dispatcher = new TestDispatcher();
     var inventory = new TestInventoryStreamModel();
     var logger = new TestLogger<RestockInventoryReceptor>();
-    var receptor = new RestockInventoryReceptor(dispatcher, inventory, logger);
+    var receptor = new RestockInventoryReceptor(inventory, logger);
 
     var beforeCall = DateTime.UtcNow;
 
@@ -98,10 +92,9 @@ public class RestockInventoryReceptorTests {
   [Test]
   public async Task HandleAsync_LogsInformation_AboutRestockingAsync() {
     // Arrange
-    var dispatcher = new TestDispatcher();
     var inventory = new TestInventoryStreamModel();
     var logger = new TestLogger<RestockInventoryReceptor>();
-    var receptor = new RestockInventoryReceptor(dispatcher, inventory, logger);
+    var receptor = new RestockInventoryReceptor(inventory, logger);
 
     var productId = Guid.CreateVersion7();
     var command = new RestockInventoryCommand {
@@ -120,10 +113,9 @@ public class RestockInventoryReceptorTests {
   [Test]
   public async Task HandleAsync_WithCancellationToken_CompletesSuccessfullyAsync() {
     // Arrange
-    var dispatcher = new TestDispatcher();
     var inventory = new TestInventoryStreamModel();
     var logger = new TestLogger<RestockInventoryReceptor>();
-    var receptor = new RestockInventoryReceptor(dispatcher, inventory, logger);
+    var receptor = new RestockInventoryReceptor(inventory, logger);
 
     var productId = Guid.CreateVersion7();
     var command = new RestockInventoryCommand {
@@ -144,10 +136,9 @@ public class RestockInventoryReceptorTests {
   [Test]
   public async Task HandleAsync_WithLargeQuantity_MapsCorrectlyAsync() {
     // Arrange
-    var dispatcher = new TestDispatcher();
     var inventory = new TestInventoryStreamModel();
     var logger = new TestLogger<RestockInventoryReceptor>();
-    var receptor = new RestockInventoryReceptor(dispatcher, inventory, logger);
+    var receptor = new RestockInventoryReceptor(inventory, logger);
 
     var productId = Guid.CreateVersion7();
     var command = new RestockInventoryCommand {
@@ -166,10 +157,9 @@ public class RestockInventoryReceptorTests {
   [Test]
   public async Task HandleAsync_WithZeroQuantity_MapsCorrectlyAsync() {
     // Arrange
-    var dispatcher = new TestDispatcher();
     var inventory = new TestInventoryStreamModel();
     var logger = new TestLogger<RestockInventoryReceptor>();
-    var receptor = new RestockInventoryReceptor(dispatcher, inventory, logger);
+    var receptor = new RestockInventoryReceptor(inventory, logger);
 
     var productId = Guid.CreateVersion7();
     var command = new RestockInventoryCommand {
@@ -188,10 +178,9 @@ public class RestockInventoryReceptorTests {
   [Test]
   public async Task HandleAsync_MapsNewTotalQuantityCorrectlyAsync() {
     // Arrange
-    var dispatcher = new TestDispatcher();
     var inventory = new TestInventoryStreamModel();
     var logger = new TestLogger<RestockInventoryReceptor>();
-    var receptor = new RestockInventoryReceptor(dispatcher, inventory, logger);
+    var receptor = new RestockInventoryReceptor(inventory, logger);
 
     var productId = Guid.CreateVersion7();
     var command = new RestockInventoryCommand {
@@ -209,11 +198,10 @@ public class RestockInventoryReceptorTests {
 
   [Test]
   public async Task HandleAsync_AddsToTheQuantityTheStreamModelHoldsAsync() {
-    var dispatcher = new TestDispatcher();
     var inventory = new TestInventoryStreamModel();
     var productId = Guid.CreateVersion7();
     inventory.SetInventory(productId, quantity: 30);
-    var receptor = new RestockInventoryReceptor(dispatcher, inventory, new TestLogger<RestockInventoryReceptor>());
+    var receptor = new RestockInventoryReceptor(inventory, new TestLogger<RestockInventoryReceptor>());
 
     var result = await receptor.HandleAsync(new RestockInventoryCommand { ProductId = productId, QuantityToAdd = 20 });
 

@@ -20,6 +20,7 @@ public static class EventSubject {
   /// <tests>tests/Whizbang.Core.Unit.Workers.Tests/Routing/EventSubjectTests.cs:For_WireForm_IsTheLowercasedClrFormAsync</tests>
   public static string For(string typeName) {
     ArgumentException.ThrowIfNullOrWhiteSpace(typeName);
+    // not a transport name: the routing key (the subject a subscription filters on), which the shared naming does not cover yet (#3539)
     return TypeNameFormatter.GetFullName(typeName).ToLowerInvariant();
   }
 

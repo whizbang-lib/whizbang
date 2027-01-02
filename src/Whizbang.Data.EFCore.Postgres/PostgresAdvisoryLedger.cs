@@ -54,7 +54,7 @@ public sealed partial class PostgresAdvisoryLedger(
       // qualifies its catalog reads: a co-located service must consult ITS ledger, not whichever
       // one the search path happens to reach first.
       await using var cmd = new WhizbangNpgsqlCommand(
-        $"SELECT {schema}.wh_advisory_try_begin_report(@key, @signature, @now, @cooldown)",
+        $"SELECT {PgIdentifier.Quote(schema)}.wh_advisory_try_begin_report(@key, @signature, @now, @cooldown)",
         connection);
 
       cmd.Parameters.AddWithValue("key", findingKey);

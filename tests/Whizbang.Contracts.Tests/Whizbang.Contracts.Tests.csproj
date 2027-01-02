@@ -1,0 +1,36 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <WhizbangTestTags>Unit</WhizbangTestTags>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <IsPackable>false</IsPackable>
+    <OutputType>Exe</OutputType>
+    <UseMicrosoftTestingPlatformRunner>true</UseMicrosoftTestingPlatformRunner>
+    <TestingPlatformDotnetTestSupport>true</TestingPlatformDotnetTestSupport>
+    <!-- Unit: Fast tests, no external infrastructure needed -->
+    <WhizbangTestType>Unit</WhizbangTestType>
+    <!-- Test method names use underscores for readability. -->
+    <NoWarn>$(NoWarn);CA1707</NoWarn>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Microsoft.Testing.Extensions.CodeCoverage" />
+    <PackageReference Include="TUnit" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="../../src/Whizbang.Contracts/Whizbang.Contracts.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- #3536: the contracts' version, golden file and ledger, and the integrity rules' ledger they must stay apart
+         from. Embedded so the tests read no files at run time (a unit test does no I/O), and a change to any of them
+         rebuilds the tests. -->
+    <EmbeddedResource Include="..\..\src\Whizbang.Contracts\contracts-version.txt;..\..\src\Whizbang.Contracts\contract-semantics.golden.txt;..\..\src\Whizbang.Contracts\contract-versions.txt"
+                      LogicalName="WhizbangContracts/%(Filename)%(Extension)" />
+    <EmbeddedResource Include="..\..\src\Whizbang.Rules\rule-versions.txt"
+                      LogicalName="WhizbangRules/%(Filename)%(Extension)" />
+  </ItemGroup>
+
+</Project>

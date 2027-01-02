@@ -58,14 +58,32 @@ public class BffCompositionTests {
   }
 
   [Test]
-  public async Task TheEventConsumer_SubscribesToTheTopicsTheAppHostDeclaresAsync() {
+  public async Task TheEventConsumer_SubscribesToWhereTheOtherServicesPublishTheirEventsAsync() {
     await using var app = _build();
 
     var options = app.Services.GetRequiredService<Whizbang.Core.Workers.TransportConsumerOptions>();
+    var addresses = options.Destinations.ConvertAll(static d => d.Address);
 
-    await Assert.That(options.Destinations.Select(static d => d.Address))
-      .IsEquivalentTo(["products", "orders", "payments", "shipping"])
-      .Because("the BFF names its subscriptions; deriving them from routing would add entities the AppHost does not declare");
+    await Assert.That(addresses).Contains("ecommerce.contracts.events")
+      .Because("every service publishes its events to the topic of the events' namespace, and the BFF's perspectives read them");
+    await Assert.That(addresses.Intersect(["products", "orders", "payments", "shipping"])).IsEmpty()
+      .Because("nothing publishes to those names: a subscription there never receives and, on RabbitMQ, never becomes ready");
+  }
+
+  [Test]
+  public async Task TheEventConsumer_SubscribesToExactlyWhatTheAppHostDeclaresForTheBffAsync() {
+    await using var app = _build();
+
+    var options = app.Services.GetRequiredService<Whizbang.Core.Workers.TransportConsumerOptions>();
+    var addresses = options.Destinations.Select(static d => d.Address).Distinct().ToList();
+
+    // The control inbox carries the service's own name, which here is the test host's: checked by its prefix.
+    const string CONTROL_INBOX = "inbox.whizbang.service.";
+    await Assert.That(addresses.Count(static a => a.StartsWith(CONTROL_INBOX, StringComparison.Ordinal))).IsEqualTo(1);
+    await Assert.That(addresses.Where(static a => !a.StartsWith(CONTROL_INBOX, StringComparison.Ordinal)))
+      .IsEquivalentTo(["ecommerce.contracts.events", "inbox.whizbang", "whizbang.core.perspectives"])
+      .Because("these are the BFF's entries in the AppHost's FleetTopology table, beside the two topics every service "
+        + "holds; the Azure Service Bus emulator has only what that table declares");
   }
 
   private static WebApplication _build() {

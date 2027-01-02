@@ -121,6 +121,7 @@ $tiers = [ordered]@{
       'API surface base'  = 'What GraphQL and REST surfaces share: command endpoints and their mapping.'
       'Pattern contracts' = 'Contracts a pattern exposes to code that does not reference its runtime.'
       'Integrity rules'   = 'The eligibility rules storage cleanup and stream integrity share, versioned only when they change.'
+      'Shared contracts'  = 'The names and pure functions the library shares with the tools that read a running system, at a stated version.'
     }
   }
 }

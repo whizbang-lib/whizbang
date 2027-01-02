@@ -757,8 +757,32 @@ internal sealed class RecordingProvisioningAdminClient : IServiceBusAdminClient 
       defaultMessageTimeToLive: TimeSpan.FromDays(14),
       autoDeleteOnIdle: TimeSpan.FromDays(30),
       maxDeliveryCount: 10,
-      userMetadata: string.Empty);
-    return Task.FromResult(properties);
+      userMetadata: SubscriptionMetadata.GetValueOrDefault((topicName, subscriptionName), string.Empty));
+    return GetSubscriptionException is null
+      ? Task.FromResult(properties)
+      : Task.FromException<SubscriptionProperties>(GetSubscriptionException);
+  }
+
+  /// <summary>The user metadata of each subscription that has any (#3539: the subscriber a subscription belongs to).</summary>
+  public Dictionary<(string Topic, string Subscription), string> SubscriptionMetadata { get; init; } = [];
+
+  /// <summary>How many times a subscription's metadata was written.</summary>
+  public int SubscriptionMetadataWriteCount { get; private set; }
+
+  /// <summary>Failure injection for reading a subscription. Null by default.</summary>
+  public Exception? GetSubscriptionException { get; init; }
+
+  /// <summary>Failure injection for writing a subscription's metadata. Null by default.</summary>
+  public Exception? WriteSubscriptionMetadataException { get; init; }
+
+  public Task WriteSubscriptionUserMetadataAsync(string topicName, string subscriptionName, string userMetadata, CancellationToken cancellationToken = default) {
+    ManagementOpCount++;
+    if (WriteSubscriptionMetadataException is not null) {
+      return Task.FromException(WriteSubscriptionMetadataException);
+    }
+    SubscriptionMetadata[(topicName, subscriptionName)] = userMetadata;
+    SubscriptionMetadataWriteCount++;
+    return Task.CompletedTask;
   }
 
   public Task DeleteSubscriptionAsync(string topicName, string subscriptionName, CancellationToken cancellationToken = default) {

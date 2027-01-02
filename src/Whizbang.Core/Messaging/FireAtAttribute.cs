@@ -9,7 +9,9 @@ namespace Whizbang.Core.Messaging;
 /// <summary>
 /// Specifies the lifecycle stage(s) at which a receptor should be invoked.
 /// Can be applied multiple times to fire a receptor at different lifecycle stages.
-/// If not applied, receptor defaults to <see cref="LifecycleStage.ImmediateDetached"/>.
+/// If not applied, the receptor is registered at the two default stages: <see cref="LifecycleStage.LocalImmediateInline"/>
+/// for a message dispatched in this service, and <see cref="LifecycleStage.PostInboxDetached"/> for a message received
+/// from another service.
 /// </summary>
 /// <remarks>
 /// <para>

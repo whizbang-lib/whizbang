@@ -204,7 +204,8 @@ public sealed class PostgresSchemaInitializer {
     await connection.OpenAsync(cancellationToken);
     var schema = await _targetSchemaAsync(connection, cancellationToken);
     if (_rendersForTargetSchema) {
-      _migrationProvider = new PostgresMigrationProvider(typeof(PostgresMigrationProvider).Assembly, schema);
+      _migrationProvider = new PostgresMigrationProvider(
+        typeof(PostgresMigrationProvider).Assembly, await DapperCoordinatorSchema.AsIdentifierAsync(connection, schema, cancellationToken));
     }
     // Unqualified, as this driver's pass applies them: the bootstrap runs them under a search path set to the schema.
     List<(string Name, string Sql)> scripts = [
@@ -264,7 +265,8 @@ public sealed class PostgresSchemaInitializer {
     await connection.OpenAsync(cancellationToken);
     var schema = await _targetSchemaAsync(connection, cancellationToken);
     if (_rendersForTargetSchema) {
-      _migrationProvider = new PostgresMigrationProvider(typeof(PostgresMigrationProvider).Assembly, schema);
+      _migrationProvider = new PostgresMigrationProvider(
+        typeof(PostgresMigrationProvider).Assembly, await DapperCoordinatorSchema.AsIdentifierAsync(connection, schema, cancellationToken));
     }
     // #2561: the migrator marks this connection's backend as its duty's, committed before any migration transaction, so
     // the assignment stays live while one long statement runs here past its lease. Nothing for any other instance.

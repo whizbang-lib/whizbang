@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 using System.Collections.Concurrent;
+using System.Diagnostics;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using Whizbang.Core.Messaging;
@@ -167,6 +168,9 @@ public partial class PerspectiveWorker {
       await LeaseDispatchExecutor.RunWithLeaseAsync(lease, leaseCt => apply = applyUnderLeaseAsync(leaseCt)).ConfigureAwait(false);
 
       async Task applyUnderLeaseAsync(CancellationToken leaseCt) {
+        // The pair's span, as a claimed pair has one: the runner applies inside it, so its Apply spans and summary
+        // tags belong to the perspective, and a rewind or a redo of this pair is traced under it.
+        using var perspectiveActivity = _startDrainPerspectiveActivity(pair);
         // #2788: a strict pair's row writes carry the cursor generation it read.
         using var fence = PerspectiveCursorFences.Enter(_cursorFenceOf(pair));
         var result = pair.InversionAnchor.HasValue
@@ -187,6 +191,26 @@ public partial class PerspectiveWorker {
         keepGateHeldUntil(groupScopeLifetime.DisposeAfterAsync(apply));
       }
     }
+  }
+
+  /// <summary>
+  /// The span a drained stream and perspective pair is applied under, when the Perspectives tracing component is on;
+  /// null otherwise. It joins the trace of the message that stored the pair's first event, when that event carries a
+  /// trace context, and otherwise stays under the ambient activity (the worker's batch span, when that is enabled).
+  /// </summary>
+  /// <docs>operations/observability/tracing#perspective-spans</docs>
+  /// <tests>tests/Whizbang.Core.Component.Tests/Workers/PerspectiveWorkerDrainModeTests.Spans.cs:DrainMode_PerspectivesComponentOn_RunsThePairUnderAPerspectiveSpanInTheEventsTraceAsync</tests>
+  /// <tests>tests/Whizbang.Core.Component.Tests/Workers/PerspectiveWorkerDrainModeTests.Spans.cs:DrainMode_EventWithoutATraceParent_ParentsThePerspectiveSpanUnderTheBatchSpanAsync</tests>
+  /// <tests>tests/Whizbang.Core.Component.Tests/Workers/PerspectiveWorkerDrainModeTests.Spans.cs:DrainMode_PerspectivesComponentOff_StartsNoPerspectiveSpanAsync</tests>
+  private Activity? _startDrainPerspectiveActivity(DrainPair pair) {
+    if (!_tracingOptions.CurrentValue.IsEnabled(TraceComponents.Perspectives)) {
+      return null;
+    }
+    var parentContext = _traceContextOf(pair.FilteredEvents, batchActivity: null, Activity.Current?.Context ?? default);
+    var activity = WhizbangActivitySource.Tracing.StartActivity(
+      $"Perspective {pair.PerspectiveName}", ActivityKind.Internal, parentContext: parentContext);
+    _tagPerspectiveActivity(activity, pair.PerspectiveName, pair.StreamId, pair.FilteredEvents, parentContext);
+    return activity;
   }
 
   /// <summary>

@@ -9,10 +9,10 @@ using Whizbang.Core;
 namespace ECommerce.InventoryWorker.Receptors;
 
 /// <summary>
-/// Handles DeleteProductCommand and publishes ProductDeletedEvent
+/// Handles DeleteProductCommand and returns ProductDeletedEvent, which Whizbang cascades.
 /// </summary>
-public class DeleteProductReceptor(IDispatcher dispatcher, ILogger<DeleteProductReceptor> logger) : IReceptor<DeleteProductCommand, ProductDeletedEvent> {
-  public async ValueTask<ProductDeletedEvent> HandleAsync(
+public class DeleteProductReceptor(ILogger<DeleteProductReceptor> logger) : IReceptor<DeleteProductCommand, ProductDeletedEvent> {
+  public ValueTask<ProductDeletedEvent> HandleAsync(
     DeleteProductCommand message,
     CancellationToken cancellationToken = default) {
 
@@ -20,19 +20,10 @@ public class DeleteProductReceptor(IDispatcher dispatcher, ILogger<DeleteProduct
       "Deleting product {ProductId}",
       message.ProductId);
 
-    // Create ProductDeletedEvent
-    var productDeleted = new ProductDeletedEvent {
+    // Returned, not published: the returned event is the cascade.
+    return ValueTask.FromResult(new ProductDeletedEvent {
       ProductId = message.ProductId,
       DeletedAt = DateTime.UtcNow
-    };
-
-    // Publish the event
-    await dispatcher.PublishAsync(productDeleted);
-
-    logger.LogInformation(
-      "Product {ProductId} deleted successfully",
-      message.ProductId);
-
-    return productDeleted;
+    });
   }
 }

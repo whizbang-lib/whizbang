@@ -72,7 +72,7 @@ public sealed class NamespaceOutboxStrategy : IOutboxRoutingStrategy, ICommandIn
   /// <param name="sharedInboxTopic">The legacy shared inbox topic for unflipped commands.
   /// Default: "inbox" (must match the fleet's shared inbox until full migration).</param>
   /// <exception cref="ArgumentNullException">Thrown when routingOptions is null.</exception>
-  public NamespaceOutboxStrategy(RoutingOptions routingOptions, string sharedInboxTopic = "inbox") {
+  public NamespaceOutboxStrategy(RoutingOptions routingOptions, string sharedInboxTopic = Whizbang.Contracts.TransportNames.SHARED_INBOX_TOPIC) {
     ArgumentNullException.ThrowIfNull(routingOptions);
     ArgumentException.ThrowIfNullOrWhiteSpace(sharedInboxTopic);
     _routingOptions = routingOptions;
@@ -95,6 +95,7 @@ public sealed class NamespaceOutboxStrategy : IOutboxRoutingStrategy, ICommandIn
     }
 
     var contractNamespace = _topicResolver.ResolveTopic(messageType, "", null);
+    // not a transport name: the routing key (the subject a subscription filters on), which the shared naming does not cover yet (#3539)
     var routingKey = $"{contractNamespace}.{TypeNameFormatter.ForLog(messageType).ToLowerInvariant()}";
 
     if (kind == MessageKind.System) {

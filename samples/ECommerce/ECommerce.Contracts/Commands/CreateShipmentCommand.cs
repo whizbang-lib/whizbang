@@ -12,5 +12,7 @@ namespace ECommerce.Contracts.Commands;
 [PinnedId("f915e30a-60e7-41bc-bd1c-9ce2067ca02d")]
 public record CreateShipmentCommand : ICommand {
   public required string OrderId { get; init; }
+  /// <summary>The customer the order belongs to, carried on so the shipment can be announced to them.</summary>
+  public required string CustomerId { get; init; }
   public required string ShippingAddress { get; init; }
 }

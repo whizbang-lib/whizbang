@@ -375,6 +375,18 @@ public class PostgresSchemaBuilderTests : ISchemaBuilderContractTests {
   // =============================================================================
 
   [Test]
+  public async Task BuildInfrastructureSchema_SchemaNameHoldingAQuote_DoublesItAsync() {
+    // A quote inside a quoted identifier is written twice; written once it ends the identifier and the rest is SQL.
+    var config = new SchemaConfiguration(SchemaName: "fleet\"orders");
+
+    var sql = PostgresSchemaBuilder.Instance.BuildInfrastructureSchema(config);
+
+    await Assert.That(sql).Contains("CREATE SCHEMA IF NOT EXISTS \"fleet\"\"orders\";");
+    await Assert.That(sql).Contains("\"fleet\"\"orders\".wh_inbox");
+    await Assert.That(sql).DoesNotContain("\"fleet\"orders\"");
+  }
+
+  [Test]
   public async Task BuildInfrastructureSchema_WithReservedKeywordSchema_QuotesSchemaNameAsync() {
     // Arrange
     // "user" is a PostgreSQL reserved keyword that causes syntax errors if unquoted

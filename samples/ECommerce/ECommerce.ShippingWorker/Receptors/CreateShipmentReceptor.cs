@@ -9,11 +9,11 @@ using Whizbang.Core;
 namespace ECommerce.ShippingWorker.Receptors;
 
 /// <summary>
-/// Handles CreateShipmentCommand and publishes ShipmentCreatedEvent
+/// Handles CreateShipmentCommand and returns ShipmentCreatedEvent, which Whizbang cascades.
 /// </summary>
-public class CreateShipmentReceptor(IDispatcher dispatcher, ILogger<CreateShipmentReceptor> logger) : IReceptor<CreateShipmentCommand, ShipmentCreatedEvent> {
+public class CreateShipmentReceptor(ILogger<CreateShipmentReceptor> logger) : IReceptor<CreateShipmentCommand, ShipmentCreatedEvent> {
 
-  public async ValueTask<ShipmentCreatedEvent> HandleAsync(
+  public ValueTask<ShipmentCreatedEvent> HandleAsync(
     CreateShipmentCommand message,
     CancellationToken cancellationToken = default) {
 
@@ -26,18 +26,17 @@ public class CreateShipmentReceptor(IDispatcher dispatcher, ILogger<CreateShipme
     // In a real system, this would integrate with a shipping provider API
     var shipmentCreated = new ShipmentCreatedEvent {
       OrderId = message.OrderId,
-      ShipmentId = $"SHIP-{Guid.NewGuid():N}",
+      CustomerId = message.CustomerId,
+      ShipmentId = $"SHIP-{Guid.CreateVersion7():N}",
       TrackingNumber = $"TRK{Random.Shared.Next(100000, 999999)}"
     };
-
-    // Publish the event
-    await dispatcher.PublishAsync(shipmentCreated);
 
     logger.LogInformation(
       "Shipment created for order {OrderId} with tracking number {TrackingNumber}",
       message.OrderId,
       shipmentCreated.TrackingNumber);
 
-    return shipmentCreated;
+    // Returned, not published: the returned event is the cascade.
+    return ValueTask.FromResult(shipmentCreated);
   }
 }

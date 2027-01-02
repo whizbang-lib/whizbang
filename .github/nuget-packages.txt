@@ -6,6 +6,7 @@ SoftwareExtravaganza.Whizbang.Central
 SoftwareExtravaganza.Whizbang.Central.AzureKeyVault
 SoftwareExtravaganza.Whizbang.Central.Client
 SoftwareExtravaganza.Whizbang.CLI
+SoftwareExtravaganza.Whizbang.Contracts
 SoftwareExtravaganza.Whizbang.Core
 SoftwareExtravaganza.Whizbang.Data.Dapper.Custom
 SoftwareExtravaganza.Whizbang.Data.Dapper.Postgres

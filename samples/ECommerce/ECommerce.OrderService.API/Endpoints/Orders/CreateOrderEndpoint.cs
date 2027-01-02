@@ -20,11 +20,12 @@ public class CreateOrderEndpoint(IDispatcher dispatcher) : Endpoint<CreateOrderR
     Summary(s => {
       s.Summary = "Create a new order";
       s.Description = "Creates a new order and dispatches it via Whizbang";
+      // Ids are UUIDv7: any other version is refused when the id is created
       s.ExampleRequest = new CreateOrderRequest {
-        CustomerId = "customer-123",
+        CustomerId = "0198c2f0-5a0f-7b2d-8a0c-1e3d5f7a9b01",
         LineItems = [
           new OrderLineItemDto {
-            ProductId = "product-1",
+            ProductId = "0198c2f0-5a10-7c3e-9b1d-2f4e6a8c0e12",
             ProductName = "Sample Product",
             Quantity = 2,
             UnitPrice = 49.99m

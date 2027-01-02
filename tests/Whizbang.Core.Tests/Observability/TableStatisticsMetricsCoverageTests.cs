@@ -92,6 +92,30 @@ public class TableStatisticsMetricsCoverageTests {
       .IsTrue().Because("a stuck queue must be attributable to its specific inbox/outbox lane, not lost in a combined figure");
   }
 
+  // The depth is a count read on the collection cadence (five minutes unless configured), so between the start of a
+  // service and its first reading there is nothing to report. A zero then would say "the queue is empty", which nobody
+  // measured; an absent series says "not measured yet", and the first reading replaces it.
+  [Test]
+  public async Task EstimatedDepthGauge_BeforeTheFirstReading_ReportsNoSeriesAsync() {
+    using var factory = new TestMeterFactory();
+    _ = new TableStatisticsMetrics(new WhizbangMetrics(factory));
+    var meter = factory.CreatedMeters[0];
+    var depthReadings = 0;
+    using var listener = new MeterListener();
+    listener.InstrumentPublished = (instrument, l) => {
+      if (instrument.Meter == meter && instrument.Name == "whizbang.queue.estimated_depth") {
+        l.EnableMeasurementEvents(instrument);
+      }
+    };
+    listener.SetMeasurementEventCallback<long>((_, _, _, _) => depthReadings++);
+    listener.Start();
+
+    listener.RecordObservableInstruments();
+
+    await Assert.That(depthReadings).IsEqualTo(0)
+      .Because("a queue nobody has counted yet is not an empty queue");
+  }
+
   // If this gauge stopped reporting -- or dropped the table_name tag -- an operator could not tell
   // which table's heap has bloated past its live-row size, and a dropped column silently inflating
   // every existing row forever would go unnoticed until reads are visibly slow, long after a rewrite

@@ -40,7 +40,7 @@ public class OrderPerspectiveTests {
     await Assert.That(order.Status).IsEqualTo(OrderStatuses.PAID);
     await Assert.That(order.PaymentStatus).IsEqualTo(PaymentStatuses.PAID);
 
-    order = _perspective.Apply(order, new ShipmentCreatedEvent { OrderId = _orderId.ToString(), ShipmentId = "ship-1", TrackingNumber = "track-1" });
+    order = _perspective.Apply(order, new ShipmentCreatedEvent { OrderId = _orderId.ToString(), CustomerId = _customerId.ToString(), ShipmentId = "ship-1", TrackingNumber = "track-1" });
 
     await Assert.That(order.Status).IsEqualTo(OrderStatuses.SHIPPED);
     await Assert.That(order.ShipmentId).IsEqualTo("ship-1");
@@ -73,7 +73,7 @@ public class OrderPerspectiveTests {
   [Test]
   public async Task PaymentAfterTheShipment_KeepsTheShippedStatusAsync() {
     var shipped = _perspective.Apply(_perspective.Apply(_empty(), _created()),
-      new ShipmentCreatedEvent { OrderId = _orderId.ToString(), ShipmentId = "ship-1", TrackingNumber = "track-1" });
+      new ShipmentCreatedEvent { OrderId = _orderId.ToString(), CustomerId = _customerId.ToString(), ShipmentId = "ship-1", TrackingNumber = "track-1" });
 
     var order = _perspective.Apply(shipped, _paid());
 
@@ -83,7 +83,7 @@ public class OrderPerspectiveTests {
 
   [Test]
   public async Task ShipmentBeforeTheOrder_KeepsTheShippedStatusWhenTheOrderArrivesAsync() {
-    var order = _perspective.Apply(_empty(), new ShipmentCreatedEvent { OrderId = _orderId.ToString(), ShipmentId = "s", TrackingNumber = "t" });
+    var order = _perspective.Apply(_empty(), new ShipmentCreatedEvent { OrderId = _orderId.ToString(), CustomerId = _customerId.ToString(), ShipmentId = "s", TrackingNumber = "t" });
 
     order = _perspective.Apply(order, _created());
 

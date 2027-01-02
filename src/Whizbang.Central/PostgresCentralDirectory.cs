@@ -8,6 +8,7 @@ using Whizbang.Central.Client;
 using Whizbang.Core.DataProtection;
 using Whizbang.Core.Offloads;
 using Whizbang.Core.ValueObjects;
+using Whizbang.Data.Postgres;
 using Whizbang.Data.Postgres.DataProtection;
 
 namespace Whizbang.Central;
@@ -21,7 +22,7 @@ namespace Whizbang.Central;
 internal sealed class PostgresCentralDirectory : ICentralDirectory, IAsyncDisposable {
   private readonly NpgsqlDataSource _dataSource;
   private readonly PostgresSubjectKeyStore _keys;
-  private readonly string _schema;
+  private readonly string _quotedSchema;
   private readonly TimeProvider _timeProvider;
   private readonly SemaphoreSlim _readyGate = new(1, 1);
   private volatile bool _ready;
@@ -32,7 +33,7 @@ internal sealed class PostgresCentralDirectory : ICentralDirectory, IAsyncDispos
     ArgumentNullException.ThrowIfNull(timeProvider);
     _keys = keys;
     _timeProvider = timeProvider;
-    _schema = "\"" + keyDatabase.Schema.Replace("\"", "\"\"", StringComparison.Ordinal) + "\"";
+    _quotedSchema = PgIdentifier.Quote(keyDatabase.Schema);
     _dataSource = NpgsqlDataSource.Create(keyDatabase.ConnectionString!.Reveal());
   }
 
@@ -45,32 +46,32 @@ internal sealed class PostgresCentralDirectory : ICentralDirectory, IAsyncDispos
     try {
       await _keys.EnsureSchemaAsync(cancellationToken).ConfigureAwait(false);
       await using var command = _dataSource.CreateCommand($"""
-        CREATE TABLE IF NOT EXISTS {_schema}.wh_central_services (
+        CREATE TABLE IF NOT EXISTS {_quotedSchema}.wh_central_services (
           service TEXT PRIMARY KEY,
           grants TEXT[] NOT NULL,
           created_at TIMESTAMPTZ NOT NULL DEFAULT now());
-        CREATE TABLE IF NOT EXISTS {_schema}.wh_central_credentials (
+        CREATE TABLE IF NOT EXISTS {_quotedSchema}.wh_central_credentials (
           credential_id UUID PRIMARY KEY,
-          service TEXT NOT NULL REFERENCES {_schema}.wh_central_services (service),
+          service TEXT NOT NULL REFERENCES {_quotedSchema}.wh_central_services (service),
           public_key BYTEA NOT NULL,
           created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
           revoked_at TIMESTAMPTZ NULL);
-        CREATE TABLE IF NOT EXISTS {_schema}.wh_central_external_identities (
+        CREATE TABLE IF NOT EXISTS {_quotedSchema}.wh_central_external_identities (
           issuer TEXT NOT NULL,
           subject TEXT NOT NULL,
-          service TEXT NOT NULL REFERENCES {_schema}.wh_central_services (service),
+          service TEXT NOT NULL REFERENCES {_quotedSchema}.wh_central_services (service),
           created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
           PRIMARY KEY (issuer, subject));
-        CREATE TABLE IF NOT EXISTS {_schema}.wh_central_signing_keys (
+        CREATE TABLE IF NOT EXISTS {_quotedSchema}.wh_central_signing_keys (
           key_id TEXT PRIMARY KEY,
           wrapped_private_key BYTEA NOT NULL,
           kek_id TEXT NOT NULL,
           public_key BYTEA NOT NULL,
           created_at TIMESTAMPTZ NOT NULL);
-        CREATE TABLE IF NOT EXISTS {_schema}.wh_central_assertions (
+        CREATE TABLE IF NOT EXISTS {_quotedSchema}.wh_central_assertions (
           assertion_id TEXT PRIMARY KEY,
           expires_at TIMESTAMPTZ NOT NULL);
-        CREATE TABLE IF NOT EXISTS {_schema}.wh_central_destroy_audit (
+        CREATE TABLE IF NOT EXISTS {_quotedSchema}.wh_central_destroy_audit (
           id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
           caller TEXT NOT NULL,
           identity TEXT NOT NULL,
@@ -79,8 +80,8 @@ internal sealed class PostgresCentralDirectory : ICentralDirectory, IAsyncDispos
           removed JSONB NULL,
           completed_at TIMESTAMPTZ NULL);
         -- #3065: a record's subject ids are sealed while the key database pseudonymizes them, under the pepper it names.
-        ALTER TABLE {_schema}.wh_central_destroy_audit ADD COLUMN IF NOT EXISTS selector_sealed BYTEA[] NULL;
-        ALTER TABLE {_schema}.wh_central_destroy_audit ADD COLUMN IF NOT EXISTS pepper_id TEXT NULL;
+        ALTER TABLE {_quotedSchema}.wh_central_destroy_audit ADD COLUMN IF NOT EXISTS selector_sealed BYTEA[] NULL;
+        ALTER TABLE {_quotedSchema}.wh_central_destroy_audit ADD COLUMN IF NOT EXISTS pepper_id TEXT NULL;
         """);
       await command.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
       // #3089: a key encryption key retired while keys, or a signing key, are still under it stops the service here.
@@ -101,12 +102,12 @@ internal sealed class PostgresCentralDirectory : ICentralDirectory, IAsyncDispos
     await EnsureReadyAsync(cancellationToken).ConfigureAwait(false);
     await using var batch = _dataSource.CreateBatch();
     batch.BatchCommands.Add(_command($"""
-      INSERT INTO {_schema}.wh_central_services (service, grants) VALUES ($1, $2)
-      ON CONFLICT (service) DO UPDATE SET grants = CASE WHEN $3 THEN EXCLUDED.grants ELSE {_schema}.wh_central_services.grants END
+      INSERT INTO {_quotedSchema}.wh_central_services (service, grants) VALUES ($1, $2)
+      ON CONFLICT (service) DO UPDATE SET grants = CASE WHEN $3 THEN EXCLUDED.grants ELSE {_quotedSchema}.wh_central_services.grants END
       RETURNING grants
       """, name, asked.ToArray(), grants is not null));
     batch.BatchCommands.Add(_command(
-      $"INSERT INTO {_schema}.wh_central_credentials (credential_id, service, public_key) VALUES ($1, $2, $3)",
+      $"INSERT INTO {_quotedSchema}.wh_central_credentials (credential_id, service, public_key) VALUES ($1, $2, $3)",
       credentialId, name, publicKey));
     string[] stored;
     await using (var reader = await batch.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false)) {
@@ -119,7 +120,7 @@ internal sealed class PostgresCentralDirectory : ICentralDirectory, IAsyncDispos
   public async ValueTask<bool> RevokeAsync(Guid credentialId, CancellationToken cancellationToken = default) {
     await EnsureReadyAsync(cancellationToken).ConfigureAwait(false);
     await using var command = _dataSource.CreateCommand(
-      $"UPDATE {_schema}.wh_central_credentials SET revoked_at = $2 WHERE credential_id = $1 AND revoked_at IS NULL");
+      $"UPDATE {_quotedSchema}.wh_central_credentials SET revoked_at = $2 WHERE credential_id = $1 AND revoked_at IS NULL");
     _add(command, credentialId, _timeProvider.GetUtcNow());
     return await command.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false) == 1;
   }
@@ -130,8 +131,8 @@ internal sealed class PostgresCentralDirectory : ICentralDirectory, IAsyncDispos
     var name = CentralEnrollmentRules.Service(service);
     await EnsureReadyAsync(cancellationToken).ConfigureAwait(false);
     await using var command = _dataSource.CreateCommand($"""
-      INSERT INTO {_schema}.wh_central_external_identities (issuer, subject, service)
-      SELECT $1, $2, service FROM {_schema}.wh_central_services WHERE service = $3
+      INSERT INTO {_quotedSchema}.wh_central_external_identities (issuer, subject, service)
+      SELECT $1, $2, service FROM {_quotedSchema}.wh_central_services WHERE service = $3
       ON CONFLICT (issuer, subject) DO UPDATE SET service = EXCLUDED.service
       """);
     _add(command, issuer, subject, name);
@@ -144,7 +145,7 @@ internal sealed class PostgresCentralDirectory : ICentralDirectory, IAsyncDispos
   public async ValueTask<bool> UnmapExternalIdentityAsync(string issuer, string subject, CancellationToken cancellationToken = default) {
     await EnsureReadyAsync(cancellationToken).ConfigureAwait(false);
     await using var command = _dataSource.CreateCommand(
-      $"DELETE FROM {_schema}.wh_central_external_identities WHERE issuer = $1 AND subject = $2");
+      $"DELETE FROM {_quotedSchema}.wh_central_external_identities WHERE issuer = $1 AND subject = $2");
     _add(command, issuer, subject);
     return await command.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false) == 1;
   }
@@ -156,8 +157,8 @@ internal sealed class PostgresCentralDirectory : ICentralDirectory, IAsyncDispos
     await using var command = _dataSource.CreateCommand($"""
       SELECT a.id, a.caller, a.identity, a.selector::text, a.requested_at, a.removed::text, a.completed_at,
         e.sequence, e.removed_subjects, e.removed_classes, e.removed_purposes, e.erased_at, a.selector_sealed, e.removed_sealed
-      FROM {_schema}.wh_central_destroy_audit a
-      LEFT JOIN {_schema}.wh_subject_erasures e ON e.requested_by = 'central-audit:' || a.id
+      FROM {_quotedSchema}.wh_central_destroy_audit a
+      LEFT JOIN {_quotedSchema}.wh_subject_erasures e ON e.requested_by = 'central-audit:' || a.id
       ORDER BY a.id DESC LIMIT $1
       """);
     command.Parameters.Add(new NpgsqlParameter { Value = limit });
@@ -208,7 +209,7 @@ internal sealed class PostgresCentralDirectory : ICentralDirectory, IAsyncDispos
   public async ValueTask<CredentialRecord?> FindCredentialAsync(Guid credentialId, CancellationToken cancellationToken) {
     await using var command = _dataSource.CreateCommand($"""
       SELECT c.service, s.grants, c.public_key, c.revoked_at IS NOT NULL
-      FROM {_schema}.wh_central_credentials c JOIN {_schema}.wh_central_services s ON s.service = c.service
+      FROM {_quotedSchema}.wh_central_credentials c JOIN {_quotedSchema}.wh_central_services s ON s.service = c.service
       WHERE c.credential_id = $1
       """);
     command.Parameters.Add(new NpgsqlParameter { Value = credentialId });
@@ -221,7 +222,7 @@ internal sealed class PostgresCentralDirectory : ICentralDirectory, IAsyncDispos
   public async ValueTask<ServiceRecord?> FindExternalIdentityAsync(string issuer, string subject, CancellationToken cancellationToken) {
     await using var command = _dataSource.CreateCommand($"""
       SELECT s.service, s.grants
-      FROM {_schema}.wh_central_external_identities e JOIN {_schema}.wh_central_services s ON s.service = e.service
+      FROM {_quotedSchema}.wh_central_external_identities e JOIN {_quotedSchema}.wh_central_services s ON s.service = e.service
       WHERE e.issuer = $1 AND e.subject = $2
       """);
     _add(command, issuer, subject);
@@ -234,10 +235,10 @@ internal sealed class PostgresCentralDirectory : ICentralDirectory, IAsyncDispos
   public async ValueTask<bool> RecordAssertionAsync(string assertionId, DateTimeOffset expiresAt, CancellationToken cancellationToken) {
     // Expired ids go as new ones arrive: an expired assertion is refused for its expiry, so its id need not be kept.
     await using var batch = _dataSource.CreateBatch();
-    batch.BatchCommands.Add(_command($"DELETE FROM {_schema}.wh_central_assertions WHERE expires_at < $1",
+    batch.BatchCommands.Add(_command($"DELETE FROM {_quotedSchema}.wh_central_assertions WHERE expires_at < $1",
       _timeProvider.GetUtcNow().AddHours(-1)));
     batch.BatchCommands.Add(_command(
-      $"INSERT INTO {_schema}.wh_central_assertions (assertion_id, expires_at) VALUES ($1, $2) ON CONFLICT DO NOTHING",
+      $"INSERT INTO {_quotedSchema}.wh_central_assertions (assertion_id, expires_at) VALUES ($1, $2) ON CONFLICT DO NOTHING",
       assertionId, expiresAt));
     await batch.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
     return batch.BatchCommands[1].RecordsAffected == 1;
@@ -246,7 +247,7 @@ internal sealed class PostgresCentralDirectory : ICentralDirectory, IAsyncDispos
   public async ValueTask<IReadOnlyList<SigningKeyRecord>> SigningKeysAsync(DateTimeOffset since, CancellationToken cancellationToken) {
     await using var command = _dataSource.CreateCommand($"""
       SELECT key_id, wrapped_private_key, kek_id, public_key, created_at
-      FROM {_schema}.wh_central_signing_keys WHERE created_at > $1 ORDER BY created_at DESC, key_id
+      FROM {_quotedSchema}.wh_central_signing_keys WHERE created_at > $1 ORDER BY created_at DESC, key_id
       """);
     command.Parameters.Add(new NpgsqlParameter { Value = since });
     List<SigningKeyRecord> keys = [];
@@ -260,9 +261,9 @@ internal sealed class PostgresCentralDirectory : ICentralDirectory, IAsyncDispos
 
   public async ValueTask AddSigningKeyIfDueAsync(SigningKeyRecord key, DateTimeOffset dueBefore, CancellationToken cancellationToken) {
     await using var command = _dataSource.CreateCommand($"""
-      INSERT INTO {_schema}.wh_central_signing_keys (key_id, wrapped_private_key, kek_id, public_key, created_at)
+      INSERT INTO {_quotedSchema}.wh_central_signing_keys (key_id, wrapped_private_key, kek_id, public_key, created_at)
       SELECT $1, $2, $3, $4, $5
-      WHERE NOT EXISTS (SELECT 1 FROM {_schema}.wh_central_signing_keys WHERE created_at > $6)
+      WHERE NOT EXISTS (SELECT 1 FROM {_quotedSchema}.wh_central_signing_keys WHERE created_at > $6)
       """);
     _add(command, key.KeyId, key.WrappedPrivateKey, key.KekId, key.PublicKey, key.CreatedAt, dueBefore);
     await command.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
@@ -271,7 +272,7 @@ internal sealed class PostgresCentralDirectory : ICentralDirectory, IAsyncDispos
   /// <summary>How many signing keys each key encryption key wraps (#3089).</summary>
   internal async ValueTask<IReadOnlyList<(string KekId, long Keys)>> SigningKeysByKeyEncryptionKeyAsync(CancellationToken cancellationToken) {
     await using var command = _dataSource.CreateCommand(
-      $"SELECT kek_id, count(*) FROM {_schema}.wh_central_signing_keys GROUP BY kek_id ORDER BY kek_id");
+      $"SELECT kek_id, count(*) FROM {_quotedSchema}.wh_central_signing_keys GROUP BY kek_id ORDER BY kek_id");
     List<(string KekId, long Keys)> found = [];
     await using var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
     while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false)) {
@@ -289,7 +290,7 @@ internal sealed class PostgresCentralDirectory : ICentralDirectory, IAsyncDispos
         continue;
       }
       await using var command = _dataSource.CreateCommand(
-        $"SELECT key_id, wrapped_private_key FROM {_schema}.wh_central_signing_keys WHERE kek_id = $1 ORDER BY key_id LIMIT 1");
+        $"SELECT key_id, wrapped_private_key FROM {_quotedSchema}.wh_central_signing_keys WHERE kek_id = $1 ORDER BY key_id LIMIT 1");
       _add(command, kekId);
       string keyId;
       byte[] wrapped;
@@ -310,7 +311,7 @@ internal sealed class PostgresCentralDirectory : ICentralDirectory, IAsyncDispos
   /// <summary>How many signing keys there are, and how many are wrapped under another key than <paramref name="kekId"/> (#3065).</summary>
   internal async ValueTask<(long Total, long Remaining)> SigningKeyWrapsAsync(string kekId, CancellationToken cancellationToken) {
     await using var command = _dataSource.CreateCommand(
-      $"SELECT count(*), count(*) FILTER (WHERE kek_id <> $1) FROM {_schema}.wh_central_signing_keys");
+      $"SELECT count(*), count(*) FILTER (WHERE kek_id <> $1) FROM {_quotedSchema}.wh_central_signing_keys");
     _add(command, kekId);
     await using var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
     await reader.ReadAsync(cancellationToken).ConfigureAwait(false);
@@ -324,7 +325,7 @@ internal sealed class PostgresCentralDirectory : ICentralDirectory, IAsyncDispos
   internal async ValueTask<int> RewrapSigningKeysAsync(IMessageBodyKeyWrapper wrapper, CancellationToken cancellationToken) {
     List<(string KeyId, byte[] Wrapped, string KekId)> keys = [];
     await using (var command = _dataSource.CreateCommand(
-      $"SELECT key_id, wrapped_private_key, kek_id FROM {_schema}.wh_central_signing_keys WHERE kek_id <> $1 ORDER BY key_id")) {
+      $"SELECT key_id, wrapped_private_key, kek_id FROM {_quotedSchema}.wh_central_signing_keys WHERE kek_id <> $1 ORDER BY key_id")) {
       _add(command, wrapper.KeyId);
       await using var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
       while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false)) {
@@ -338,7 +339,7 @@ internal sealed class PostgresCentralDirectory : ICentralDirectory, IAsyncDispos
       try {
         var rewrap = await wrapper.WrapAsync(privateKey, associatedData, cancellationToken).ConfigureAwait(false);
         await using var update = _dataSource.CreateCommand(
-          $"UPDATE {_schema}.wh_central_signing_keys SET wrapped_private_key = $1, kek_id = $2 WHERE key_id = $3 AND kek_id = $4");
+          $"UPDATE {_quotedSchema}.wh_central_signing_keys SET wrapped_private_key = $1, kek_id = $2 WHERE key_id = $3 AND kek_id = $4");
         _add(update, rewrap.ToArray(), wrapper.KeyId, keyId, kekId);
         rewrapped += await update.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
       } finally {
@@ -351,7 +352,7 @@ internal sealed class PostgresCentralDirectory : ICentralDirectory, IAsyncDispos
   /// <summary>How many destroy audit records there are, and how many keep subject ids in another form than <paramref name="pepperId"/> (#3065).</summary>
   internal async ValueTask<(long Total, long Remaining)> AuditFormsAsync(string? pepperId, CancellationToken cancellationToken) {
     await using var command = _dataSource.CreateCommand(
-      $"SELECT count(*), count(*) FILTER (WHERE pepper_id IS DISTINCT FROM $1) FROM {_schema}.wh_central_destroy_audit");
+      $"SELECT count(*), count(*) FILTER (WHERE pepper_id IS DISTINCT FROM $1) FROM {_quotedSchema}.wh_central_destroy_audit");
     command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Text, Value = (object?)pepperId ?? DBNull.Value });
     await using var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
     await reader.ReadAsync(cancellationToken).ConfigureAwait(false);
@@ -368,7 +369,7 @@ internal sealed class PostgresCentralDirectory : ICentralDirectory, IAsyncDispos
     List<(long Id, string Selector, bool KeepRemoved)> records = [];
     await using (var command = _dataSource.CreateCommand($"""
       SELECT id, selector::text, selector_sealed, removed IS NULL OR removed->'refs' = '[]'::jsonb
-      FROM {_schema}.wh_central_destroy_audit WHERE pepper_id IS DISTINCT FROM $1 ORDER BY id LIMIT $2
+      FROM {_quotedSchema}.wh_central_destroy_audit WHERE pepper_id IS DISTINCT FROM $1 ORDER BY id LIMIT $2
       """)) {
       command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Text, Value = (object?)identity.PepperId ?? DBNull.Value });
       command.Parameters.Add(new NpgsqlParameter { Value = max });
@@ -381,7 +382,7 @@ internal sealed class PostgresCentralDirectory : ICentralDirectory, IAsyncDispos
     foreach (var (id, selector, keepRemoved) in records) {
       var (selectorJson, sealedSubjects) = _sealSelector(identity, JsonSerializer.Deserialize(selector, CentralJsonContext.Default.SelectorWire)!);
       await using var update = _dataSource.CreateCommand($"""
-        UPDATE {_schema}.wh_central_destroy_audit
+        UPDATE {_quotedSchema}.wh_central_destroy_audit
         SET selector = $2, selector_sealed = $3, pepper_id = $4, removed = CASE WHEN $5 THEN removed END
         WHERE id = $1
         """);
@@ -401,7 +402,7 @@ internal sealed class PostgresCentralDirectory : ICentralDirectory, IAsyncDispos
     var identity = await _keys.IdentityAsync(cancellationToken).ConfigureAwait(false);
     var (selectorJson, sealedSubjects) = _sealSelector(identity, SelectorWire.From(selector));
     await using var command = _dataSource.CreateCommand($"""
-      INSERT INTO {_schema}.wh_central_destroy_audit (caller, identity, selector, requested_at, selector_sealed, pepper_id)
+      INSERT INTO {_quotedSchema}.wh_central_destroy_audit (caller, identity, selector, requested_at, selector_sealed, pepper_id)
       VALUES ($1, $2, $3, $4, $5, $6) RETURNING id
       """);
     _add(command, caller.Service, caller.Identity);
@@ -417,7 +418,7 @@ internal sealed class PostgresCentralDirectory : ICentralDirectory, IAsyncDispos
     // holds them sealed, and reading the record reads them from there. A destroy that removed nothing records that.
     var identity = await _keys.IdentityAsync(cancellationToken).ConfigureAwait(false);
     await using var command = _dataSource.CreateCommand(
-      $"UPDATE {_schema}.wh_central_destroy_audit SET removed = $2, completed_at = $3 WHERE id = $1");
+      $"UPDATE {_quotedSchema}.wh_central_destroy_audit SET removed = $2, completed_at = $3 WHERE id = $1");
     command.Parameters.Add(new NpgsqlParameter { Value = id });
     command.Parameters.Add(new NpgsqlParameter {
       NpgsqlDbType = NpgsqlDbType.Jsonb,
