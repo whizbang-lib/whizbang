@@ -1,6 +1,7 @@
 // Copyright (c) whizbang-lib contributors.
 // SPDX-License-Identifier: MIT
 
+using System.Threading.Channels;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
@@ -52,6 +53,13 @@ public sealed partial class SignalBusHostedService(
   private readonly TimeProvider _time = timeProvider ?? TimeProvider.System;
   private int[] _retryDelays = [];
 
+  /// <summary>
+  /// Holds a request for a probe before the next one is due (#3495). One waiting request stands for any number, and a
+  /// request that arrives while the host stops is simply never read.
+  /// </summary>
+  private readonly Channel<bool> _probeNow =
+    Channel.CreateBounded<bool>(new BoundedChannelOptions(1) { FullMode = BoundedChannelFullMode.DropWrite });
+
   private readonly CancellationTokenSource _stopCts = new();
   private Task? _probeLoop;
 
@@ -59,11 +67,13 @@ public sealed partial class SignalBusHostedService(
   public async Task StartAsync(CancellationToken cancellationToken) {
     await _bus.StartAsync(cancellationToken).ConfigureAwait(false);
     LogBusStarted(_logger, _transports.Length);
+    _liveness.ProbeRequested += _requestProbe;
     _probeLoop = Task.Run(() => _probeLoopAsync(_stopCts.Token), CancellationToken.None);
   }
 
   /// <inheritdoc />
   public async Task StopAsync(CancellationToken cancellationToken) {
+    _liveness.ProbeRequested -= _requestProbe;
     await _stopCts.CancelAsync().ConfigureAwait(false);
     if (_probeLoop is not null) {
       try {
@@ -76,6 +86,9 @@ public sealed partial class SignalBusHostedService(
 
   /// <inheritdoc />
   public void Dispose() => _stopCts.Dispose();
+
+  /// <summary>Makes the loop probe now instead of when the next probe is due.</summary>
+  private void _requestProbe() => _ = _probeNow.Writer.TryWrite(true);
 
   private async Task _probeLoopAsync(CancellationToken stopping) {
     _retryDelays = _options.FailedProbeRetryDelaysMilliseconds ?? [.. SignalBusOptions.DefaultFailedProbeRetryDelaysMilliseconds];
@@ -107,7 +120,11 @@ public sealed partial class SignalBusHostedService(
       timeoutMs = _options.ProbeTimeoutMilliseconds;
 
       try {
-        await Task.Delay(TimeSpan.FromMilliseconds(_nextDelayMs(consecutiveFailures)), _time, stopping).ConfigureAwait(false);
+        using var due = new CancellationTokenSource(TimeSpan.FromMilliseconds(_nextDelayMs(consecutiveFailures)), _time);
+        using var dueOrStopping = CancellationTokenSource.CreateLinkedTokenSource(due.Token, stopping);
+        _ = await _probeNow.Reader.ReadAsync(dueOrStopping.Token).ConfigureAwait(false);
+      } catch (OperationCanceledException) when (!stopping.IsCancellationRequested) {
+        // The next probe is due and nothing asked for one sooner.
       } catch (OperationCanceledException) {
         return;
       }

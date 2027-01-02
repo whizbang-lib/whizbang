@@ -303,16 +303,23 @@ public class ClaimWorkerAcquisitionBoundsTests {
   public async Task RepeatedReoffer_DoesNotReleaseBeforeTheConsumersWereIdleForTheIdleTimeAsync() {
     var batch = _batchOfInboxStreams(2);
     var clock = new ArmingClock();
-    var coord = new ScriptedCoordinator(_ => batch) { OnClaim = _ => clock.Advance(TimeSpan.FromSeconds(1)) };
+    var coord = new ScriptedCoordinator(_ => batch);
+    var releasedByClaim30 = -1;
+    coord.OnClaim = call => {
+      if (call == 30) {
+        releasedByClaim30 = coord.ReleaseCalls; // read here: the loop runs on while the test wakes up
+      }
+      clock.Advance(TimeSpan.FromSeconds(1));
+    };
     using var harness = _startWorker(coord, new ClaimWorkerOptions {
       PollingIntervalMilliseconds = 1,
       PollingMaxIntervalMilliseconds = 1,
     }, timeProvider: clock);
 
-    // Idle from the first repeat (claim 2); at a second a claim (plus 2 ms/claim polling), 30 s have not passed by claim 30.
-    await _driveClockUntilAsync(clock, coord.WaitForCallsAsync(30, TimeSpan.FromSeconds(10)), TimeSpan.FromSeconds(10));
+    // Idle from the first repeat (claim 2); at a second a claim (plus 1 ms/claim polling), 30 s have not passed by claim 30.
+    await _driveClockUntilAsync(clock, coord.WaitForCallsAsync(31, TimeSpan.FromSeconds(10)), TimeSpan.FromSeconds(10));
 
-    await Assert.That(coord.ReleaseCalls).IsEqualTo(0)
+    await Assert.That(releasedByClaim30).IsEqualTo(0)
       .Because("re-offers while a drain is in progress are normal; releasing early would hand back work that was about "
              + "to be processed");
   }

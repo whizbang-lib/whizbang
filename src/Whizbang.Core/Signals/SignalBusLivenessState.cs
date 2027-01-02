@@ -65,11 +65,24 @@ public sealed class SignalBusLivenessState {
   /// </summary>
   public event Action<bool>? ProbeCompleted;
 
+  /// <summary>
+  /// Raised when as many missed doorbells as <see cref="MissedDoorbellThreshold"/> have followed one another: a reason to
+  /// test the wire route now rather than at the next re-probe. While something listens, the count alone does not report
+  /// the component degraded; the probe's verdict does.
+  /// </summary>
+  /// <docs>fundamentals/signal-bus/signal-bus#missed-doorbells-are-a-suspicion</docs>
+  /// <tests>tests/Whizbang.Core.Component.Tests/Signals/SignalBusMissedDoorbellProbeTests.cs</tests>
+  public event Action? ProbeRequested;
+
   /// <summary>Record a probe verdict (startup or periodic re-probe).</summary>
   public void MarkProbeResult(bool success, DateTimeOffset at, string? failedTransport = null) {
     Volatile.Write(ref _lastProbeTicks, at.UtcTicks);
     _failedTransport = success ? null : failedTransport;
     Volatile.Write(ref _verdict, success ? VERDICT_VERIFIED : VERDICT_FAILED);
+    if (success) {
+      // #3495: the wire just delivered, so whatever was found without a doorbell before says nothing against it.
+      Interlocked.Exchange(ref _consecutiveMissed, 0);
+    }
     _firstProbe.TrySetResult(success);
     ProbeCompleted?.Invoke(success);
   }
@@ -99,8 +112,16 @@ public sealed class SignalBusLivenessState {
   }
 
   /// <summary>Record work discovered by poll on an edge where a doorbell should have rung.</summary>
+  /// <remarks>
+  /// A suspicion, not a verdict (#3495). Some work rings nothing (a row that came due, a lease that ran out), and a poll a
+  /// second may only be quicker than a doorbell on its way. A run of them requests a probe of the wire route, and the
+  /// probe decides.
+  /// </remarks>
+  /// <docs>fundamentals/signal-bus/signal-bus#missed-doorbells-are-a-suspicion</docs>
   public void RecordMissedDoorbell() {
-    Interlocked.Increment(ref _consecutiveMissed);
+    if (Interlocked.Increment(ref _consecutiveMissed) == MissedDoorbellThreshold) {
+      ProbeRequested?.Invoke();
+    }
     _raiseEvaluated();
   }
 
@@ -135,7 +156,7 @@ public sealed class SignalBusLivenessState {
         "Degraded until a probe passes or a wire signal arrives; if the route is down, work is discovered by polling");
     }
     var missed = ConsecutiveMissedDoorbells;
-    if (missed >= MissedDoorbellThreshold) {
+    if (missed >= MissedDoorbellThreshold && ProbeRequested is null) {
       return new ComponentHealth(ComponentState.Degraded,
         $"{missed} consecutive work batches were discovered by poll with no preceding doorbell — NOTIFY delivery suspect");
     }
