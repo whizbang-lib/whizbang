@@ -206,9 +206,10 @@ public class IntegrityGapTrackerDurabilityTests {
   /// <summary>A store whose first two loads are answered by the test.</summary>
   private sealed class HeldStoreCoordinator : NoOpWorkCoordinator, IWorkCoordinator {
     private int _asked;
-    public TaskCompletionSource<IntegrityGapTrackerState?>[] Answers { get; } = [
-      new(TaskCreationOptions.RunContinuationsAsynchronously), new(TaskCreationOptions.RunContinuationsAsynchronously)];
-    public TaskCompletionSource SecondAsked { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    // Continuations run inline on purpose: the test answers each load itself, so every step happens on the test's own
+    // thread, in the order the test writes it.
+    public TaskCompletionSource<IntegrityGapTrackerState?>[] Answers { get; } = [new(), new()];
+    public TaskCompletionSource SecondAsked { get; } = new();
 
     public Task<IntegrityGapTrackerState?> IntegrityLoadGapTrackerStateAsync(CancellationToken cancellationToken = default) {
       var n = Interlocked.Increment(ref _asked);
