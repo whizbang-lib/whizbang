@@ -261,7 +261,7 @@ public partial class EvictedRowCoverageSqlTests {
     const int EVICTED = 200;
     await using var conn = await _openAsync();
     await _arrangeAsync(conn);
-    await _executeAsync(conn, $$"""
+    await _seedStoreAsync(conn, $$"""
       INSERT INTO wh_event_store (event_id, stream_id, aggregate_id, aggregate_type, event_type, scope, version, commit_sequence, flags, created_at)
       SELECT gen_random_uuid(), s.id, s.id, 'TestAggregate', '{{EVENT_TYPE}}', '{}'::jsonb, v, nextval('wh_commit_seq'), 0, NOW() - INTERVAL '4 hours'
       FROM (SELECT gen_random_uuid() AS id FROM generate_series(1, {{STREAMS}})) s CROSS JOIN generate_series(1, {{EVENTS}}) AS v;

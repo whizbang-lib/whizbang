@@ -87,7 +87,7 @@ public class PostgresDatastoreProbeTests : PostgresTestBase {
     await using (var admin = new NpgsqlConnection(ConnectionString)) {
       await admin.OpenAsync(cancellationToken);
       await using var end = admin.CreateWhizbangCommand();
-      end.CommandText = $"SELECT pg_terminate_backend({first[0]}, 5000)";
+      end.CommandText = $"SELECT pg_terminate_backend(pid, 5000) FROM pg_stat_activity WHERE pid = {first[0]} AND datname = current_database()";
       _ = await end.ExecuteScalarAsync(cancellationToken);
     }
     await probe.ProbeAsync(cancellationToken);
@@ -166,7 +166,7 @@ public class PostgresDatastoreProbeTests : PostgresTestBase {
     await using var admin = new NpgsqlConnection(ConnectionString);
     await admin.OpenAsync(cancellationToken);
     await using var gone = admin.CreateWhizbangCommand();
-    gone.CommandText = $"SELECT pg_terminate_backend({backend}, 10000)";
+    gone.CommandText = $"SELECT pg_terminate_backend(pid, 10000) FROM pg_stat_activity WHERE pid = {backend} AND datname = current_database()";
     _ = await gone.ExecuteScalarAsync(cancellationToken);
     await Assert.That(await _sessionsAsync(name, cancellationToken)).IsEmpty();
   }

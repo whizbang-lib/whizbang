@@ -124,6 +124,7 @@ internal static class IntegrityEntryPoints {
     ["BacklogAgeWorker"] = EntryPointClass.NotIntegrity("measures backlog age for metrics"),
     ["ClaimWorker"] = EntryPointClass.NotIntegrity(WORK),
     ["CoalesceShipWorker"] = EntryPointClass.NotIntegrity(WORK),
+    ["DatastoreConnectionMonitor"] = EntryPointClass.NotIntegrity(FLEET),
     ["DutyHolderWorker"] = EntryPointClass.NotIntegrity(FLEET),
     ["FailureFlushWorker"] = EntryPointClass.NotIntegrity(WORK),
     ["HeartbeatWorker"] = EntryPointClass.NotIntegrity(FLEET),
