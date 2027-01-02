@@ -717,7 +717,8 @@ public sealed partial class OutboxPublishWorker(
       gate: MessageDiscardGate.Outbox,
       decision: decision,
       payloadClrType: messageType,
-      additionalTags: new Dictionary<string, object?> { ["message_id"] = messageId });
+      // For the log record of the skip; the policy keeps a message id off the counter (#3544).
+      additionalTags: new Dictionary<string, object?> { [MessageDiscardPolicy.MESSAGE_ID_TAG] = messageId });
     return true;
   }
 }

@@ -82,6 +82,10 @@ public interface IMessageDiscardPolicy {
   /// OTel counter with consistent tags. Callers invoke this exactly once after acting
   /// on a positive <see cref="MessageDiscardDecision.ShouldDiscard"/>.
   /// </summary>
+  /// <remarks>
+  /// <paramref name="additionalTags"/> are added to the counter and must be bounded values (an entity, a subscription).
+  /// The one exception is <c>message_id</c>: the built-in policy writes it to the log record and keeps it off the counter.
+  /// </remarks>
   void RecordDiscard(
     MessageDiscardGate gate,
     MessageDiscardDecision decision,
@@ -123,6 +127,14 @@ public sealed class MessageDiscardPolicy : IMessageDiscardPolicy {
 
   /// <summary>OTel counter name. Keep stable — dashboards depend on it.</summary>
   public const string COUNTER_NAME = "whizbang.message.skipped";
+
+  /// <summary>
+  /// The key under which a gate hands the skipped message's id to <see cref="RecordDiscard"/>. The id is written to the
+  /// log record of the skip and is never a tag of the counter: a per-message value on a metric is one series per message.
+  /// </summary>
+  /// <docs>operations/observability/metrics#other-meters</docs>
+  /// <tests>tests/Whizbang.Core.Unit.Workers.Tests/Routing/MessageDiscardPolicyCoverageTests.cs:RecordDiscard_WithAMessageId_KeepsItOffTheCounterAndWritesItToTheLogAsync</tests>
+  public const string MESSAGE_ID_TAG = "message_id";
 #pragma warning restore CA1707
 
   /// <summary>Construct the default policy.</summary>
@@ -369,8 +381,8 @@ public sealed class MessageDiscardPolicy : IMessageDiscardPolicy {
 #pragma warning disable CA1848 // Diagnostic logging — level chosen at runtime by reason; LoggerMessage source-gen doesn't help here.
       _logger.Log(
         level,
-        "Whizbang message skipped. Gate={Gate} Reason={Reason} PayloadType={PayloadType} Detail={Detail}",
-        gate, decision.Reason, payloadClrType, decision.Detail);
+        "Whizbang message skipped. Gate={Gate} Reason={Reason} PayloadType={PayloadType} Detail={Detail} MessageId={MessageId}",
+        gate, decision.Reason, payloadClrType, decision.Detail, _messageIdOf(additionalTags));
 #pragma warning restore CA1848
     }
 
@@ -379,11 +391,20 @@ public sealed class MessageDiscardPolicy : IMessageDiscardPolicy {
       { "reason", decision.Reason.ToString() },
       { "payload_type", payloadClrType },
     };
-    if (additionalTags is not null) {
-      foreach (var (k, v) in additionalTags) { tags.Add(k, v); }
+    // The message's id is never a tag (#3544): it would make one series per message. The log record above carries it.
+    foreach (var (k, v) in additionalTags ?? _noTags) {
+      if (!string.Equals(k, MESSAGE_ID_TAG, StringComparison.Ordinal)) {
+        tags.Add(k, v);
+      }
     }
     _skippedCounter.Add(1, tags);
   }
+
+  private static readonly IReadOnlyDictionary<string, object?> _noTags = new Dictionary<string, object?>();
+
+  /// <summary>The skipped message's id as the log writes it, or <c>(none)</c> when the gate gave none.</summary>
+  private static object _messageIdOf(IReadOnlyDictionary<string, object?>? additionalTags) =>
+    additionalTags?.GetValueOrDefault(MESSAGE_ID_TAG) ?? "(none)";
 
   /// <summary>
   /// True the first time this reason+type pair is seen, false forever after.
