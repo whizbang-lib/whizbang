@@ -5,6 +5,15 @@
      events in batches. Upgrade note in changelog.d/3335.md. -->
 <!-- #3369 (2026-12-31, additive): TransportCapabilities gains MultiStreamBatch, so All, which is every flag, has a new value.
      Changelog entry in changelog.d/3369.md. -->
+<!-- #3500 (2027-01-01, pre-1.0 break under the owner's standing rule): three instruments nothing ever recorded are removed
+     with their properties: PinnedPoolMetrics.ConnectionRecycles, and WorkCoordinatorMetrics.MaintenanceTaskDuration and
+     MaintenanceTaskRowsAffected (maintenance task cost is recorded on the Whizbang.Maintenance meter). Upgrade note in
+     changelog.d/3500.md. -->
+<!-- #3500 (2027-01-01, pre-1.0 break under the owner's standing rule): three more instruments nothing ever recorded are
+     removed with their properties on DispatcherMetrics: CascadeExtractionDuration (a result is extracted one message at
+     a time as each is dispatched, so extraction has no time of its own), DuplicatesDetected (the dispatcher does not
+     deduplicate; the inbox does) and TagProcessingDuration (the same measurement as LifecycleMetrics.TagProcessingDuration,
+     which the tag processor records). Upgrade note in changelog.d/3500.md. -->
 <!-- #3372 to #3375 (2027-01-01, pre-1.0 break under the owner's standing rule): EventUpcasterPipeline is MessageUpcasterPipeline,
      as it converts commands too, and five constructors the container calls take what reading another version needs. Upgrade
      note in changelog.d/3372.md. -->
@@ -60,6 +69,48 @@
   </Suppression>
   <Suppression>
     <DiagnosticId>CP0002</DiagnosticId>
+    <Target>M:Whizbang.Core.Observability.DispatcherMetrics.get_CascadeExtractionDuration</Target>
+    <Left>lib/net10.0/Whizbang.Core.dll</Left>
+    <Right>lib/net10.0/Whizbang.Core.dll</Right>
+    <IsBaselineSuppression>true</IsBaselineSuppression>
+  </Suppression>
+  <Suppression>
+    <DiagnosticId>CP0002</DiagnosticId>
+    <Target>M:Whizbang.Core.Observability.DispatcherMetrics.get_DuplicatesDetected</Target>
+    <Left>lib/net10.0/Whizbang.Core.dll</Left>
+    <Right>lib/net10.0/Whizbang.Core.dll</Right>
+    <IsBaselineSuppression>true</IsBaselineSuppression>
+  </Suppression>
+  <Suppression>
+    <DiagnosticId>CP0002</DiagnosticId>
+    <Target>M:Whizbang.Core.Observability.DispatcherMetrics.get_TagProcessingDuration</Target>
+    <Left>lib/net10.0/Whizbang.Core.dll</Left>
+    <Right>lib/net10.0/Whizbang.Core.dll</Right>
+    <IsBaselineSuppression>true</IsBaselineSuppression>
+  </Suppression>
+  <Suppression>
+    <DiagnosticId>CP0002</DiagnosticId>
+    <Target>M:Whizbang.Core.Observability.PinnedPoolMetrics.get_ConnectionRecycles</Target>
+    <Left>lib/net10.0/Whizbang.Core.dll</Left>
+    <Right>lib/net10.0/Whizbang.Core.dll</Right>
+    <IsBaselineSuppression>true</IsBaselineSuppression>
+  </Suppression>
+  <Suppression>
+    <DiagnosticId>CP0002</DiagnosticId>
+    <Target>M:Whizbang.Core.Observability.WorkCoordinatorMetrics.get_MaintenanceTaskDuration</Target>
+    <Left>lib/net10.0/Whizbang.Core.dll</Left>
+    <Right>lib/net10.0/Whizbang.Core.dll</Right>
+    <IsBaselineSuppression>true</IsBaselineSuppression>
+  </Suppression>
+  <Suppression>
+    <DiagnosticId>CP0002</DiagnosticId>
+    <Target>M:Whizbang.Core.Observability.WorkCoordinatorMetrics.get_MaintenanceTaskRowsAffected</Target>
+    <Left>lib/net10.0/Whizbang.Core.dll</Left>
+    <Right>lib/net10.0/Whizbang.Core.dll</Right>
+    <IsBaselineSuppression>true</IsBaselineSuppression>
+  </Suppression>
+  <Suppression>
+    <DiagnosticId>CP0002</DiagnosticId>
     <Target>M:Whizbang.Core.Workers.DeadLetterRecoveryWorker.#ctor(Microsoft.Extensions.DependencyInjection.IServiceScopeFactory,Microsoft.Extensions.Options.IOptions{Whizbang.Core.Messaging.DeadLetterRecoveryOptions},Microsoft.Extensions.Options.IOptions{Whizbang.Core.Messaging.StreamIntegrityOptions},Whizbang.Core.Messaging.IGenerationProvider,Microsoft.Extensions.Logging.ILogger{Whizbang.Core.Workers.DeadLetterRecoveryWorker},Whizbang.Core.Notifications.IWorkNotificationListener,Whizbang.Core.Observability.DeadLetterMetrics,Whizbang.Core.Workers.HousekeepingCoordinator,Whizbang.Core.Observability.HousekeepingMetrics,System.TimeProvider)</Target>
     <Left>lib/net10.0/Whizbang.Core.dll</Left>
     <Right>lib/net10.0/Whizbang.Core.dll</Right>
@@ -96,6 +147,48 @@
   <Suppression>
     <DiagnosticId>CP0002</DiagnosticId>
     <Target>M:Whizbang.Core.Messaging.WhizbangReceptorRegistryQueryAdapter.#ctor(Whizbang.Core.Messaging.IReceptorRegistry,Whizbang.Core.ServiceAssemblyScope)</Target>
+    <Left>lib/net11.0/Whizbang.Core.dll</Left>
+    <Right>lib/net11.0/Whizbang.Core.dll</Right>
+    <IsBaselineSuppression>true</IsBaselineSuppression>
+  </Suppression>
+  <Suppression>
+    <DiagnosticId>CP0002</DiagnosticId>
+    <Target>M:Whizbang.Core.Observability.DispatcherMetrics.get_CascadeExtractionDuration</Target>
+    <Left>lib/net11.0/Whizbang.Core.dll</Left>
+    <Right>lib/net11.0/Whizbang.Core.dll</Right>
+    <IsBaselineSuppression>true</IsBaselineSuppression>
+  </Suppression>
+  <Suppression>
+    <DiagnosticId>CP0002</DiagnosticId>
+    <Target>M:Whizbang.Core.Observability.DispatcherMetrics.get_DuplicatesDetected</Target>
+    <Left>lib/net11.0/Whizbang.Core.dll</Left>
+    <Right>lib/net11.0/Whizbang.Core.dll</Right>
+    <IsBaselineSuppression>true</IsBaselineSuppression>
+  </Suppression>
+  <Suppression>
+    <DiagnosticId>CP0002</DiagnosticId>
+    <Target>M:Whizbang.Core.Observability.DispatcherMetrics.get_TagProcessingDuration</Target>
+    <Left>lib/net11.0/Whizbang.Core.dll</Left>
+    <Right>lib/net11.0/Whizbang.Core.dll</Right>
+    <IsBaselineSuppression>true</IsBaselineSuppression>
+  </Suppression>
+  <Suppression>
+    <DiagnosticId>CP0002</DiagnosticId>
+    <Target>M:Whizbang.Core.Observability.PinnedPoolMetrics.get_ConnectionRecycles</Target>
+    <Left>lib/net11.0/Whizbang.Core.dll</Left>
+    <Right>lib/net11.0/Whizbang.Core.dll</Right>
+    <IsBaselineSuppression>true</IsBaselineSuppression>
+  </Suppression>
+  <Suppression>
+    <DiagnosticId>CP0002</DiagnosticId>
+    <Target>M:Whizbang.Core.Observability.WorkCoordinatorMetrics.get_MaintenanceTaskDuration</Target>
+    <Left>lib/net11.0/Whizbang.Core.dll</Left>
+    <Right>lib/net11.0/Whizbang.Core.dll</Right>
+    <IsBaselineSuppression>true</IsBaselineSuppression>
+  </Suppression>
+  <Suppression>
+    <DiagnosticId>CP0002</DiagnosticId>
+    <Target>M:Whizbang.Core.Observability.WorkCoordinatorMetrics.get_MaintenanceTaskRowsAffected</Target>
     <Left>lib/net11.0/Whizbang.Core.dll</Left>
     <Right>lib/net11.0/Whizbang.Core.dll</Right>
     <IsBaselineSuppression>true</IsBaselineSuppression>

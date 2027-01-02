@@ -27,6 +27,17 @@ internal sealed class CascadeEnvelopeWrapper(IMessageEnvelope inner) : IMessageE
   /// <tests>tests/Whizbang.Core.Unit.Dispatcher.Tests/Dispatcher/DispatcherEmissionIdentityTests.cs</tests>
   public Guid? EmissionAnchor { get; init; }
 
+  /// <summary>
+  /// The id of the cascaded message this wrapper is handed to the receptors of: what they return is caused by
+  /// that message, not by the wrapped one, which is its parent. Null when the wrapper stands for the wrapped
+  /// message itself (a nested local invocation's handling), whose own cause then applies.
+  /// </summary>
+  /// <docs>fundamentals/messages/cascade-context#returned-message-lineage</docs>
+  /// <tests>tests/Whizbang.Core.Tests/Observability/EmissionCauseTests.cs</tests>
+  public MessageId? CascadedMessageId { get; set; }
+
+  MessageId IMessageEnvelope.EmissionCause => CascadedMessageId ?? _inner.EmissionCause;
+
   public int Version => _inner.Version;
   public MessageDispatchContext DispatchContext { get; } = inner.DispatchContext.WithDefaultDispatch();
   public MessageId MessageId => _inner.MessageId;

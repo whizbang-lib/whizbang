@@ -38,7 +38,7 @@ builder.AddServiceDefaults();
 // background service (see before builder.Build()).
 if (builder.IsExportMode()) {
   builder.Configuration.AddInMemoryCollection(new Dictionary<string, string?> {
-    ["ConnectionStrings:ordersdb"] = "Host=localhost",
+    ["ConnectionStrings:db"] = "Host=localhost",
     ["ConnectionStrings:servicebus"] = "Endpoint=sb://localhost/;SharedAccessKeyName=export;SharedAccessKey=export",
     ["ConnectionStrings:rabbitmq"] = "amqp://localhost",
   });
@@ -58,8 +58,7 @@ builder.Services.AddFastEndpoints(DiscoveredTypes.All);
 builder.Services.OpenApiDocument(o => o.DocumentName = "v1");
 
 // Get connection strings from Aspire configuration
-var postgresConnection = builder.Configuration.GetConnectionString("ordersdb")
-    ?? throw new InvalidOperationException("PostgreSQL connection string 'ordersdb' not found");
+// Note: PostgreSQL connection string "db" is resolved by .WithEFCore<OrderDbContext>().WithDriver.Postgres
 
 #if AZURESERVICEBUS
 var serviceBusConnection = builder.Configuration.GetConnectionString("servicebus")
@@ -91,10 +90,6 @@ builder.Services.AddSingleton<IServiceInstanceProvider, ServiceInstanceProvider>
 
 // Register OrderedStreamProcessor for message ordering in transport consumer workers
 builder.Services.AddSingleton<OrderedStreamProcessor>();
-
-// Register EF Core DbContext for Inbox/Outbox/EventStore
-builder.Services.AddDbContext<OrderDbContext>(options =>
-  options.UseNpgsql(postgresConnection));
 
 // Register unified Whizbang API with EF Core Postgres driver
 // This automatically registers ALL infrastructure:

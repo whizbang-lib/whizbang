@@ -74,6 +74,17 @@ public interface IMessageEnvelope : Whizbang.Core.Priority.IPrioritized {
   Messaging.EventFlags Flags => Messaging.EventFlags.None;
 
   /// <summary>
+  /// The id a message emitted while this envelope's message is handled names as its cause (its causation id):
+  /// the id the handled message is known by. That is <see cref="MessageId"/>, except where a dispatch path
+  /// keeps a separate id for the local run of a message whose copy is stored under another id; the envelope
+  /// then reports the stored id, so the chain can be followed in the store. Never the handled message's own
+  /// causation id, which names its parent, one level too far up. Not serialized.
+  /// </summary>
+  /// <docs>fundamentals/messages/cascade-context#returned-message-lineage</docs>
+  /// <tests>tests/Whizbang.Core.Tests/Observability/EmissionCauseTests.cs</tests>
+  internal MessageId EmissionCause => MessageId;
+
+  /// <summary>
   /// Per-receptor invocation records. Parallel to <see cref="Hops"/>; used by
   /// <see cref="Messaging.IReceptorDedupStore"/> to enforce exactly-once-per-receptor-per-message.
   /// Null by default; allocated lazily via <see cref="GetOrCreateReceptorInvocations"/> on first append.

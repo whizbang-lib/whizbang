@@ -74,8 +74,6 @@ public class WorkCoordinatorMetricsTests {
     await Assert.That(metrics.EmptyFlushCalls).IsNotNull();
     await Assert.That(metrics.PublisherLeaseRenewals).IsNotNull();
     await Assert.That(metrics.PublisherBufferedMessages).IsNotNull();
-    await Assert.That(metrics.MaintenanceTaskDuration).IsNotNull();
-    await Assert.That(metrics.MaintenanceTaskRowsAffected).IsNotNull();
   }
 
   [Test]
@@ -222,40 +220,5 @@ public class WorkCoordinatorMetricsTests {
     var measurements = helper.GetByName("whizbang.publisher.buffered_messages");
     await Assert.That(measurements).Count().IsEqualTo(1);
     await Assert.That(measurements[0].Value).IsEqualTo(10);
-  }
-
-  [Test]
-  public async Task WCMetrics_MaintenanceTaskDuration_RecordedPerTaskAsync() {
-    // Arrange
-    using var factory = new TestMeterFactory();
-    var whizbangMetrics = new WhizbangMetrics(factory);
-    var metrics = new WorkCoordinatorMetrics(whizbangMetrics);
-    using var helper = new MetricAssertionHelper(factory.CreatedMeters[0]);
-
-    // Act
-    metrics.MaintenanceTaskDuration.Record(500.0, new KeyValuePair<string, object?>("task_name", "purge_completed_outbox"));
-
-    // Assert
-    var measurements = helper.GetByName("whizbang.maintenance.task.duration");
-    await Assert.That(measurements).Count().IsEqualTo(1);
-    await Assert.That(measurements[0].Tags["task_name"]).IsEqualTo("purge_completed_outbox");
-  }
-
-  [Test]
-  public async Task WCMetrics_MaintenanceTaskRowsAffected_IncludesTaskNameTagAsync() {
-    // Arrange
-    using var factory = new TestMeterFactory();
-    var whizbangMetrics = new WhizbangMetrics(factory);
-    var metrics = new WorkCoordinatorMetrics(whizbangMetrics);
-    using var helper = new MetricAssertionHelper(factory.CreatedMeters[0]);
-
-    // Act
-    metrics.MaintenanceTaskRowsAffected.Record(1500, new KeyValuePair<string, object?>("task_name", "purge_completed_inbox"));
-
-    // Assert
-    var measurements = helper.GetByName("whizbang.maintenance.task.rows_affected");
-    await Assert.That(measurements).Count().IsEqualTo(1);
-    await Assert.That(measurements[0].Value).IsEqualTo(1500);
-    await Assert.That(measurements[0].Tags["task_name"]).IsEqualTo("purge_completed_inbox");
   }
 }

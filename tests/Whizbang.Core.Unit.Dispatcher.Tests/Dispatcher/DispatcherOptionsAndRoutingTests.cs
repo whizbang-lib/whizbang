@@ -279,6 +279,48 @@ public sealed class DispatcherOptionsAndRoutingTests {
     }
   }
 
+  /// <summary>
+  /// The wait for every perspective after a dispatch (<c>WaitForPerspectives</c>) is timed once (#3500), and a wait
+  /// that ran out is counted as a timeout, tagged as the wait after a dispatch.
+  /// </summary>
+  [Test]
+  [NotInParallel]
+  [Arguments(true)]
+  [Arguments(false)]
+  public async Task LocalInvokeAsync_WithWaitForPerspectives_RecordsTheWait_AndCountsATimeoutAsync(bool caughtUp) {
+    using var meters = new Whizbang.Core.Tests.Observability.TestMeterFactory();
+    var instruments = new Whizbang.Core.Observability.DispatcherMetrics(new Whizbang.Core.Observability.WhizbangMetrics(meters));
+    using var metrics = new Whizbang.Core.Tests.Observability.MetricAssertionHelper([.. meters.CreatedMeters]);
+    var scopedEventTracker = new FakeScopedEventTracker();
+    var dispatcher = _createDispatcher(new FakeEventCompletionAwaiter(completesImmediately: caughtUp), instruments);
+    var options = new DispatchOptions { WaitForPerspectives = true };
+
+    ScopedEventTrackerAccessor.CurrentTracker = scopedEventTracker;
+    try {
+      scopedEventTracker.TrackEmittedEvent(Guid.CreateVersion7(), typeof(TestEvent), Guid.CreateVersion7());
+      try {
+        await dispatcher.LocalInvokeAsync<TestResult>(new TestCommand("test data"), options);
+      } catch (PerspectiveSyncTimeoutException) when (!caughtUp) {
+        // The wait ran out; what it recorded is read below.
+      }
+    } finally {
+      ScopedEventTrackerAccessor.CurrentTracker = null;
+    }
+
+    var waits = metrics.GetByName("whizbang.dispatcher.perspective_wait.duration");
+    await Assert.That(waits.Count).IsEqualTo(1);
+    await Assert.That(waits[0].Value).IsGreaterThanOrEqualTo(0d);
+    await Assert.That(instruments.PerspectiveWaitDuration.Unit).IsEqualTo("ms");
+    var timeouts = metrics.GetByName("whizbang.dispatcher.perspective_sync_timeouts").Where(static m => m.Value != 0).ToList();
+    if (caughtUp) {
+      await Assert.That(timeouts).IsEmpty();
+    } else {
+      await Assert.That(timeouts.Count).IsEqualTo(1);
+      await Assert.That(timeouts[0].Value).IsEqualTo(1d);
+      await Assert.That(timeouts[0].Tags).IsEquivalentTo(new Dictionary<string, string> { ["wait"] = "after_dispatch" });
+    }
+  }
+
   [Test]
   [NotInParallel]
   public async Task LocalInvokeAsync_WithWaitForPerspectives_NoEvents_DoesNotWaitAsync() {
@@ -357,8 +399,12 @@ public sealed class DispatcherOptionsAndRoutingTests {
   // HELPER METHODS AND FAKES
   // ========================================
 
-  private static IDispatcher _createDispatcher(IEventCompletionAwaiter? eventCompletionAwaiter = null) {
+  private static IDispatcher _createDispatcher(IEventCompletionAwaiter? eventCompletionAwaiter = null,
+      Whizbang.Core.Observability.DispatcherMetrics? metrics = null) {
     var services = new ServiceCollection();
+    if (metrics is not null) {
+      services.AddSingleton(metrics);
+    }
 
     // Register service instance provider (required dependency)
     services.AddSingleton<Whizbang.Core.Observability.IServiceInstanceProvider>(

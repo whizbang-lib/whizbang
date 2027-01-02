@@ -246,6 +246,19 @@ public class MessageEnvelope<TMessage> : IMessageEnvelope<TMessage> {
   public long? LocalCommitSequence { get; set; }
 
   /// <summary>
+  /// The id this envelope's message is stored under when that differs from <see cref="MessageId"/>: a send that
+  /// is also handled here keeps an id of its own for the local run (so what the handler emits orders after its
+  /// cause), and a local run of a returned message builds an envelope for the result it cascades. What the
+  /// handler emits names this id as its cause. NOT serialized.
+  /// </summary>
+  /// <docs>fundamentals/messages/cascade-context#returned-message-lineage</docs>
+  /// <tests>tests/Whizbang.Core.Tests/Observability/EmissionCauseTests.cs</tests>
+  internal MessageId? StoredMessageId { get; set; }
+
+  /// <inheritdoc />
+  MessageId IMessageEnvelope.EmissionCause => StoredMessageId ?? MessageId;
+
+  /// <summary>
   /// The event's position in its stream, the <c>wh_event_store.version</c> the local store assigned when it appended
   /// the event. Unlike <see cref="LocalCommitSequence"/>, which records when the stamper reached the row, this is the
   /// order the stream was actually written in: a row stamped after the fact can carry a commit sequence below an

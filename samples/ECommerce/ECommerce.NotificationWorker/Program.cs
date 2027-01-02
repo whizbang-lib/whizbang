@@ -23,8 +23,8 @@ var builder = Host.CreateApplicationBuilder(args);
 
 builder.AddServiceDefaults();
 
-var postgresConnection = builder.Configuration.GetConnectionString("notificationdb")
-    ?? throw new InvalidOperationException("PostgreSQL connection string 'notificationdb' not found");
+// Get connection strings from Aspire configuration
+// Note: PostgreSQL connection string "db" is resolved by .WithEFCore<NotificationDbContext>().WithDriver.Postgres
 
 #if AZURESERVICEBUS
 var serviceBusConnection = builder.Configuration.GetConnectionString("servicebus")
@@ -46,9 +46,6 @@ builder.Services.AddRabbitMQHealthChecks();
 #endif
 
 builder.Services.AddWhizbangInMemoryTraceStore();
-
-builder.Services.AddDbContext<NotificationDbContext>(options =>
-  options.UseNpgsql(postgresConnection));
 
 // WithRouting() configures message routing and AddTransportConsumer() auto-generates subscriptions.
 //

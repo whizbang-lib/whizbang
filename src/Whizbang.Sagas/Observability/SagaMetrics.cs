@@ -24,31 +24,55 @@ public sealed class SagaMetrics {
   public const string METER_NAME = "Whizbang.Sagas";
 #pragma warning restore CA1707
 
-  /// <summary>Sagas initiated. Tagged <c>saga_name</c>.</summary>
+  /// <summary>Runs started (an initiation or a start over), counted once the initiation event is published. Tagged <c>saga_name</c>.</summary>
+  /// <docs>operations/observability/metrics#every-instrument-is-recorded</docs>
+  /// <tests>tests/Whizbang.Sagas.Tests/SagaMetricsRecordingTests.cs:Initiate_CountsTheRun_TaggedBySagaNameAsync</tests>
   public PassiveCounter<long> SagasInitiated { get; }
 
-  /// <summary>Sagas that reached a terminal completed state (Completed or CompletedWithFailures). Tagged <c>saga_name</c>, <c>final_status</c>.</summary>
+  /// <summary>
+  /// Runs that ended Completed or CompletedWithFailures, counted by the completion that won the run's finality claim.
+  /// Tagged <c>saga_name</c>, <c>final_status</c>.
+  /// </summary>
+  /// <docs>operations/observability/metrics#every-instrument-is-recorded</docs>
+  /// <tests>tests/Whizbang.Sagas.Tests/SagaMetricsRecordingTests.cs:Completion_ThatWinsTheRun_IsCountedOnce_TaggedByItsFinalStatusAsync</tests>
   public PassiveCounter<long> SagasCompleted { get; }
 
-  /// <summary>Sagas that fail-fasted before all items finished. Tagged <c>saga_name</c>.</summary>
+  /// <summary>Runs that ended Failed (a fail fast), counted by the completion that won the finality claim. Tagged <c>saga_name</c>.</summary>
+  /// <docs>operations/observability/metrics#every-instrument-is-recorded</docs>
+  /// <tests>tests/Whizbang.Sagas.Tests/SagaMetricsRecordingTests.cs:FailFast_ThatWinsTheRun_IsCountedAsFailed_NotAsCompletedAsync</tests>
   public PassiveCounter<long> SagasFailed { get; }
 
-  /// <summary>End-to-end duration in seconds (Initiated → Completed). Tagged <c>saga_name</c>, <c>final_status</c>.</summary>
+  /// <summary>
+  /// Seconds from a run's initiation to its ending, recorded once as its books close, for every ending; not recorded
+  /// when the initiation time is unknown. Tagged <c>saga_name</c>, <c>final_status</c>.
+  /// </summary>
+  /// <docs>operations/observability/metrics#every-instrument-is-recorded</docs>
+  /// <tests>tests/Whizbang.Sagas.Tests/SagaMetricsRecordingTests.cs:ClosingTheBooks_RecordsTheRunsDurationAndItemCountsAsync</tests>
   public Histogram<double> SagaDurationSeconds { get; }
 
-  /// <summary>Items completed per saga. Tagged <c>saga_name</c>.</summary>
+  /// <summary>Items completed in a run, recorded once as its books close. Tagged <c>saga_name</c>.</summary>
+  /// <docs>operations/observability/metrics#every-instrument-is-recorded</docs>
+  /// <tests>tests/Whizbang.Sagas.Tests/SagaMetricsRecordingTests.cs:ClosingTheBooks_RecordsTheRunsDurationAndItemCountsAsync</tests>
   public Histogram<int> ItemsCompletedPerSaga { get; }
 
-  /// <summary>Items failed per saga. Tagged <c>saga_name</c>.</summary>
+  /// <summary>Items failed in a run, recorded once as its books close. Tagged <c>saga_name</c>.</summary>
+  /// <docs>operations/observability/metrics#every-instrument-is-recorded</docs>
+  /// <tests>tests/Whizbang.Sagas.Tests/SagaMetricsRecordingTests.cs:ClosingTheBooks_RecordsTheRunsDurationAndItemCountsAsync</tests>
   public Histogram<int> ItemsFailedPerSaga { get; }
 
-  /// <summary>Hook executions that succeeded. Tagged <c>saga_name</c>, <c>hook_name</c>.</summary>
+  /// <summary>Hooks whose work ran to the end; a hook skipped as already finished is not counted. Tagged <c>saga_name</c>, <c>hook_name</c>.</summary>
+  /// <docs>operations/observability/metrics#every-instrument-is-recorded</docs>
+  /// <tests>tests/Whizbang.Sagas.Tests/SagaMetricsRecordingTests.cs:Hook_ThatRuns_IsCountedAsCompleted_TaggedBySagaAndHookAsync</tests>
   public PassiveCounter<long> HooksCompleted { get; }
 
-  /// <summary>Hook executions that failed. Tagged <c>saga_name</c>, <c>hook_name</c>.</summary>
+  /// <summary>Hooks whose work threw. Tagged <c>saga_name</c>, <c>hook_name</c>.</summary>
+  /// <docs>operations/observability/metrics#every-instrument-is-recorded</docs>
+  /// <tests>tests/Whizbang.Sagas.Tests/SagaMetricsRecordingTests.cs:Hook_ThatThrows_IsCountedAsFailed_AndStillThrowsAsync</tests>
   public PassiveCounter<long> HooksFailed { get; }
 
-  /// <summary>Items reset via a <c>SagaResetEvent</c>. Tagged <c>saga_name</c>.</summary>
+  /// <summary>Items reset (<c>ResetItemAsync</c>), counted once the reset event is published. Tagged <c>saga_name</c>.</summary>
+  /// <docs>operations/observability/metrics#every-instrument-is-recorded</docs>
+  /// <tests>tests/Whizbang.Sagas.Tests/SagaMetricsRecordingTests.cs:ResetItem_IsCounted_TaggedBySagaNameAsync</tests>
   public PassiveCounter<long> ItemsReset { get; }
 
   /// <summary>

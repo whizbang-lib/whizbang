@@ -52,7 +52,7 @@ public sealed class CascadeContextFactory(IEnumerable<ICascadeContextEnricher>? 
     ArgumentNullException.ThrowIfNull(envelope);
 
     var correlationId = envelope.GetCorrelationId() ?? CorrelationId.New();
-    var causationId = envelope.MessageId;
+    var causationId = envelope.EmissionCause;
 
     // Prefer ambient security, fall back to envelope's scope
     var securityContext = CascadeContext.GetSecurityFromAmbient();

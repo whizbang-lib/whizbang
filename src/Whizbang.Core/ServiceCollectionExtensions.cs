@@ -254,7 +254,8 @@ public static class ServiceCollectionExtensions {
       // redeploy. Idempotent; the startup validator applies the same binder, whichever runs first.
       TagPayloadSizeConfigurationBinder.Apply(tagOptions, sp.GetService<IConfiguration>());
       var scopeFactory = sp.GetRequiredService<IServiceScopeFactory>();
-      return new MessageTagProcessor(tagOptions, scopeFactory);
+      // The host's lifecycle metrics, when registered, so the tag hook instruments are recorded (#3500).
+      return new MessageTagProcessor(tagOptions, scopeFactory, sp.GetService<LifecycleMetrics>());
     });
 
     // Register core infrastructure services

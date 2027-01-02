@@ -1617,7 +1617,8 @@
           "OpenTelemetry.Extensions.Hosting": "[1.15.3, )",
           "OpenTelemetry.Instrumentation.AspNetCore": "[1.15.2, )",
           "OpenTelemetry.Instrumentation.Http": "[1.15.1, )",
-          "OpenTelemetry.Instrumentation.Runtime": "[1.15.1, )"
+          "OpenTelemetry.Instrumentation.Runtime": "[1.15.1, )",
+          "SoftwareExtravaganza.Whizbang.Observability": "[0.100.0-local.111, )"
         }
       },
       "SoftwareExtravaganza.Whizbang.Core": {
@@ -1682,6 +1683,14 @@
           "RabbitMQ.Client": "[7.2.2, )",
           "SoftwareExtravaganza.Whizbang.Transports.RabbitMQ": "[0.100.0-local.111, )",
           "YamlDotNet": "[18.1.2, )"
+        }
+      },
+      "SoftwareExtravaganza.Whizbang.Observability": {
+        "type": "Project",
+        "dependencies": {
+          "Microsoft.Extensions.FileSystemGlobbing": "[11.0.1, )",
+          "OpenTelemetry.Api": "[1.15.3, )",
+          "SoftwareExtravaganza.Whizbang.Core": "[0.100.0-local.111, )"
         }
       },
       "SoftwareExtravaganza.Whizbang.Rules": {

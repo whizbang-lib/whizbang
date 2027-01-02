@@ -515,9 +515,13 @@ public abstract partial class Dispatcher(
     // #2659: the handling's reads span the receptor and the cascade of what it returns
     using var reads = StreamReads.Begin();
     TResult result;
+    var receptorStarted = Stopwatch.GetTimestamp();
     try {
       result = await invoker(message);
+      _recordReceptorTime(receptorStarted, messageType);
     } catch (ReceptorResultMismatchException mismatch) {
+      // The receptor returned; its result is not the requested type whole
+      _recordReceptorTime(receptorStarted, messageType);
       if (CascadeLogger.IsEnabled(LogLevel.Debug)) {
 #pragma warning disable CA1873 // guarded by the IsEnabled check above, which the rule does not see through
         Log.ExtractingResponse(CascadeLogger, TypeNameFormatter.ForLog(messageType), TypeNameFormatter.ForLog(mismatch.Result.GetType()), TypeNameFormatter.ForLog(typeof(TResult)));
@@ -829,7 +833,9 @@ public abstract partial class Dispatcher(
   /// Cascades what a receptor returned when the generated publisher ran it, as a local invoke cascades
   /// its receptor's result (#1410 follow-up). Called by generated code on the publish and cascade paths.
   /// A cascade passes its source envelope, which anchors the result's ids to the cascaded message; a
-  /// publish has none, so the handled message gets an envelope of its own here.
+  /// publish has none, so the handled message gets an envelope of its own here. That envelope continues the
+  /// lineage of the handled message's local run: the flow's correlation id, and the id the handled message is
+  /// known by as the cause of what was returned (#3501).
   /// </summary>
   /// <param name="result">What the receptor returned; null cascades nothing.</param>
   /// <param name="message">The message the receptor handled.</param>
@@ -843,10 +849,57 @@ public abstract partial class Dispatcher(
     if (result is null) {
       return;
     }
-    var envelope = sourceEnvelope ?? _createEnvelope(message, MessageContext.Create(_cascadeContextFactory.NewRoot()),
+    await _cascadeEventsFromResultAsync(result, messageType, sourceEnvelope ?? _createLocalResultEnvelope(message),
+      cancellationToken: cancellationToken).ConfigureAwait(false);
+  }
+
+  /// <summary>
+  /// The lineage of the message a local run is handling, for what its receptors return when the run hands them no
+  /// envelope: the flow's correlation id, and the id the handled message is known by (its copy's, or the one its
+  /// registered envelope carries), null when it has neither.
+  /// </summary>
+  private sealed record LocalRunLineage(CorrelationId Correlation, MessageId? HandledAs);
+
+  /// <summary>
+  /// The local run the current flow is inside (#3501). Set by the run's own async method, so it ends with that
+  /// method and a nested run's value never reaches the run around it.
+  /// </summary>
+  private readonly AsyncLocal<LocalRunLineage?> _localRun = new();
+
+  /// <summary>
+  /// The lineage of a local run: the correlation id of <paramref name="flow"/> (the envelope that caused the run,
+  /// or the one the run registered when it has no cause) and the id the handled message is known by. Null when
+  /// there is no such envelope or it carries no correlation id: a run with no flow, which starts a root as before.
+  /// </summary>
+  /// <docs>fundamentals/messages/cascade-context#returned-message-lineage</docs>
+  /// <tests>tests/Whizbang.Core.Unit.Dispatcher.Tests/Dispatcher/DispatcherCascadeCausationTests.cs:LocalChain_ThreeLevels_CorrelationIsTheRoots_AndEachCausationIsTheDirectParentAsync</tests>
+  private static LocalRunLineage? _localRunOf(IMessageEnvelope? flow, MessageId? handledAs) =>
+    flow?.GetCorrelationId() is { } correlation ? new LocalRunLineage(correlation, handledAs) : null;
+
+  /// <summary>
+  /// The source envelope for what a local run's receptor returned when the run was handed none. It continues the
+  /// lineage of the run it is inside (<see cref="_localRun"/>): the flow's correlation id, and the id the handled
+  /// message is known by as the cause of what was returned. It keeps an id of its own, which the ids of what was
+  /// returned derive from, as before. Outside a run with a lineage it starts a root.
+  /// </summary>
+  /// <docs>fundamentals/messages/cascade-context#returned-message-lineage</docs>
+  /// <tests>tests/Whizbang.Core.Unit.Dispatcher.Tests/Dispatcher/DispatcherCascadeCausationTests.cs:LocalChain_ThreeLevels_CorrelationIsTheRoots_AndEachCausationIsTheDirectParentAsync</tests>
+  private MessageEnvelope<object> _createLocalResultEnvelope(object message) {
+    var run = _localRun.Value;
+    var envelope = _createEnvelope(message, MessageContext.Create(_localResultCascade(run)),
       new MessageDispatchContext { Mode = DispatchModes.Local, Source = MessageSource.Local },
       nameof(CascadeLocalResultAsync), string.Empty, 0);
-    await _cascadeEventsFromResultAsync(result, messageType, envelope, cancellationToken: cancellationToken).ConfigureAwait(false);
+    envelope.StoredMessageId = run?.HandledAs;
+    return envelope;
+  }
+
+  /// <summary>
+  /// The cascade context of a local result's envelope: the run's correlation id and the handled message as the
+  /// cause, or a root outside a run. A handled message known by no id is named by a minted one, as a root's is.
+  /// </summary>
+  private CascadeContext _localResultCascade(LocalRunLineage? run) {
+    var root = _cascadeContextFactory.NewRoot();
+    return run is null ? root : root with { CorrelationId = run.Correlation, CausationId = run.HandledAs ?? root.CausationId };
   }
 
   private Dispatch.DispatchModes? _lookupReceptorDefaultRouting(Type messageType) {
@@ -1170,13 +1223,16 @@ public abstract partial class Dispatcher(
   /// observes the outbox copy's write, so that task never goes unobserved, then surfaces.
   /// </summary>
   private async Task _runPublishReceptorsAsync<TEvent>(ReceptorPublisher<TEvent> publisher, TEvent eventData, Type eventType,
-      Task outboxTask, MessageId? copyId, CancellationToken cancellationToken) {
+      Task outboxTask, MessageId? copyId, IMessageEnvelope? establishingEnvelope, CancellationToken cancellationToken) {
     // Both PublishAsync overloads refuse a null event before they get here
     object message = eventData!;
     // What the handlers emit is queued after this event's copy (#1410 follow-up). Scoped to this method's
     // flow: an async method's AsyncLocal writes do not reach its caller
     _causeCopyWrite.Value = outboxTask;
-    var registered = _registerLocalRunEnvelope(message, sourceEnvelope: null, stampMessage: copyId is null, copyId);
+    // Registered with the lineage the copy was stamped with, so what a local receptor returns stays in the
+    // flow the published event belongs to (#3501)
+    var registered = _registerLocalRunEnvelope(message, establishingEnvelope, stampMessage: copyId is null, copyId);
+    _localRun.Value = _localRunOf(establishingEnvelope ?? registered, registered?.MessageId ?? copyId);
     try {
       await _expandIfOwnedCompositeAsync(message, eventType, copyId).ConfigureAwait(false);
       await publisher(eventData);
@@ -1425,6 +1481,7 @@ public abstract partial class Dispatcher(
 
       // Note: No eventIdToAwait here because we're in the originating scope
       // The singleton tracker should have the events from this scope
+      var waitStarted = Stopwatch.GetTimestamp();
       var syncResult = await syncAwaiter.WaitForStreamAsync(
           syncAttr.PerspectiveType,
           streamId.Value,
@@ -1432,6 +1489,7 @@ public abstract partial class Dispatcher(
           timeout,
           eventIdToAwait: null,
           ct);
+      _recordPerspectiveSync(waitStarted, syncAttr.PerspectiveType, syncResult.Outcome);
 
       // The context the receptor reads through SyncContextAccessor, set by the caller
       syncContext = new SyncContext {
@@ -1453,6 +1511,67 @@ public abstract partial class Dispatcher(
       // FireBehavior.FireAlways continues regardless of timeout
     }
     return syncContext;
+  }
+
+  /// <summary>
+  /// Records the time in the receptor the dispatcher ran for a send or a local invoke (#3500), tagged by the handled
+  /// message's type. Called when the receptor returns, on every path that awaits it or calls it synchronously; the
+  /// allocation-free path of a void local invoke returns the receptor's task unawaited and records nothing. Two
+  /// timestamps and one histogram record: nothing is allocated.
+  /// </summary>
+  /// <docs>operations/observability/metrics#which-meter-times-a-receptor</docs>
+  /// <tests>tests/Whizbang.Core.Unit.Dispatcher.Tests/Dispatcher/DispatcherObservabilityTests.cs:ReceptorInvoked_ItsTimeIsRecordedOnce_TaggedByMessageTypeAsync</tests>
+  /// <tests>tests/Whizbang.Core.Unit.Dispatcher.Tests/Dispatcher/DispatcherObservabilityTests.cs:VoidLocalInvoke_OnTheAllocationFreePath_RecordsNoReceptorTimeAsync</tests>
+  private void _recordReceptorTime(long startedAt, Type messageType) =>
+    _dispatcherMetrics?.ReceptorDuration.Record(Stopwatch.GetElapsedTime(startedAt).TotalMilliseconds,
+      new KeyValuePair<string, object?>(METRIC_MESSAGE_TYPE, TypeNameFormatter.ForLog(messageType)));
+
+  /// <summary>
+  /// Records one <c>[AwaitPerspectiveSync]</c> wait (#3500): its time, tagged by the perspective and how the wait
+  /// ended, and a timeout when it ran out, whether the receptor then runs or the dispatch throws.
+  /// </summary>
+  /// <docs>operations/observability/metrics#every-instrument-is-recorded</docs>
+  /// <tests>tests/Whizbang.Core.Unit.Dispatcher.Tests/Dispatcher/DispatcherCoverageSweepSyncRpcTests.cs:LocalInvokeAsync_SyncAttributeSynced_RecordsTheWait_AndNoTimeoutAsync</tests>
+  /// <tests>tests/Whizbang.Core.Unit.Dispatcher.Tests/Dispatcher/DispatcherCoverageSweepSyncRpcTests.cs:LocalInvokeAsync_SyncAttributeTimedOut_CountsTheTimeoutAsync</tests>
+  private void _recordPerspectiveSync(long startedAt, Type perspectiveType, SyncOutcome outcome) {
+    if (_dispatcherMetrics is not { } metrics) {
+      return;
+    }
+    metrics.PerspectiveSyncDuration.Record(Stopwatch.GetElapsedTime(startedAt).TotalMilliseconds,
+      new KeyValuePair<string, object?>("perspective", TypeNameFormatter.ForLog(perspectiveType)),
+      new KeyValuePair<string, object?>("outcome", outcome.ToString()));
+    if (outcome == SyncOutcome.TimedOut) {
+      metrics.PerspectiveSyncTimeouts.Add(1, new KeyValuePair<string, object?>(DispatcherMetrics.WAIT_TAG, DispatcherMetrics.WAIT_BEFORE_RECEPTOR));
+    }
+  }
+
+  /// <summary>
+  /// Records one <c>WaitForPerspectives</c> wait after a dispatch (#3500): its time, and a timeout when it ran out.
+  /// </summary>
+  /// <docs>operations/observability/metrics#every-instrument-is-recorded</docs>
+  /// <tests>tests/Whizbang.Core.Unit.Dispatcher.Tests/Dispatcher/DispatcherOptionsAndRoutingTests.cs:LocalInvokeAsync_WithWaitForPerspectives_RecordsTheWait_AndCountsATimeoutAsync</tests>
+  private void _recordPerspectiveWait(long startedAt, bool caughtUp) {
+    if (_dispatcherMetrics is not { } metrics) {
+      return;
+    }
+    metrics.PerspectiveWaitDuration.Record(Stopwatch.GetElapsedTime(startedAt).TotalMilliseconds);
+    if (!caughtUp) {
+      metrics.PerspectiveSyncTimeouts.Add(1, new KeyValuePair<string, object?>(DispatcherMetrics.WAIT_TAG, DispatcherMetrics.WAIT_AFTER_DISPATCH));
+    }
+  }
+
+  /// <summary>
+  /// Records one envelope serialized for an outbox row (#3500): the time it took, and one message serialized. Neither
+  /// is tagged, so nothing is allocated on the path of every stored message.
+  /// </summary>
+  /// <docs>operations/observability/metrics#every-instrument-is-recorded</docs>
+  /// <tests>tests/Whizbang.Core.Unit.Dispatcher.Tests/Dispatcher/DispatcherCoverageSweepOutboxTests.cs:PublishAsync_ToTheOutbox_CountsTheSerializedMessage_AndTimesItsSerializationAsync</tests>
+  private void _recordSerialization(long startedAt) {
+    if (_dispatcherMetrics is not { } metrics) {
+      return;
+    }
+    metrics.SerializationDuration.Record(Stopwatch.GetElapsedTime(startedAt).TotalMilliseconds);
+    metrics.MessagesSerialized.Add(1);
   }
 
   /// <summary>
@@ -1497,10 +1616,12 @@ public abstract partial class Dispatcher(
     var eventIds = emittedEvents.Select(e => e.EventId).Distinct().ToList();
 
     // Wait for all perspectives to process these events
+    var waitStarted = Stopwatch.GetTimestamp();
     var success = await _eventCompletionAwaiter.WaitForEventsAsync(
         eventIds,
         options.PerspectiveWaitTimeout,
         options.CancellationToken);
+    _recordPerspectiveWait(waitStarted, success);
 
     if (!success) {
       throw new PerspectiveSyncTimeoutException(
@@ -1710,7 +1831,9 @@ public abstract partial class Dispatcher(
     // refusal drops them and reaches the caller as its exception (#2653). #2659: the handling's reads span the receptor
     // and the cascade of what it returns, so a returned event names the stream version the receptor read.
     using var reads = StreamReads.Begin();
+    var receptorStarted = Stopwatch.GetTimestamp();
     var result = await invoker(message);
+    _recordReceptorTime(receptorStarted, messageType);
 
     // Auto-cascade: Extract and publish any IEvent instances from result (tuples, arrays, etc.)
     await _cascadeEventsFromResultAsync(result, messageType, sourceEnvelope: envelope, cancellationToken: cancellationToken);
@@ -1805,6 +1928,8 @@ public abstract partial class Dispatcher(
       // event then sorts after its cause when both are stored in one write (#1464)
       var envelope = _createSendEnvelope(message, context, new MessageDispatchContext { Mode = DispatchModes.Local, Source = MessageSource.Local },
         callerMemberName, callerFilePath, callerLineNumber);
+      // What the handler returns is caused by the message as it is stored (#3501)
+      envelope.StoredMessageId = storedId;
       if (options is not null) {
         _stampExplicitPriority(envelope, options.Priority);
       }
@@ -2153,7 +2278,9 @@ public abstract partial class Dispatcher(
         return _localInvokeVoidSyncWithSyncCheckAsync(syncInvoker, message, messageType);
       }
       // Invoke synchronously - returns pre-completed ValueTask
+      var receptorStarted = Stopwatch.GetTimestamp();
       syncInvoker(message);
+      _recordReceptorTime(receptorStarted, messageType);
       return ValueTask.CompletedTask;
     }
 
@@ -2280,7 +2407,9 @@ public abstract partial class Dispatcher(
       }
       // #2659: the handling's reads span the receptor and the cascade of what it returns
       using var reads = StreamReads.Begin();
+      var receptorStarted = Stopwatch.GetTimestamp();
       var result = await invoker(message);
+      _recordReceptorTime(receptorStarted, messageType);
       if (CascadeLogger.IsEnabled(LogLevel.Debug)) {
         var resultTypeName = result is null ? "null" : TypeNameFormatter.SimpleName(result.GetType());
         var isNull = result == null;
@@ -2473,7 +2602,9 @@ public abstract partial class Dispatcher(
         return _localInvokeVoidSyncWithSyncCheckAsync(syncInvoker, actualMessage, messageType);
       }
       // Invoke synchronously - returns pre-completed ValueTask
+      var receptorStarted = Stopwatch.GetTimestamp();
       syncInvoker(actualMessage);
+      _recordReceptorTime(receptorStarted, messageType);
       return ValueTask.CompletedTask;
     }
 
@@ -2603,7 +2734,9 @@ public abstract partial class Dispatcher(
         dispatchActivity?.SetTag(TAG_CORRELATION_ID, context.CorrelationId.ToString());
 
         // Invoke using delegate - zero reflection, strongly typed
+        var receptorStarted = Stopwatch.GetTimestamp();
         await invoker(message);
+        _recordReceptorTime(receptorStarted, messageType);
         await ProcessTagsIfEnabledAsync(message, messageType);
 
         // Invoke PostLifecycle receptors (local events don't go through perspectives)
@@ -2650,7 +2783,9 @@ public abstract partial class Dispatcher(
     // Invoke synchronously, with the message's envelope registered for a receptor that looks it up
     var registered = _registerLocalRunEnvelope(message, sourceEnvelope: null, stampMessage: true) is not null;
     try {
+      var receptorStarted = Stopwatch.GetTimestamp();
       invoker(message);
+      _recordReceptorTime(receptorStarted, messageType);
     } finally {
       if (registered) {
         _envelopeRegistry!.Unregister(message);
@@ -2704,7 +2839,9 @@ public abstract partial class Dispatcher(
         dispatchActivity?.SetTag(TAG_CORRELATION_ID, context.CorrelationId.ToString());
 
         // Invoke using delegate with unwrapped message - zero reflection, strongly typed
+        var receptorStarted = Stopwatch.GetTimestamp();
         await invoker(actualMessage);
+        _recordReceptorTime(receptorStarted, messageType);
         await ProcessTagsIfEnabledAsync(actualMessage, messageType);
 
         // Invoke PostLifecycle receptors (local events don't go through perspectives)
@@ -2882,7 +3019,9 @@ public abstract partial class Dispatcher(
       options.CancellationToken.ThrowIfCancellationRequested();
       // Await perspective sync if receptor has [AwaitPerspectiveSync] attributes
       SetSyncContext(await _awaitPerspectiveSyncIfNeededAsync(message, messageType, options.CancellationToken));
+      var receptorStarted = Stopwatch.GetTimestamp();
       await asyncInvoker(message);
+      _recordReceptorTime(receptorStarted, messageType);
       await ProcessTagsIfEnabledAsync(message, messageType, options.CancellationToken);
     }
   }
@@ -2909,7 +3048,9 @@ public abstract partial class Dispatcher(
     options.CancellationToken.ThrowIfCancellationRequested();
     // Await perspective sync if receptor has [AwaitPerspectiveSync] attributes
     SetSyncContext(await _awaitPerspectiveSyncIfNeededAsync(message, messageType, options.CancellationToken));
+    var receptorStarted = Stopwatch.GetTimestamp();
     syncInvoker(message);
+    _recordReceptorTime(receptorStarted, messageType);
     await ProcessTagsIfEnabledAsync(message, messageType, options.CancellationToken);
   }
 
@@ -3013,7 +3154,9 @@ public abstract partial class Dispatcher(
       dispatchActivity?.SetTag(TAG_CORRELATION_ID, context.CorrelationId.ToString());
 
       options.CancellationToken.ThrowIfCancellationRequested();
+      var receptorStarted = Stopwatch.GetTimestamp();
       await invoker(message);
+      _recordReceptorTime(receptorStarted, messageType);
       await ProcessTagsIfEnabledAsync(message, messageType, options.CancellationToken);
 
       // Invoke PostLifecycle receptors (local events don't go through perspectives)
@@ -3435,7 +3578,7 @@ public abstract partial class Dispatcher(
   ///   <item>Local: Invoke in-process receptors only via GetUntypedReceptorPublisher</item>
   ///   <item>Outbox: Write to outbox for cross-service delivery via _cascadeToOutboxAsync</item>
   ///   <item>Both: Both local dispatch AND outbox write</item>
-  ///   <item>Default (unwrapped): Outbox only (system default)</item>
+  ///   <item>Default (unwrapped): Both, local dispatch and outbox write (system default)</item>
   /// </list>
   /// </para>
   /// </remarks>
@@ -3502,8 +3645,12 @@ public abstract partial class Dispatcher(
           "This may indicate the result does not implement IMessage or is not wrapped in a supported collection/tuple.",
           resultTypeName);
       }
-    } else if (CascadeLogger.IsEnabled(LogLevel.Debug)) {
-      CascadeLogger.LogDebug("[CASCADE] CascadeEventsFromResult: Extracted {Count} messages total", extractedCount);
+    } else {
+      // One cascade: the messages extracted from this result (#3500). A result that held none is not a cascade.
+      _dispatcherMetrics?.CascadeEventCount.Record(extractedCount);
+      if (CascadeLogger.IsEnabled(LogLevel.Debug)) {
+        CascadeLogger.LogDebug("[CASCADE] CascadeEventsFromResult: Extracted {Count} messages total", extractedCount);
+      }
     }
 #pragma warning restore CA1848
   }
@@ -3977,6 +4124,14 @@ public abstract partial class Dispatcher(
   private async Task _runCascadeHandlersAsync(IMessage message, Type messageType, IMessageEnvelope? localEnvelope,
       IMessageEnvelope? sourceEnvelope, MessageId? copyId, CancellationToken cancellationToken) {
     var registered = _registerLocalRunEnvelope(message, sourceEnvelope, stampMessage: copyId is null, copyId);
+    // What this message's receptors return is caused by this message, under the id it is known by, and stays
+    // in its flow (#3501): the wrapper they are handed says so, and so does the run for those handed none
+    // The flow is the cause's: the source envelope, else the ambient one the wrapper carries, else the registered one
+    var handledAs = registered?.MessageId ?? copyId;
+    _localRun.Value = _localRunOf(sourceEnvelope ?? localEnvelope ?? registered, handledAs);
+    if (localEnvelope is CascadeEnvelopeWrapper cascaded) {
+      cascaded.CascadedMessageId = handledAs;
+    }
     try {
       await _expandIfOwnedCompositeAsync(message, messageType, copyId).ConfigureAwait(false);
       if (GetUntypedReceptorPublisher(messageType) is { } publisher) {
@@ -4398,7 +4553,7 @@ public abstract partial class Dispatcher(
       if (decision.Local == LocalRun.Now) {
         // CancellationToken.None: this PublishAsync overload takes no token, and the local
         // receptor invocation is likewise uncancellable — explicit opt-out, not an oversight.
-        await _runPublishReceptorsAsync(publisher, eventData, eventType, outboxTask, _writesCopy(in decision) ? messageId : null, CancellationToken.None);
+        await _runPublishReceptorsAsync(publisher, eventData, eventType, outboxTask, _writesCopy(in decision) ? messageId : null, establishingEnvelope, CancellationToken.None);
       }
 
       await outboxTask;
@@ -4510,7 +4665,7 @@ public abstract partial class Dispatcher(
       // watchdog re-arm several ticks within milliseconds. The policy decides it (LocalRun.AtScheduledTime).
       var outboxTask = _publishCopyAsync(eventData, eventType, messageId, establishingEnvelope, options, decision);
       if (decision.Local == LocalRun.Now) {
-        await _runPublishReceptorsAsync(GetReceptorPublisher(eventData, eventType), eventData, eventType, outboxTask, _writesCopy(in decision) ? messageId : null, options.CancellationToken);
+        await _runPublishReceptorsAsync(GetReceptorPublisher(eventData, eventType), eventData, eventType, outboxTask, _writesCopy(in decision) ? messageId : null, establishingEnvelope, options.CancellationToken);
       }
 
       await outboxTask;
@@ -6786,7 +6941,9 @@ public abstract partial class Dispatcher(
         "Ensure you call services.AddWhizbang() to register core services.");
     }
 
+    var serializationStarted = Stopwatch.GetTimestamp();
     var serialized = _envelopeSerializer.SerializeEnvelope(envelope);
+    _recordSerialization(serializationStarted);
     serialized.JsonEnvelope.Priority = declaredPriority;   // the storage form carries the declaration too
 
     // Measured on the serialized form, which is what is stored and sent; an oversized message stops here.
