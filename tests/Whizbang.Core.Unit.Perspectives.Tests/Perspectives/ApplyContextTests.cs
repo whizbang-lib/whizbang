@@ -32,6 +32,35 @@ public class ApplyContextTests {
       .Because("disposing the scope restores the facts that were current before it");
   }
 
+  /// <summary>
+  /// #2435: the marker context of the event being applied is a fact like the first-event one: current for the Apply,
+  /// restored after it, and absent unless the runner (or a test) sets it.
+  /// </summary>
+  [Test]
+  public async Task Enter_WithAMarker_MakesItCurrentUntilTheScopeIsDisposed_AndWithoutOneThereIsNoneAsync() {
+    var outer = new Whizbang.Core.Messaging.EventBodyMarker(
+      Whizbang.Core.Messaging.EventBodyLocatorKind.Superseded, Guid.CreateVersion7(), "MyApp.EmbeddingUpdated, MyApp");
+    Whizbang.Core.Messaging.EventBodyMarker? during;
+    Whizbang.Core.Messaging.EventBodyMarker? nestedWithout;
+    Whizbang.Core.Messaging.EventBodyMarker? afterNested;
+    bool firstDuring;
+    // No await inside a scope: the facts belong to the thread the Apply runs on, and an Apply is synchronous.
+    using (ApplyContext.Enter(isFirstEventInStream: true, outer)) {
+      during = ApplyContext.Current.BodyMarker;
+      firstDuring = ApplyContext.Current.IsFirstEventInStream;
+      using (ApplyContext.Enter(isFirstEventInStream: false)) {
+        nestedWithout = ApplyContext.Current.BodyMarker;
+      }
+      afterNested = ApplyContext.Current.BodyMarker;
+    }
+
+    await Assert.That(during).IsEqualTo(outer);
+    await Assert.That(firstDuring).IsTrue().Because("the marker is a fact beside the first-event one, not instead of it");
+    await Assert.That(nestedWithout).IsNull().Because("an event applied with its own body has no marker, whatever the enclosing one had");
+    await Assert.That(afterNested).IsEqualTo(outer).Because("an inner scope restores the outer one's marker");
+    await Assert.That(ApplyContext.Current.BodyMarker).IsNull().Because("outside an Apply there is no event, so no marker");
+  }
+
   [Test]
   public async Task ANestedScope_RestoresTheEnclosingFactOnDisposeAsync() {
     // No await inside a scope: the facts belong to the thread the Apply runs on, and an Apply is synchronous.

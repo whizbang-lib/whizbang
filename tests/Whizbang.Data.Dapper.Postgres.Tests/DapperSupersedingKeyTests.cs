@@ -43,6 +43,21 @@ public sealed record DapperSupersedingProbeRegioned : IEvent {
 }
 
 /// <summary>The first event of a document's state, in a superseding group (#2124).</summary>
+/// <summary>A superseding event whose older copies keep their envelope (#2435), declared on the type.</summary>
+[Superseding(Layout = Whizbang.Core.Lifecycle.SupersedeLayout.EnvelopeOnly)]
+public sealed record DapperSupersedingProbeKept : IEvent {
+  /// <summary>The stream.</summary>
+  [StreamId]
+  public required Guid StreamId { get; init; }
+
+  /// <summary>The key.</summary>
+  [SupersedingKey]
+  public required string Model { get; init; }
+
+  /// <summary>The whole value for the key, which differs from copy to copy.</summary>
+  public int Revision { get; init; }
+}
+
 [Superseding(Group = "dapper-group-probe")]
 public sealed record DapperSupersedingProbeCreated : IEvent {
   /// <summary>The stream.</summary>
@@ -73,6 +88,16 @@ public sealed record DapperSupersedingProbeRevised : IEvent {
 /// <docs>fundamentals/events/superseding-events#the-key</docs>
 /// <code-under-test>src/Whizbang.Data.Dapper.Postgres/EventEnvelopeJsonbAdapter.cs</code-under-test>
 public class DapperSupersedingKeyTests : PostgresTestBase {
+  // #2435: the reaper acts by each type's layout, which a host writes from its declarations and configuration. These
+  // tests run it without a host, over every stored superseding type as RemoveOlder: the layout every type had when they
+  // were written. The first statement returns no rows, so the scalar reads the reaper's.
+  private const string REAP_AS_REMOVE_OLDER = """
+    INSERT INTO wh_supersede_layouts (event_type, layout)
+    SELECT DISTINCT es.event_type, 5::smallint FROM wh_event_store es WHERE COALESCE(es.flags, 0) & 128 <> 0
+    ON CONFLICT (event_type) DO NOTHING;
+    SELECT rows_affected FROM wh_reap_superseded_events(5000)
+    """;
+
   [Test]
   public async Task AppendAsync_ASupersedingEvent_IsKeyed_AndTheOlderOfItsKeyIsQueuedAsync() {
     var store = _eventStore();
@@ -119,7 +144,7 @@ public class DapperSupersedingKeyTests : PostgresTestBase {
     // History is numbered by the commit-order stamper; the walk reads the type's events in that order.
     _ = await conn.ExecuteAsync("SELECT stamp_pending_commit_sequences(1000)");
     await steps.Single().RunAsync(scope.ServiceProvider, CancellationToken.None);
-    var reaped = await conn.ExecuteScalarAsync<long>("SELECT rows_affected FROM wh_reap_superseded_events(5000)");
+    var reaped = await conn.ExecuteScalarAsync<long>(REAP_AS_REMOVE_OLDER);
 
     var kept = (await conn.QueryAsync<int>("SELECT version FROM wh_event_store WHERE stream_id = @stream ORDER BY version", new { stream })).ToList();
     await Assert.That(reaped).IsEqualTo(1L);
@@ -156,7 +181,7 @@ public class DapperSupersedingKeyTests : PostgresTestBase {
     // History is numbered by the commit-order stamper; the walk reads the type's events in that order.
     _ = await conn.ExecuteAsync("SELECT stamp_pending_commit_sequences(1000)");
     await steps.Single().RunAsync(scope.ServiceProvider, CancellationToken.None);
-    var reaped = await conn.ExecuteScalarAsync<long>("SELECT rows_affected FROM wh_reap_superseded_events(5000)");
+    var reaped = await conn.ExecuteScalarAsync<long>(REAP_AS_REMOVE_OLDER);
 
     var rows = (await conn.QueryAsync<(int Version, int Flags, string? Key)>(
       "SELECT version, COALESCE(flags, 0)::int, supersede_key FROM wh_event_store WHERE stream_id = @stream ORDER BY version", new { stream })).ToList();
@@ -186,12 +211,60 @@ public class DapperSupersedingKeyTests : PostgresTestBase {
     await Assert.That(groups.All(g => g == "dapper-group-probe")).IsTrue().Because("every grouped event carries its group");
     _ = await conn.ExecuteAsync("SELECT stamp_pending_commit_sequences(1000)");
     var reaped = await conn.ExecuteScalarAsync<long>(
-      "SELECT rows_affected FROM wh_reap_superseded_events(5000)");
+      REAP_AS_REMOVE_OLDER);
     var kept = (await conn.QueryAsync<int>("SELECT version FROM wh_event_store WHERE stream_id = @stream ORDER BY version", new { stream })).ToList();
 
     await Assert.That(reaped).IsEqualTo(1L);
     await Assert.That(kept).IsEquivalentTo([2, 3], TUnit.Assertions.Enums.CollectionOrdering.Matching)
       .Because("the Created event of key m is superseded by the newer Revised event of key m; key other is its own state");
+  }
+
+  /// <summary>
+  /// #2435: on the Dapper driver too, the registered maintenance step writes each superseding type's resolved layout, and
+  /// the reaper then keeps the envelope of an older copy of a type declared <c>EnvelopeOnly</c>, which the store reads as
+  /// the newer value at the older position.
+  /// </summary>
+  [Test]
+  public async Task TheRegisteredLayoutStep_WritesTheResolvedLayout_AndTheReaperKeepsTheEnvelopeAsync() {
+    var store = _eventStore();
+    var stream = (Guid)TrackedGuid.New();
+    await store.AppendAsync(stream, new DapperSupersedingProbeKept { StreamId = stream, Model = "m", Revision = 1 });
+    await store.AppendAsync(stream, new DapperSupersedingProbeKept { StreamId = stream, Model = "m", Revision = 2 });
+    await using var conn = new NpgsqlConnection(ConnectionString);
+    await conn.OpenAsync();
+    var services = new ServiceCollection().AddWhizbangPostgres(
+      ConnectionString, Whizbang.Data.Dapper.Postgres.Tests.Generated.WhizbangJsonContext.CreateOptions(), false, (string?)null, null);
+    services.AddLogging();
+    await using var provider = services.BuildServiceProvider();
+    await using var scope = provider.CreateAsyncScope();
+    var step = scope.ServiceProvider.GetServices<IMaintenanceStep>().OfType<SupersedeLayoutStep>().Single();
+
+    await step.RunAsync(scope.ServiceProvider, CancellationToken.None);
+    var rewritten = await step.SyncAsync(scope.ServiceProvider, CancellationToken.None);
+    _ = await conn.ExecuteAsync("SELECT stamp_pending_commit_sequences(1000)");
+    var converted = await conn.ExecuteScalarAsync<long>("SELECT rows_affected FROM wh_reap_superseded_events(5000)");
+
+    await Assert.That(rewritten).IsEqualTo(0).Because("the step writes only what differs");
+    await Assert.That(await conn.ExecuteScalarAsync<int>(
+      "SELECT layout FROM wh_supersede_layouts WHERE event_type = @type",
+      new { type = TypeNameFormatter.Format(typeof(DapperSupersedingProbeKept)) })).IsEqualTo(3)
+      .Because("the type's attribute declares EnvelopeOnly, and nothing configured overrides it");
+    await Assert.That(await conn.ExecuteScalarAsync<int>(
+      "SELECT layout FROM wh_supersede_layouts WHERE event_type = @type",
+      new { type = TypeNameFormatter.Format(typeof(DapperSupersedingProbeEmbedded)) })).IsEqualTo(0)
+      .Because("a type that names no layout is on the default, which keeps every copy whole");
+    await Assert.That(converted).IsEqualTo(1L);
+    var kept = (await conn.QueryAsync<int>("SELECT version FROM wh_event_store WHERE stream_id = @stream ORDER BY version", new { stream })).ToList();
+    await Assert.That(kept).IsEquivalentTo([1, 2], TUnit.Assertions.Enums.CollectionOrdering.Matching)
+      .Because("the older copy keeps its envelope: the stream has no hole");
+    var read = new List<Whizbang.Core.Observability.MessageEnvelope<DapperSupersedingProbeKept>>();
+    await foreach (var envelope in store.ReadAsync<DapperSupersedingProbeKept>(stream, 0)) {
+      read.Add(envelope);
+    }
+    await Assert.That(read.Select(e => e.Payload.Revision)).IsEquivalentTo([2, 2], TUnit.Assertions.Enums.CollectionOrdering.Matching)
+      .Because("the older copy is read as the newer value, at its own position");
+    await Assert.That(read[0].BodyMarker?.Kind).IsEqualTo(Whizbang.Core.Messaging.EventBodyLocatorKind.Superseded);
+    await Assert.That(read[1].BodyMarker).IsNull();
   }
 
   private DapperPostgresEventStore _eventStore() {

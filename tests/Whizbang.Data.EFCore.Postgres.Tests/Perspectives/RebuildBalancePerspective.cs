@@ -29,6 +29,14 @@ public class RebuildBalancePerspective :
   // credit into its own stream must not move the count a test reads for its stream (#2069).
   private static readonly ConcurrentDictionary<Guid, int> _creditsApplied = new();
 
+  private static readonly ConcurrentDictionary<Guid, Guid[]> _markersApplied = new();
+
+  /// <summary>
+  /// The source events of the markers folded into <paramref name="streamId"/>, in the order they were applied: the
+  /// evidence that an Apply read the marker context (#2435).
+  /// </summary>
+  public static IReadOnlyList<Guid> MarkersAppliedTo(Guid streamId) => _markersApplied.GetValueOrDefault(streamId, []);
+
   /// <summary>How many credits were folded into <paramref name="streamId"/>: the evidence a replay was skipped.</summary>
   public static int CreditsAppliedTo(Guid streamId) => _creditsApplied.GetValueOrDefault(streamId);
 
@@ -69,6 +77,10 @@ public class RebuildBalancePerspective :
   // A superseding restatement (#2152): the newest of each account key carries the whole balance, so the reaper can remove
   // the older ones, the stream's first event among them.
   public RebuildBalanceModel Apply(RebuildBalanceModel currentData, RebuildBalanceRestatedEvent @event) {
+    // #2435: a restatement applied as a marker (its own body was given up) is recorded with the copy its value came from.
+    if (ApplyContext.Current.BodyMarker is { } marker) {
+      _markersApplied.AddOrUpdate(@event.StreamId, _ => [marker.SourceEventId], (_, seen) => [.. seen, marker.SourceEventId]);
+    }
     return new RebuildBalanceModel { Id = @event.StreamId, Balance = @event.Balance, Label = currentData.Label };
   }
 

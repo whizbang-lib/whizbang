@@ -60,8 +60,8 @@ public class TwoServiceIntegrityConvergenceTests : EFCoreTestBase {
       .Because("a copy never stored is never queued for a perspective");
     // Each service reaps its own copies (superseding-events#across-services): until the origin reaps its older copy too,
     // the two digests differ by it, an accepted window. Then the pair agrees.
-    await TwoServiceHarness.ExecuteAsync(h.Origin, "SELECT * FROM wh_reap_superseded_events(5000)");
-    await TwoServiceHarness.ExecuteAsync(h.Consumer, "SELECT * FROM wh_reap_superseded_events(5000)");
+    await TwoServiceHarness.ExecuteAsync(h.Origin, SupersedeLayoutSql.REAP);
+    await TwoServiceHarness.ExecuteAsync(h.Consumer, SupersedeLayoutSql.REAP);
     await Assert.That(await TwoServiceHarness.CountAsync(h.Origin, "SELECT COUNT(*) FROM wh_event_store WHERE event_id = @id",
       ("id", older))).IsEqualTo(0L).Because("positive control: the origin reaped its older copy");
     var settled = h.Tally();

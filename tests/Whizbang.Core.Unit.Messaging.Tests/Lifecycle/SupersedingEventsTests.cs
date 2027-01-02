@@ -56,6 +56,12 @@ public class SupersedingEventsTests {
 
   public sealed record GroupRegisteredByHand(string Name);
 
+  /// <summary>Declares its layout on the attribute (#2435); the generator declares it for the type.</summary>
+  [Superseding(Layout = SupersedeLayout.EnvelopeOnly)]
+  public sealed record EnvelopeKept([property: StreamId] Guid Id) : IEvent;
+
+  public sealed record LayoutDeclaredByHand(string Name);
+
   /// <summary>Registered by hand through the overload code generated before #2123 calls: no key member name.</summary>
   public sealed record LegacyRegistered([property: StreamId] Guid Id, Guid Region) : IEvent;
 
@@ -242,6 +248,28 @@ public class SupersedingEventsTests {
       .Because("an empty name is no group, so it can never merge every type that leaves it empty");
     await Assert.That(SupersedingEvents.IsSuperseding(typeof(EmptyGroupNamed))).IsTrue();
     await Assert.That(() => SupersedingEvents.GroupOf((Type)null!)).Throws<ArgumentNullException>();
+  }
+
+  /// <summary>
+  /// #2435: a type's attribute names its layout, which the generator declares without reflection; configuration may
+  /// override it where the layouts are resolved.
+  /// </summary>
+  [Test]
+  public async Task DeclaredLayoutOf_IsTheLayoutDeclaredForTheType_OrTheDefault_AndTheFirstDeclarationIsKeptAsync() {
+    await Assert.That(SupersedingEvents.DeclaredLayoutOf(typeof(EnvelopeKept))).IsEqualTo(SupersedeLayout.EnvelopeOnly)
+      .Because("the generated catalog declared what the attribute names");
+    await Assert.That(SupersedingEvents.IsSuperseding(typeof(EnvelopeKept))).IsTrue();
+    await Assert.That(SupersedingEvents.DeclaredLayoutOf(typeof(EmbeddingUpdated))).IsEqualTo(SupersedeLayout.Default)
+      .Because("an attribute that names no layout declares none");
+    await Assert.That(SupersedingEvents.DeclaredLayoutOf(typeof(PlainEvent))).IsEqualTo(SupersedeLayout.Default);
+
+    SupersedingEvents.DeclareLayout(typeof(LayoutDeclaredByHand), SupersedeLayout.RemoveOlder);
+    SupersedingEvents.DeclareLayout(typeof(LayoutDeclaredByHand), SupersedeLayout.EnvelopeOnly);
+    await Assert.That(SupersedingEvents.DeclaredLayoutOf(typeof(LayoutDeclaredByHand))).IsEqualTo(SupersedeLayout.RemoveOlder)
+      .Because("a type's layout is declared once, at compile time");
+
+    await Assert.That(() => SupersedingEvents.DeclareLayout(null!, SupersedeLayout.Default)).Throws<ArgumentNullException>();
+    await Assert.That(() => SupersedingEvents.DeclaredLayoutOf(null!)).Throws<ArgumentNullException>();
   }
 
   /// <summary>#2362: the key property is part of a type's eligibility rules, so the fingerprint reads it here.</summary>

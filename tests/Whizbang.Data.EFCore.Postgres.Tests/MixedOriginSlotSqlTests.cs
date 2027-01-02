@@ -70,7 +70,7 @@ public class MixedOriginSlotSqlTests : EFCoreTestBase {
     var copy2 = await _receiveAsync(conn, first, stream, "k-1", 2);
     var before = (await _laneCountAsync(conn, first), await _laneCountAsync(conn, second));
 
-    await _executeAsync(conn, "SELECT * FROM wh_reap_superseded_events(5000)");
+    await _executeAsync(conn, SupersedeLayoutSql.REAP);
 
     await Assert.That(await _storedAsync(conn, copy1, secondCopy, copy2)).IsEqualTo("0,1,1")
       .Because("only a copy a newer copy of its own lane supersedes is removed");

@@ -52,6 +52,16 @@ public class EventFlagsTests {
   }
 
   [Test]
+  public async Task EventFlags_BodyNotInline_BitPositionLocked_AndItIsNotStateBasedAsync() {
+    await Assert.That(_asInt(EventFlags.BodyNotInline)).IsEqualTo(1024)
+      .Because("Bit position 10. The superseded-event reaper sets (flags | 1024) on an event whose body became a locator, "
+        + "and the emit chain, the body resolver and the redelivery selection read it (#2435); moving the bit makes every "
+        + "converted event read as one with a body of its own.");
+    await Assert.That(EventFlags.BodyNotInline.IsStateBased()).IsFalse()
+      .Because("Where a body is stored changes nothing about how its event replays: it stays in the log at its position.");
+  }
+
+  [Test]
   public async Task EventFlags_IntegrityExcluded_BitPositionLocked_AndItIsNotStateBasedAsync() {
     await Assert.That(_asInt(EventFlags.IntegrityExcluded)).IsEqualTo(256)
       .Because("Bit position 8. The SQL eligibility rule (version 2) reads (flags & 256) to leave an operator's exclusion out of every digest, epoch, held fold and checkpoint count (#2588); moving the bit silently puts excluded events back in.");

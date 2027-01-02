@@ -56,6 +56,8 @@ public partial class PackedVectorExportInventoryTests {
     ["wh_vector_history_pack_apply"] = (Use.Write, "#2627: the history pass packs stored bodies in place, under the gate"),
     ["wh_vector_history_unpack_apply"] = (Use.Write, "#2627: the unpack writes stored bodies back as JSON numbers, in place"),
     ["wh_vector_archive_unpack_batch"] = (Use.Write, "#2627: the unpack writes archived bodies back as JSON numbers, in place"),
+    ["wh_reap_superseded_events"] = (Use.Write,
+      "#2435: gives up a superseded copy's stored body in place (its content set to NULL beside the locator it writes); reads no body"),
     ["fetch_events_by_ids"] = (Use.InProcess, "the perspective worker's read: deserialized through the generated readers"),
     ["get_stream_events_in_stream_order"] = (Use.InProcess, "the perspective drain: deserialized through the generated readers"),
     // #2993: a repair child of a stream archived here is parked for the stream's restore unless the database archive holds it.
@@ -95,6 +97,10 @@ public partial class PackedVectorExportInventoryTests {
     ["src/Whizbang.Data.EFCore.Postgres/Configuration/WhizbangModelBuilderExtensions.cs"] = (1, Use.InProcess,
       "maps the table for the EF Core event store, whose reads are typed through the generated readers"),
     ["src/Whizbang.Data.Postgres/CoordinatorCatalogSql.cs"] = (1, Use.InProcess, "bookkeeping: whether a body exists"),
+    ["src/Whizbang.Data.Postgres/EventBodyLocatorSql.cs"] = (2, Use.InProcess,
+      "#2435: the one read that resolves a body not stored inline: the event's own body and that of the newest whole copy of "
+      + "its key, handed to the typed readers of the read that asked. Nothing leaves through it: the redelivery selection "
+      + "leaves out an event whose body is not inline"),
     ["src/Whizbang.Data.Postgres/EphemeralDestructionSql.cs"] = (2, Use.InProcess, "deletes reaped ephemeral bodies"),
     ["src/Whizbang.Data.Postgres/Observability/PostgresTableStatisticsProvider.cs"] = (1, Use.InProcess, "table sizes"),
     ["src/Whizbang.Data.Postgres/Observability/EventTypeSampleShares.cs"] = (1, Use.InProcess,

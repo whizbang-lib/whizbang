@@ -457,7 +457,7 @@ public class SupersedingGroupSqlTests : EFCoreTestBase {
   private static Task _stampAsync(NpgsqlConnection conn) => _executeAsync(conn, "SELECT stamp_pending_commit_sequences(1000)");
 
   private static Task<long> _reapAsync(NpgsqlConnection conn) =>
-    _scalarAsync(conn, "SELECT rows_affected FROM wh_reap_superseded_events(5000)");
+    _scalarAsync(conn, SupersedeLayoutSql.REAP_COUNT);
 
   private static Task<long> _flagsAsync(NpgsqlConnection conn, Guid eventId) =>
     _scalarAsync(conn, "SELECT COALESCE(flags, 0) FROM wh_event_store WHERE event_id = @id", ("id", eventId));

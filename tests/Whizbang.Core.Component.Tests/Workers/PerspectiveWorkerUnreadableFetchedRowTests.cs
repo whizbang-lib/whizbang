@@ -149,7 +149,49 @@ public class PerspectiveWorkerUnreadableFetchedRowTests {
     await Assert.That(store.Moves.Single().SourceId).IsEqualTo(reaped.EventWorkId);
   }
 
+  /// <summary>
+  /// #2435: a marker the read passes over (its type skips markers, or no copy of its key is stored whole) is no failure:
+  /// its row is completed without applying, so it is neither failed nor dead-lettered and never leased again.
+  /// </summary>
+  [Test]
+  [Arguments(0)]
+  [Arguments(1)]
+  public async Task AMarkerTheReadPassesOver_IsCompletedWithoutApplying_AndNeitherFailedNorDeadLetteredAsync(int position) {
+    var failures = new CapturingFailureChannel();
+    var logs = new ListLogger();
+    var store = new CapturingDeadLetterStore();
+    var completed = new CapturingCacheObserver();
+    var worker = _buildWorker(failures, logs, store, metrics: null, completed);
+    var marker = _unreadable(StreamEventData.MARKER_PASSED_OVER);
+    var readable = _row();
+    List<StreamEventData> rows = [readable];
+    rows.Insert(position, marker);
+
+    var kept = await worker.FailRowsReadWithoutTheirEventAsync(rows, CancellationToken.None);
+
+    List<StreamEventData> expected = [readable];
+    await Assert.That(kept).IsEquivalentTo(expected, TUnit.Assertions.Enums.CollectionOrdering.Matching);
+    await Assert.That(failures.Items).IsEmpty().Because("passing over a marker is what its type asked for, not a failure");
+    await Assert.That(store.Moves).IsEmpty();
+    await Assert.That(completed.InFlight).IsEquivalentTo([marker.EventWorkId])
+      .Because("the row is queued for completion, so the claim stops offering it");
+    var line = logs.Entries.Single(e => e.EventId == MARKER_PASSED_OVER_EVENT_ID);
+    await Assert.That(line.Level).IsEqualTo(LogLevel.Debug);
+    await Assert.That(line.Message).Contains(marker.StreamId.ToString()).And.Contains(PERSPECTIVE).And.Contains(marker.EventId.ToString());
+  }
+
   // ── helpers ─────────────────────────────────────────────────────────────────────────────────
+
+  private const int MARKER_PASSED_OVER_EVENT_ID = 106;
+
+  private sealed class CapturingCacheObserver : IProcessedEventCacheObserver {
+    public List<Guid> InFlight { get; } = [];
+    public void OnEventsDeduped(IReadOnlyList<Guid> dedupedEventIds, string perspectiveName, Guid streamId) { }
+    public void OnEventsMarkedInFlight(IReadOnlyList<Guid> eventIds) => InFlight.AddRange(eventIds);
+    public void OnRetentionActivated(int count) { }
+    public void OnEvicted(int count) { }
+    public void OnEventsRemoved(IReadOnlyList<Guid> eventIds) { }
+  }
 
   private const string PERSPECTIVE = "ActiveSessions+Projection";
   private const int REAPED_BODY_EVENT_ID = 84;
@@ -211,7 +253,7 @@ public class PerspectiveWorkerUnreadableFetchedRowTests {
   }
 
   private static PerspectiveWorker _buildWorker(CapturingFailureChannel failures, ILogger<PerspectiveWorker> logger,
-      IDeadLetterStore deadLetterStore, DeadLetterMetrics? metrics) {
+      IDeadLetterStore deadLetterStore, DeadLetterMetrics? metrics, IProcessedEventCacheObserver? cacheObserver = null) {
     var services = new ServiceCollection();
     services.TryAddWhizbangDefaults();
     services.AddLogging();
@@ -231,7 +273,7 @@ public class PerspectiveWorkerUnreadableFetchedRowTests {
       streamLocker: NullPerspectiveStreamLocker.Instance,
       streamLockOptions: Options.Create(new PerspectiveStreamLockOptions()),
       streamAffinityOptions: Options.Create(new PerspectiveStreamAffinityOptions()),
-      processedEventCacheObserver: NullProcessedEventCacheObserver.Instance,
+      processedEventCacheObserver: cacheObserver ?? NullProcessedEventCacheObserver.Instance,
       workChannelWriter: new WorkChannelWriter(),
       rewindOptions: Options.Create(new PerspectiveRewindOptions()),
       perspectiveChannelWriter: new PerspectiveChannelWriter(),

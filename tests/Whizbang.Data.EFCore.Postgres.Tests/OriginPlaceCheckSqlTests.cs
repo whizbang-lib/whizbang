@@ -43,7 +43,7 @@ public class OriginPlaceCheckSqlTests : EFCoreTestBase {
     await Assert.That(await _placeOfAsync(conn, copy2)).IsEqualTo((long?)place).Because("every copy answers the key's place");
     await Assert.That(await _placeOfAsync(conn, plain)).IsNull().Because("an event that supersedes nothing has no key place");
 
-    await _executeAsync(conn, "SELECT * FROM wh_reap_superseded_events(5000)");
+    await _executeAsync(conn, SupersedeLayoutSql.REAP);
     await Assert.That(await _placeOfAsync(conn, copy2)).IsEqualTo((long?)place).Because("after a reap, the inherited place");
 
     // A cut takes the lane's last copy and carries the key; a newer copy answers the carried place.

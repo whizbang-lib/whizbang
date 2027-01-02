@@ -680,6 +680,55 @@ public class MessageTypeCatalogGeneratorTests {
   }
 
   [Test]
+  public async Task Generator_ASupersedingLayout_IsDeclaredForItsType_AndTheDefaultDeclaresNoneAsync() {
+    // #2435: [Superseding(Layout = ...)] names what happens to an older copy; the generator declares it for the type by
+    // its number, so configuration can override it at startup without reflection. A type that names none declares none,
+    // so its generated code stays as it was. The nearest declaration wins, as for the group.
+    const string source = """
+
+      using System;
+      using Whizbang.Core;
+      using Whizbang.Core.Attributes;
+      using Whizbang.Core.Lifecycle;
+
+      namespace MyApp;
+
+      [Superseding(Layout = SupersedeLayout.EnvelopeOnly)]
+      public record EmbeddingKept([property: SupersedingKey] string Model) : IEvent;
+
+      [Superseding(Group = "profile", Layout = SupersedeLayout.RemoveOlder)]
+      public record ProfileBase : IEvent;
+
+      public record ProfileInherited : ProfileBase;
+
+      [Superseding]
+      public record ProfileRedeclared : ProfileBase;
+
+      [Superseding(Layout = SupersedeLayout.Default)]
+      public record ExplicitDefault : IEvent;
+
+      [Superseding(Layout = SupersedeLayout.Layered)]
+      public record NotBuiltYet : IEvent;
+
+""";
+
+    var result = GeneratorTestHelper.RunGenerator<MessageTypeCatalogGenerator>(source);
+    var generated = GeneratorTestHelper.GetGeneratedSource(result, "MessageTypeCatalog.g.cs")!;
+    const string DECLARE = "global::Whizbang.Core.Lifecycle.SupersedingEvents.DeclareLayout(typeof(global::MyApp.";
+    const string LAYOUT = "(global::Whizbang.Core.Lifecycle.SupersedeLayout)";
+
+    await Assert.That(generated).Contains($"{DECLARE}EmbeddingKept), {LAYOUT}3);");
+    await Assert.That(generated).Contains($"{DECLARE}ProfileBase), {LAYOUT}5);");
+    await Assert.That(generated).Contains($"{DECLARE}ProfileInherited), {LAYOUT}5);")
+      .Because("the attribute is inherited, so a derived type has its base's layout");
+    await Assert.That(generated).DoesNotContain($"{DECLARE}ProfileRedeclared)")
+      .Because("the nearest declaration wins, and it names no layout");
+    await Assert.That(generated).DoesNotContain($"{DECLARE}ExplicitDefault)");
+    await Assert.That(generated).Contains($"{DECLARE}NotBuiltYet), {LAYOUT}2);")
+      .Because("the layout is taken as written: whether this release builds it is decided at startup, where configuration may override it");
+  }
+
+  [Test]
   public async Task Generator_ASupersedingGroup_IsRegisteredWithEachTypeAsync() {
     // #2124: [Superseding(Group = "...")] lets types supersede each other; the generator registers the group with each
     // type, so the write paths stamp it without reflection. The name is taken as written, never derived from a type.
