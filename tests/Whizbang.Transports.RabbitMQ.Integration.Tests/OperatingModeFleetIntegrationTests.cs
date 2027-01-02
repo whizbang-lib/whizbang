@@ -89,7 +89,7 @@ public sealed class OperatingModeFleetIntegrationTests {
     services.AddSingleton<IConfiguration>(new ConfigurationBuilder()
       .AddInMemoryCollection(new Dictionary<string, string?> { [OperatingModeOptions.MODE_KEY] = mode }).Build());
     services.AddSingleton<IServiceInstanceProvider>(new ServiceInstanceProvider(Guid.NewGuid(), name, "host", 1));
-    var connection = await new ConnectionFactory { Uri = new Uri(connectionString) }.CreateConnectionAsync();
+    var connection = await RabbitMqTestBroker.ConnectAsync(connectionString);
     _connections.Add(connection);
     var transport = new RabbitMQTransport(connection, JsonContextRegistry.CreateCombinedOptions(),
       new RabbitMQChannelPool(connection, maxChannels: 5), new RabbitMQOptions(), logger: null);

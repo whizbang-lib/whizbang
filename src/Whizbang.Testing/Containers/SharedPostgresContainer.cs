@@ -168,6 +168,29 @@ public static class SharedPostgresContainer {
   }
 
   /// <summary>
+  /// The connection string to the container's base database on <paramref name="port"/>, with the setup hang guard
+  /// (<see cref="PerTestDatabaseFactory.SETUP_STATEMENT_GUARD_SECONDS"/>) as its connect timeout.
+  /// </summary>
+  /// <param name="port">The host port the container's PostgreSQL is published on.</param>
+  /// <returns>The base connection string every fixture builds its own from.</returns>
+  /// <remarks>
+  /// <para>
+  /// Npgsql bounds a whole open (socket, startup, authentication and, on the first open of a connection string, the
+  /// type load) by its connect timeout, 15 seconds by default. Every test process on a machine shares this container,
+  /// and beside other shards' load a fresh database's first open took longer than that: fixtures failed in their
+  /// <c>[Before(Test)]</c> with "The operation has timed out" before any of their code ran (#3463). Opening a
+  /// connection is never what a test asserts on, so the open gets the guard here, where every fixture's connection
+  /// string starts, rather than in each fixture.
+  /// </para>
+  /// <para>
+  /// The command timeout keeps Npgsql's default: a query a test makes of the code under test is bounded as before.
+  /// </para>
+  /// </remarks>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/TestIsolation/SharedContainerConnectGuardTests.cs</tests>
+  private static string _baseConnectionString(int port) =>
+    $"Host=localhost;Port={port};Database={DATABASE};Username={USERNAME};Password={PASSWORD};Timeout={PerTestDatabaseFactory.SETUP_STATEMENT_GUARD_SECONDS}";
+
+  /// <summary>
   /// Starts the container once: callers that arrive while it starts wait for it, and find it ready. Whoever started it
   /// also begins <paramref name="tidy"/>, which nobody waits for.
   /// </summary>
@@ -220,7 +243,7 @@ public static class SharedPostgresContainer {
         var existingPort = await _getExistingContainerPortAsync(ct);
         if (existingPort.HasValue) {
           Console.WriteLine($"[SharedPostgresContainer] Found existing container '{CONTAINER_NAME}' on port {existingPort.Value}");
-          _connectionString = $"Host=localhost;Port={existingPort.Value};Database={DATABASE};Username={USERNAME};Password={PASSWORD}";
+          _connectionString = _baseConnectionString(existingPort.Value);
 
           // Verify connection works
           await _verifyConnectionAsync(ct);
@@ -237,7 +260,7 @@ public static class SharedPostgresContainer {
 
         try {
           var hostPort = await _createContainerWithDockerAsync(ct);
-          _connectionString = $"Host=localhost;Port={hostPort};Database={DATABASE};Username={USERNAME};Password={PASSWORD}";
+          _connectionString = _baseConnectionString(hostPort);
 
           // Verify connection works
           await _verifyConnectionAsync(ct);

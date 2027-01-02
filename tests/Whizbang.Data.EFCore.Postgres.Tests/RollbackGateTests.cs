@@ -11,6 +11,7 @@ using Whizbang.Core.Startup;
 using Whizbang.Core.Versioning;
 using Whizbang.Data.EFCore.Postgres.Tests.Generated;
 using Whizbang.Data.Postgres;
+using Whizbang.Tests.PostgresDiagnostics;
 
 namespace Whizbang.Data.EFCore.Postgres.Tests;
 
@@ -32,8 +33,32 @@ namespace Whizbang.Data.EFCore.Postgres.Tests;
 [Category("Integration")]
 [Category("Shard5")]
 public class RollbackGateTests : EFCoreTestBase {
+  /// <summary>The limit on one test of the gate against a database: a hang guard, never the judge of an outcome.</summary>
+  /// <remarks>
+  /// A test here is a handful of statements and one assessment, every one a read or a one-row write with no lock to wait
+  /// for, each bounded by the driver's own command timeout, so a statement that hangs fails by name. Alone a test takes
+  /// about a second; on a build server short of disk (#3403) one took past the old limit of a minute and failed with no
+  /// sign of where. The limit stays far past that, and what the test's sessions were doing while it ran is in its output
+  /// (<see cref="PostgresWaitReport"/>), as is each step it reached.
+  /// </remarks>
+  private const int HANG_GUARD_MILLISECONDS = 300_000;
+
   private const string SINCE = "schema change(s) were applied by a newer version that this version did not make, and 1 cannot be "
     + "reversed";
+
+  private PostgresWaitReport? _waits;
+
+  /// <summary>Starts the test's wait report, after the base class has made the test's database.</summary>
+  [Before(Test)]
+  public void StartWaitReport() => _waits = PostgresWaitReport.Start(ConnectionString, TestContext.Current);
+
+  /// <summary>Ends the wait report, before the base class drops the test's database.</summary>
+  [After(Test)]
+  public async Task StopWaitReportAsync() {
+    if (_waits is not null) {
+      await _waits.DisposeAsync();
+    }
+  }
 
   private EFCorePostgresStartupAssessor _assessor(string library, string? application, bool overrideIncompatibility = false) {
     var services = new ServiceCollection();
@@ -93,7 +118,7 @@ public class RollbackGateTests : EFCoreTestBase {
   // ── the record ─────────────────────────────────────────────────────
 
   [Test]
-  [Timeout(60000)]
+  [Timeout(HANG_GUARD_MILLISECONDS)]
   public async Task TheLedger_RecordsWhoAppliedAChange_AndKeepsItThroughSkipsAndFailuresAsync(CancellationToken ct) {
     var first = await _versionAsync("1.0.0", "1.0.0", ct);
     var second = await _versionAsync("2.0.0", "1.0.0", ct);
@@ -121,7 +146,7 @@ public class RollbackGateTests : EFCoreTestBase {
   }
 
   [Test]
-  [Timeout(60000)]
+  [Timeout(HANG_GUARD_MILLISECONDS)]
   public async Task ARowLastAppliedBeforeTheRecord_IsTakenAsAppliedByItsVersion_ThroughLaterSkipsAsync(CancellationToken ct) {
     // 359 rewrites no ledger row: a row whose last write before it was an apply (status 1, 2 or 4) names its applier in
     // version_id, and the first later write carries that over. A row last skipped names nobody.
@@ -143,7 +168,7 @@ public class RollbackGateTests : EFCoreTestBase {
   }
 
   [Test]
-  [Timeout(60000)]
+  [Timeout(HANG_GUARD_MILLISECONDS)]
   public async Task ARowLastAppliedBeforeTheRecord_AndNotWrittenSince_IsReadAsAppliedByItsVersionAsync(CancellationToken ct) {
     var library = await _ledgerLibraryAsync(ct);
     var file = await _lastWhizbangMigrationAsync(ct);
@@ -165,7 +190,7 @@ public class RollbackGateTests : EFCoreTestBase {
   // ── the gate ───────────────────────────────────────────────────────
 
   [Test]
-  [Timeout(60000)]
+  [Timeout(HANG_GUARD_MILLISECONDS)]
   public async Task AnApplicationRollback_WithNothingMigratedSince_ServesAsync(CancellationToken ct) {
     var library = await _ledgerLibraryAsync(ct);
     await _restampAsync(await _versionAsync(library, "2.0.0", ct), ct);
@@ -177,7 +202,7 @@ public class RollbackGateTests : EFCoreTestBase {
   }
 
   [Test]
-  [Timeout(60000)]
+  [Timeout(HANG_GUARD_MILLISECONDS)]
   public async Task AnApplicationRollback_AfterAnApplicationSchemaChange_StandsDown_NamingItAsync(CancellationToken ct) {
     var library = await _ledgerLibraryAsync(ct);
     var newer = await _versionAsync(library, "2.0.0", ct);
@@ -196,7 +221,7 @@ public class RollbackGateTests : EFCoreTestBase {
   }
 
   [Test]
-  [Timeout(60000)]
+  [Timeout(HANG_GUARD_MILLISECONDS)]
   public async Task AWizbangRollback_AfterAWizbangMigration_StandsDown_NamingItAsync(CancellationToken ct) {
     var library = await _ledgerLibraryAsync(ct);
     var file = await _lastWhizbangMigrationAsync(ct);
@@ -209,7 +234,7 @@ public class RollbackGateTests : EFCoreTestBase {
   }
 
   [Test]
-  [Timeout(60000)]
+  [Timeout(HANG_GUARD_MILLISECONDS)]
   public async Task AWizbangRollback_WithNothingMigratedSince_ServesAsync(CancellationToken ct) {
     var library = await _ledgerLibraryAsync(ct);
     await _restampAsync(await _versionAsync("1000.0.0", "unknown", ct), ct);
@@ -221,7 +246,7 @@ public class RollbackGateTests : EFCoreTestBase {
   }
 
   [Test]
-  [Timeout(60000)]
+  [Timeout(HANG_GUARD_MILLISECONDS)]
   public async Task EqualVersions_DoNothingAsync(CancellationToken ct) {
     var library = await _ledgerLibraryAsync(ct);
 
@@ -231,7 +256,7 @@ public class RollbackGateTests : EFCoreTestBase {
   }
 
   [Test]
-  [Timeout(60000)]
+  [Timeout(HANG_GUARD_MILLISECONDS)]
   public async Task AStepRow_IsProgress_NotAChangeAsync(CancellationToken ct) {
     var newer = await _versionAsync("1000.0.0", "9.0.0", ct);
     await _execAsync("""
@@ -245,7 +270,7 @@ public class RollbackGateTests : EFCoreTestBase {
   }
 
   [Test]
-  [Timeout(60000)]
+  [Timeout(HANG_GUARD_MILLISECONDS)]
   public async Task OnALedgerOlderThanTheRecord_WhoeverLastStampedARow_IsTakenToHaveAppliedItAsync(CancellationToken ct) {
     // Before 359 the ledger cannot say who applied a change; the version that last stamped a row is the closest it
     // comes, so a newer library there stands down as it did before (#1992).
@@ -279,14 +304,18 @@ public class RollbackGateTests : EFCoreTestBase {
   }
 
   [Test]
-  [Timeout(60000)]
+  [Timeout(HANG_GUARD_MILLISECONDS)]
   public async Task ARestoredDatabase_WhoseChangesThisBuildDefinesIdentically_ServesWhateverVersionAppliedThemAsync(CancellationToken ct) {
+    _waits!.Step("reading the ledger");
     var library = await _ledgerLibraryAsync(ct);
     await Assert.That(await _scalarAsync<long>("SELECT count(*) FROM wh_schema_migrations WHERE owner = 'perspective'", ct))
       .IsGreaterThan(0).Because("the scenario needs the application's own schema changes in the ledger");
+    _waits.Step("restoring the ledger as another environment left it");
     await _restoreFromAnotherEnvironmentAsync(library, ct);
 
+    _waits.Step("assessing");
     var assessment = await _assessor(library, "0.0.0-preview.restored").AssessAsync(ct);
+    _waits.Step("assessed");
 
     await Assert.That(assessment.Verdict).IsNotEqualTo(StartupVerdict.StandDown).Because(assessment.Reason);
     await Assert.That(assessment.Rollback).IsNull()
@@ -294,7 +323,7 @@ public class RollbackGateTests : EFCoreTestBase {
   }
 
   [Test]
-  [Timeout(60000)]
+  [Timeout(HANG_GUARD_MILLISECONDS)]
   public async Task ARestoredDatabase_WithAChangeThisBuildDoesNotDefine_StillGoesThroughTheGate_NamingOnlyThatChangeAsync(CancellationToken ct) {
     var library = await _ledgerLibraryAsync(ct);
     await _restoreFromAnotherEnvironmentAsync(library, ct);
@@ -377,7 +406,7 @@ public class RollbackGateTests : EFCoreTestBase {
   }
 
   [Test]
-  [Timeout(60000)]
+  [Timeout(HANG_GUARD_MILLISECONDS)]
   public async Task TheOverride_AgainstTheRealLedger_ServesWhatTheGateRefusesAsync(CancellationToken ct) {
     var library = await _ledgerLibraryAsync(ct);
     var file = await _lastWhizbangMigrationAsync(ct);
@@ -392,7 +421,7 @@ public class RollbackGateTests : EFCoreTestBase {
   }
 
   [Test]
-  [Timeout(60000)]
+  [Timeout(HANG_GUARD_MILLISECONDS)]
   public async Task TheOverrideRecord_IsWrittenOnlyWhereThereIsARowAndAPlaceForItAsync(CancellationToken ct) {
     NpgsqlConnection open() => new(ConnectionString);
     var instance = (Guid)Whizbang.Core.ValueObjects.TrackedGuid.New();
@@ -458,7 +487,7 @@ public class RollbackGateTests : EFCoreTestBase {
   /// never found and every migration counted as irreversible on this driver.
   /// </summary>
   [Test]
-  [Timeout(60000)]
+  [Timeout(HANG_GUARD_MILLISECONDS)]
   public async Task ThePass_RecordsHowEachLibraryMigrationIsReversed_AsItsHeaderDeclaresAsync(CancellationToken ct) {
     var recorded = await _scalarAsync<string>("""
       SELECT string_agg(left(file_name, 4) || '=' || coalesce(reversal, 'none'), ',' ORDER BY file_name)
@@ -471,7 +500,7 @@ public class RollbackGateTests : EFCoreTestBase {
   }
 
   [Test]
-  [Timeout(60000)]
+  [Timeout(HANG_GUARD_MILLISECONDS)]
   public async Task TheLedger_RecordsHowEachChangeIsReversed_AndAssessReadsItAsync(CancellationToken ct) {
     var library = await _ledgerLibraryAsync(ct);
     var newer = await _versionAsync(library, "2.0.0", ct);
@@ -488,7 +517,7 @@ public class RollbackGateTests : EFCoreTestBase {
   }
 
   [Test]
-  [Timeout(60000)]
+  [Timeout(HANG_GUARD_MILLISECONDS)]
   public async Task AReapplyThatRecordsNoReversal_ForgetsTheOneBeforeAsync(CancellationToken ct) {
     var first = await _versionAsync("1.0.0", "1.0.0", ct);
     var second = await _versionAsync("2.0.0", "1.0.0", ct);
@@ -507,7 +536,7 @@ public class RollbackGateTests : EFCoreTestBase {
   }
 
   [Test]
-  [Timeout(60000)]
+  [Timeout(HANG_GUARD_MILLISECONDS)]
   public async Task APerspectiveTableThePassBuilt_IsRecordedAsLossy_WithItsDrop_AndTheAssociationsAsReversibleAsync(CancellationToken ct) {
     var perspective = await _scalarAsync<string>(
       "SELECT reversal || '|' || down_sql FROM wh_schema_migrations WHERE owner = 'perspective' ORDER BY file_name LIMIT 1", ct);
@@ -524,7 +553,7 @@ public class RollbackGateTests : EFCoreTestBase {
   }
 
   [Test]
-  [Timeout(60000)]
+  [Timeout(HANG_GUARD_MILLISECONDS)]
   public async Task OnALedgerOlderThanTheReversalRecord_EveryChangeSinceIsIrreversibleAsync(CancellationToken ct) {
     // Before 386 the ledger cannot say how a change is reversed, so a change applied since this version stands it down
     // exactly as before #2122.

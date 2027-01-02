@@ -34,13 +34,9 @@ public class RabbitMQFifoIntegrationTests {
   private RabbitMQTransport? _transport;
 
   [Before(Test)]
-  public async Task SetupAsync() {
-    _virtualHost = await SharedRabbitMqContainer.CreateVirtualHostAsync("fifo");
-
-    var factory = new ConnectionFactory {
-      Uri = new Uri(_virtualHost.ConnectionString)
-    };
-    _connection = await factory.CreateConnectionAsync();
+  public async Task SetupAsync(CancellationToken cancellationToken) {
+    _virtualHost = await SharedRabbitMqContainer.CreateVirtualHostAsync("fifo", cancellationToken: cancellationToken);
+    _connection = await RabbitMqTestBroker.ConnectAsync(_virtualHost.ConnectionString, cancellationToken);
     _channelPool = new RabbitMQChannelPool(_connection, maxChannels: 5);
 
     var jsonOptions = JsonContextRegistry.CreateCombinedOptions();
@@ -56,7 +52,7 @@ public class RabbitMQFifoIntegrationTests {
       logger: null
     );
 
-    await _transport.InitializeAsync();
+    await _transport.InitializeAsync(cancellationToken);
   }
 
   [After(Test)]
@@ -67,7 +63,7 @@ public class RabbitMQFifoIntegrationTests {
   // ========================================
 
   [Test]
-  [Timeout(90_000)]
+  [Timeout(RabbitMqTestBroker.TEST_HANG_GUARD_MILLISECONDS)]
   public async Task SAC_SinglePublish_50Messages_ReceivedInPublishOrderAsync(CancellationToken cancellationToken) {
     // Arrange
     var exchangeName = $"fifo-test-{Guid.NewGuid():N}";
@@ -77,7 +73,7 @@ public class RabbitMQFifoIntegrationTests {
     var receivedChannel = Channel.CreateUnbounded<Guid>();
     var expectedIds = new List<Guid>(50);
 
-    var subscription = await _transport!.SubscribeAsync(
+    var subscription = await _transport!.SubscribeRetryingTimeoutsAsync(
       async (envelope, _, ct) => await receivedChannel.Writer.WriteAsync(envelope.MessageId.Value, ct),
       subscribeDestination,
       cancellationToken
@@ -97,7 +93,7 @@ public class RabbitMQFifoIntegrationTests {
       // Assert — read back in order
       var receivedIds = new List<Guid>(50);
       using var cts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-      cts.CancelAfter(TimeSpan.FromSeconds(30));
+      cts.CancelAfter(RabbitMqTestBroker.DeliveryHangGuard);
 
       for (var i = 0; i < 50; i++) {
         var id = await receivedChannel.Reader.ReadAsync(cts.Token);
@@ -114,7 +110,7 @@ public class RabbitMQFifoIntegrationTests {
   }
 
   [Test]
-  [Timeout(90_000)]
+  [Timeout(RabbitMqTestBroker.TEST_HANG_GUARD_MILLISECONDS)]
   public async Task SAC_BulkPublish_50Messages_ReceivedInPublishOrderAsync(CancellationToken cancellationToken) {
     // Arrange
     var exchangeName = $"fifo-bulk-{Guid.NewGuid():N}";
@@ -123,7 +119,7 @@ public class RabbitMQFifoIntegrationTests {
 
     var receivedChannel = Channel.CreateUnbounded<Guid>();
 
-    var subscription = await _transport!.SubscribeAsync(
+    var subscription = await _transport!.SubscribeRetryingTimeoutsAsync(
       async (envelope, _, ct) => await receivedChannel.Writer.WriteAsync(envelope.MessageId.Value, ct),
       subscribeDestination,
       cancellationToken
@@ -159,7 +155,7 @@ public class RabbitMQFifoIntegrationTests {
       // Assert
       var receivedIds = new List<Guid>(50);
       using var cts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-      cts.CancelAfter(TimeSpan.FromSeconds(30));
+      cts.CancelAfter(RabbitMqTestBroker.DeliveryHangGuard);
 
       for (var i = 0; i < 50; i++) {
         var id = await receivedChannel.Reader.ReadAsync(cts.Token);
@@ -180,7 +176,7 @@ public class RabbitMQFifoIntegrationTests {
   // ========================================
 
   [Test]
-  [Timeout(10_000)]
+  [Timeout(RabbitMqTestBroker.TEST_HANG_GUARD_MILLISECONDS)]
   public async Task SAC_Capabilities_IncludesOrderedAsync(CancellationToken cancellationToken) {
     _ = cancellationToken; // Satisfy TUnit0015
     await Assert.That((_transport!.Capabilities & TransportCapabilities.Ordered) != 0).IsTrue()
@@ -188,7 +184,7 @@ public class RabbitMQFifoIntegrationTests {
   }
 
   [Test]
-  [Timeout(10_000)]
+  [Timeout(RabbitMqTestBroker.TEST_HANG_GUARD_MILLISECONDS)]
   public async Task NonSAC_Capabilities_ExcludesOrderedAsync(CancellationToken cancellationToken) {
     _ = cancellationToken;
     var jsonOptions = JsonContextRegistry.CreateCombinedOptions();
@@ -206,7 +202,7 @@ public class RabbitMQFifoIntegrationTests {
   }
 
   [Test]
-  [Timeout(10_000)]
+  [Timeout(RabbitMqTestBroker.TEST_HANG_GUARD_MILLISECONDS)]
   public async Task EnableSingleActiveConsumer_DefaultsToFalseAsync(CancellationToken cancellationToken) {
     _ = cancellationToken;
     var options = new RabbitMQOptions();

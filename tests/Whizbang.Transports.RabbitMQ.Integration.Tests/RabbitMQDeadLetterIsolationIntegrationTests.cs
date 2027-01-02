@@ -39,7 +39,7 @@ namespace Whizbang.Transports.RabbitMQ.Integration.Tests;
 [NotInParallel("RabbitMQ")]
 public sealed class RabbitMQDeadLetterIsolationIntegrationTests {
   [Test]
-  [Timeout(120000)]
+  [Timeout(RabbitMqTestBroker.TEST_HANG_GUARD_MILLISECONDS)]
   public async Task PoisonFromOneSubscriber_LandsOnlyInItsOwnDeadLetterQueueAndStoreAsync(
       CancellationToken cancellationToken) {
     await using var virtualHost = await SharedRabbitMqContainer.CreateVirtualHostAsync("dead-letter-isolation", cancellationToken: cancellationToken);
@@ -63,9 +63,9 @@ public sealed class RabbitMQDeadLetterIsolationIntegrationTests {
 
     var ownerTransport = _transport(owner);
     var bystanderTransport = _transport(bystander);
-    var ownerSubscription = await ownerTransport.SubscribeAsync(
+    var ownerSubscription = await ownerTransport.SubscribeRetryingTimeoutsAsync(
       (_, _, _) => Task.CompletedTask, _destination(exchange, ownerSubscriber), cancellationToken);
-    var bystanderSubscription = await bystanderTransport.SubscribeAsync(
+    var bystanderSubscription = await bystanderTransport.SubscribeRetryingTimeoutsAsync(
       (_, _, _) => Task.CompletedTask, _destination(exchange, bystanderSubscriber), cancellationToken);
     try {
       // Act
@@ -144,7 +144,7 @@ public sealed class RabbitMQDeadLetterIsolationIntegrationTests {
       };
       var consumerTag = await channel.BasicConsumeAsync(dlqName, autoAck: false, consumer, ct);
       try {
-        await arrived.Task.WaitAsync(TimeSpan.FromSeconds(60), ct);
+        await arrived.Task.WaitAsync(RabbitMqTestBroker.DeliveryHangGuard, ct);
       } finally {
         await channel.BasicCancelAsync(consumerTag, cancellationToken: ct);
       }

@@ -38,14 +38,9 @@ public sealed class InboxOutboxRoutingIntegrationTests {
   private RabbitMQTransport? _transport;
 
   [Before(Test)]
-  public async Task SetupAsync() {
-    _virtualHost = await SharedRabbitMqContainer.CreateVirtualHostAsync("inbox-outbox-routing");
-
-    // Create connection for this test
-    var factory = new ConnectionFactory {
-      Uri = new Uri(_virtualHost.ConnectionString)
-    };
-    _connection = await factory.CreateConnectionAsync();
+  public async Task SetupAsync(CancellationToken cancellationToken) {
+    _virtualHost = await SharedRabbitMqContainer.CreateVirtualHostAsync("inbox-outbox-routing", cancellationToken: cancellationToken);
+    _connection = await RabbitMqTestBroker.ConnectAsync(_virtualHost.ConnectionString, cancellationToken);
     _channelPool = new RabbitMQChannelPool(_connection, maxChannels: 5);
 
     // Use JsonContextRegistry to get combined options with all registered types
@@ -60,7 +55,7 @@ public sealed class InboxOutboxRoutingIntegrationTests {
       logger: null
     );
 
-    await _transport.InitializeAsync();
+    await _transport.InitializeAsync(cancellationToken);
   }
 
   [After(Test)]
@@ -71,7 +66,7 @@ public sealed class InboxOutboxRoutingIntegrationTests {
   // ========================================
 
   [Test]
-  [Timeout(90000)]
+  [Timeout(RabbitMqTestBroker.TEST_HANG_GUARD_MILLISECONDS)]
   public async Task DomainTopicOutboxStrategy_PublishesToDomainExchangeAsync(
     CancellationToken cancellationToken
   ) {
@@ -95,7 +90,7 @@ public sealed class InboxOutboxRoutingIntegrationTests {
     // reach this queue too, and an uncorrelated awaiter would complete on it instead.
     var envelope = _createTestEnvelope();
     var awaiter = new MessageIdAwaiter(envelope.MessageId.ToString());
-    var subscription = await _transport!.SubscribeAsync(
+    var subscription = await _transport!.SubscribeRetryingTimeoutsAsync(
       awaiter.Handler,
       _createTestDestination(destination.Address),
       cancellationToken
@@ -109,7 +104,7 @@ public sealed class InboxOutboxRoutingIntegrationTests {
 
       // Assert - Message should arrive at "orders" exchange
       try {
-        var receivedMessageId = await awaiter.WaitAsync(BrokerWaits.Signal, cancellationToken);
+        var receivedMessageId = await awaiter.WaitAsync(RabbitMqTestBroker.DeliveryHangGuard, cancellationToken);
         await Assert.That(receivedMessageId).IsEqualTo(envelope.MessageId.ToString());
       } catch (TimeoutException) {
         Assert.Fail($"Message should arrive at exchange '{destination.Address}' within timeout");
@@ -120,7 +115,7 @@ public sealed class InboxOutboxRoutingIntegrationTests {
   }
 
   [Test]
-  [Timeout(90000)]
+  [Timeout(RabbitMqTestBroker.TEST_HANG_GUARD_MILLISECONDS)]
   public async Task DomainTopicOutboxStrategy_WithCustomResolver_RoutesCorrectlyAsync(
     CancellationToken cancellationToken
   ) {
@@ -143,7 +138,7 @@ public sealed class InboxOutboxRoutingIntegrationTests {
     // reach this queue too, and an uncorrelated awaiter would complete on it instead.
     var envelope = _createTestEnvelope();
     var awaiter = new MessageIdAwaiter(envelope.MessageId.ToString());
-    var subscription = await _transport!.SubscribeAsync(
+    var subscription = await _transport!.SubscribeRetryingTimeoutsAsync(
       awaiter.Handler,
       _createTestDestination(destination.Address),
       cancellationToken
@@ -155,7 +150,7 @@ public sealed class InboxOutboxRoutingIntegrationTests {
       await _transport.PublishAsync(envelope, destination, cancellationToken: cancellationToken);
 
       try {
-        var receivedMessageId = await awaiter.WaitAsync(BrokerWaits.Signal, cancellationToken);
+        var receivedMessageId = await awaiter.WaitAsync(RabbitMqTestBroker.DeliveryHangGuard, cancellationToken);
         await Assert.That(receivedMessageId).IsEqualTo(envelope.MessageId.ToString());
       } catch (TimeoutException) {
         Assert.Fail($"Message should arrive at custom exchange '{destination.Address}' within timeout");
@@ -170,7 +165,7 @@ public sealed class InboxOutboxRoutingIntegrationTests {
   // ========================================
 
   [Test]
-  [Timeout(90000)]
+  [Timeout(RabbitMqTestBroker.TEST_HANG_GUARD_MILLISECONDS)]
   public async Task SharedTopicOutboxStrategy_PublishesToSharedExchangeAsync(
     CancellationToken cancellationToken
   ) {
@@ -195,7 +190,7 @@ public sealed class InboxOutboxRoutingIntegrationTests {
     // reach this queue too, and an uncorrelated awaiter would complete on it instead.
     var envelope = _createTestEnvelope();
     var awaiter = new MessageIdAwaiter(envelope.MessageId.ToString());
-    var subscription = await _transport!.SubscribeAsync(
+    var subscription = await _transport!.SubscribeRetryingTimeoutsAsync(
       awaiter.Handler,
       _createTestDestination(destination.Address),
       cancellationToken
@@ -207,7 +202,7 @@ public sealed class InboxOutboxRoutingIntegrationTests {
       await _transport.PublishAsync(envelope, destination, cancellationToken: cancellationToken);
 
       try {
-        var receivedMessageId = await awaiter.WaitAsync(BrokerWaits.Signal, cancellationToken);
+        var receivedMessageId = await awaiter.WaitAsync(RabbitMqTestBroker.DeliveryHangGuard, cancellationToken);
         await Assert.That(receivedMessageId).IsEqualTo(envelope.MessageId.ToString());
       } catch (TimeoutException) {
         Assert.Fail($"Message should arrive at shared exchange '{destination.Address}' within timeout");
@@ -218,7 +213,7 @@ public sealed class InboxOutboxRoutingIntegrationTests {
   }
 
   [Test]
-  [Timeout(90000)]
+  [Timeout(RabbitMqTestBroker.TEST_HANG_GUARD_MILLISECONDS)]
   public async Task SharedTopicOutboxStrategy_UsesDefaultTopicAsync(
     CancellationToken cancellationToken
   ) {
@@ -240,7 +235,7 @@ public sealed class InboxOutboxRoutingIntegrationTests {
     // reach this queue too, and an uncorrelated awaiter would complete on it instead.
     var envelope = _createTestEnvelope();
     var awaiter = new MessageIdAwaiter(envelope.MessageId.ToString());
-    var subscription = await _transport!.SubscribeAsync(
+    var subscription = await _transport!.SubscribeRetryingTimeoutsAsync(
       awaiter.Handler,
       _createTestDestination(destination.Address),
       cancellationToken
@@ -252,7 +247,7 @@ public sealed class InboxOutboxRoutingIntegrationTests {
       await _transport.PublishAsync(envelope, destination, cancellationToken: cancellationToken);
 
       try {
-        var receivedMessageId = await awaiter.WaitAsync(BrokerWaits.Signal, cancellationToken);
+        var receivedMessageId = await awaiter.WaitAsync(RabbitMqTestBroker.DeliveryHangGuard, cancellationToken);
         await Assert.That(receivedMessageId).IsEqualTo(envelope.MessageId.ToString());
       } catch (TimeoutException) {
         Assert.Fail("Message should arrive at default shared exchange within timeout");
@@ -267,7 +262,7 @@ public sealed class InboxOutboxRoutingIntegrationTests {
   // ========================================
 
   [Test]
-  [Timeout(90000)]
+  [Timeout(RabbitMqTestBroker.TEST_HANG_GUARD_MILLISECONDS)]
   public async Task DomainTopicInboxStrategy_SubscribesToDomainExchangeAsync(
     CancellationToken cancellationToken
   ) {
@@ -290,7 +285,7 @@ public sealed class InboxOutboxRoutingIntegrationTests {
     // reach this queue too, and an uncorrelated awaiter would complete on it instead.
     var envelope = _createTestEnvelope();
     var awaiter = new MessageIdAwaiter(envelope.MessageId.ToString());
-    var transportSubscription = await _transport!.SubscribeAsync(
+    var transportSubscription = await _transport!.SubscribeRetryingTimeoutsAsync(
       awaiter.Handler,
       _createTestDestination(subscription.Topic),
       cancellationToken
@@ -307,7 +302,7 @@ public sealed class InboxOutboxRoutingIntegrationTests {
       );
 
       try {
-        var receivedMessageId = await awaiter.WaitAsync(BrokerWaits.Signal, cancellationToken);
+        var receivedMessageId = await awaiter.WaitAsync(RabbitMqTestBroker.DeliveryHangGuard, cancellationToken);
         await Assert.That(receivedMessageId).IsEqualTo(envelope.MessageId.ToString());
       } catch (TimeoutException) {
         Assert.Fail($"Message should arrive at domain inbox '{subscription.Topic}' within timeout");
@@ -318,7 +313,7 @@ public sealed class InboxOutboxRoutingIntegrationTests {
   }
 
   [Test]
-  [Timeout(90000)]
+  [Timeout(RabbitMqTestBroker.TEST_HANG_GUARD_MILLISECONDS)]
   public async Task DomainTopicInboxStrategy_WithCustomSuffix_SubscribesCorrectlyAsync(
     CancellationToken cancellationToken
   ) {
@@ -339,7 +334,7 @@ public sealed class InboxOutboxRoutingIntegrationTests {
     // reach this queue too, and an uncorrelated awaiter would complete on it instead.
     var envelope = _createTestEnvelope();
     var awaiter = new MessageIdAwaiter(envelope.MessageId.ToString());
-    var transportSubscription = await _transport!.SubscribeAsync(
+    var transportSubscription = await _transport!.SubscribeRetryingTimeoutsAsync(
       awaiter.Handler,
       _createTestDestination(subscription.Topic),
       cancellationToken
@@ -355,7 +350,7 @@ public sealed class InboxOutboxRoutingIntegrationTests {
       );
 
       try {
-        var receivedMessageId = await awaiter.WaitAsync(BrokerWaits.Signal, cancellationToken);
+        var receivedMessageId = await awaiter.WaitAsync(RabbitMqTestBroker.DeliveryHangGuard, cancellationToken);
         await Assert.That(receivedMessageId).IsEqualTo(envelope.MessageId.ToString());
       } catch (TimeoutException) {
         Assert.Fail($"Message should arrive at custom inbox '{subscription.Topic}' within timeout");
@@ -370,7 +365,7 @@ public sealed class InboxOutboxRoutingIntegrationTests {
   // ========================================
 
   [Test]
-  [Timeout(90000)]
+  [Timeout(RabbitMqTestBroker.TEST_HANG_GUARD_MILLISECONDS)]
   public async Task SharedTopicInboxStrategy_SubscribesToSharedExchangeAsync(
     CancellationToken cancellationToken
   ) {
@@ -396,7 +391,7 @@ public sealed class InboxOutboxRoutingIntegrationTests {
     // reach this queue too, and an uncorrelated awaiter would complete on it instead.
     var envelope = _createTestEnvelope();
     var awaiter = new MessageIdAwaiter(envelope.MessageId.ToString());
-    var transportSubscription = await _transport!.SubscribeAsync(
+    var transportSubscription = await _transport!.SubscribeRetryingTimeoutsAsync(
       awaiter.Handler,
       _createTestDestination(subscription.Topic),
       cancellationToken
@@ -412,7 +407,7 @@ public sealed class InboxOutboxRoutingIntegrationTests {
       );
 
       try {
-        var receivedMessageId = await awaiter.WaitAsync(BrokerWaits.Signal, cancellationToken);
+        var receivedMessageId = await awaiter.WaitAsync(RabbitMqTestBroker.DeliveryHangGuard, cancellationToken);
         await Assert.That(receivedMessageId).IsEqualTo(envelope.MessageId.ToString());
       } catch (TimeoutException) {
         Assert.Fail($"Message should arrive at shared inbox '{subscription.Topic}' within timeout");
@@ -423,7 +418,7 @@ public sealed class InboxOutboxRoutingIntegrationTests {
   }
 
   [Test]
-  [Timeout(90000)]
+  [Timeout(RabbitMqTestBroker.TEST_HANG_GUARD_MILLISECONDS)]
   public async Task SharedTopicInboxStrategy_UsesDefaultTopicAsync(
     CancellationToken cancellationToken
   ) {
@@ -445,7 +440,7 @@ public sealed class InboxOutboxRoutingIntegrationTests {
     // reach this queue too, and an uncorrelated awaiter would complete on it instead.
     var envelope = _createTestEnvelope();
     var awaiter = new MessageIdAwaiter(envelope.MessageId.ToString());
-    var transportSubscription = await _transport!.SubscribeAsync(
+    var transportSubscription = await _transport!.SubscribeRetryingTimeoutsAsync(
       awaiter.Handler,
       _createTestDestination(subscription.Topic),
       cancellationToken
@@ -461,7 +456,7 @@ public sealed class InboxOutboxRoutingIntegrationTests {
       );
 
       try {
-        var receivedMessageId = await awaiter.WaitAsync(BrokerWaits.Signal, cancellationToken);
+        var receivedMessageId = await awaiter.WaitAsync(RabbitMqTestBroker.DeliveryHangGuard, cancellationToken);
         await Assert.That(receivedMessageId).IsEqualTo(envelope.MessageId.ToString());
       } catch (TimeoutException) {
         Assert.Fail("Message should arrive at default shared inbox within timeout");
@@ -476,7 +471,7 @@ public sealed class InboxOutboxRoutingIntegrationTests {
   // ========================================
 
   [Test]
-  [Timeout(90000)]
+  [Timeout(RabbitMqTestBroker.TEST_HANG_GUARD_MILLISECONDS)]
   public async Task DomainOutbox_ToDomainInbox_EndToEndAsync(
     CancellationToken cancellationToken
   ) {
@@ -497,7 +492,7 @@ public sealed class InboxOutboxRoutingIntegrationTests {
     // reach this queue too, and an uncorrelated awaiter would complete on it instead.
     var envelope = _createTestEnvelope();
     var awaiter = new MessageIdAwaiter(envelope.MessageId.ToString());
-    var transportSubscription = await _transport!.SubscribeAsync(
+    var transportSubscription = await _transport!.SubscribeRetryingTimeoutsAsync(
       awaiter.Handler,
       _createTestDestination(destination.Address),
       cancellationToken
@@ -510,7 +505,7 @@ public sealed class InboxOutboxRoutingIntegrationTests {
       await _transport.PublishAsync(envelope, destination, cancellationToken: cancellationToken);
 
       try {
-        var receivedMessageId = await awaiter.WaitAsync(BrokerWaits.Signal, cancellationToken);
+        var receivedMessageId = await awaiter.WaitAsync(RabbitMqTestBroker.DeliveryHangGuard, cancellationToken);
         await Assert.That(receivedMessageId).IsEqualTo(envelope.MessageId.ToString());
       } catch (TimeoutException) {
         Assert.Fail("End-to-end domain routing should work within timeout");
@@ -522,7 +517,7 @@ public sealed class InboxOutboxRoutingIntegrationTests {
 
   [Test]
   [Retry(2)]
-  [Timeout(90000)]
+  [Timeout(RabbitMqTestBroker.TEST_HANG_GUARD_MILLISECONDS)]
   public async Task SharedOutbox_ToSharedInbox_EndToEndAsync(
     CancellationToken cancellationToken
   ) {
@@ -553,7 +548,7 @@ public sealed class InboxOutboxRoutingIntegrationTests {
     // reach this queue too, and an uncorrelated awaiter would complete on it instead.
     var envelope = _createTestEnvelope();
     var awaiter = new MessageIdAwaiter(envelope.MessageId.ToString());
-    var transportSubscription = await _transport!.SubscribeAsync(
+    var transportSubscription = await _transport!.SubscribeRetryingTimeoutsAsync(
       awaiter.Handler,
       _createTestDestination(subscription.Topic),
       cancellationToken
@@ -565,7 +560,7 @@ public sealed class InboxOutboxRoutingIntegrationTests {
       await _transport.PublishAsync(envelope, destination, cancellationToken: cancellationToken);
 
       try {
-        var receivedMessageId = await awaiter.WaitAsync(BrokerWaits.Signal, cancellationToken);
+        var receivedMessageId = await awaiter.WaitAsync(RabbitMqTestBroker.DeliveryHangGuard, cancellationToken);
         await Assert.That(receivedMessageId).IsEqualTo(envelope.MessageId.ToString());
       } catch (TimeoutException) {
         Assert.Fail("End-to-end shared topic routing should work within timeout");

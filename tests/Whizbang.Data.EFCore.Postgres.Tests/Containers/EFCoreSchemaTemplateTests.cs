@@ -387,6 +387,83 @@ public class EFCoreSchemaTemplateTests {
   }
 
   /// <summary>
+  /// A copy started while another process rebuilds the template waits for the rebuild, rather than finding the name
+  /// gone. A rebuild holds the template's lock and drops the old template before it renames the new one in; a copy
+  /// that took no lock read the name in that window and failed with 3D000 (a full suite lost 55 tests to it).
+  /// </summary>
+  [Test]
+  [Timeout(240_000)]
+  public async Task ACopy_StartedWhileTheTemplateIsRebuilt_WaitsForTheRebuildAsync(CancellationToken cancellationToken) {
+    await SharedPostgresContainer.InitializeAsync(cancellationToken);
+    var name = _newTemplateName();
+    var aside = name + "_aside";
+    var key = EFCoreSchemaTemplate.LockKey(name);
+    Task<PerTestDatabase>? copying = null;
+    try {
+      await EFCoreSchemaTemplate.EnsureTemplateAsync(name, "fp-wait", _migrateAsync, cancellationToken);
+      await using var rebuild = new NpgsqlConnection(
+        new NpgsqlConnectionStringBuilder(PerTestDatabaseFactory.ForSetup(SharedPostgresContainer.ConnectionString)) {
+          Pooling = false,
+        }.ConnectionString);
+      await rebuild.OpenAsync(cancellationToken);
+      // Hold the lock as a rebuild does, and take the name away as its drop does.
+      await _runAsync(rebuild, "SELECT pg_advisory_lock(@key)", key, cancellationToken);
+      await _runAsync(rebuild, $"ALTER DATABASE {name} WITH IS_TEMPLATE false", null, cancellationToken);
+      await _runAsync(rebuild, $"ALTER DATABASE {name} RENAME TO {aside}", null, cancellationToken);
+
+      copying = EFCoreSchemaTemplate.CreateCopyAsync(SharedPostgresContainer.ConnectionString, name, "eftmpltwait", cancellationToken);
+      // The copy either ends (it did not wait) or queues behind the rebuild's lock: each is its own signal.
+      while (!copying.IsCompleted && !await _someoneWaitsOnAsync(rebuild, key, cancellationToken)) {
+        cancellationToken.ThrowIfCancellationRequested();
+      }
+      await Assert.That(copying.IsCompleted).IsFalse()
+        .Because("a copy that does not wait for a rebuild in progress finds the template's name missing (3D000)");
+
+      // The rebuild finishes: the name is back, a template again, and the lock goes.
+      await _runAsync(rebuild, $"ALTER DATABASE {aside} RENAME TO {name}", null, cancellationToken);
+      await _runAsync(rebuild, $"ALTER DATABASE {name} WITH IS_TEMPLATE true ALLOW_CONNECTIONS false", null, cancellationToken);
+      await _runAsync(rebuild, "SELECT pg_advisory_unlock(@key)", key, cancellationToken);
+
+      var copy = await copying;
+      await Assert.That(await _scalarAsync<bool>("SELECT EXISTS (SELECT 1 FROM pg_database WHERE datname = @name)",
+          copy.Name, cancellationToken))
+        .IsTrue()
+        .Because("once the rebuild is done, the waiting copy is made from the rebuilt template");
+    } finally {
+      if (copying is not null) {
+        try {
+          var copy = await copying;
+          await PerTestDatabaseFactory.DropAsync(copy.Name, cancellationToken: CancellationToken.None);
+        } catch (Npgsql.PostgresException) {
+          // The copy that did not wait failed; the assertion above already said so.
+        }
+      }
+      await _dropTemplateAsync(aside);
+      await _dropTemplateAsync(name);
+    }
+  }
+
+  private static async Task _runAsync(NpgsqlConnection connection, string sql, long? key, CancellationToken cancellationToken) {
+    await using var command = new NpgsqlCommand(sql, connection);
+    if (key is not null) {
+      _ = command.Parameters.AddWithValue(nameof(key), key.Value);
+    }
+    await command.ExecuteNonQueryAsync(cancellationToken);
+  }
+
+  /// <summary>Whether another session waits on the advisory lock <paramref name="key"/> (a bigint key's two halves).</summary>
+  private static async Task<bool> _someoneWaitsOnAsync(NpgsqlConnection connection, long key, CancellationToken cancellationToken) {
+    await using var command = new NpgsqlCommand("""
+      SELECT EXISTS (
+        SELECT 1 FROM pg_locks
+        WHERE locktype = 'advisory' AND NOT granted AND objsubid = 1
+          AND classid::bigint = ((@key >> 32) & 4294967295) AND objid::bigint = (@key & 4294967295))
+      """, connection);
+    _ = command.Parameters.AddWithValue(nameof(key), key);
+    return (bool)(await command.ExecuteScalarAsync(cancellationToken))!;
+  }
+
+  /// <summary>
   /// Migrates <paramref name="database"/> and reads each column's values, sorted, date and time columns left out.
   /// </summary>
   private static async Task<Dictionary<(string Table, string Column), string>> _migratedColumnsAsync(

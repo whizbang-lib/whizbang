@@ -246,7 +246,23 @@ internal static partial class DapperSchemaTemplate {
   /// <returns>The database and its connection string.</returns>
   internal static async Task<PerTestDatabase> CreateDatabaseAsync(string namePrefix, CancellationToken cancellationToken = default) {
     var template = await EnsureAsync(cancellationToken);
-    var database = await PerTestDatabaseFactory.CreateFromTemplateAsync(namePrefix, template, cancellationToken);
+    return await CreateCopyAsync(template, namePrefix, cancellationToken);
+  }
+
+  /// <summary>Creates a database for one test as a copy of <paramref name="template"/> on the shared container.</summary>
+  /// <param name="template">The template's name, from <see cref="EnsureTemplateAsync"/>.</param>
+  /// <param name="namePrefix">A short prefix naming the fixture.</param>
+  /// <param name="cancellationToken">Cancellation token.</param>
+  /// <returns>The database and its connection string.</returns>
+  internal static async Task<PerTestDatabase> CreateCopyAsync(string template, string namePrefix, CancellationToken cancellationToken) {
+    PerTestDatabase database;
+    // The template's lock, shared: copies run side by side, while a rebuild, which holds it exclusively from its check
+    // to its rename, waits for the copies under way and holds back new ones until the name is a template again.
+    await using (var lease = new NpgsqlConnection(_unpooledSetup(SharedPostgresContainer.ConnectionString))) {
+      await lease.OpenAsync(cancellationToken);
+      await _executeAsync(lease, "SELECT pg_advisory_lock_shared(@key)", cancellationToken, ("key", LockKey(template)));
+      database = await PerTestDatabaseFactory.CreateFromTemplateAsync(namePrefix, template, cancellationToken);
+    }
     // The copy is a database of its own, so it gets its own values where a migration seeded one per database.
     await using var connection = new NpgsqlConnection(_unpooledSetup(database.ConnectionString));
     await connection.OpenAsync(cancellationToken);
@@ -342,7 +358,7 @@ internal static partial class DapperSchemaTemplate {
     // No pooling: the session advisory lock goes with the connection when it closes, however this method ends.
     await using var admin = new NpgsqlConnection(_unpooledSetup(SharedPostgresContainer.ConnectionString));
     await admin.OpenAsync(cancellationToken);
-    await _executeAsync(admin, "SELECT pg_advisory_lock(@key)", cancellationToken, ("key", _lockKey(templateName)));
+    await _executeAsync(admin, "SELECT pg_advisory_lock(@key)", cancellationToken, ("key", LockKey(templateName)));
 
     var isTemplate = await _isTemplateAsync(admin, templateName, cancellationToken);
     if (isTemplate == true) {
@@ -411,7 +427,7 @@ internal static partial class DapperSchemaTemplate {
     }.ConnectionString;
 
   /// <summary>A process-stable key per template name, so a build blocks only the callers of the same template.</summary>
-  private static long _lockKey(string templateName) =>
+  internal static long LockKey(string templateName) =>
     BinaryPrimitives.ReadInt64BigEndian(SHA256.HashData(Encoding.UTF8.GetBytes("whizbang-dapper-template/" + templateName)));
 
   private static async Task _executeAsync(NpgsqlConnection connection, string sql, CancellationToken cancellationToken,
