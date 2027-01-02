@@ -70,6 +70,31 @@ public class SupersedeLayoutStartupReportTests {
     await new SupersedeLayoutStartupReport(provider).StartAsync(CancellationToken.None);
   }
 
+  /// <summary>
+  /// The report the pipeline registers (with the layouts, from configuration) is a hosted service the host starts: it
+  /// resolves the layouts from the bound options and reports the entry that names no type of this service.
+  /// </summary>
+  [Test]
+  public async Task TheRegisteredReport_IsStartedAsAHostedService_OverTheLayoutsBoundFromConfigurationAsync() {
+    var services = new ServiceCollection();
+    services.AddLogging(b => b.SetMinimumLevel(LogLevel.Trace).AddFakeLogging());
+    services.AddSingleton<Microsoft.Extensions.Configuration.IConfiguration>(
+      new Microsoft.Extensions.Configuration.ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?> {
+        ["Whizbang:EventStore:Superseding:Types:MyApp.Documents.EmbeddingUpdated:Layout"] = "EnvelopeOnly",
+      }).Build());
+    ProcessWideOptionsBinding.AddSupersedingLayouts(services);
+    await using var provider = services.BuildServiceProvider();
+    var hosted = provider.GetServices<IHostedService>().Single();
+
+    await hosted.StartAsync(CancellationToken.None);
+    await hosted.StopAsync(CancellationToken.None);
+
+    await Assert.That(hosted).IsTypeOf<SupersedeLayoutStartupReport>();
+    var warning = provider.GetFakeLogCollector().GetSnapshot().Single(l => l.Level == LogLevel.Warning);
+    await Assert.That(warning.Message).Contains("Whizbang:EventStore:Superseding:Types:MyApp.Documents.EmbeddingUpdated")
+      .And.Contains("names no superseding event type");
+  }
+
   private static ServiceProvider _services(SupersedingLayoutOptions options, LogLevel minimum = LogLevel.Trace) {
     var services = new ServiceCollection();
     services.AddLogging(b => b.SetMinimumLevel(minimum).AddFakeLogging());

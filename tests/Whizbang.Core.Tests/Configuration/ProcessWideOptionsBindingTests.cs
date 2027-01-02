@@ -115,7 +115,8 @@ public sealed class ProcessWideOptionsBindingTests {
 
   /// <summary>
   /// #2435: the layouts are registered once however often the pipeline is registered (the binder adds to the dictionary
-  /// it binds), and the startup report that names each type's layout is a hosted service the host starts.
+  /// it binds), and the startup report that names each type's layout is registered as a hosted service, once. That the
+  /// host starts it is tested where hosts are started (SupersedeLayoutStartupReportTests, a component test).
   /// </summary>
   [Test]
   public async Task SupersedingLayouts_AreRegisteredOnce_WithTheStartupReportThatNamesThemAsync() {
@@ -136,7 +137,6 @@ public sealed class ProcessWideOptionsBindingTests {
     await Assert.That(hosted.Count).IsEqualTo(1);
     await Assert.That(hosted[0]).IsTypeOf<Whizbang.Core.Lifecycle.SupersedeLayoutStartupReport>()
       .Because("the startup report names each type's resolved layout, once");
-    await hosted[0].StartAsync(CancellationToken.None);
     await Assert.That(provider.GetRequiredService<Whizbang.Core.Lifecycle.SupersedeLayouts>().UnmatchedKeys)
       .IsEquivalentTo(["MyApp.Documents.EmbeddingUpdated"]);
   }
