@@ -619,7 +619,7 @@ public sealed class InboxHandlerWorkerTests {
       => Task.FromResult<IReadOnlyList<HandlerBatchResult>>([]);
 
     public Task<WorkBatch> ClaimWorkAsync(ClaimWorkRequest request, CancellationToken cancellationToken = default)
-      => Task.FromResult(new WorkBatch { OutboxWork = [], InboxWork = [], PerspectiveWork = [], SyncInquiryResults = null });
+      => Task.FromResult(new WorkBatch { InboxWork = [], PerspectiveWork = [], SyncInquiryResults = null });
 
     public Task<IReadOnlyList<SyncInquiryResult>> ResolveSyncInquiriesAsync(
       IReadOnlyList<SyncInquiry> inquiries, CancellationToken cancellationToken = default)

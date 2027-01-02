@@ -43,6 +43,8 @@ public class CentralErasureNoticeTests {
     public Func<IMessageEnvelope, TransportDestination, string?, Task>? OnPublish { get; set; }
     public Exception? FailPublish { get; set; }
     public Exception? FailSubscribe { get; set; }
+    /// <summary>When set, a subscribe completes it and then waits for its own token, as it does while the datastore is unreachable.</summary>
+    public TaskCompletionSource? HoldSubscribe { get; set; }
     // Thread-safe: a service's worker and the central service's own subscribe at once, and a List lost one of the two adds.
     public ConcurrentQueue<(TransportDestination Destination, SubjectErasureNotice? Notice)> Published { get; } = new();
     public ConcurrentQueue<TransportDestination> Subscriptions { get; } = new();
@@ -68,6 +70,12 @@ public class CentralErasureNoticeTests {
         TransportDestination destination, TransportBatchOptions batchOptions, CancellationToken cancellationToken = default) {
       if (FailSubscribe is { } failure) {
         throw failure;
+      }
+      if (HoldSubscribe is { } waiting) {
+        var pending = new TaskCompletionSource<ISubscription>(TaskCreationOptions.RunContinuationsAsynchronously);
+        _ = cancellationToken.Register(() => pending.TrySetCanceled(cancellationToken));
+        waiting.TrySetResult();
+        return pending.Task;
       }
       Subscriptions.Enqueue(destination);
       return _inner.SubscribeBatchAsync(batchHandler, destination, batchOptions, cancellationToken);
@@ -332,6 +340,25 @@ public class CentralErasureNoticeTests {
     await Assert.That(receivedWhileRunning).IsTrue();
     await Assert.That(receivedWhilePaused).IsFalse();
     await Assert.That(receivedAfterResuming).IsTrue();
+  }
+
+  /// <summary>#2988: a subscribe waits while the datastore is unreachable, and a stop of the run permit does not wait for it.</summary>
+  [Test]
+  public async Task ASubscribeThatIsWaiting_DoesNotHoldUpAStopOfTheRunPermitAsync() {
+    var broker = new Broker { HoldSubscribe = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously) };
+    await using var central = await CentralHost.StartAsync();
+    var (orders, _) = await central.EnrollServiceAsync("orders", more: services => {
+      services.AddWhizbangTransport(_ => broker);
+      services.AddWhizbangRunControl();
+    });
+    var worker = orders.GetRequiredService<SubjectErasureNoticeWorker>();
+    await worker.StartAsync(CancellationToken.None);
+    await broker.HoldSubscribe.Task;
+
+    await orders.GetRequiredService<IWhizbangRunController>().HaltAsync(RunHaltReason.Pause, CancellationToken.None);
+    await worker.StopAsync(CancellationToken.None);
+
+    await Assert.That(worker.IsReceiving).IsFalse();
   }
 
   [Test]

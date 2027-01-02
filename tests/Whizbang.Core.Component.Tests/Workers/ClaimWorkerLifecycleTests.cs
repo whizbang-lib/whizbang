@@ -133,7 +133,6 @@ public class ClaimWorkerLifecycleTests {
       Interlocked.Increment(ref _claimCount);
       ClaimAttempted.TrySetResult();
       return Task.FromResult(new WorkBatch {
-        OutboxWork = [],
         InboxWork = [],
         PerspectiveWork = [],
       });
@@ -170,7 +169,7 @@ public class ClaimWorkerLifecycleTests {
         PerspectiveOnly = perspectiveOnly,
       }),
       logger: NullLogger<ClaimWorker>.Instance,
-      outboxChannel: new WorkChannelWriter(),
+      newWorkSignal: new NewWorkSignal(),
       inboxChannel: new InboxChannelWriter(),
       perspectiveChannel: new PerspectiveChannelWriter(),
       perspectiveDrainChannel: new PerspectiveDrainChannel(),
@@ -178,7 +177,8 @@ public class ClaimWorkerLifecycleTests {
       inboxDrainChannel: new InboxDrainChannel(),
       signalingGate: NullNotifySignalingGate.Instance,
       pinnedPool: NoOpPinnedConnectionPool.Instance,
-      signalBus: bus ?? NullSignalBus.Instance);
+      signalBus: bus ?? NullSignalBus.Instance,
+      publishStrategy: TransportPresentPublishStrategy.Instance);
   }
 
   [Test]

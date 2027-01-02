@@ -21,7 +21,7 @@ namespace Whizbang.Data.EFCore.Postgres.Tests;
 /// <code-under-test>src/Whizbang.Data.Postgres/Migrations/1882_RewindsWithNothingToReplayAreSettled.sql</code-under-test>
 [Category("Integration")]
 [Category("Shard4")]
-public class EmptyRewindSettleSqlTests : EFCoreTestBase {
+public partial class EmptyRewindSettleSqlTests : EFCoreTestBase {
   private const string PERSPECTIVE = "Probe.Orders+Projection";
   private const string OTHER_PERSPECTIVE = "Probe.Invoices+Projection";
   private const string READ_TYPE = "Probe.Contracts.OrderPlaced, Probe.Contracts";

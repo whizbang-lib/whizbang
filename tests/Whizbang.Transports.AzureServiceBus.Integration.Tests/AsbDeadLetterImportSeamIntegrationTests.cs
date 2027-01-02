@@ -267,7 +267,7 @@ public class AsbDeadLetterImportSeamIntegrationTests(ServiceBusEmulatorFixtureSo
     }
 
     public Task<WorkBatch> ClaimWorkAsync(ClaimWorkRequest request, CancellationToken cancellationToken = default) =>
-      Task.FromResult(new WorkBatch { OutboxWork = [], InboxWork = [], PerspectiveWork = [] });
+      Task.FromResult(new WorkBatch { InboxWork = [], PerspectiveWork = [] });
 
     public Task StoreInboxMessagesAsync(InboxMessage[] messages, int partitionCount, CancellationToken cancellationToken = default) =>
       Task.CompletedTask;

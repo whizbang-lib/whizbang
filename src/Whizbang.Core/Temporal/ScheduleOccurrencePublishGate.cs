@@ -26,7 +26,6 @@ namespace Whizbang.Core.Temporal;
 /// <docs>fundamentals/temporal/pre-fire-hook</docs>
 /// <remarks>Constructor.</remarks>
 public sealed partial class ScheduleOccurrencePublishGate(IServiceScopeFactory scopeFactory, ILogger<ScheduleOccurrencePublishGate> logger) : IOccurrencePublishGate {
-  private const short RUN_SKIPPED = 2;
 
   private readonly IServiceScopeFactory _scopeFactory = ArgumentGuard.NotNull(scopeFactory);
   private readonly ILogger<ScheduleOccurrencePublishGate> _logger = ArgumentGuard.NotNull(logger);
@@ -42,6 +41,10 @@ public sealed partial class ScheduleOccurrencePublishGate(IServiceScopeFactory s
     }
 
     using var scope = _scopeFactory.CreateScope();
+    // #3406: the attempt at this occurrence begins here. The completion or failure flush reads the ledger to record, in
+    // the statement that completes or fails the outbox row, what became of it. A host built by hand may register none.
+    var ledger = scope.ServiceProvider.GetService<OccurrenceRunLedger>();
+    ledger?.Begin(context.OccurrenceId);
     var hook = scope.ServiceProvider.GetService<IScheduleFireHook>();
     if (hook is null) {
       return OccurrencePublishDecision.Proceed;   // no hook registered => unchanged behaviour
@@ -60,10 +63,8 @@ public sealed partial class ScheduleOccurrencePublishGate(IServiceScopeFactory s
 
     switch (decision.Action) {
       case FireAction.Skip:
-        if (store is not null) {
-          await store.LogRunAsync(context.ScheduleId, context.OccurrenceId, RUN_SKIPPED,
-            "skipped by pre-fire hook", cancellationToken).ConfigureAwait(false);
-        }
+        await _recordDroppedAsync(ledger, store, context, ScheduleRunStatus.Skipped, "skipped by pre-fire hook", cancellationToken)
+          .ConfigureAwait(false);
         LogSkipped(_logger, context.ScheduleId, context.OccurrenceId);
         return OccurrencePublishDecision.Drop;
 
@@ -73,10 +74,9 @@ public sealed partial class ScheduleOccurrencePublishGate(IServiceScopeFactory s
           _ = await manager.CancelAsync(context.ScheduleId, expectedVersion: null, cancellationToken)
             .ConfigureAwait(false);
         }
-        if (store is not null) {
-          await store.LogRunAsync(context.ScheduleId, context.OccurrenceId, RUN_SKIPPED,
-            "schedule canceled by pre-fire hook", cancellationToken).ConfigureAwait(false);
-        }
+        // #3410: this occurrence is recorded as canceled, as the undelivered ones the cancel above cascaded to are.
+        await _recordDroppedAsync(ledger, store, context, ScheduleRunStatus.Canceled, "schedule canceled by pre-fire hook", cancellationToken)
+          .ConfigureAwait(false);
         LogCanceled(_logger, context.ScheduleId, context.OccurrenceId);
         return OccurrencePublishDecision.Drop;
 
@@ -86,6 +86,8 @@ public sealed partial class ScheduleOccurrencePublishGate(IServiceScopeFactory s
         }
         await store.DeferAsync(context.OccurrenceId, decision.DeferUntil!.Value, cancellationToken)
           .ConfigureAwait(false);
+        // Nothing became of it yet: it stays fired, and its next attempt begins again.
+        ledger?.Forget(context.OccurrenceId);
         LogDeferred(_logger, context.ScheduleId, context.OccurrenceId);
         return OccurrencePublishDecision.Deferred;
 
@@ -96,6 +98,18 @@ public sealed partial class ScheduleOccurrencePublishGate(IServiceScopeFactory s
             .ConfigureAwait(false);
         }
         return OccurrencePublishDecision.Proceed;
+    }
+  }
+
+  // What a hook decided for an occurrence it dropped (#3406). With the ledger, the completion of the dropped row records
+  // it on the occurrence's run row, in that statement; without one (a host built by hand) the store writes it now.
+  private static async ValueTask _recordDroppedAsync(
+      OccurrenceRunLedger? ledger, IScheduleOccurrenceStore? store, ScheduleFireContext context, ScheduleRunStatus status, string note,
+      CancellationToken cancellationToken) {
+    if (ledger is not null) {
+      ledger.Decide(context.OccurrenceId, status, note);
+    } else if (store is not null) {
+      await store.LogRunAsync(context.ScheduleId, context.OccurrenceId, (short)status, note, cancellationToken).ConfigureAwait(false);
     }
   }
 

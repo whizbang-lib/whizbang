@@ -43,6 +43,9 @@ public sealed class InboxDispatchWorkerLeaseKeeperTests {
 
     public void Dispose() => _renewed.Dispose();
 
+    /// <summary>When set, the next renewal ends with it, as a command that timed out does.</summary>
+    public OperationCanceledException? CancelNextRenewal { get; set; }
+
     /// <summary>The ids each renewal asked for, in order.</summary>
     public System.Collections.Concurrent.ConcurrentQueue<Guid[]> Renewed { get; } = new();
 
@@ -52,13 +55,17 @@ public sealed class InboxDispatchWorkerLeaseKeeperTests {
     public Task<IReadOnlyList<Guid>> RenewHeldLeasesAsync(WorkCategory category, Guid instanceId, IReadOnlyList<Guid> ids,
         int leaseSeconds = 300, CancellationToken cancellationToken = default) {
       Renewed.Enqueue([.. ids]);
+      if (CancelNextRenewal is { } canceled) {
+        CancelNextRenewal = null;
+        return Task.FromException<IReadOnlyList<Guid>>(canceled);
+      }
       Interlocked.Increment(ref _renewals);
       _renewed.Release();
       return Task.FromResult<IReadOnlyList<Guid>>([.. ids.Where(HeldElsewhere.ContainsKey)]);
     }
 
     public Task<WorkBatch> ClaimWorkAsync(ClaimWorkRequest request, CancellationToken cancellationToken = default)
-      => Task.FromResult(new WorkBatch { OutboxWork = [], InboxWork = [], PerspectiveWork = [], SyncInquiryResults = null });
+      => Task.FromResult(new WorkBatch { InboxWork = [], PerspectiveWork = [], SyncInquiryResults = null });
     public Task<IReadOnlyList<Whizbang.Core.Perspectives.Sync.SyncInquiryResult>> ResolveSyncInquiriesAsync(
       IReadOnlyList<Whizbang.Core.Perspectives.Sync.SyncInquiry> inquiries, CancellationToken cancellationToken = default)
       => Task.FromResult<IReadOnlyList<Whizbang.Core.Perspectives.Sync.SyncInquiryResult>>([]);
@@ -180,6 +187,28 @@ public sealed class InboxDispatchWorkerLeaseKeeperTests {
       .Because("another instance re-claimed the row, so this instance stopped holding it and does not renew it again (#1852)");
     await Assert.That(writer.IsInFlight(lost.MessageId)).IsFalse();
     await Assert.That(writer.IsInFlight(kept.MessageId)).IsTrue();
+  }
+
+  /// <summary>
+  /// #3445: a renewal that ends canceled with no stop is a failed renewal. Taken for the stop, it ended the keeper, and
+  /// every row this instance held from then on lost its lease.
+  /// </summary>
+  [Test]
+  public async Task Keeper_ARenewalCanceledWithoutAStop_IsTriedAgainOnTheNextTickAsync() {
+    var time = new FakeTimeProvider(new DateTimeOffset(2026, 1, 1, 0, 0, 0, TimeSpan.Zero));
+    var writer = new InboxChannelWriter(time);
+    using var coordinator = new RenewSignalingCoordinator { CancelNextRenewal = new OperationCanceledException("the command timed out") };
+    await writer.WriteAsync(_heldRow());
+    time.Advance(_halfLease);
+    var worker = _worker(writer, coordinator, time, renewalEnabled: true);
+
+    await worker.StartAsync(CancellationToken.None);
+    // Only a renewal that was made signals, so this is the one after the canceled one.
+    await FakeClockPump.StepUntilAsync(time, Task.WhenAny(coordinator.WaitForRenewalAsync(), worker.ExecuteTask!), TimeSpan.FromSeconds(10));
+    await worker.StopAsync(CancellationToken.None);
+
+    await Assert.That(coordinator.Renewals).IsGreaterThanOrEqualTo(1);
+    await Assert.That(worker.ExecuteTask!.IsFaulted).IsFalse();
   }
 
   [Test]

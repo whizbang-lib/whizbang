@@ -65,7 +65,7 @@ public sealed class RunPermitAuditTests {
 
   /// <summary>Finishes, flushes or keeps alive the work this instance already holds; it takes none.</summary>
   private static readonly HashSet<string> _finishesHeldWork = new(StringComparer.Ordinal) {
-    "OutboxDrainWorker", "InboxDrainWorker", "PerspectiveWorker", "InboxDispatchWorker", "OutboxPublishWorker",
+    "OutboxDrainWorker", "InboxDrainWorker", "PerspectiveWorker", "InboxDispatchWorker",
     "InboxHandlerWorker", "OutboxCompletionFlushWorker", "PerspectiveCompletionFlushWorker", "FailureFlushWorker",
     "LeaseRenewalWorker", "BatchStrategyShutdownFlush",
     // Hands over the partitions this instance owns once their work in hand is done (#2557).
@@ -85,6 +85,9 @@ public sealed class RunPermitAuditTests {
     "RecentlyProcessedEventCacheSweepWorker", "InProcessTrackerSweepWorker", "HealthCheckPublisherHostedService",
     // Reads and logs this instance's own assignment (#2595); it takes no work.
     "InstanceAssignmentMonitor",
+    // Probes whether the datastore answers (#2988); it takes no work, and it goes on through a stand-down and a pause so
+    // the instance still learns that its datastore is lost or back.
+    "DatastoreConnectionMonitor",
     // Counts what cleanup has left on one instance per window; it reads and never deletes (#2289).
     "PendingReclamationSampler",
     // Wakes, registrations and checks: each wakes or configures a worker above, which obeys the permit itself.

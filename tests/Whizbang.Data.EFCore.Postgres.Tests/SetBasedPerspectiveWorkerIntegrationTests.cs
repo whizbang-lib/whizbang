@@ -323,7 +323,7 @@ public partial class SetBasedPerspectiveWorkerIntegrationTests : EFCoreTestBase 
         MaxStreamsPerBatch = claimBatch,
       }),
       logger: NullLogger<ClaimWorker>.Instance,
-      outboxChannel: new WorkChannelWriter(),
+      newWorkSignal: new NewWorkSignal(),
       inboxChannel: new InboxChannelWriter(),
       perspectiveChannel: new CountingWorkChannel(harness.ChannelWriter, handedOff),
       perspectiveDrainChannel: new CountingDrainChannel(harness.DrainChannel, handedOff),
@@ -331,7 +331,8 @@ public partial class SetBasedPerspectiveWorkerIntegrationTests : EFCoreTestBase 
       inboxDrainChannel: new InboxDrainChannel(),
       signalingGate: NullNotifySignalingGate.Instance,
       pinnedPool: NoOpPinnedConnectionPool.Instance,
-      signalBus: NullSignalBus.Instance);
+      signalBus: NullSignalBus.Instance,
+      publishStrategy: TransportPresentPublishStrategy.Instance);
 
     // One consumer loop, so the first batch the worker reads is everything the claim loop handed it.
     var workerOptions = new PerspectiveWorkerOptions {
@@ -358,7 +359,6 @@ public partial class SetBasedPerspectiveWorkerIntegrationTests : EFCoreTestBase 
       streamLockOptions: Options.Create(new PerspectiveStreamLockOptions()),
       streamAffinityOptions: Options.Create(new PerspectiveStreamAffinityOptions()),
       processedEventCacheObserver: NullProcessedEventCacheObserver.Instance,
-      workChannelWriter: new WorkChannelWriter(),
       rewindOptions: Options.Create(new PerspectiveRewindOptions()),
       perspectiveChannelWriter: harness.ChannelWriter,
       perspectiveCompletionChannel: completionOverride ?? completion,

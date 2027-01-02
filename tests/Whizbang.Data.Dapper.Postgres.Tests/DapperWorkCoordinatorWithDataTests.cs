@@ -395,8 +395,8 @@ public class DapperWorkCoordinatorWithDataTests : PostgresTestBase {
       "INSERT INTO wh_service_instances (instance_id, service_name, host_name, process_id, last_heartbeat_at, started_at) VALUES (@i, 'test', 'test-host', 1, NOW(), NOW())",
       new { i = instanceId });
 
-    // This coordinator claims perspective streams only and refuses the inbox rows it leased, after the claim committed
-    await Assert.That(async () => await c.ClaimWorkAsync(new ClaimWorkRequest(instanceId, "test", "test-host", 1, PartitionCount: 1))).Throws<NotImplementedException>();
+    var batch = await c.ClaimWorkAsync(new ClaimWorkRequest(instanceId, "test", "test-host", 1, PartitionCount: 1));
+    await Assert.That(batch.InboxStreamIds).IsEquivalentTo([streamId]).Because("the claim returns the inbox stream it leased (#3399)");
     await conn.ExecuteAsync("UPDATE wh_inbox_state SET chain_emitted_at = NOW() WHERE message_id = @m", new { m = msgId });
     var claimed = await c.FetchInboxBatchAsync([streamId], instanceId, maxPerStream: 10);
     await conn.ExecuteAsync("UPDATE wh_inbox_state SET derivation_scheme = NULL WHERE message_id = @m", new { m = msgId });

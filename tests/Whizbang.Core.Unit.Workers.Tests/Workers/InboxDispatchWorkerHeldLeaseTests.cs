@@ -254,10 +254,28 @@ public sealed class InboxDispatchWorkerHeldLeaseTests {
       .IsTrue();
   }
 
+  /// <summary>#3445: a release canceled by the stop ends the keeper; the leases lapse and the next owner takes the rows.</summary>
   [Test]
-  public async Task Keeper_ReleaseFailure_IsLoggedWithWhatItCosts_NotThrownAsync() {
+  public async Task Keeper_ReleaseCanceledByTheStop_IsNotAFailureAsync() {
     var (h, writer, coordinator) = _harness(maxRenewals: 0);
-    coordinator.ReleaseFailure = new InvalidOperationException("connection reset");
+    using var stopping = new CancellationTokenSource();
+    await stopping.CancelAsync();
+    coordinator.ReleaseFailure = new OperationCanceledException(stopping.Token);
+    await writer.WriteAsync(InboxDispatchUnitHarness.Work());
+    h.Time.Advance(_halfLease);
+
+    await Assert.That(async () => await h.Worker.RenewHeldLeasesOnceAsync(stopping.Token)).Throws<OperationCanceledException>();
+
+    await Assert.That(h.Logs.Any(l => l.Message.Contains("could not release", StringComparison.Ordinal))).IsFalse();
+  }
+
+  [Test]
+  [Arguments(false)]
+  [Arguments(true)]
+  public async Task Keeper_ReleaseFailure_IsLoggedWithWhatItCosts_NotThrownAsync(bool canceledWithoutAStop) {
+    var (h, writer, coordinator) = _harness(maxRenewals: 0);
+    coordinator.ReleaseFailure = canceledWithoutAStop
+      ? new OperationCanceledException("the command timed out") : new InvalidOperationException("connection reset");
     await writer.WriteAsync(InboxDispatchUnitHarness.Work());
     h.Time.Advance(_halfLease);
 

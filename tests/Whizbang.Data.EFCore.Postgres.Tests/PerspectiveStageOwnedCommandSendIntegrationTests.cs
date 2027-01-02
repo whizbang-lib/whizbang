@@ -175,7 +175,7 @@ public class PerspectiveStageOwnedCommandSendIntegrationTests : EFCoreTestBase {
       new ScopedWorkCoordinatorStrategy(
         coordinator: sp.GetRequiredService<IWorkCoordinator>(),
         instanceProvider: sp.GetRequiredService<IServiceInstanceProvider>(),
-        workChannelWriter: null,
+        newWorkSignal: null,
         options: new WorkCoordinatorOptions { LeaseSeconds = 30, AbandonStaleInstanceThresholdSeconds = 300, PartitionCount = 4 },
         logger: sp.GetRequiredService<ILogger<ScopedWorkCoordinatorStrategy>>(),
         inboxChannelWriter: new InboxChannelWriter(), detachedWork: new DetachedLifecycleWork()));
@@ -209,7 +209,7 @@ public class PerspectiveStageOwnedCommandSendIntegrationTests : EFCoreTestBase {
         MaxStreamsPerBatch = 100,
       }),
       logger: NullLogger<ClaimWorker>.Instance,
-      outboxChannel: new WorkChannelWriter(),
+      newWorkSignal: new NewWorkSignal(),
       inboxChannel: new InboxChannelWriter(),
       perspectiveChannel: harness.ChannelWriter,
       perspectiveDrainChannel: harness.DrainChannel,
@@ -217,7 +217,8 @@ public class PerspectiveStageOwnedCommandSendIntegrationTests : EFCoreTestBase {
       inboxDrainChannel: new InboxDrainChannel(),
       signalingGate: NullNotifySignalingGate.Instance,
       pinnedPool: NoOpPinnedConnectionPool.Instance,
-      signalBus: NullSignalBus.Instance);
+      signalBus: NullSignalBus.Instance,
+      publishStrategy: TransportPresentPublishStrategy.Instance);
 
     var workerOptions = new PerspectiveWorkerOptions { MaxConcurrentDrainConsumers = 1 };
     var perspectiveWorker = new PerspectiveWorker(
@@ -235,7 +236,6 @@ public class PerspectiveStageOwnedCommandSendIntegrationTests : EFCoreTestBase {
       streamLockOptions: Options.Create(new PerspectiveStreamLockOptions()),
       streamAffinityOptions: Options.Create(new PerspectiveStreamAffinityOptions()),
       processedEventCacheObserver: NullProcessedEventCacheObserver.Instance,
-      workChannelWriter: new WorkChannelWriter(),
       rewindOptions: Options.Create(new PerspectiveRewindOptions()),
       perspectiveChannelWriter: harness.ChannelWriter,
       perspectiveCompletionChannel: new WriteThroughCompletionChannel(scopeFactory),

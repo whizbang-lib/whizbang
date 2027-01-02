@@ -349,7 +349,7 @@ internal sealed class ProtectedDrainWorkers : IAsyncDisposable {
         MaxStreamsPerBatch = 100,
       }),
       logger: NullLogger<ClaimWorker>.Instance,
-      outboxChannel: new WorkChannelWriter(),
+      newWorkSignal: new NewWorkSignal(),
       inboxChannel: new InboxChannelWriter(),
       perspectiveChannel: harness.ChannelWriter,
       perspectiveDrainChannel: harness.DrainChannel,
@@ -357,7 +357,8 @@ internal sealed class ProtectedDrainWorkers : IAsyncDisposable {
       inboxDrainChannel: new InboxDrainChannel(),
       signalingGate: NullNotifySignalingGate.Instance,
       pinnedPool: NoOpPinnedConnectionPool.Instance,
-      signalBus: NullSignalBus.Instance);
+      signalBus: NullSignalBus.Instance,
+      publishStrategy: TransportPresentPublishStrategy.Instance);
     var workerOptions = new PerspectiveWorkerOptions { MaxPerspectiveEventAttempts = 3, MaxConcurrentDrainConsumers = 1 };
     var perspectiveWorker = new PerspectiveWorker(
       instanceProvider: Instance,
@@ -374,7 +375,6 @@ internal sealed class ProtectedDrainWorkers : IAsyncDisposable {
       streamLockOptions: Options.Create(new PerspectiveStreamLockOptions()),
       streamAffinityOptions: Options.Create(new PerspectiveStreamAffinityOptions()),
       processedEventCacheObserver: NullProcessedEventCacheObserver.Instance,
-      workChannelWriter: new WorkChannelWriter(),
       rewindOptions: Options.Create(new PerspectiveRewindOptions()),
       perspectiveChannelWriter: harness.ChannelWriter,
       perspectiveCompletionChannel: new WriteThroughCompletionChannel(scopeFactory),

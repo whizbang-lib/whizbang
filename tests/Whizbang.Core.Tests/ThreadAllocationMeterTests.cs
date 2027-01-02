@@ -280,6 +280,26 @@ public class ThreadAllocationMeterTests {
       .Because("this assembly's project sets DisableDynamicEngine, so no resolver is compiled while a call is counted");
   }
 
+  // While a background collection runs, the runtime's count of a thread's allocations drifts: 8 to 72 bytes were added
+  // to one call in some 32,000 that each allocated the same plain arrays, with no collection counted around it (#3428).
+  // The meter refuses to count in a process that may run one.
+  [Test]
+  public async Task WithBackgroundCollectionsOn_TheMeterRefusesToCount_WithoutCallingAsync() {
+    var meter = new FakeRuntime { BackgroundCollectionsOff = false };
+    var calls = 0;
+
+    await Assert.That(() => ThreadAllocationMeter.AllocatedBy(() => calls++, TIMES, meter.Runtime))
+      .Throws<InvalidOperationException>()
+      .WithMessageContaining("ConcurrentGarbageCollection");
+    await Assert.That(calls).IsEqualTo(0);
+  }
+
+  [Test]
+  public async Task TheProcess_RunsWithBackgroundCollectionsOffAsync() {
+    await Assert.That(MeterRuntime.Real.BackgroundCollectionsOff()).IsTrue()
+      .Because("this assembly's project turns concurrent collection off, so the thread's allocation count is exact while a call is counted");
+  }
+
   [Test]
   public async Task ThisTest_RunsAlone_AndNoTestContextIsNotAloneAsync() {
     await Assert.That(MeterRuntime.Real.RunsAlone()).IsTrue().Because("the class carries [NotInParallel] with no key");
@@ -545,6 +565,7 @@ public class ThreadAllocationMeterTests {
         () => RunsAlone,
         () => ResolverCompilationOff,
         () => TieredCompilationOff,
+        () => BackgroundCollectionsOff,
         () => {
           Events.Add("count");
           if (FirstAllocationReadCompiles && !_allocationReadCompiled) {
@@ -597,6 +618,8 @@ public class ThreadAllocationMeterTests {
     public bool RunsAlone { get; init; } = true;
 
     public bool ResolverCompilationOff { get; init; } = true;
+
+    public bool BackgroundCollectionsOff { get; init; } = true;
 
     /// <summary>The hold starts with a collection of its own, as the runtime's may.</summary>
     public bool HoldCollects { get; init; }

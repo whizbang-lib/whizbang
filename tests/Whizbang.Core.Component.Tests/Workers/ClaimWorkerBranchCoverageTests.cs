@@ -201,7 +201,6 @@ public class ClaimWorkerBranchCoverageTests {
     var unfolded = (Guid)TrackedGuid.New();
     // The claim lists the folded stream FIRST, so only the adjusted numbers can put it second.
     var batch = new WorkBatch {
-      OutboxWork = [],
       InboxWork = [],
       PerspectiveWork = [],
       InboxStreamIds = [folded, unfolded],
@@ -226,14 +225,13 @@ public class ClaimWorkerBranchCoverageTests {
   private static Func<int, WorkBatch> _edgeScript() {
     var fresh = (Guid)TrackedGuid.New();
     return call => new WorkBatch {
-      OutboxWork = [],
       InboxWork = [],
       PerspectiveWork = [],
       OutboxStreamIds = call == 2 ? [fresh] : [],
     };
   }
 
-  private static WorkBatch _emptyBatch() => new() { OutboxWork = [], InboxWork = [], PerspectiveWork = [] };
+  private static WorkBatch _emptyBatch() => new() { InboxWork = [], PerspectiveWork = [] };
 
   private static TaskCompletionSource _judgement(SignalBusLivenessState liveness) {
     var judged = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -251,7 +249,7 @@ public class ClaimWorkerBranchCoverageTests {
       notificationListener: new NoOpWorkNotificationListener(),
       options: options,
       logger: NullLogger<ClaimWorker>.Instance,
-      outboxChannel: new WorkChannelWriter(),
+      newWorkSignal: new NewWorkSignal(),
       inboxChannel: new InboxChannelWriter(),
       perspectiveChannel: new PerspectiveChannelWriter(),
       perspectiveDrainChannel: new PerspectiveDrainChannel(),
@@ -259,7 +257,8 @@ public class ClaimWorkerBranchCoverageTests {
       inboxDrainChannel: new InboxDrainChannel(),
       signalingGate: NullNotifySignalingGate.Instance,
       pinnedPool: NoOpPinnedConnectionPool.Instance,
-      signalBus: NullSignalBus.Instance);
+      signalBus: NullSignalBus.Instance,
+      publishStrategy: TransportPresentPublishStrategy.Instance);
   }
 
   private static WorkerHarness _startWorker(
@@ -290,7 +289,7 @@ public class ClaimWorkerBranchCoverageTests {
       notificationListener: listener,
       options: Options.Create(options),
       logger: logger ?? NullLogger<ClaimWorker>.Instance,
-      outboxChannel: new WorkChannelWriter(),
+      newWorkSignal: new NewWorkSignal(),
       inboxChannel: new InboxChannelWriter(),
       perspectiveChannel: new PerspectiveChannelWriter(),
       perspectiveDrainChannel: perspectiveDrainChannel ?? new PerspectiveDrainChannel(),
@@ -299,6 +298,7 @@ public class ClaimWorkerBranchCoverageTests {
       signalingGate: new AvailableGate(),
       pinnedPool: NoOpPinnedConnectionPool.Instance,
       signalBus: signalBus,
+      publishStrategy: TransportPresentPublishStrategy.Instance,
       busLiveness: busLiveness,
       priorityHooks: priorityHooks);
     var cts = new CancellationTokenSource();

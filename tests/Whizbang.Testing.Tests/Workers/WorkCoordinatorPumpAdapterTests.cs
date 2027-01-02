@@ -46,7 +46,6 @@ public class WorkCoordinatorPumpAdapterTests {
     var coordinator = new ScriptedWorkCoordinator(_ => {
       cts.Cancel();
       return new WorkBatch {
-        OutboxWork = [],
         InboxWork = [],
         PerspectiveWork = [_work()]
       };
@@ -72,7 +71,6 @@ public class WorkCoordinatorPumpAdapterTests {
         throw new OperationCanceledException("second claim aborted");
       }
       return new WorkBatch {
-        OutboxWork = [],
         InboxWork = [],
         PerspectiveWork = [work],
         PerspectiveStreamIds = [streamId]

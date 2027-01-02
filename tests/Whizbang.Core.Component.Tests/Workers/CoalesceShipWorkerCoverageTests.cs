@@ -41,26 +41,38 @@ public class CoalesceShipWorkerCoverageTests {
   }
 
   /// <summary>A coordinator whose recovery succeeds and whose first tick is canceled mid-call.</summary>
-  private sealed class CanceledOnTickCoordinator : NoOpWorkCoordinator, IWorkCoordinator {
+  private sealed class CanceledOnTickCoordinator(Action? onFirstTick = null) : NoOpWorkCoordinator, IWorkCoordinator {
     private int _statsCalls;
     public int StatsCalls => Volatile.Read(ref _statsCalls);
+    public TaskCompletionSource SecondTick { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
     public Task<int> ReleaseMaturedCoalesceAsync(string group, CancellationToken cancellationToken = default) =>
       Task.FromResult(0);
 
     public Task<IReadOnlyList<CoalesceGroupStats>> GetPendingCoalesceGroupStatsAsync(CancellationToken cancellationToken = default) {
-      Interlocked.Increment(ref _statsCalls);
-      throw new OperationCanceledException("shutdown during a tick");
+      if (Interlocked.Increment(ref _statsCalls) == 1) {
+        onFirstTick?.Invoke();
+      } else {
+        SecondTick.TrySetResult();
+      }
+      throw new OperationCanceledException("canceled during a tick");
     }
   }
 
   /// <summary>A coordinator whose <c>ReleaseMaturedCoalesceAsync</c> throws instead of releasing.</summary>
-  private sealed class CanceledOnReleaseCoordinator : NoOpWorkCoordinator, IWorkCoordinator {
+  private sealed class CanceledOnReleaseCoordinator(Action? onRelease = null) : NoOpWorkCoordinator, IWorkCoordinator {
     public int ReleaseCalls { get; private set; }
+    public TaskCompletionSource FirstTick { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+    public Task<IReadOnlyList<CoalesceGroupStats>> GetPendingCoalesceGroupStatsAsync(CancellationToken cancellationToken = default) {
+      FirstTick.TrySetResult();
+      return Task.FromResult<IReadOnlyList<CoalesceGroupStats>>([]);
+    }
 
     public Task<int> ReleaseMaturedCoalesceAsync(string group, CancellationToken cancellationToken = default) {
       ReleaseCalls++;
-      throw new OperationCanceledException("shutdown during startup recovery");
+      onRelease?.Invoke();
+      throw new OperationCanceledException("canceled during startup recovery");
     }
   }
 
@@ -103,10 +115,10 @@ public class CoalesceShipWorkerCoverageTests {
   [Timeout(30000)]
   public async Task ExecuteAsync_StartupRecoveryCanceled_ReturnsWithoutFaultingAsync(CancellationToken testToken) {
     var time = new FakeTimeProvider(_testNow);
-    var coordinator = new CanceledOnReleaseCoordinator();
+    using var cts = new CancellationTokenSource();
+    var coordinator = new CanceledOnReleaseCoordinator(cts.Cancel);
     var worker = _buildWorker(coordinator, _oneGroupResolver(time), time);
 
-    using var cts = new CancellationTokenSource();
     await worker.StartAsync(cts.Token);
     var executeTask = worker.ExecuteTask;
     await executeTask!.WaitAsync(TimeSpan.FromSeconds(5), testToken).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
@@ -130,10 +142,10 @@ public class CoalesceShipWorkerCoverageTests {
   [Timeout(30000)]
   public async Task ExecuteAsync_TickCanceled_ExitsTheLoopWithoutAnotherTickAsync(CancellationToken testToken) {
     var time = new FakeTimeProvider(_testNow);
-    var coordinator = new CanceledOnTickCoordinator();
+    using var cts = new CancellationTokenSource();
+    var coordinator = new CanceledOnTickCoordinator(cts.Cancel);
     var worker = _buildWorker(coordinator, _oneGroupResolver(time), time);
 
-    using var cts = new CancellationTokenSource();
     await worker.StartAsync(cts.Token);
     var executeTask = worker.ExecuteTask;
     await executeTask!.WaitAsync(testToken).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
@@ -143,6 +155,47 @@ public class CoalesceShipWorkerCoverageTests {
       .Because("a canceled tick must end the loop quietly, never as a fault that reads as a crash on shutdown");
     await Assert.That(coordinator.StatsCalls).IsEqualTo(1)
       .Because("the loop must stop at the canceled tick rather than run another one");
+  }
+
+  /// <summary>
+  /// #3445: a cancellation that is not the stop's (a command that timed out) costs the recovery or the tick it ended, not
+  /// the shipper: coalesced messages would otherwise wait for a restart.
+  /// </summary>
+  [Test]
+  [Timeout(30000)]
+  public async Task ExecuteAsync_ACancellationThatIsNotTheStop_CostsTheRecoveryOrTheTick_NotTheLoopAsync(CancellationToken testToken) {
+    var time = new FakeTimeProvider(_testNow);
+    var recovery = new CanceledOnReleaseCoordinator();
+    var tick = new CanceledOnTickCoordinator();
+    using var recovering = _buildWorker(recovery, _oneGroupResolver(time), time);
+    using var ticking = _buildWorker(tick, _oneGroupResolver(time), time);
+
+    await recovering.StartAsync(testToken);
+    await Task.WhenAny(recovery.FirstTick.Task, recovering.ExecuteTask!);
+    await ticking.StartAsync(testToken);
+    await FakeClockPump.StepUntilAsync(time, Task.WhenAny(tick.SecondTick.Task, ticking.ExecuteTask!), TimeSpan.FromSeconds(1));
+    var ended = recovering.ExecuteTask!.IsCompleted || ticking.ExecuteTask!.IsCompleted;
+    await recovering.StopAsync(CancellationToken.None);
+    await ticking.StopAsync(CancellationToken.None);
+
+    await Assert.That(ended).IsFalse();
+    await Assert.That(recovery.FirstTick.Task.IsCompleted).IsTrue();
+    await Assert.That(tick.SecondTick.Task.IsCompleted).IsTrue();
+  }
+
+  /// <summary>The run permit's own stop still ends the loop, although the host's stopping token is not canceled (#2045).</summary>
+  [Test]
+  [Timeout(30000)]
+  public async Task ExecuteAsync_AStoppedRunPermit_EndsTheLoopAsync(CancellationToken testToken) {
+    var time = new FakeTimeProvider(_testNow);
+    var permit = new Whizbang.Core.RunControl.WhizbangRunPermit();
+    await permit.ChangeAsync(Whizbang.Core.RunControl.RunState.Stopped, testToken);
+    using var worker = _buildWorker(new NoOpWorkCoordinator(), _oneGroupResolver(time), time, permit: permit);
+
+    await worker.StartAsync(testToken);
+    await worker.ExecuteTask!.WaitAsync(testToken);
+
+    await Assert.That(worker.ExecuteTask.IsCompletedSuccessfully).IsTrue();
   }
 
   // ── Release-backstop logging: both call sites ───────────────────────────
@@ -232,7 +285,8 @@ public class CoalesceShipWorkerCoverageTests {
       IWorkCoordinator coordinator,
       CoalesceGroupResolver? resolver,
       FakeTimeProvider time,
-      ILogger<CoalesceShipWorker>? logger = null) {
+      ILogger<CoalesceShipWorker>? logger = null,
+      Whizbang.Core.RunControl.WhizbangRunPermit? permit = null) {
     var services = new ServiceCollection();
     services.AddSingleton<IWorkCoordinator>(coordinator);
     services.AddSingleton<IEnvelopeSerializer>(new EnvelopeSerializer(
@@ -246,6 +300,7 @@ public class CoalesceShipWorkerCoverageTests {
       logger: logger ?? NullLogger<CoalesceShipWorker>.Instance,
       compositeFactory: new CompositeFactory(),
       coalesceResolver: resolver,
-      timeProvider: time);
+      timeProvider: time,
+      runPermit: permit);
   }
 }

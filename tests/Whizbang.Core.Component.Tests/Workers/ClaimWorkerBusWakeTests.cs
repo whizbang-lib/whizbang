@@ -48,7 +48,7 @@ public class ClaimWorkerBusWakeTests {
       var c = Interlocked.Increment(ref _count);
       if (c == 1) { FirstCall.TrySetResult(); }
       if (c == 2) { SecondCall.TrySetResult(); }
-      return Task.FromResult(new WorkBatch { OutboxWork = [], InboxWork = [], PerspectiveWork = [] });
+      return Task.FromResult(new WorkBatch { InboxWork = [], PerspectiveWork = [] });
     }
     private int _count;
 
@@ -83,7 +83,7 @@ public class ClaimWorkerBusWakeTests {
         PollingMaxIntervalMilliseconds = pollingMaxIntervalMilliseconds
       }),
       logger: NullLogger<ClaimWorker>.Instance,
-      outboxChannel: new WorkChannelWriter(),
+      newWorkSignal: new NewWorkSignal(),
       inboxChannel: new InboxChannelWriter(),
       perspectiveChannel: new PerspectiveChannelWriter(),
       perspectiveDrainChannel: new PerspectiveDrainChannel(),
@@ -91,7 +91,8 @@ public class ClaimWorkerBusWakeTests {
       inboxDrainChannel: new InboxDrainChannel(),
       signalingGate: NullNotifySignalingGate.Instance,
       pinnedPool: NoOpPinnedConnectionPool.Instance,
-      signalBus: bus);
+      signalBus: bus,
+      publishStrategy: TransportPresentPublishStrategy.Instance);
     return (worker, coord, bus, new CancellationTokenSource(TimeSpan.FromSeconds(15)));
   }
 

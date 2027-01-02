@@ -30,13 +30,21 @@ namespace Whizbang.Core.Workers;
 /// semantics (one drainer task per stream_id at a time).
 /// </para>
 /// <para>
-/// Replaces the body-on-poller path of <c>OutboxPublishWorker</c>. Lifecycle hooks
+/// The only outbox publish path: the channel-based publisher it replaced is removed (#3397). Lifecycle hooks
 /// (PreOutboxDetached/Inline, PostOutboxDetached/Inline) and security context propagation are
-/// fired around each publish — mirrors the legacy publisher's pattern and the sibling
-/// <see cref="InboxDispatchWorker"/>. Optional dependencies (deserializer + receptor registry):
+/// fired around each publish, as the sibling <see cref="InboxDispatchWorker"/> does for the inbox.
+/// Optional dependencies (deserializer + receptor registry):
 /// when absent, lifecycle invocation no-ops and the worker degrades to publish-and-complete.
 /// Skipped entirely for event-store-only messages (null destination) — those rows exist for
 /// event store persistence and don't transit transport.
+/// </para>
+/// <para>
+/// On a host with no transport (the registered <see cref="IMessagePublishStrategy"/> reports
+/// <see cref="IMessagePublishStrategy.IsConfigured"/> false) the worker still runs (#3408): every row with no
+/// destination is local to it, so a schedule occurrence is delivered here, its only delivery, and any other such row is
+/// completed with nothing sent, as a transport's strategy completes it. A row that has a destination is left as it was
+/// found and holds back nothing behind it on its stream.
+/// <see cref="OutboxDrainWorkerOptions.Enabled"/> set to false is what turns the worker off.
 /// </para>
 /// </remarks>
 /// <docs>fundamentals/work-coordinator/per-stream-drain</docs>
@@ -86,6 +94,8 @@ public sealed partial class OutboxDrainWorker : BackgroundService {
   /// deferral recorded here reports no failure.
   /// </summary>
   private readonly ConcurrentDictionary<Guid, byte> _failedStreams = new();
+  // #3364: occurrences whose delivery failed here, so a fetch of the same attempt before its failure lands delivers nothing
+  private readonly FailedDeliveryMemo _failedDeliveries = new();
   private readonly JsonSerializerOptions _jsonOptions;
   private readonly ILogger<OutboxDrainWorker> _logger;
   private readonly DatabaseFailureEscalation _databaseFailures;
@@ -104,19 +114,21 @@ public sealed partial class OutboxDrainWorker : BackgroundService {
   private readonly Whizbang.Core.Observability.DeadLetterMetrics? _dlqMetrics;
   // #1558: the lease a held row's renewal extends it by, while the transport reports not ready.
   private readonly int _holdLeaseSeconds;
+  // #3408: no transport is registered. The drain then handles only what needs none, the rows with no destination, and
+  // leaves every row that has one as it found it (_leftForATransport).
+  private readonly bool _noTransport;
   // Slice 26.6b: cached local service identity from wh_service_config; resolved once
   // on first drain and reused for envelope publish-time
   // injection. Guid.Empty until resolved.
   private Guid _localServiceId;
   // Idle-state tracking for fixture cleanup-between-tests coordination. Mirrors the
-  // OutboxPublishWorker / PerspectiveWorker contract so fixtures can wait deterministically
+  // PerspectiveWorker contract so fixtures can wait deterministically
   // for the drain pipeline to quiesce before truncating tables.
   private volatile bool _isIdle = true;
 
   /// <summary>
   /// True when the worker is currently between batches with no pending stream_ids to drain.
-  /// Mirrors <see cref="OutboxPublishWorker.IsIdle"/> so fixtures that previously polled the
-  /// legacy publisher keep working against the drain-worker path.
+  /// Fixtures read it to know the outbox publish path has quiesced.
   /// </summary>
   /// <docs>fundamentals/work-coordinator/per-stream-drain</docs>
   public bool IsIdle => _isIdle;
@@ -136,11 +148,9 @@ public sealed partial class OutboxDrainWorker : BackgroundService {
 
   /// <summary>
   /// Fired once per successful transport publish (after <see cref="IMessagePublishStrategy.PublishAsync"/>
-  /// returns <c>Success = true</c>, before the completion is enqueued). Mirrors
-  /// <c>OutboxPublishWorker.OnOutboxMessagePublished</c> so integration test fixtures that
-  /// previously listened on the legacy worker keep working when the drain-worker path is
-  /// the active publisher. Public hook by design: production code can wire post-publish
-  /// observability or test fixtures can wire deterministic completion signals.
+  /// returns <c>Success = true</c>, before the completion is enqueued). Public hook by design:
+  /// production code can wire post-publish observability or test fixtures can wire deterministic
+  /// completion signals.
   /// </summary>
   /// <docs>fundamentals/work-coordinator/per-stream-drain</docs>
   public event OutboxMessagePublishedHandler? OnOutboxMessagePublished;
@@ -251,6 +261,7 @@ public sealed partial class OutboxDrainWorker : BackgroundService {
       nameof(OutboxDrainWorker), databaseFailureEscalation ?? new DatabaseFailureEscalationOptions(),
       timeProvider ?? TimeProvider.System, logger);
     _publishStrategy = publishStrategy;
+    _noTransport = !publishStrategy.IsConfigured;
     _lifecycleMessageDeserializer = lifecycleMessageDeserializer;
     _receptorRegistry = receptorRegistry;
     _runtimeReceptorRegistry = runtimeReceptorRegistry;
@@ -266,12 +277,16 @@ public sealed partial class OutboxDrainWorker : BackgroundService {
   protected override async Task ExecuteAsync(CancellationToken stoppingToken) {
     LogStarted(_logger, _options.MaxPerStream);
 
-    if (!_options.Enabled || !_publishStrategy.IsConfigured) {
-      if (!_publishStrategy.IsConfigured) { LogNoTransportRegistered(_logger); }
+    if (!_options.Enabled) {
       LogDisabled(_logger);
       try { await Task.Delay(Timeout.Infinite, stoppingToken); } catch (OperationCanceledException) { /* stopping is the normal way out of this wait */ }
       LogStopped(_logger);
       return;
+    }
+    if (_noTransport) {
+      // #3408: the worker still runs. A row with no destination needs no transport: an occurrence is delivered here
+      // and any other is completed; every row that has a destination is left as it is.
+      LogNoTransportRegistered(_logger);
     }
 
     // Slice 26.6b: resolve local service identity once for the worker lifetime. Used
@@ -282,7 +297,7 @@ public sealed partial class OutboxDrainWorker : BackgroundService {
       await using var initScope = _scopeFactory.CreateAsyncScope();
       var initCoordinator = initScope.ServiceProvider.GetRequiredService<IWorkCoordinator>();
       _localServiceId = await initCoordinator.GetLocalServiceIdAsync(stoppingToken);
-    } catch (OperationCanceledException) {
+    } catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested) {
       return;
     } catch (Exception ex) {
       // Best-effort: leave _localServiceId at Guid.Empty if the lookup fails. Downstream
@@ -317,7 +332,8 @@ public sealed partial class OutboxDrainWorker : BackgroundService {
           // (see _drainStreamBatchAsync) — that concurrency is a separate, still-required fix.
           var distinctStreams = new HashSet<Guid>(batch);
           if (distinctStreams.Count > 0) {
-            if (await _publishStrategy.IsReadyAsync(stoppingToken)) {
+            // #3408: with no transport there is no readiness to wait on; the pass sends nothing.
+            if (_noTransport || await _publishStrategy.IsReadyAsync(stoppingToken)) {
               _publishedThrough.Clear();
               _failedStreams.Clear();
               await _drainStreamBatchAsync([.. distinctStreams], stoppingToken);
@@ -454,8 +470,9 @@ public sealed partial class OutboxDrainWorker : BackgroundService {
       try {
         using var scope = _scopeFactory.CreateScope();
         var coordinator = scope.ServiceProvider.GetRequiredService<IWorkCoordinator>();
+        // #3426: the store is told whether this instance has a transport; with none, a row that needs one is no gate.
         rowsRaw = await coordinator.FetchOutboxBatchAsync(
-          streamIds, _instanceProvider.InstanceId, _options.MaxPerStream, _byteBudget(), ct);
+          streamIds, _instanceProvider.InstanceId, _options.MaxPerStream, _byteBudget(), hasTransport: !_noTransport, ct);
       } catch (Exception ex) when (!ct.IsCancellationRequested) {
         // One batched fetch means one shared failure: a single poisoned stream would take its
         // siblings down with it, losing the per-stream fault isolation the old fan-out gave for
@@ -620,7 +637,7 @@ public sealed partial class OutboxDrainWorker : BackgroundService {
       } else {
         LogFetchBatchStart(_logger, streamId, fetchCount);
         rowsRaw = await coordinator.FetchOutboxBatchAsync(
-          [streamId], _instanceProvider.InstanceId, _options.MaxPerStream, _byteBudget(), ct);
+          [streamId], _instanceProvider.InstanceId, _options.MaxPerStream, _byteBudget(), hasTransport: !_noTransport, ct);
         LogFetchBatchReturned(_logger, streamId, fetchCount, rowsRaw.Count);
       }
 
@@ -643,6 +660,11 @@ public sealed partial class OutboxDrainWorker : BackgroundService {
 
       var newRowList = new List<OutboxBatchRow>(rows.Count);
       foreach (var row in rows) {
+        if (_leftForATransport(row)) {
+          // #3408: before the attempt ladder, so the row is neither dropped nor dead-lettered here. It is never sent on
+          // this host, so it holds nothing back: the rows behind it on its stream go on past it.
+          continue;
+        }
         if (!seen.Add(row.MessageId)) {
           // Already published this session — completion flush lagging. Skip.
           continue;
@@ -878,6 +900,9 @@ public sealed partial class OutboxDrainWorker : BackgroundService {
           LogStreamHeldBehindFailure(_logger, rowStream, 1);
           continue;
         }
+        if (_leftForATransport(row)) {
+          continue;
+        }
         OutboxWork work;
         try {
           work = _toOutboxWork(row);
@@ -888,6 +913,7 @@ public sealed partial class OutboxDrainWorker : BackgroundService {
             MessageId = row.MessageId,
             CompletedStatus = (MessageProcessingStatus)row.Status,
             Error = ex.Message,
+            StackTrace = ex.StackTrace,
             Reason = MessageFailureReason.Unknown,
           }, ct);
           continue;
@@ -925,6 +951,7 @@ public sealed partial class OutboxDrainWorker : BackgroundService {
           // #3009: this is the occurrence's only delivery, and it failed (the failure is already reported): the row is
           // not completed, so it is tried again. #3394: the rows behind it on its stream wait for that.
           _markStreamFailed(row);
+          _failedDeliveries.Remember(work.MessageId, work.Attempts);
           continue;
         }
 
@@ -957,7 +984,7 @@ public sealed partial class OutboxDrainWorker : BackgroundService {
         // Capture the Task inside the try so a SYNCHRONOUS throw from PublishBatchAsync —
         // e.g., a strategy that validates inputs and throws before returning — flows into
         // the existing generic-exception failure path instead of escaping uncaught.
-        publishTask = _publishStrategy.PublishBatchAsync(works, ct);
+        publishTask = _sendBatchAsync(works, ct);
         results = publishTimeoutSeconds > 0
           ? await publishTask.WaitAsync(TimeSpan.FromSeconds(publishTimeoutSeconds), ct)
           : await publishTask;
@@ -998,6 +1025,7 @@ public sealed partial class OutboxDrainWorker : BackgroundService {
             MessageId = messageId,
             CompletedStatus = (MessageProcessingStatus)row.Status,
             Error = ex.Message,
+            StackTrace = ex.StackTrace,
             Reason = MessageFailureReason.Unknown,
           }, ct);
         }
@@ -1038,7 +1066,12 @@ public sealed partial class OutboxDrainWorker : BackgroundService {
   /// reported to the failure channel, and the rows behind it on its stream must not go out ahead of
   /// its retry.
   /// </remarks>
-  internal async Task<bool> PublishOneAsync(OutboxBatchRow row, CancellationToken ct) {
+  internal Task<bool> PublishOneAsync(OutboxBatchRow row, CancellationToken ct) =>
+    // #3408: a row that needs a transport this host does not have is left before anything of it is read. The drain
+    // loop passes such a row over before it gets here, so this answer stops no stream.
+    _leftForATransport(row) ? Task.FromResult(false) : _publishRowAsync(row, ct);
+
+  private async Task<bool> _publishRowAsync(OutboxBatchRow row, CancellationToken ct) {
     OutboxWork work;
     try {
       work = _toOutboxWork(row);
@@ -1049,6 +1082,7 @@ public sealed partial class OutboxDrainWorker : BackgroundService {
         MessageId = row.MessageId,
         CompletedStatus = (MessageProcessingStatus)row.Status,
         Error = ex.Message,
+        StackTrace = ex.StackTrace,
         Reason = MessageFailureReason.Unknown,
       }, ct);
       return false;
@@ -1083,6 +1117,7 @@ public sealed partial class OutboxDrainWorker : BackgroundService {
       // #3009: this is the occurrence's only delivery, and it failed (the failure is already reported): the row is not
       // completed, so it is tried again. #3394: the stream is stopped for the cycle, not only for this loop.
       _markStreamFailed(row);
+      _failedDeliveries.Remember(work.MessageId, work.Attempts);
       return false;
     }
 
@@ -1095,7 +1130,7 @@ public sealed partial class OutboxDrainWorker : BackgroundService {
     Task<MessagePublishResult>? publishTask = null;
     LogPublishOneStart(_logger, row.MessageId, publishTimeoutSeconds);
     try {
-      publishTask = _publishStrategy.PublishAsync(work, ct);
+      publishTask = _sendAsync(work, ct);
       result = publishTimeoutSeconds > 0
         ? await publishTask.WaitAsync(TimeSpan.FromSeconds(publishTimeoutSeconds), ct)
         : await publishTask;
@@ -1126,6 +1161,7 @@ public sealed partial class OutboxDrainWorker : BackgroundService {
         MessageId = row.MessageId,
         CompletedStatus = (MessageProcessingStatus)row.Status,
         Error = ex.Message,
+        StackTrace = ex.StackTrace,
         Reason = MessageFailureReason.Unknown,
       }, ct);
       return false;
@@ -1161,6 +1197,64 @@ public sealed partial class OutboxDrainWorker : BackgroundService {
   /// waiting (#3394); see <see cref="_failedStreams"/>.
   /// </summary>
   private void _markStreamFailed(OutboxBatchRow row) => _failedStreams[_drainKey(row)] = 0;
+
+  /// <summary>
+  /// Whether <paramref name="row"/> is left alone because it needs a transport and none is registered (#3408): a row
+  /// that has a destination, on a host with no transport. Every row with no destination is local to such a host and
+  /// goes on down the same path it takes on a host with a transport: a schedule occurrence is delivered to this
+  /// service's receptors, its one delivery, and any other (an event stored for the event store only, a locally routed
+  /// message) is completed with nothing sent and no receptor run, so the outbox does not grow without bound. A row
+  /// that is left is left exactly as it was found: not handed to the publish strategy, not completed, not reported as
+  /// failed (a failure's report releases the row and its re-claim charges an attempt), not dropped or dead-lettered,
+  /// its lease not renewed. It is never sent on this host, so it does not stop its stream: the rows behind it are
+  /// delivered past it. Asked before anything of the row is read, at each of the three places a row can enter a
+  /// publish: the stream's drain loop and the two publish paths. Always false on a host with a transport.
+  /// </summary>
+  /// <remarks>
+  /// A safety net on the PostgreSQL drivers, whose claim, fetch and continuation leave such a row unleased for an
+  /// instance that has a transport (#3426, <see cref="ClaimWorkRequest.HasTransport"/>). A row reaches it when the
+  /// instance leased it before it lost its transport, or through a store that does not read that fact.
+  /// </remarks>
+  /// <docs>fundamentals/temporal/temporal-engine#a-host-with-no-transport</docs>
+  /// <tests>tests/Whizbang.Core.Component.Tests/Workers/OutboxDrainWorkerCoverageTests.NoTransport.cs:WithNoTransport_ARowThatNeedsATransport_IsLeftExactlyAsItWas_HoweverOftenItIsOfferedAsync</tests>
+  /// <tests>tests/Whizbang.Core.Component.Tests/Workers/OutboxDrainWorkerCoverageTests.NoTransport.cs:WithNoTransport_AnOccurrencePassesTheRowsOnItsStreamThatNeedATransport_AndTheyAreLeftAsync</tests>
+  /// <tests>tests/Whizbang.Core.Component.Tests/Workers/OutboxDrainWorkerCoverageTests.NoTransport.cs:WithNoTransport_ARowWithNoDestination_IsCompletedWithNothingSentAndNoReceptorRun_ExactlyAsOnAHostWithATransportAsync</tests>
+  /// <tests>tests/Whizbang.Core.Component.Tests/Workers/OutboxDrainWorkerCoverageTests.NoTransport.cs:WithNoTransport_ARowAContinuationBrings_IsLeftToo_AndTheStreamIsContinuedPastItAsync</tests>
+  /// <tests>tests/Whizbang.Core.Component.Tests/Workers/OutboxDrainWorkerCoverageTests.NoTransport.cs:WithNoTransport_EitherPublishPath_HandedARowThatNeedsATransport_LeavesIt_AndDeliversWhatFollowsItOnItsStreamAsync</tests>
+  /// <tests>tests/Whizbang.Core.Component.Tests/Workers/OutboxDrainWorkerCoverageTests.NoTransport.cs:WithATransport_TheStrategyIsAskedAndHandedEveryRow_AsBeforeAsync</tests>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/HostedScheduleOccurrenceTests.cs:AHostWithNoTransport_LeavesARowThatNeedsOne_Unleased_AndDeliversItsOccurrencesAsync</tests>
+  private bool _leftForATransport(OutboxBatchRow row) {
+    if (!_noTransport || string.IsNullOrEmpty(row.Destination)) {
+      return false;
+    }
+    var stream = _drainKey(row);
+    LogLeftForATransport(_logger, row.MessageId, stream);
+    return true;
+  }
+
+  /// <summary>
+  /// Hands one row to the transport, or, with no transport (#3408), reports the row as done: it has no destination, so
+  /// an occurrence's receptors have run by now, which was its delivery, and any other row has nothing to be sent. The
+  /// strategy registered when there is no transport is asked nothing.
+  /// </summary>
+  /// <tests>tests/Whizbang.Core.Component.Tests/Workers/OutboxDrainWorkerCoverageTests.NoTransport.cs:WithNoTransport_AnOccurrenceReachesItsReceptor_AndIsCompleted_OnTheSingleRowPathAsync</tests>
+  /// <tests>tests/Whizbang.Core.Component.Tests/Workers/OutboxDrainWorkerCoverageTests.NoTransport.cs:WithNoTransport_AnUnconfiguredSingleRowStrategy_IsNeverAskedAsync</tests>
+  private Task<MessagePublishResult> _sendAsync(OutboxWork work, CancellationToken ct) =>
+    _noTransport ? Task.FromResult(_deliveredHere(work)) : _publishStrategy.PublishAsync(work, ct);
+
+  /// <summary>The bulk form of <see cref="_sendAsync"/>.</summary>
+  /// <tests>tests/Whizbang.Core.Component.Tests/Workers/OutboxDrainWorkerCoverageTests.NoTransport.cs:WithNoTransport_AnOccurrenceReachesItsReceptor_AndIsCompleted_OnTheBulkPath_AndTheStrategyIsNeverAskedAsync</tests>
+  private Task<IReadOnlyList<MessagePublishResult>> _sendBatchAsync(List<OutboxWork> works, CancellationToken ct) =>
+    _noTransport
+      ? Task.FromResult<IReadOnlyList<MessagePublishResult>>([.. works.Select(_deliveredHere)])
+      : _publishStrategy.PublishBatchAsync(works, ct);
+
+  // What a transport's strategy answers for a row with no destination: done, with nothing sent.
+  private static MessagePublishResult _deliveredHere(OutboxWork work) => new() {
+    MessageId = work.MessageId,
+    Success = true,
+    CompletedStatus = MessageProcessingStatus.Published,
+  };
 
   /// <summary>
   /// Moves a routable stream's cursor to this row (#917). Rows of a stream publish in emission order (#2551), so the
@@ -1261,7 +1355,7 @@ public sealed partial class OutboxDrainWorker : BackgroundService {
         using var scope = _scopeFactory.CreateScope();
         var coordinator = scope.ServiceProvider.GetRequiredService<IWorkCoordinator>();
         return await coordinator.ContinueOutboxStreamsAsync(
-          cursors, _instanceProvider.InstanceId, _options.MaxPerStream, _byteBudget(), ct);
+          cursors, _instanceProvider.InstanceId, _options.MaxPerStream, _byteBudget(), hasTransport: !_noTransport, ct);
       } catch (Exception ex) when (attempt < CONTINUATION_TRANSIENT_ATTEMPTS
                                    && TransientDatabaseFailure.TryClassify(ex, out var transient)
                                    && transient.Reason is TransientDatabaseFailure.DEADLOCK or TransientDatabaseFailure.SERIALIZATION_FAILURE) {
@@ -1310,6 +1404,13 @@ public sealed partial class OutboxDrainWorker : BackgroundService {
     if (!OutboxLifecycleReach.IsOccurrence(work)) {
       return OccurrencePublishDecision.Proceed;
     }
+    if (_failedDeliveries.IsTheAttemptThatFailed(work.MessageId, work.Attempts)) {
+      // #3364: its delivery failed on this very attempt and the failure has not landed yet (#3421). Nothing of it runs
+      // again before the next claim: not its receptor, not the pre-fire hook. Its stream waits, as behind any failure.
+      LogOccurrenceAwaitsItsFailure(_logger, work.MessageId, work.Attempts);
+      _markStreamFailed(row);
+      return OccurrencePublishDecision.Deferred;
+    }
     if (_occurrenceGate is null) {
       await using var services = _scopeFactory.CreateAsyncScope();
       // A host built with AddWhizbang registers one; services put together by hand may not, and then nothing gates.
@@ -1331,8 +1432,12 @@ public sealed partial class OutboxDrainWorker : BackgroundService {
   /// <summary>
   /// Fire a Pre/PostOutbox lifecycle stage pair (Detached fire-and-forget + Inline awaited).
   /// Mirrors <see cref="InboxDispatchWorker.InvokeInboxLifecycleStageAsync"/>. Wrapped in
-  /// try/catch so a misbehaving receptor cannot block publish or completion.
+  /// try/catch so a misbehaving receptor cannot block publish or completion. A destination-less schedule occurrence's
+  /// PreOutboxInline hand-off is its one delivery, so it also runs the receptors that hold the default registration
+  /// (#3398, <see cref="OutboxLifecycleReach.ReachesDefaultReceptors"/>).
   /// </summary>
+  /// <docs>fundamentals/temporal/temporal-engine#how-an-occurrence-reaches-its-receptor</docs>
+  /// <tests>tests/Whizbang.Core.Component.Tests/Workers/OutboxDrainWorkerCoverageTests.OccurrenceDefaultReceptors.cs</tests>
   [System.Diagnostics.CodeAnalysis.SuppressMessage("Code Smell", "S3776:Cognitive Complexity of methods should not be too high", Justification = "Lifecycle invocation handles the detached-vs-inline branch matrix + receptor resolution + envelope reuse fallback inline so the receptor-isolation try/catch stays at one site.")]
   internal async Task<bool> InvokeOutboxLifecycleStageAsync(
       OutboxWork work,
@@ -1357,7 +1462,9 @@ public sealed partial class OutboxDrainWorker : BackgroundService {
       || RuntimeHasReceptors(runtimeMessageType, detachedStage);
     var hasInline = !_isGatedOutboxStage(inlineStage)
       || _receptorRegistry.HasReceptors(inlineStage, work.MessageType)
-      || RuntimeHasReceptors(runtimeMessageType, inlineStage);
+      || RuntimeHasReceptors(runtimeMessageType, inlineStage)
+      // #3398: an occurrence's one delivery also reaches a receptor that has no [FireAt]
+      || OutboxLifecycleReach.ReachesDefaultReceptors(work, inlineStage, _runtimeReceptorRegistry, runtimeMessageType);
     if (!hasDetached && !hasInline) {
       return true;
     }
@@ -1369,7 +1476,9 @@ public sealed partial class OutboxDrainWorker : BackgroundService {
         StreamId = work.StreamId,
         LastProcessedEventId = null,
         MessageSource = MessageSource.Outbox,
-        AttemptNumber = work.Attempts
+        AttemptNumber = work.Attempts,
+        // #3398: the invoker runs the default-registration receptors too, each once, at PreOutboxInline only
+        IsOccurrenceDelivery = OutboxLifecycleReach.IsLocalOccurrence(work),
       };
 
       if (hasDetached) {
@@ -1400,6 +1509,7 @@ public sealed partial class OutboxDrainWorker : BackgroundService {
               MessageId = work.MessageId,
               CompletedStatus = work.Status,
               Error = $"Lifecycle stage {stageName}Detached failed: {ex}",
+              StackTrace = ex.StackTrace,
               Reason = MessageFailureReason.Unknown,
             }, detachedCt);
           }
@@ -1427,6 +1537,8 @@ public sealed partial class OutboxDrainWorker : BackgroundService {
         MessageId = work.MessageId,
         CompletedStatus = work.Status,
         Error = $"Lifecycle stage {stageName} failed: {ex}",
+        // A schedule occurrence with no destination is delivered here, so this is where its receptor's failure is seen.
+        StackTrace = ex.StackTrace,
         Reason = MessageFailureReason.Unknown,
       }, ct);
       return false;
@@ -1610,8 +1722,12 @@ public sealed partial class OutboxDrainWorker : BackgroundService {
   static partial void LogDisabled(ILogger logger);
 
   [LoggerMessage(EventId = 4, Level = LogLevel.Warning,
-    Message = "OutboxDrainWorker: no IMessagePublishStrategy registered — drainer disabled")]
+    Message = "OutboxDrainWorker: no transport is registered (no IMessagePublishStrategy registered). An outbox message with no destination is handled here: a schedule occurrence is delivered to this service's receptors, and any other is completed with nothing sent. A message that has a destination stays in the outbox, unpublished")]
   static partial void LogNoTransportRegistered(ILogger logger);
+
+  [LoggerMessage(EventId = 63, Level = LogLevel.Debug,
+    Message = "OutboxDrainWorker: message {MessageId} needs a transport and none is registered; it is left in the outbox, and the rest of stream {StreamId} goes on past it")]
+  static partial void LogLeftForATransport(ILogger logger, Guid messageId, Guid streamId);
 
   [LoggerMessage(EventId = 5, Level = LogLevel.Error,
     Message = "OutboxDrainWorker: drain failed for stream {StreamId}")]
@@ -1694,6 +1810,10 @@ public sealed partial class OutboxDrainWorker : BackgroundService {
   [LoggerMessage(EventId = 9, Level = LogLevel.Warning,
     Message = "OutboxDrainWorker: lifecycle stage {Stage} failed for {MessageId}; publish path continues")]
   static partial void LogLifecycleStageError(ILogger logger, Guid messageId, string stage, Exception ex);
+
+  [LoggerMessage(EventId = 64, Level = LogLevel.Debug,
+    Message = "Occurrence {MessageId} was fetched again on attempt {Attempt}, whose delivery failed and whose failure has not landed; nothing of it runs until its next claim")]
+  static partial void LogOccurrenceAwaitsItsFailure(ILogger logger, Guid messageId, int attempt);
 
   [LoggerMessage(EventId = 61, Level = LogLevel.Information,
     Message = "Detached lifecycle stage {Stage} for message {MessageId} did not finish: the host is stopping")]
@@ -1843,9 +1963,8 @@ public sealed class OutboxDrainWorkerOptions {
   /// <summary>
   /// Killswitch.
   /// <para>
-  /// <strong>Default: <c>true</c></strong> as of Phase H step 4b — this is the active outbox
-  /// publish path. The legacy <see cref="OutboxPublishWorker"/> defaults to disabled; ops can
-  /// flip both for a rollback if needed but should not enable both at once (double publish).
+  /// <strong>Default: <c>true</c></strong>. This is the only outbox publish path: with it off, a host
+  /// stores outbox rows and publishes none of them.
   /// </para>
   /// </summary>
   public bool Enabled { get; set; } = true;

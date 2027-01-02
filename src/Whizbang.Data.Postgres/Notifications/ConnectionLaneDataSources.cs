@@ -93,6 +93,14 @@ public static class ConnectionLaneNames {
   /// <returns>The application name.</returns>
   public static string Probe(Guid instanceId) => Signal(instanceId) + "-probe";
 
+  /// <summary>
+  /// The datastore probe's name, <c>whizbang-&lt;instance&gt;-datastore</c> (#2988): one session per instance, outside
+  /// every pool, that asks whether the database answers.
+  /// </summary>
+  /// <param name="instanceId">The instance.</param>
+  /// <returns>The application name.</returns>
+  public static string Datastore(Guid instanceId) => Signal(instanceId) + "-datastore";
+
   /// <summary>The stamper lane's name, <c>whizbang-&lt;instance&gt;-stamper</c>.</summary>
   /// <param name="instanceId">The instance.</param>
   /// <returns>The application name.</returns>

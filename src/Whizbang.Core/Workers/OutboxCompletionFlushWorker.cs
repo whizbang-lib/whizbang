@@ -105,7 +105,36 @@ public sealed partial class OutboxCompletionFlushWorker : BackgroundService, IOu
     // what was sent.
     Guid[] ids = [.. published.Select(p => p.MessageId)];
     Guid[] sentWithoutPosition = [.. published.Where(p => p.SentWithoutPosition).Select(p => p.MessageId)];
-    await coordinator.CompleteOutboxPublishedAsync(ids, epochs: null, sentWithoutPosition, _coordinatorOptions.DebugMode, ct);
+    // 1833 (#3406): what became of each schedule occurrence in the batch travels with it, so the completion records
+    // the outcome on the occurrence's run row. With no occurrence in flight nothing is looked up per message.
+    var ledger = scope.ServiceProvider.GetService<Whizbang.Core.Temporal.OccurrenceRunLedger>();
+    var outcomes = ledger is { IsEmpty: false }
+      ? OccurrenceOutcomes(ledger, ids, scope.ServiceProvider.GetService<Whizbang.Core.Observability.IServiceInstanceProvider>()?.InstanceId)
+      : null;
+    await coordinator.CompleteOutboxPublishedAsync(ids, epochs: null, sentWithoutPosition, outcomes, _coordinatorOptions.DebugMode, ct);
+    // Forgotten only once the completion landed: a flush that fails is retried with the same outcomes.
+    if (outcomes is not null) {
+      foreach (var outcome in outcomes) {
+        ledger!.Forget(outcome.OccurrenceId);
+      }
+    }
+  }
+
+  /// <summary>
+  /// The outcome of each schedule occurrence among <paramref name="ids"/>: what a pre-fire hook decided for one it
+  /// dropped, otherwise succeeded, with how long the attempt took. Null when the batch holds no occurrence.
+  /// </summary>
+  /// <tests>tests/Whizbang.Core.Component.Tests/Workers/OccurrenceOutcomeFlushTests.cs:ACompletedOccurrence_IsFlushedWithItsOutcome_AndAPlainMessageWithNoneAsync</tests>
+  internal static List<Whizbang.Core.Temporal.OccurrenceOutcome>? OccurrenceOutcomes(
+      Whizbang.Core.Temporal.OccurrenceRunLedger ledger, IReadOnlyList<Guid> ids, Guid? instanceId) {
+    List<Whizbang.Core.Temporal.OccurrenceOutcome>? outcomes = null;
+    foreach (var id in ids) {
+      if (ledger.TryRead(id, out var attempt)) {
+        (outcomes ??= []).Add(new Whizbang.Core.Temporal.OccurrenceOutcome(
+          id, attempt.Decided ?? Whizbang.Core.Temporal.ScheduleRunStatus.Succeeded, attempt.DurationMilliseconds, instanceId, attempt.Note));
+      }
+    }
+    return outcomes;
   }
 
   /// <inheritdoc />
@@ -131,7 +160,7 @@ public sealed partial class OutboxCompletionFlushWorker : BackgroundService, IOu
 /// <param name="SentWithoutPosition">True when the published envelope carried no commit sequence.</param>
 internal readonly record struct OutboxPublished(Guid MessageId, bool SentWithoutPosition);
 
-/// <summary>Channel surface for the OutboxPublishWorker (or test) to enqueue completed ids.</summary>
+/// <summary>Channel surface for the outbox publisher (<see cref="OutboxDrainWorker"/>) or a test to enqueue completed ids.</summary>
 /// <docs>fundamentals/work-coordinator/batched-flushers</docs>
 public interface IOutboxCompletionChannel {
   /// <summary>Enqueue an outbox message id whose transport publish succeeded.</summary>

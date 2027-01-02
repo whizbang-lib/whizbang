@@ -12,6 +12,7 @@ using Whizbang.Core.Notifications;
 using Whizbang.Core.Observability;
 using Whizbang.Core.RunControl;
 using Whizbang.Core.Signals;
+using Whizbang.Core.Tests.Workers;
 using Whizbang.Core.Workers;
 
 namespace Whizbang.Core.Component.Tests;
@@ -60,7 +61,6 @@ public class ClaimWorkerLifecyclePhaseTests {
     public Task<WorkBatch> ClaimWorkAsync(ClaimWorkRequest request, CancellationToken cancellationToken = default) {
       var first = _firstClaim.TrySetResult(request);
       return Task.FromResult(new WorkBatch {
-        OutboxWork = [],
         InboxWork = [],
         PerspectiveWork = [],
         InstanceRegistrationStale = first && firstClaimStale
@@ -86,9 +86,13 @@ public class ClaimWorkerLifecyclePhaseTests {
   }
 
   private static ClaimWorker _worker(
-      IWorkCoordinator coordinator, IWhizbangLifecycleState? lifecycle, IWhizbangInstanceExit? instanceExit = null) {
+      IWorkCoordinator coordinator, IWhizbangLifecycleState? lifecycle, IWhizbangInstanceExit? instanceExit = null,
+      Whizbang.Core.Perspectives.IPerspectiveRunnerRegistry? registry = null) {
     var services = new ServiceCollection();
     services.AddSingleton(coordinator);
+    if (registry is not null) {
+      services.AddSingleton(registry);
+    }
     if (instanceExit is not null) {
       services.AddSingleton(instanceExit);
     }
@@ -103,7 +107,7 @@ public class ClaimWorkerLifecyclePhaseTests {
       notificationListener: new NoOpWorkNotificationListener(),
       options: Options.Create(new ClaimWorkerOptions { PollingIntervalMilliseconds = 10, PollingMaxIntervalMilliseconds = 50 }),
       logger: NullLogger<ClaimWorker>.Instance,
-      outboxChannel: new WorkChannelWriter(),
+      newWorkSignal: new NewWorkSignal(),
       inboxChannel: new InboxChannelWriter(),
       perspectiveChannel: new PerspectiveChannelWriter(),
       perspectiveDrainChannel: new PerspectiveDrainChannel(),
@@ -111,7 +115,8 @@ public class ClaimWorkerLifecyclePhaseTests {
       inboxDrainChannel: new InboxDrainChannel(),
       signalingGate: NullNotifySignalingGate.Instance,
       pinnedPool: NoOpPinnedConnectionPool.Instance,
-      signalBus: NullSignalBus.Instance);
+      signalBus: NullSignalBus.Instance,
+      publishStrategy: TransportPresentPublishStrategy.Instance);
   }
 
   private static async Task<T> _runUntilAsync<T>(
@@ -169,6 +174,32 @@ public class ClaimWorkerLifecyclePhaseTests {
 
     await Assert.That(request.LifecyclePhase).IsNull()
       .Because("a registration without a phase keeps whatever the row records");
+  }
+
+  /// <summary>
+  /// #3478: a registration replaces the row's metadata, so it says what the instance's perspectives read as every beat does.
+  /// </summary>
+  [Test]
+  public async Task TheRegistrations_AnnounceWhatTheInstancesPerspectivesReadAsync() {
+    var registry = new ReadingRegistry();
+    var coordinator = new Coordinator(firstClaimStale: true);
+    var worker = _worker(coordinator, lifecycle: null, registry: registry);
+    await worker.StartAsync(CancellationToken.None);
+
+    try {
+      var announced = (await coordinator.RefreshRegistration.WaitAsync(_deadline)).PerspectiveReads;
+      await Assert.That(announced).IsEqualTo(Whizbang.Core.Perspectives.PerspectiveReads.DigestOf(registry));
+    } finally {
+      await worker.StopAsync(CancellationToken.None);
+    }
+  }
+
+  private sealed class ReadingRegistry : Whizbang.Core.Perspectives.IPerspectiveRunnerRegistry {
+    public Whizbang.Core.Perspectives.IPerspectiveRunner? GetRunner(string perspectiveName, IServiceProvider serviceProvider) => null;
+    public IReadOnlyList<Whizbang.Core.Perspectives.PerspectiveRegistrationInfo> GetRegisteredPerspectives() =>
+      [new("Probe.Orders", "global::Probe.Orders", "global::Probe.Order", ["Probe.Placed, Probe"])];
+    public IReadOnlyList<Type> GetEventTypes() => [];
+    public IReadOnlySet<LifecycleStage> LifecycleStagesWithReceptors { get; } = new HashSet<LifecycleStage>();
   }
 
   /// <summary>

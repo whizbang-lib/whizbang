@@ -95,7 +95,7 @@ public class PinnedConnectionPoolCoverageTests {
     using var accepted = await silent.AcceptTcpClientAsync(cancellationToken);
     clock.Advance(TimeSpan.FromHours(1));
 
-    var timeout = await Assert.That(async () => await borrow).Throws<OperationCanceledException>();
+    var timeout = await Assert.That(async () => await borrow).Throws<TimeoutException>();
     await Assert.That(timeout!.Message).Contains("3600000 ms");
     await Assert.That(timeout.Message).Contains("the server did not open a connection");
     await Assert.That(timeout.Message).DoesNotContain("Raise WhizbangPinnedPoolOptions.Size");
@@ -118,7 +118,7 @@ public class PinnedConnectionPoolCoverageTests {
     using (var login = await _acceptUntilLoginAsync(quiet, cancellationToken)) {
       clock.Advance(TimeSpan.FromHours(1));
 
-      var timeout = await Assert.That(async () => await borrow.WaitAsync(cancellationToken)).Throws<OperationCanceledException>();
+      var timeout = await Assert.That(async () => await borrow.WaitAsync(cancellationToken)).Throws<TimeoutException>();
       await Assert.That(timeout!.Message).Contains("the server did not open a connection");
     }
 
@@ -149,7 +149,7 @@ public class PinnedConnectionPoolCoverageTests {
 
     var borrow = _borrowAsync(pool, cancellationToken);
     clock.Advance(TimeSpan.FromHours(1));
-    await Assert.That(async () => await borrow.WaitAsync(cancellationToken)).Throws<OperationCanceledException>();
+    await Assert.That(async () => await borrow.WaitAsync(cancellationToken)).Throws<TimeoutException>();
     slowOpen.SetResult(late);
 
     await using var served = await _borrowAsync(pool, cancellationToken);

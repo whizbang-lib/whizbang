@@ -117,8 +117,8 @@ public sealed class NotificationConnectionPlan {
           "(DirectConnectionString or ConnectionStringKey) or register a notification data source.");
     }
 
-    // #2940: in a maintenance-lane scope's flow, a store with no lane of its own (the Dapper driver registers none for
-    // coordination) opens a clone of the lane slot's connection rather than a pooled one.
+    // #2940: in a maintenance-lane scope's flow, a store with no lane of its own (a host that registered the
+    // coordination without the connection lanes) opens a clone of the lane slot's connection rather than a pooled one.
     if (PostgresArchiveConnection.AmbientLaneConnection() is { } lane) {
       return await PostgresArchiveConnection.OpenCloneAsync(lane, cancellationToken).ConfigureAwait(false);
     }

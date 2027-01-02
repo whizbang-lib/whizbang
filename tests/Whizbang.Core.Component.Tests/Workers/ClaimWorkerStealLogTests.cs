@@ -40,7 +40,6 @@ public class ClaimWorkerStealLogTests {
     var stream = TrackedGuid.New().Value;
 
     var lines = await _stealLinesAsync(new WorkBatch {
-      OutboxWork = [],
       InboxWork = [],
       PerspectiveWork = [],
       InboxStreamIds = [stream],
@@ -55,7 +54,6 @@ public class ClaimWorkerStealLogTests {
   [Test]
   public async Task WithStealingAllowed_AClaimThatOnlyReOffered_LogsNothingAsync() {
     var lines = await _stealLinesAsync(new WorkBatch {
-      OutboxWork = [],
       InboxWork = [],
       PerspectiveWork = [],
       InboxStreamIds = [TrackedGuid.New().Value],
@@ -68,7 +66,6 @@ public class ClaimWorkerStealLogTests {
   [Test]
   public async Task WithStealingAllowed_AClaimThatSaysItLeasedNoRows_LogsNothingAsync() {
     var lines = await _stealLinesAsync(new WorkBatch {
-      OutboxWork = [],
       InboxWork = [],
       PerspectiveWork = [],
       InboxStreamIds = [TrackedGuid.New().Value],
@@ -83,7 +80,6 @@ public class ClaimWorkerStealLogTests {
     var stream = TrackedGuid.New().Value;
 
     var lines = await _stealLinesAsync(new WorkBatch {
-      OutboxWork = [],
       InboxWork = [],
       PerspectiveWork = [],
       InboxStreamIds = [stream],
@@ -99,7 +95,6 @@ public class ClaimWorkerStealLogTests {
   [Test]
   public async Task WithoutStealingAllowed_AClaimThatLeasedRows_LogsNothingAsync() {
     var lines = await _stealLinesAsync(new WorkBatch {
-      OutboxWork = [],
       InboxWork = [],
       PerspectiveWork = [],
       InboxStreamIds = [TrackedGuid.New().Value],
@@ -115,7 +110,7 @@ public class ClaimWorkerStealLogTests {
   private static async Task<List<string>> _stealLinesAsync(WorkBatch batch, int onCall = FIRST_STEALING_CLAIM) {
     var coord = new ScriptedCoordinator(call => call == onCall
       ? batch
-      : new WorkBatch { OutboxWork = [], InboxWork = [], PerspectiveWork = [] });
+      : new WorkBatch { InboxWork = [], PerspectiveWork = [] });
     var logger = new CapturingLogger();
     var services = new ServiceCollection();
     services.TryAddWhizbangDefaults();
@@ -127,7 +122,7 @@ public class ClaimWorkerStealLogTests {
       notificationListener: new NoOpWorkNotificationListener(),
       options: Options.Create(new ClaimWorkerOptions { PollingIntervalMilliseconds = 20, PollingMaxIntervalMilliseconds = 60 }),
       logger: logger,
-      outboxChannel: new WorkChannelWriter(),
+      newWorkSignal: new NewWorkSignal(),
       inboxChannel: new InboxChannelWriter(),
       perspectiveChannel: new PerspectiveChannelWriter(),
       perspectiveDrainChannel: new PerspectiveDrainChannel(),
@@ -135,7 +130,8 @@ public class ClaimWorkerStealLogTests {
       inboxDrainChannel: new InboxDrainChannel(),
       signalingGate: NullNotifySignalingGate.Instance,
       pinnedPool: NoOpPinnedConnectionPool.Instance,
-      signalBus: NullSignalBus.Instance);
+      signalBus: NullSignalBus.Instance,
+      publishStrategy: TransportPresentPublishStrategy.Instance);
     using var cts = new CancellationTokenSource();
     await worker.StartAsync(cts.Token);
     try {

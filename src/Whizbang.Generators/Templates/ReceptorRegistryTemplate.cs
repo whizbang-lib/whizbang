@@ -159,7 +159,18 @@ public sealed class GeneratedReceptorRegistry : global::Whizbang.Core.Messaging.
   /// Registers a void receptor at a specific lifecycle stage for runtime invocation.
   /// AOT-compatible: all types known at compile time via generic parameters.
   /// </summary>
-  public void Register<TMessage>(global::Whizbang.Core.IReceptor<TMessage> receptor, LifecycleStage stage) where TMessage : global::Whizbang.Core.IMessage {
+  public void Register<TMessage>(global::Whizbang.Core.IReceptor<TMessage> receptor, LifecycleStage stage) where TMessage : global::Whizbang.Core.IMessage =>
+    _registerVoid(receptor, stage, null);
+
+  /// <summary>
+  /// Registers a void receptor at a lifecycle stage with its long-running declaration (#3427), carried on the entry.
+  /// </summary>
+  public void Register<TMessage>(global::Whizbang.Core.IReceptor<TMessage> receptor, LifecycleStage stage, global::Whizbang.Core.Messaging.LongRunningDeclaration longRunning) where TMessage : global::Whizbang.Core.IMessage {
+    ArgumentNullException.ThrowIfNull(longRunning);
+    _registerVoid(receptor, stage, longRunning);
+  }
+
+  private void _registerVoid<TMessage>(global::Whizbang.Core.IReceptor<TMessage> receptor, LifecycleStage stage, global::Whizbang.Core.Messaging.LongRunningDeclaration? longRunning) where TMessage : global::Whizbang.Core.IMessage {
     ArgumentNullException.ThrowIfNull(receptor);
 
     var info = new global::Whizbang.Core.Messaging.ReceptorInfo(
@@ -176,7 +187,7 @@ public sealed class GeneratedReceptorRegistry : global::Whizbang.Core.Messaging.
       },
       SyncAttributes: null,
       RuntimeInstance: receptor
-    );
+    ) { LongRunning = longRunning };
     _addRuntime(typeof(TMessage), stage, receptor, info);
   }
 
@@ -192,7 +203,18 @@ public sealed class GeneratedReceptorRegistry : global::Whizbang.Core.Messaging.
   /// Registers a response receptor at a specific lifecycle stage for runtime invocation.
   /// Enables event cascading from runtime-registered receptors.
   /// </summary>
-  public void Register<TMessage, TResponse>(global::Whizbang.Core.IReceptor<TMessage, TResponse> receptor, LifecycleStage stage) where TMessage : global::Whizbang.Core.IMessage {
+  public void Register<TMessage, TResponse>(global::Whizbang.Core.IReceptor<TMessage, TResponse> receptor, LifecycleStage stage) where TMessage : global::Whizbang.Core.IMessage =>
+    _registerResponse(receptor, stage, null);
+
+  /// <summary>
+  /// Registers a response receptor at a lifecycle stage with its long-running declaration (#3427), carried on the entry.
+  /// </summary>
+  public void Register<TMessage, TResponse>(global::Whizbang.Core.IReceptor<TMessage, TResponse> receptor, LifecycleStage stage, global::Whizbang.Core.Messaging.LongRunningDeclaration longRunning) where TMessage : global::Whizbang.Core.IMessage {
+    ArgumentNullException.ThrowIfNull(longRunning);
+    _registerResponse(receptor, stage, longRunning);
+  }
+
+  private void _registerResponse<TMessage, TResponse>(global::Whizbang.Core.IReceptor<TMessage, TResponse> receptor, LifecycleStage stage, global::Whizbang.Core.Messaging.LongRunningDeclaration? longRunning) where TMessage : global::Whizbang.Core.IMessage {
     ArgumentNullException.ThrowIfNull(receptor);
 
     var info = new global::Whizbang.Core.Messaging.ReceptorInfo(
@@ -208,7 +230,7 @@ public sealed class GeneratedReceptorRegistry : global::Whizbang.Core.Messaging.
       },
       SyncAttributes: null,
       RuntimeInstance: receptor
-    );
+    ) { LongRunning = longRunning };
     _addRuntime(typeof(TMessage), stage, receptor, info);
   }
 

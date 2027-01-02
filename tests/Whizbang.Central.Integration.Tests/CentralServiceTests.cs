@@ -69,7 +69,7 @@ public class CentralServiceTests {
       ["Whizbang:Central:Client:CredentialId"] = credential?.CredentialId.ToString(),
       ["Whizbang:Central:Client:PrivateKey"] = key?.ExportPkcs8PrivateKeyPem(),
       ["Whizbang:Central:Client:TokenScope"] = key is null ? "api://whizbang-central/.default" : null,
-      ["Whizbang:Central:Client:Timeout"] = "00:00:05",
+      ["Whizbang:Central:Client:Timeout"] = CentralTestClient.TIMEOUT,
     }).Build());
     services.AddSingleton(central.Services.GetRequiredService<TimeProvider>());
     more?.Invoke(services);

@@ -50,7 +50,7 @@ public class ClaimWorkerPerspectiveDoorbellTests {
         NotifyHealthyPollingIntervalMilliseconds = null
       }),
       logger: NullLogger<ClaimWorker>.Instance,
-      outboxChannel: new WorkChannelWriter(),
+      newWorkSignal: new NewWorkSignal(),
       inboxChannel: new InboxChannelWriter(),
       perspectiveChannel: new PerspectiveChannelWriter(),
       perspectiveDrainChannel: new PerspectiveDrainChannel(),
@@ -58,7 +58,8 @@ public class ClaimWorkerPerspectiveDoorbellTests {
       inboxDrainChannel: new InboxDrainChannel(),
       signalingGate: NullNotifySignalingGate.Instance,
       pinnedPool: NoOpPinnedConnectionPool.Instance,
-      signalBus: NullSignalBus.Instance);
+      signalBus: NullSignalBus.Instance,
+      publishStrategy: TransportPresentPublishStrategy.Instance);
 
     using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(30));
     await worker.StartAsync(cts.Token);
@@ -106,7 +107,7 @@ public class ClaimWorkerPerspectiveDoorbellTests {
           _waiters[i].TrySetResult();
         }
       }
-      return Task.FromResult(new WorkBatch { OutboxWork = [], InboxWork = [], PerspectiveWork = [] });
+      return Task.FromResult(new WorkBatch { InboxWork = [], PerspectiveWork = [] });
     }
 
     public Task DeregisterInstanceAsync(Guid instanceId, CancellationToken cancellationToken = default) => Task.CompletedTask;

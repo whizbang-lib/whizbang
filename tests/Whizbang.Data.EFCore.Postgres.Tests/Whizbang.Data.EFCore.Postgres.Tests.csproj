@@ -106,6 +106,9 @@
          run the code their warm call compiled and nothing the runtime does when it promotes a method is counted
          against them (#2886, #2955). -->
     <TieredCompilation>false</TieredCompilation>
+    <!-- No collection runs in the background: while one does, the runtime's count of a thread's allocations drifts by a
+         few dozen bytes. ThreadAllocationMeter counts only with this off (#3428). -->
+    <ConcurrentGarbageCollection>false</ConcurrentGarbageCollection>
   </PropertyGroup>
 
 
@@ -128,6 +131,8 @@
     <!-- #2125: the ledger hashes published releases recorded, captured once and shared with the Dapper tests. -->
     <!-- #2559: one helper publishes a known partition map, shared with the Dapper tests. -->
     <Compile Include="../Whizbang.Data.Dapper.Postgres.Tests/Fixtures/PublishedPartitionMap.cs" Link="Shared/Fixtures/PublishedPartitionMap.cs" />
+    <!-- #3399: the messaging data plane's scenarios, run on both drivers' coordinators by the driver parity test. -->
+    <Compile Include="../Whizbang.Data.Dapper.Postgres.Tests/MessagingDataPlaneScenarios.cs" Link="Shared/Messaging/MessagingDataPlaneScenarios.cs" />
     <Compile Include="../Whizbang.Data.Dapper.Postgres.Tests/Fixtures/LegacyMigrationLedgers/LegacyMigrationLedger.cs" Link="Shared/Fixtures/LegacyMigrationLedgers/LegacyMigrationLedger.cs" />
     <!-- #2970: the in-memory archive object store the archive coordinator tests run on, shared with the Dapper tests. -->
     <Compile Include="../Whizbang.Data.Dapper.Postgres.Tests/InMemoryArchiveObjectStore.cs" Link="Shared/Archival/InMemoryArchiveObjectStore.cs" />
@@ -136,6 +141,7 @@
     <!-- #3126: the one way a test waits for a notification, which ends even when Npgsql loses the cancel, shared with the
          Dapper tests. -->
     <Compile Include="../Whizbang.Data.Dapper.Postgres.Tests/PgNotificationWait.cs" Link="Shared/Notifications/PgNotificationWait.cs" />
+    <Compile Include="../Whizbang.Data.Dapper.Postgres.Tests/PostgresWaitReport.cs" Link="Shared/Diagnostics/PostgresWaitReport.cs" />
     <Compile Include="../Whizbang.Data.Dapper.Postgres.Tests/NpgsqlWaitGuardTests.cs" Link="Shared/Notifications/NpgsqlWaitGuardTests.cs" />
     <!-- #3344: the watched maintenance lane and the dispatcher double, shared with the worker unit tests: a request that
          waits for a slot its own tick holds fails at once. -->

@@ -289,7 +289,6 @@ public class PerspectiveWorkerAffinityHoldWatchdogTests {
         streamLockOptions: Options.Create(new PerspectiveStreamLockOptions()),
         streamAffinityOptions: Options.Create(new PerspectiveStreamAffinityOptions { LongHoldWarning = longHoldWarning }),
         processedEventCacheObserver: NullProcessedEventCacheObserver.Instance,
-        workChannelWriter: new WorkChannelWriter(),
         rewindOptions: Options.Create(new PerspectiveRewindOptions()),
         perspectiveChannelWriter: f.Harness.ChannelWriter,
         perspectiveCompletionChannel: f.Harness.CompletionCapture,
@@ -387,7 +386,7 @@ public class PerspectiveWorkerAffinityHoldWatchdogTests {
       => _completionReported.Task.WaitAsync(cancellationToken);
 
     public Task<WorkBatch> ClaimWorkAsync(ClaimWorkRequest request, CancellationToken cancellationToken = default)
-      => Task.FromResult(new WorkBatch { OutboxWork = [], InboxWork = [], PerspectiveWork = [], PerspectiveStreamIds = [] });
+      => Task.FromResult(new WorkBatch { InboxWork = [], PerspectiveWork = [], PerspectiveStreamIds = [] });
     public Task<List<StreamEventData>> GetStreamEventsAsync(Guid instanceId, Guid[] streamIds, CancellationToken cancellationToken = default)
       => Task.FromResult(new List<StreamEventData>(StreamEventsToReturn));
     public Task ReportPerspectiveCompletionAsync(PerspectiveCursorCompletion completion, CancellationToken cancellationToken = default) {

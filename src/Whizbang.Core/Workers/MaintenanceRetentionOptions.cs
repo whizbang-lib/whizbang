@@ -86,6 +86,20 @@ public sealed class MaintenanceRetentionOptions {
   public int? ScheduleRunDays { get; set; }
 
   /// <summary>
+  /// How much schedule run history is kept once an occurrence has an outcome (#3406): every run, failures only, or none.
+  /// Publishes <c>schedule_run_history</c>; the database default (no row) is every run. Unset
+  /// (<see langword="null"/>) leaves the stored value alone.
+  /// </summary>
+  /// <remarks>
+  /// The row written when a schedule fires exists while its occurrence is in flight whatever this says; a run that is
+  /// not kept is removed by the statement that records its outcome. A misfire the schedule's policy skips writes its row
+  /// in the claim and is left to <see cref="ScheduleRunDays"/>.
+  /// </remarks>
+  /// <docs>fundamentals/temporal/temporal-engine#how-much-history-is-kept</docs>
+  /// <tests>tests/Whizbang.Core.Unit.Workers.Tests/Workers/RetentionSettingsBridgeTests.cs:ScheduleRunHistory_PublishesItsNumberAsync</tests>
+  public Whizbang.Core.Temporal.ScheduleRunHistory? ScheduleRunHistory { get; set; }
+
+  /// <summary>
   /// Days a stream-purge audit entry (<c>wh_stream_purge_audit</c>) is kept. Publishes
   /// <c>stream_purge_audit_retention_days</c>; the database default is 0, which keeps the audit forever.
   /// </summary>

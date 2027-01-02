@@ -56,23 +56,15 @@ public class MaintenanceWorkerCoverageTests {
   /// several scenarios without per-test subclassing.
   /// </summary>
   private sealed class StubCoordinator : IWorkCoordinator {
-    private int _syncCalls;
     private int _performCalls;
 
-    public Func<int, Task>? SyncDebugRetentionSettingHook { get; init; }
     public Action<int>? OnPerformMaintenanceCall { get; init; }
     public ServiceBacklog? Backlog { get; init; }
     public int CleanupLifecycleCompletionsResult { get; init; }
     public List<EphemeralDestructionTarget> EphemeralBodiesAboutToReap { get; init; } = [];
 
-    public int SyncCallCount => _syncCalls;
     public int PerformMaintenanceCallCount => _performCalls;
     public TimeSpan? CleanupLifecycleCompletionsRetentionSeen { get; private set; }
-
-    public Task SyncDebugRetentionSettingAsync(bool debugMode, CancellationToken cancellationToken = default) {
-      var n = Interlocked.Increment(ref _syncCalls);
-      return SyncDebugRetentionSettingHook?.Invoke(n) ?? Task.CompletedTask;
-    }
 
     public Task<IReadOnlyList<MaintenanceResult>> PerformMaintenanceAsync(CancellationToken cancellationToken = default) {
       var n = Interlocked.Increment(ref _performCalls);
@@ -112,48 +104,6 @@ public class MaintenanceWorkerCoverageTests {
   // ============================================================
   // ExecuteAsync's own loop — cancellation vs. continuation edges
   // ============================================================
-
-  [Test]
-  [NotInParallel("WhizbangBackgroundServiceTests")]
-  public async Task ExecuteAsync_CycleThrowsOperationCanceled_BreaksTheLoopInsteadOfRetryingAsync() {
-    // A cycle torn down by cancellation (host shutdown mid-cycle) must stop the loop immediately.
-    // If this were ever folded into the generic "log and retry next interval" path instead, a
-    // shutting-down host would keep opening scopes and hitting the store on every interval while
-    // it was already on its way out.
-    using var cts = new CancellationTokenSource();
-    var coord = new StubCoordinator {
-      SyncDebugRetentionSettingHook = n => {
-        if (n == 1) {
-          return Task.FromException(new OperationCanceledException("simulated mid-cycle shutdown"));
-        }
-        // Safety valve only: correct behavior never reaches a second call, since the break must
-        // fire after the first. If it ever does, stop the loop rather than spin.
-        cts.Cancel();
-        return Task.CompletedTask;
-      },
-    };
-    var services = new ServiceCollection();
-    services.AddSingleton<IWorkCoordinator>(coord);
-    var sp = services.BuildServiceProvider();
-    var logger = new CapturingLogger();
-    var worker = new MaintenanceWorker(
-      sp.GetRequiredService<IServiceScopeFactory>(),
-      Options.Create(new MaintenanceWorkerOptions { IntervalMinutes = 0 }),
-      logger);
-
-    await worker.StartAsync(cts.Token);
-
-    await worker.ExecuteTask!.WaitAsync(TimeSpan.FromSeconds(10))
-      .ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
-    await Assert.That(worker.ExecuteTask.IsCompleted).IsTrue();
-    await Assert.That(worker.ExecuteTask.IsFaulted).IsFalse();
-    await Assert.That(coord.SyncCallCount).IsEqualTo(1)
-      .Because("the loop must break on the first cancellation rather than looping back for a second cycle");
-    await Assert.That(logger.Snapshot().Any(e => e.EventId.Id == 4)).IsFalse()
-      .Because("a shutdown-driven cancellation is not a tick failure and must not be logged as one");
-
-    await worker.StopAsync(CancellationToken.None);
-  }
 
   [Test]
   [NotInParallel("WhizbangBackgroundServiceTests")]

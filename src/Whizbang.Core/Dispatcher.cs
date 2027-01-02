@@ -737,7 +737,7 @@ public abstract partial class Dispatcher(
         throw new Whizbang.Core.OperatingMode.CapabilityDeniedException(
           Whizbang.Core.OperatingMode.OperatingCapabilities.COMMANDS_ACCEPT,
           $"{TypeNameFormatter.ForLog(messageType)} is a new command, and the operating state does not accept new commands now "
-          + "(whizbang.commands.accept is not allowed). Reads still serve, and messages already received are still processed.");
+          + "(whizbang.commands.accept is not allowed" + _whyCommandsAreRefused());
       case DispatchRejection.CannotScheduleInProcess:
         throw new DispatchRejectedException(decision.Reject, messageType,
           $"{TypeNameFormatter.ForLog(messageType)} is scheduled for later but never leaves this service, so nothing can deliver it later. Send it through the outbox or drop the schedule.");
@@ -745,6 +745,18 @@ public abstract partial class Dispatcher(
         throw new DispatchRejectedException(decision.Reject, messageType,
           $"{TypeNameFormatter.ForLog(messageType)} needs its handler's result, but the selected dispatch policy does not run the handler during the call.");
     }
+  }
+
+  /// <summary>The rest of a refused command's message: the operating mode and its reason, then what still works in it.</summary>
+  /// <tests>tests/Whizbang.Core.Component.Tests/Dispatcher/OperatingModeCommandAcceptanceComponentTests.cs</tests>
+  private string _whyCommandsAreRefused() {
+    using var scope = _scopeFactory.CreateScope();
+    // An application's own policy hook may refuse a command the same way in a host without an operating state.
+    var state = scope.ServiceProvider.GetService<Whizbang.Core.OperatingMode.IOperatingState>()?.Current;
+    var why = state is null ? "). " : " in operating mode " + state.Mode + ": " + state.Reason + "). ";
+    return why + (state is { Mode: Whizbang.Core.OperatingMode.OperatingModes.DISCONNECTED }
+      ? "Send it again later, or to another instance: this one takes work again by itself once its datastore answers."
+      : "Reads still serve, and messages already received are still processed.");
   }
 
   /// <summary>Says why a message that has to reach the outbox could not: no work coordinator is registered.</summary>

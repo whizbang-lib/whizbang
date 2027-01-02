@@ -179,7 +179,7 @@ public class TransportConsumerWorkerResilienceEdgeTests {
       logger: NullLogger<TransportConsumerWorker>.Instance,
       serviceInstanceProvider: instanceProvider ?? new Whizbang.Core.Observability.ServiceInstanceProvider(configuration: new ConfigurationBuilder().Build()),
       routingOptions: routingOptions ?? Options.Create(new RoutingOptions()),
-      workChannelWriter: new WorkChannelWriter(),
+      newWorkSignal: new NewWorkSignal(),
       claimWorkerOptions: Options.Create(new ClaimWorkerOptions()),
       receptorRegistry: new PermissiveReceptorRegistryQuery(),
       runtimeReceptorRegistry: NullReceptorRegistry.Instance,

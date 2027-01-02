@@ -52,6 +52,22 @@ public class ClaimWorkRequestTests {
     await Assert.That(req.LeaseSeconds).IsEqualTo(300);
   }
 
+  /// <summary>
+  /// #3426: a caller that says nothing has a transport, so every caller built before the fact claims every row as it
+  /// did; only an instance that says it has none is given the narrower claim.
+  /// </summary>
+  [Test]
+  public async Task HasTransport_DefaultsToTrue_SoACallerThatSaysNothingClaimsEveryRowAsync() {
+    var req = new ClaimWorkRequest(
+      InstanceId: Guid.NewGuid(),
+      ServiceName: "svc",
+      HostName: "host",
+      ProcessId: 1);
+
+    await Assert.That(req.HasTransport).IsTrue();
+    await Assert.That((req with { HasTransport = false }).HasTransport).IsFalse();
+  }
+
   [Test]
   public async Task OptionalParameters_CanBeOverriddenAsync() {
     var req = new ClaimWorkRequest(

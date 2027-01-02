@@ -333,6 +333,35 @@ public sealed class SagaOptions {
     }
   }
 
+  /// <summary>The configuration key of <see cref="ClosedRunReclaimMaxDuration"/>, named when a value is refused.</summary>
+  internal const string CLOSED_RUN_RECLAIM_MAX_DURATION_KEY = "Whizbang:Sagas:ClosedRunReclaimMaxDuration";
+
+  private TimeSpan _closedRunReclaimMaxDuration = TimeSpan.FromHours(4);
+
+  /// <summary>
+  /// The longest one delivery of a closed run's reclaim trigger may run (#3427). The reclaim removes every item stream
+  /// of the run inside that one delivery, <see cref="ReclaimBatchSize"/> streams per call, so the router that receives
+  /// the trigger is registered as long-running with this maximum: the trigger's inbox row keeps its lease for that
+  /// long, and at the maximum the reclaim is canceled and the trigger retried. A retry finds the batches already
+  /// removed and goes on from there. Defaults to four hours; must be positive, since a maximum cannot be turned off.
+  /// Read when the router is registered, at startup.
+  /// </summary>
+  /// <exception cref="ArgumentOutOfRangeException">The value is zero or negative.</exception>
+  /// <docs>fundamentals/sagas/closing-the-books#reclaiming-progress</docs>
+  /// <tests>tests/Whizbang.Sagas.Tests/SagaReclaimTests.cs:Options_ClosedRunReclaimMaxDuration_DefaultsToFourHours_AndMustBePositiveAsync</tests>
+  /// <tests>tests/Whizbang.Sagas.Tests/SagaReclaimTests.cs:Configuration_ClosedRunReclaimMaxDurationOfZero_IsRefusedNamingItsKeyAsync</tests>
+  /// <tests>tests/Whizbang.Sagas.Component.Tests/Services/SagaWatchdogTickRoutingTests.cs:Registrar_DeclaresTheReclaimRouterLongRunning_AndNoOtherAsync</tests>
+  public TimeSpan ClosedRunReclaimMaxDuration {
+    get => _closedRunReclaimMaxDuration;
+    set {
+      if (value <= TimeSpan.Zero) {
+        throw new ArgumentOutOfRangeException(
+          nameof(value), value, $"{CLOSED_RUN_RECLAIM_MAX_DURATION_KEY} must be a positive duration: a reclaim's maximum cannot be zero, negative or turned off.");
+      }
+      _closedRunReclaimMaxDuration = value;
+    }
+  }
+
   /// <summary>
   /// How long a reclaim that a guard of the removal deferred (unprocessed work, a hold, debug mode) waits before it tries
   /// again: the maintenance worker's <c>DestructionRetryBackoffSeconds</c> when the host registers it, otherwise 300

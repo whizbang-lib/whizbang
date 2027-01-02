@@ -49,7 +49,6 @@ public class CrossScopeRealScenarioTests {
 
       // Return: event is PENDING (discovered from event store, not yet processed)
       return Task.FromResult(new WorkBatch {
-        OutboxWork = [],
         InboxWork = [],
         PerspectiveWork = [],
         SyncInquiryResults = [
@@ -99,7 +98,6 @@ public class CrossScopeRealScenarioTests {
     var mockCoordinator = new MockWorkCoordinator((request, _) => {
       // Simulate: Event exists AND has been processed by perspective
       return Task.FromResult(new WorkBatch {
-        OutboxWork = [],
         InboxWork = [],
         PerspectiveWork = [],
         SyncInquiryResults = [
@@ -144,7 +142,6 @@ public class CrossScopeRealScenarioTests {
       // Simulate: No events exist for this stream in event store
       // DiscoverPendingFromOutbox finds nothing
       return Task.FromResult(new WorkBatch {
-        OutboxWork = [],
         InboxWork = [],
         PerspectiveWork = [],
         SyncInquiryResults = [
@@ -190,7 +187,6 @@ public class CrossScopeRealScenarioTests {
       capturedInquiry = (request.Count > 0 ? request[0] : null);
 
       return Task.FromResult(new WorkBatch {
-        OutboxWork = [],
         InboxWork = [],
         PerspectiveWork = [],
         SyncInquiryResults = [

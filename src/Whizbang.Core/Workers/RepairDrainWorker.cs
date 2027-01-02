@@ -81,7 +81,7 @@ public sealed partial class RepairDrainWorker(
         var foundWork = await DrainTickAsync(elapsed, now, stoppingToken);
         backoff.Next(foundWork);
         probes?.RecordTick(ProbeCadenceMetrics.PROBE_REPAIR_DRAIN, foundWork);
-      } catch (OperationCanceledException) {
+      } catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested) {
         break;
       } catch (Exception ex) {
         // A failing tick keeps the one-second step: it is not known to be idle.

@@ -160,7 +160,7 @@ public partial class PerspectiveWorkerCollectiveSinkTests {
     // In production LeaseRenewalWorker's flush renews only ids whose LeaseHandle is registered in
     // the LeaseRegistry — an enqueued id with no handle is silently skipped (Debug-level log). The
     // sink must therefore create + register a handle for each leased sink work row before
-    // dispatching, as OutboxPublishWorker does for outbox work; otherwise a multi-batch collective
+    // dispatching; otherwise a multi-batch collective
     // apply enqueues renewals that never reach RenewHeldLeasesAsync and the DB lease still expires.
     var streamId = TrackedGuid.New().Value;
     var eventId = TrackedGuid.New().Value;
@@ -1565,7 +1565,6 @@ public partial class PerspectiveWorkerCollectiveSinkTests {
       streamLockOptions: Options.Create(new PerspectiveStreamLockOptions()),
       streamAffinityOptions: Options.Create(new PerspectiveStreamAffinityOptions()),
       processedEventCacheObserver: processedEventCacheObserver ?? NullProcessedEventCacheObserver.Instance,
-      workChannelWriter: new WorkChannelWriter(),
       rewindOptions: Options.Create(new PerspectiveRewindOptions()),
       perspectiveChannelWriter: harness.ChannelWriter,
       perspectiveCompletionChannel: harness.CompletionCapture,
@@ -1953,7 +1952,7 @@ public partial class PerspectiveWorkerCollectiveSinkTests {
       List<PerspectiveWork> pw = c == 1 ? [.. work] : later ?? [];
       var reoffer = Interlocked.Exchange(ref _extraDrainOffers, 0) > 0;
       var sids = c == 1 || reoffer ? new List<Guid>(DrainStreamIds) : [];
-      return Task.FromResult(new WorkBatch { OutboxWork = [], InboxWork = [], PerspectiveWork = pw, PerspectiveStreamIds = sids });
+      return Task.FromResult(new WorkBatch { InboxWork = [], PerspectiveWork = pw, PerspectiveStreamIds = sids });
     }
     /// <summary>The stream's collective queue, or null for an engine without one (the legacy after-cursor read).</summary>
     public List<CollectiveSinkQueueEntry>? SinkQueue { get; set; }

@@ -240,12 +240,10 @@ public class RabbitMQPublisherConfirmIntegrationTests {
       CancellationToken cancellationToken, bool interruptible = false, RabbitMQOptions? options = null) {
     var host = await SharedRabbitMqContainer.CreateVirtualHostAsync("publisher-confirms", cancellationToken: cancellationToken);
     var link = interruptible ? new InterruptibleBrokerLink(new Uri(host.ConnectionString)) : null;
-    var admin = await new ConnectionFactory { Uri = new Uri(host.ConnectionString) }.CreateConnectionAsync(cancellationToken);
+    var admin = await RabbitMqTestBroker.ConnectAsync(host.ConnectionString, cancellationToken);
     // No recovery: a cut connection stays cut, so what happens to the publish is all the test sees.
-    var connection = await new ConnectionFactory {
-      Uri = link?.ConnectionString ?? new Uri(host.ConnectionString),
-      AutomaticRecoveryEnabled = false,
-    }.CreateConnectionAsync(cancellationToken);
+    var connection = await RabbitMqTestBroker.ConnectWithoutRecoveryAsync(
+      link?.ConnectionString ?? new Uri(host.ConnectionString), cancellationToken);
     var transport = new RabbitMQTransport(connection, JsonContextRegistry.CreateCombinedOptions(),
       new RabbitMQChannelPool(connection, maxChannels: 2), options ?? new RabbitMQOptions());
     await transport.InitializeAsync(cancellationToken);

@@ -237,6 +237,7 @@ WHIZ710 | active | Whizbang.Core | RebindEnvironment is still set: remove it
 WHIZ711 | active | Whizbang.Data.EFCore.Postgres.Generators | DbContext overrides OnConfiguring
 WHIZ712 | active | Whizbang.Core | Restored copy not rebound automatically: it shares its source's broker
 WHIZ713 | active | Whizbang.Core | This .NET runtime can lose a local variable across an await
+WHIZ714 | active | Whizbang.Core | Datastore unreachable: the instance is disconnected
 WHIZ801 | active | Whizbang.Generators | VectorField Invalid Type
 WHIZ802 | active | Whizbang.Generators | VectorField Invalid Dimensions
 WHIZ803 | retired | Whizbang.Generators | Declared but never reported; retired in #1427, never reused
@@ -262,4 +263,5 @@ WHIZ900 | active | Whizbang.Generators | Perspective Sync in Inline Receptor
 WHIZ901 | active | Whizbang.Generators | No stream model exists for this model
 WHIZ902 | active | Whizbang.Generators | Receptor reads its own stream through a lens
 WHIZ903 | active | Whizbang.Generators | [AwaitPerspectiveSync] on a command receptor
+WHIZ904 | active | Whizbang.Generators | A receptor's long-running declaration is invalid
 WSAGA004 | legacy | Whizbang.Sagas.Generators | [Saga] type must be partial

@@ -8,6 +8,7 @@ using TUnit.Assertions.Extensions;
 using TUnit.Core;
 using Whizbang.Core.Messaging;
 using Whizbang.Core.ValueObjects;
+using Whizbang.Testing.Containers;
 
 namespace Whizbang.Data.EFCore.Postgres.Tests;
 
@@ -117,6 +118,12 @@ public partial class EvictedRowCoverageSqlTests : EFCoreTestBase {
 
   private static async Task _executeAsync(NpgsqlConnection conn, string sql) {
     await using var cmd = new NpgsqlCommand(sql, conn);
+    await cmd.ExecuteNonQueryAsync();
+  }
+
+  /// <summary>Arranges a large store: bounded as setup is, because how long storing it takes is not what a test asserts on.</summary>
+  private static async Task _seedStoreAsync(NpgsqlConnection conn, string sql) {
+    await using var cmd = new NpgsqlCommand(sql, conn) { CommandTimeout = PerTestDatabaseFactory.SETUP_STATEMENT_GUARD_SECONDS };
     await cmd.ExecuteNonQueryAsync();
   }
 

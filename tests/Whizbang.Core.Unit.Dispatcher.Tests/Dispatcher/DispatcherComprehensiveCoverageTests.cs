@@ -203,7 +203,7 @@ public class DispatcherComprehensiveCoverageTests {
 
     public Task<WorkBatch> FlushAndGetBatchAsync(WorkBatchOptions flags, CancellationToken ct = default) {
       FlushCount++;
-      return Task.FromResult(new WorkBatch { OutboxWork = [], InboxWork = [], PerspectiveWork = [] });
+      return Task.FromResult(new WorkBatch { InboxWork = [], PerspectiveWork = [] });
     }
   }
 

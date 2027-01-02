@@ -84,10 +84,26 @@ internal static class RabbitMQEntityProvisioning {
     try {
       await _declareQueueAsync(channel, queueName, queueArgs, cancellationToken);
     } catch (OperationInterruptedException ex) when (_isReply(ex, Constants.PreconditionFailed)) {
-      channel = await _redeclareEarlierVersionQueueAsync(
+      var fresh = await _redeclareEarlierVersionQueueAsync(
         openChannelAsync, options, exchangeName, queueName, queueArgs, logger, cancellationToken);
+      try {
+        await _bindAsync(fresh, exchangeName, queueName, routingPatterns, logger, cancellationToken);
+      } catch {
+        // #3404: the fresh channel is this method's until it is returned; the caller releases only its own.
+        fresh.Dispose();
+        throw;
+      }
+      return fresh;
     }
 
+    await _bindAsync(channel, exchangeName, queueName, routingPatterns, logger, cancellationToken);
+    return channel;
+  }
+
+  /// <summary>One binding per routing pattern, and the removal of a match-all binding explicit patterns replace.</summary>
+  private static async Task _bindAsync(
+      IChannel channel, string exchangeName, string queueName, IReadOnlyList<string> routingPatterns, ILogger? logger,
+      CancellationToken cancellationToken) {
     foreach (var pattern in routingPatterns) {
       if (logger?.IsEnabled(LogLevel.Debug) == true) {
         logger.LogDebug(
@@ -120,8 +136,6 @@ internal static class RabbitMQEntityProvisioning {
         cancellationToken: cancellationToken
       );
     }
-
-    return channel;
   }
 
   private static Task<QueueDeclareOk> _declareQueueAsync(

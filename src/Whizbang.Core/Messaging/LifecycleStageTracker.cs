@@ -110,6 +110,13 @@ public sealed class LifecycleStageTracker(int maxTrackedClaims = 100_000) {
   /// <summary>
   /// Releases a claim for a specific perspective-scoped stage.
   /// </summary>
+  /// <remarks>
+  /// The receptor invoker releases the claim of a stage that threw (#3364): a stage that failed has not fired, so the
+  /// worker's retry of the message runs it again. A stage that succeeded keeps its claim, and a stage still running
+  /// holds it, which is what stops a second worker firing it at the same time.
+  /// </remarks>
+  /// <tests>tests/Whizbang.Core.Component.Tests/Messaging/ReceptorInvokerStageRetryTests.cs:AStageWhoseReceptorThrew_RunsAgainWhenTheMessageIsRetriedAsync</tests>
+  /// <tests>tests/Whizbang.Core.Component.Tests/Messaging/ReceptorInvokerStageRetryTests.cs:WhileAStageIsRunning_AnotherInvocationOfTheSameMessageIsSkipped_AndItsFailureLetsTheNextOneRunAsync</tests>
   public void Release(Guid messageId, LifecycleStage stage, Type? perspectiveType) =>
     _processed.TryRemove((messageId, stage, perspectiveType), out _);
 

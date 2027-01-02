@@ -34,7 +34,7 @@ namespace Whizbang.Data.EFCore.Postgres.Tests;
 /// <code-under-test>src/Whizbang.Data.Postgres/UnregisteredPerspectiveCleanupStep.cs</code-under-test>
 [Category("Integration")]
 [Category("Shard3")]
-public class UnregisteredPerspectiveCleanupStepTests : EFCoreTestBase {
+public partial class UnregisteredPerspectiveCleanupStepTests : EFCoreTestBase {
   private const string RETIRED = "Probe.Chat.OzToolCompletion+Projection";
   private const string REGISTERED = "Probe.Chat.OzTool+Projection";
   private const string ELSEWHERE = "Probe.Other.Service+Projection";

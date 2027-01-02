@@ -94,4 +94,45 @@ public class DatabaseAvailabilityMiddlewareModeTests {
     await Assert.That(probe.Response.StatusCode).IsEqualTo(StatusCodes.Status200OK);
     await Assert.That(normal.Response.StatusCode).IsEqualTo(StatusCodes.Status200OK);
   }
+
+  // #2988: an instance disconnected from its datastore refuses what the gate covers, with the reason.
+
+  [Test]
+  [Arguments(AvailabilityGateMode.MutationsOnly, "POST", "/api/jobs", StatusCodes.Status503ServiceUnavailable)]
+  [Arguments(AvailabilityGateMode.MutationsOnly, "GET", "/api/jobs", StatusCodes.Status200OK)]
+  [Arguments(AvailabilityGateMode.AllNonExempt, "GET", "/api/jobs", StatusCodes.Status503ServiceUnavailable)]
+  [Arguments(AvailabilityGateMode.AllNonExempt, "GET", "/alive", StatusCodes.Status200OK)]
+  public async Task Disconnected_RefusesWhatTheGateCovers_AndNeverAProbeAsync(AvailabilityGateMode mode, string method, string path, int status) {
+    var middleware = new DatabaseAvailabilityMiddleware(
+      next: ctx => { ctx.Response.StatusCode = StatusCodes.Status200OK; return Task.CompletedTask; },
+      schemaReadyGate: new FakeGate(true), exemptPaths: null, mode: mode, dynamicExemptions: null, operatingState: new DisconnectedState());
+    var context = new DefaultHttpContext { Response = { Body = new MemoryStream() } };
+    context.Request.Method = method;
+    context.Request.Path = path;
+
+    await middleware.InvokeAsync(context);
+
+    await Assert.That(context.Response.StatusCode).IsEqualTo(status);
+    if (status == StatusCodes.Status503ServiceUnavailable) {
+      await Assert.That(context.Response.Headers[DatabaseAvailabilityMiddleware.OPERATING_MODE_HEADER].ToString()).IsEqualTo("Disconnected");
+      await Assert.That(context.Response.Headers.RetryAfter.ToString()).IsEqualTo("30");
+      context.Response.Body.Position = 0;
+      await Assert.That(await new StreamReader(context.Response.Body).ReadToEndAsync()).Contains("datastore_disconnected");
+    }
+  }
+
+  private sealed class DisconnectedState : Whizbang.Core.OperatingMode.IOperatingState {
+    public Whizbang.Core.OperatingMode.OperatingStateSnapshot Current { get; } = new(
+      Whizbang.Core.OperatingMode.OperatingModeMatrix.Default,
+      [new Whizbang.Core.OperatingMode.OperatingStateImposition(Whizbang.Core.OperatingMode.OperatingStateSource.Datastore,
+        Whizbang.Core.OperatingMode.OperatingModes.DISCONNECTED, "unreachable", "test", DateTimeOffset.UnixEpoch)],
+      isResolved: true, needsResolution: false, fence: null, brokerProtected: false, sequence: 0, since: DateTimeOffset.UnixEpoch);
+    public Whizbang.Core.RunControl.RunState RunState => Whizbang.Core.RunControl.RunState.Running;
+    public event Action<Whizbang.Core.OperatingMode.OperatingStateSnapshot>? Changed { add { /* never transitions */ } remove { /* nothing was attached */ } }
+    public IAsyncEnumerable<Whizbang.Core.OperatingMode.OperatingStateSnapshot> WatchAsync(CancellationToken cancellationToken = default) =>
+      throw new NotSupportedException();
+    public Task<Whizbang.Core.OperatingMode.OperatingStateSnapshot> EnsureResolvedAsync(CancellationToken cancellationToken = default) => Task.FromResult(Current);
+    public Task<Whizbang.Core.OperatingMode.OperatingStateSnapshot> WhenAllowedAsync(string capability, CancellationToken cancellationToken = default) =>
+      throw new NotSupportedException();
+  }
 }

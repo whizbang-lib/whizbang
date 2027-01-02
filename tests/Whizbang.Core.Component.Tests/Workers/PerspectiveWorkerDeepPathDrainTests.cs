@@ -1095,7 +1095,6 @@ public partial class PerspectiveWorkerDeepPathDrainTests {
       streamLockOptions: Options.Create(new PerspectiveStreamLockOptions()),
       streamAffinityOptions: Options.Create(new PerspectiveStreamAffinityOptions()),
       processedEventCacheObserver: NullProcessedEventCacheObserver.Instance,
-      workChannelWriter: new WorkChannelWriter(),
       rewindOptions: Options.Create(rewindOptions ?? new PerspectiveRewindOptions()),
       perspectiveChannelWriter: harness.ChannelWriter,
       perspectiveCompletionChannel: harness.CompletionCapture,
@@ -1217,6 +1216,14 @@ public partial class PerspectiveWorkerDeepPathDrainTests {
 
     public Task<bool> SettleEmptyRewindAsync(EmptyRewind rewind, CancellationToken cancellationToken = default) {
       EmptyRewinds.Enqueue(rewind);
+      return Task.FromResult(!SettleAnswers.TryDequeue(out var answer) || answer);
+    }
+
+    /// <summary>#3478: the refused rewinds the store was asked to settle; answered from <see cref="SettleAnswers"/> too.</summary>
+    public ConcurrentQueue<RefusedRewind> RefusedRewinds { get; } = new();
+
+    public Task<bool> SettleRefusedRewindAsync(RefusedRewind rewind, CancellationToken cancellationToken = default) {
+      RefusedRewinds.Enqueue(rewind);
       return Task.FromResult(!SettleAnswers.TryDequeue(out var answer) || answer);
     }
 

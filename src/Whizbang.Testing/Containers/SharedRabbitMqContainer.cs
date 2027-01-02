@@ -81,64 +81,86 @@ public static class SharedRabbitMqContainer {
   /// Checks whether Docker is available on this machine.
   /// Returns true if the <c>docker info</c> command succeeds.
   /// </summary>
-  public static async Task<bool> IsDockerAvailableAsync(CancellationToken cancellationToken = default) {
-    var dockerPath = DockerExecutable.Path;
+  public static Task<bool> IsDockerAvailableAsync(CancellationToken cancellationToken = default) =>
+    // `docker info` writes several kilobytes; ProcessRunner reads it while waiting so the check cannot stall (#1366).
+    IsDockerAvailableAsync(DockerExecutable.Path, (docker, ct) => ProcessRunner.RunAsync(docker, "info", ct), cancellationToken);
+
+  /// <summary>
+  /// <see cref="IsDockerAvailableAsync(CancellationToken)"/> with where the Docker CLI is and how it is asked. A canceled
+  /// check says nothing about Docker, so it is thrown rather than read as "no Docker", which would skip the test.
+  /// </summary>
+  internal static async Task<bool> IsDockerAvailableAsync(
+      string? dockerPath, Func<string, CancellationToken, Task<ProcessRunner.Result>> dockerInfo, CancellationToken cancellationToken) {
     if (dockerPath is null) {
       return false;
     }
 
     try {
-      // `docker info` writes several kilobytes; ProcessRunner reads it while waiting so the check cannot stall (#1366).
-      var result = await ProcessRunner.RunAsync(dockerPath, "info", cancellationToken);
+      var result = await dockerInfo(dockerPath, cancellationToken);
       return result.ExitCode == 0;
-    } catch {
+    } catch (Exception ex) when (ex is not OperationCanceledException) {
+      Console.WriteLine($"[SharedRabbitMqContainer] Docker could not be asked whether it is there: {ex.Message}");
       return false;
     }
   }
 
   /// <summary>
   /// Attempts to initialize the shared RabbitMQ container.
-  /// Returns true if initialization succeeds, false if Docker or RabbitMQ is not available.
-  /// Unlike <see cref="InitializeAsync"/>, this method does not throw on infrastructure unavailability.
+  /// Returns true if initialization succeeds, false if Docker is not there. A container that does not become ready while
+  /// Docker is there is a failure, and is thrown as <see cref="InitializeAsync"/> throws it (#3458).
   /// </summary>
   /// <param name="cancellationToken">Cancellation token.</param>
-  /// <returns>True if the container is ready; false if Docker/RabbitMQ is unavailable.</returns>
-  public static async Task<bool> TryInitializeAsync(CancellationToken cancellationToken = default) {
+  /// <returns>True if the container is ready; false if Docker is not there.</returns>
+  /// <exception cref="InvalidOperationException">Docker is there and the container did not become ready.</exception>
+  public static Task<bool> TryInitializeAsync(CancellationToken cancellationToken = default) =>
+    TryInitializeAsync(IsDockerAvailableAsync, InitializeAsync, cancellationToken);
+
+  /// <summary>
+  /// <see cref="TryInitializeAsync(CancellationToken)"/> with how Docker is looked for and how the container is started.
+  /// </summary>
+  internal static async Task<bool> TryInitializeAsync(
+      Func<CancellationToken, Task<bool>> isDockerAvailable, Func<CancellationToken, Task> initialize, CancellationToken cancellationToken) {
     if (_initialized) {
       return true;
     }
 
-    if (!await IsDockerAvailableAsync(cancellationToken)) {
+    if (!await isDockerAvailable(cancellationToken)) {
       Console.WriteLine("[SharedRabbitMqContainer] Docker is not available - skipping container initialization");
       return false;
     }
 
-    try {
-      await InitializeAsync(cancellationToken);
-      return true;
-    } catch (Exception ex) when (ex is not OperationCanceledException) {
-      Console.WriteLine($"[SharedRabbitMqContainer] Container initialization failed: {ex.Message}");
-      return false;
-    }
+    await initialize(cancellationToken);
+    return true;
   }
 
   /// <summary>
-  /// Initializes the shared RabbitMQ container, or skips the test if Docker/RabbitMQ is not available.
+  /// Initializes the shared RabbitMQ container, or skips the test where Docker is not there.
   /// Use this in <c>[Before(Test)]</c> methods for integration tests that require RabbitMQ.
-  /// Throws <see cref="SkipTestException"/> when infrastructure is unavailable, causing TUnit to
-  /// report the test as skipped rather than failed.
+  /// A skipped test proves nothing, so it skips only on a developer machine without Docker: on CI that fails, and so does
+  /// a container that does not become ready while Docker is there, everywhere (#3458).
   /// </summary>
   /// <param name="cancellationToken">Cancellation token.</param>
-  /// <exception cref="SkipTestException">Thrown when Docker or RabbitMQ is not available.</exception>
-  public static async Task InitializeOrSkipAsync(CancellationToken cancellationToken = default) {
-    if (!await TryInitializeAsync(cancellationToken)) {
-      throw new SkipTestException("RabbitMQ container is not available (Docker may not be running)");
+  /// <exception cref="SkipTestException">Docker is not there, and this is not a CI run.</exception>
+  /// <exception cref="InvalidOperationException">Docker is not there on CI, or the container did not become ready.</exception>
+  /// <tests>tests/Whizbang.Testing.Integration.Tests/Containers/SharedContainerReadinessTests.cs:InitializeOrSkip_DockerIsThereAndTheContainerNeverBecomesReady_FailsAndSaysWhyAsync</tests>
+  public static Task InitializeOrSkipAsync(CancellationToken cancellationToken = default) =>
+    InitializeOrSkipAsync(IsDockerAvailableAsync, InitializeAsync, SharedContainerRequirement.IsCi, cancellationToken);
+
+  /// <summary>
+  /// <see cref="InitializeOrSkipAsync(CancellationToken)"/> with how Docker is looked for, how the container is started and
+  /// whether this is a CI run.
+  /// </summary>
+  internal static async Task InitializeOrSkipAsync(
+      Func<CancellationToken, Task<bool>> isDockerAvailable, Func<CancellationToken, Task> initialize, bool isCi,
+      CancellationToken cancellationToken) {
+    if (!await TryInitializeAsync(isDockerAvailable, initialize, cancellationToken)) {
+      throw SharedContainerRequirement.DockerIsAbsent("RabbitMQ", isCi);
     }
   }
 
   /// <summary>
   /// Starts or reuses the shared broker and gives the caller a virtual host of its own on it, deleted with everything in it
-  /// when disposed. Skips the test when Docker or RabbitMQ is not available, as <see cref="InitializeOrSkipAsync"/> does.
+  /// when disposed. Skips the test where Docker is not there, and fails, as <see cref="InitializeOrSkipAsync(CancellationToken)"/> does.
   /// </summary>
   /// <param name="purpose">What the fixture tests, in lowercase letters, digits and hyphens; part of the name.</param>
   /// <param name="options">The opt-out and the age at which an earlier run's leftover is removed; null for the defaults.</param>
@@ -265,7 +287,7 @@ public static class SharedRabbitMqContainer {
         throw new InvalidOperationException(
           "Failed to initialize shared RabbitMQ container. " +
           $"Error: {ex.Message}. " +
-          "This is a fatal error - remaining tests will be skipped.",
+          "Every test that needs it fails.",
           ex
         );
       }
@@ -275,18 +297,30 @@ public static class SharedRabbitMqContainer {
   }
 
   /// <summary>
+  /// How many files a new broker may have open. Recovering the queues earlier runs left behind takes a file handle each, and
+  /// with Docker's default soft limit of 1,024 a broker with 2,712 of them never finished starting again (#3458).
+  /// </summary>
+  internal const int OPEN_FILES_LIMIT = 65536;
+
+  /// <summary>The <c>docker</c> arguments that create a broker named <paramref name="containerName"/>, detached so it persists.</summary>
+  /// <param name="containerName">The container's name.</param>
+  /// <tests>tests/Whizbang.Transports.RabbitMQ.Integration.Tests/Containers/SharedRabbitMqContainerLimitTests.cs:CreateArguments_ABrokerCreatedWithThem_MayOpen65536FilesAsync</tests>
+  internal static string CreateArguments(string containerName) =>
+    $"run --detach --name {containerName} " +
+    $"-e RABBITMQ_DEFAULT_USER={USERNAME} " +
+    $"-e RABBITMQ_DEFAULT_PASS={PASSWORD} " +
+    $"--publish 0:{AMQP_PORT} " +
+    $"--publish 0:{MANAGEMENT_PORT} " +
+    $"--ulimit nofile={OPEN_FILES_LIMIT}:{OPEN_FILES_LIMIT} " +
+    "--restart no " +
+    CiImages.Resolve(IMAGE_NAME);
+
+  /// <summary>
   /// Creates the container using raw Docker CLI command (not Testcontainers library).
   /// This ensures the container persists across test processes.
   /// </summary>
   private static async Task<(int AmqpPort, int MgmtPort)> _createContainerWithDockerAsync(CancellationToken ct) {
-    // Use docker run with --detach and --publish to create a persistent container
-    var arguments = $"run --detach --name {CONTAINER_NAME} " +
-      $"-e RABBITMQ_DEFAULT_USER={USERNAME} " +
-      $"-e RABBITMQ_DEFAULT_PASS={PASSWORD} " +
-      $"--publish 0:{AMQP_PORT} " +
-      $"--publish 0:{MANAGEMENT_PORT} " +
-      "--restart no " +
-      CiImages.Resolve(IMAGE_NAME);
+    var arguments = CreateArguments(CONTAINER_NAME);
 
     // A first run writes the image pull's progress to standard error; ProcessRunner reads both streams at once, so it
     // cannot fill a pipe while the other stream is being read (#3310).

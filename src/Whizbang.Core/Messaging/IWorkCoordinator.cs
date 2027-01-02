@@ -528,6 +528,32 @@ public interface IWorkCoordinator {
     => CompleteOutboxPublishedAsync(ids, epochs, debugMode, cancellationToken);
 
   /// <summary>
+  /// Marks outbox rows complete after a successful publish, as the overload above does, and records what became of each
+  /// schedule occurrence among them on its run row, in the same statement (#3406). Only the occurrences are named, so a
+  /// batch with none costs nothing more. A store that keeps no run history completes the rows alone.
+  /// </summary>
+  /// <param name="ids">Outbox message ids whose transport publish succeeded.</param>
+  /// <param name="epochs">The epoch each id was claimed under, by position; null (or a null entry) names none.</param>
+  /// <param name="sentWithoutPosition">The published events whose envelope carried no commit sequence; null or empty names none.</param>
+  /// <param name="occurrenceOutcomes">The outcome of each schedule occurrence among <paramref name="ids"/>; null or empty names none.</param>
+  /// <param name="debugMode">From <see cref="IWorkCoordinatorStrategy.DebugMode"/> at the call site.</param>
+  /// <param name="cancellationToken">Cancellation token.</param>
+  /// <returns>Number of rows actually affected.</returns>
+  /// <docs>fundamentals/temporal/temporal-engine#run-history</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/ScheduleRunOutcomeSqlTests.cs:TheCoordinator_CompletesWithTheOutcomes_AndReportsAFailureWithItsStackTraceAsync</tests>
+  /// <tests>tests/Whizbang.Core.Component.Tests/Workers/OccurrenceOutcomeFlushTests.cs:ACoordinatorThatKeepsNoRunHistory_CompletesTheRowsAloneAsync</tests>
+#pragma warning disable S107 // one more optional list beside the two the completion already carries; a parameter object would change every implementation
+  Task<int> CompleteOutboxPublishedAsync(
+    IReadOnlyList<Guid> ids,
+    IReadOnlyList<long?>? epochs,
+    IReadOnlyList<Guid>? sentWithoutPosition,
+    IReadOnlyList<Whizbang.Core.Temporal.OccurrenceOutcome>? occurrenceOutcomes,
+    bool debugMode,
+    CancellationToken cancellationToken = default)
+    => CompleteOutboxPublishedAsync(ids, epochs, sentWithoutPosition, debugMode, cancellationToken);
+#pragma warning restore S107
+
+  /// <summary>
   /// Advances perspective cursors and deletes processed perspective_event rows in one round-trip.
   /// Coalesced flush from the C# PerspectiveCompletionFlushWorker.
   /// Phase B of work-pump decomposition.
@@ -1251,6 +1277,25 @@ public interface IWorkCoordinator {
   /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/WorkCoordinatorDefaultInterfaceTests.cs:SettleEmptyRewindAsync_DefaultImplementation_SettlesNothingAsync</tests>
   /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/EmptyRewindSettleSqlTests.cs</tests>
   Task<bool> SettleEmptyRewindAsync(EmptyRewind rewind, CancellationToken cancellationToken = default) => Task.FromResult(false);
+
+  /// <summary>
+  /// Finishes a flagged rewind that was refused because the history it needs is gone (#3478): in one transaction, clears
+  /// the cursor's rewind flag and completes the queued rows the rewind ran for. The row and the cursor's position are left
+  /// as they are.
+  /// </summary>
+  /// <remarks>
+  /// Unlike <see cref="SettleEmptyRewindAsync"/>, what else the stream holds does not matter: a refused rewind did not read
+  /// it, and no later one can. A queued row, other than the dropped event's, that a newer instance reads during a rolling
+  /// deploy stays queued for it. Nothing is written, and false is returned, when a writer asked for a rewind again meanwhile:
+  /// the cursor's generation moved on, or it is flagged from another event.
+  /// </remarks>
+  /// <param name="rewind">The refused rewind, and the rows it ran for.</param>
+  /// <param name="cancellationToken">Cancellation token.</param>
+  /// <returns>True when the flag was cleared and the rows completed; false when nothing was written.</returns>
+  /// <docs>fundamentals/perspectives/rewind#a-refused-rewind</docs>
+  /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/WorkCoordinatorDefaultInterfaceTests.cs:SettleRefusedRewindAsync_DefaultImplementation_SettlesNothingAsync</tests>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/EmptyRewindSettleSqlTests.RefusedRewind.cs</tests>
+  Task<bool> SettleRefusedRewindAsync(RefusedRewind rewind, CancellationToken cancellationToken = default) => Task.FromResult(false);
 
   /// <summary>
   /// Reclassifies a formerly-Sourced event type to Ephemeral across its stored history: stamps
@@ -5435,6 +5480,32 @@ public interface IWorkCoordinator {
     => FetchOutboxBatchAsync(streamIds, instanceId, maxPerStream, cancellationToken);
 
   /// <summary>
+  /// The byte-budgeted outbox fetch, told whether the calling instance has a transport (#3426). An instance with none
+  /// never sends a row that has a destination and its claim leaves such a row unleased
+  /// (<see cref="ClaimWorkRequest.HasTransport"/>), so for it that row does not hold back the rows the instance holds
+  /// behind it on the stream: they are returned past it. A separate overload for the reason the byte-budgeted one is.
+  /// The default ignores the fact and delegates, so an engine that has not implemented this fetches as before.
+  /// </summary>
+  /// <param name="streamIds">Streams to drain.</param>
+  /// <param name="instanceId">The claiming instance.</param>
+  /// <param name="maxPerStream">Row cap per stream.</param>
+  /// <param name="maxBytes">Payload-byte cap per stream; null disables it.</param>
+  /// <param name="hasTransport">Whether the calling instance has a transport registered.</param>
+  /// <param name="cancellationToken">Cancellation.</param>
+  /// <docs>fundamentals/work-coordinator/per-stream-drain#an-instance-with-no-transport</docs>
+  /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/WorkCoordinatorDefaultInterfaceTests.cs:TheTransportAwareOutboxCalls_DefaultToTheCallsThatIgnoreTheFactAsync</tests>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/TransportlessClaimCoordinatorTests.cs:TheDrainsFetchAndContinuation_ForAnInstanceWithNoTransport_PassTheRowsThatNeedOneAsync</tests>
+  /// <tests>tests/Whizbang.Data.Dapper.Postgres.Tests/DapperTransportlessClaimTests.cs:TheDrainsFetchAndContinuation_ForAnInstanceWithNoTransport_PassTheRowsThatNeedOneAsync</tests>
+  Task<IReadOnlyList<OutboxBatchRow>> FetchOutboxBatchAsync(
+    IReadOnlyList<Guid> streamIds,
+    Guid instanceId,
+    int maxPerStream,
+    long? maxBytes,
+    bool hasTransport,
+    CancellationToken cancellationToken = default)
+    => FetchOutboxBatchAsync(streamIds, instanceId, maxPerStream, maxBytes, cancellationToken);
+
+  /// <summary>
   /// Continues outbox streams from the lease this instance already holds, without waiting for the
   /// next claim cycle. For each stream whose lease this instance holds, leases up to
   /// <paramref name="runLength"/> of the stream's next consecutive rows (stopping at the first row it
@@ -5462,6 +5533,30 @@ public interface IWorkCoordinator {
     long? maxBytes,
     CancellationToken cancellationToken = default)
     => Task.FromResult<IReadOnlyList<OutboxBatchRow>>([]);
+
+  /// <summary>
+  /// The continuation, told whether the calling instance has a transport (#3426). For an instance with none, a row that
+  /// has a destination is skipped: it is neither leased nor counted an attempt, and the run goes on behind it. The
+  /// default ignores the fact and delegates, so an engine that has not implemented this continues as before.
+  /// </summary>
+  /// <param name="streams">Each stream to continue and the last message the drain published on it.</param>
+  /// <param name="instanceId">The instance holding the streams' leases.</param>
+  /// <param name="runLength">Most rows returned per stream.</param>
+  /// <param name="maxBytes">Payload-byte cap per stream, as the fetch applies it; null disables it.</param>
+  /// <param name="hasTransport">Whether the calling instance has a transport registered.</param>
+  /// <param name="cancellationToken">Cancellation.</param>
+  /// <docs>fundamentals/work-coordinator/per-stream-drain#an-instance-with-no-transport</docs>
+  /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/WorkCoordinatorDefaultInterfaceTests.cs:TheTransportAwareOutboxCalls_DefaultToTheCallsThatIgnoreTheFactAsync</tests>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/TransportlessClaimCoordinatorTests.cs:TheDrainsFetchAndContinuation_ForAnInstanceWithNoTransport_PassTheRowsThatNeedOneAsync</tests>
+  /// <tests>tests/Whizbang.Data.Dapper.Postgres.Tests/DapperTransportlessClaimTests.cs:TheDrainsFetchAndContinuation_ForAnInstanceWithNoTransport_PassTheRowsThatNeedOneAsync</tests>
+  Task<IReadOnlyList<OutboxBatchRow>> ContinueOutboxStreamsAsync(
+    IReadOnlyList<OutboxStreamCursor> streams,
+    Guid instanceId,
+    int runLength,
+    long? maxBytes,
+    bool hasTransport,
+    CancellationToken cancellationToken = default)
+    => ContinueOutboxStreamsAsync(streams, instanceId, runLength, maxBytes, cancellationToken);
 
   /// <summary>
   /// Per-stream-id payload fetch for the InboxDrainWorker. Mirror of
@@ -5979,6 +6074,17 @@ public readonly record struct FlaggedRewindCarry(int Carried, int Cleared);
 public sealed record EmptyRewind(
   Guid StreamId, string PerspectiveName, Guid TriggerEventId, IReadOnlyList<Guid> EventWorkIds, long? Generation);
 
+/// <summary>A flagged rewind that was refused, its late event dropped (#3478).</summary>
+/// <param name="StreamId">The stream whose history is gone.</param>
+/// <param name="PerspectiveName">The perspective the rewind was asked for.</param>
+/// <param name="DroppedEventId">The event the cursor was flagged from, which the refusal dropped.</param>
+/// <param name="EventWorkIds">The queued rows the rewind ran for.</param>
+/// <param name="Generation">The cursor generation the flag was read under; null when the reader does not track one.</param>
+/// <docs>fundamentals/perspectives/rewind#a-refused-rewind</docs>
+/// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/EmptyRewindSettleSqlTests.RefusedRewind.cs</tests>
+public sealed record RefusedRewind(
+  Guid StreamId, string PerspectiveName, Guid DroppedEventId, IReadOnlyList<Guid> EventWorkIds, long? Generation);
+
 /// <summary>
 /// An event where all perspectives completed but PostLifecycle was never fired.
 /// Returned by <see cref="IWorkCoordinator.GetOrphanedLifecycleEventsAsync"/> for replay.
@@ -6359,11 +6465,6 @@ public sealed record InboxStreamFold(Guid StreamId, int FoldedPriority, DateTime
 /// </summary>
 public record WorkBatch {
   /// <summary>
-  /// Outbox work to publish (includes both new pending messages and orphaned messages with expired leases).
-  /// </summary>
-  public required List<OutboxWork> OutboxWork { get; init; }
-
-  /// <summary>
   /// Inbox work to process (includes both new pending messages and orphaned messages with expired leases).
   /// From the application's perspective, these are the next messages to handle.
   /// </summary>
@@ -6390,9 +6491,8 @@ public record WorkBatch {
   /// Distinct stream IDs that have leased outbox messages for this instance — the per-stream-id
   /// drain channel surface for the new <c>OutboxDrainWorker</c>. Restored from the archive plan's
   /// poller-vs-drainer split: the poller emits stream_ids only (small payload); the drainer
-  /// fetches payloads on demand via <see cref="IWorkCoordinator.FetchOutboxBatchAsync"/>.
-  /// During the Phase H step 5 transition this list is derived from <see cref="OutboxWork"/>;
-  /// once <c>claim_work</c> SQL drops the body projection, this becomes the only outbox surface.
+  /// fetches payloads on demand via <see cref="IWorkCoordinator.FetchOutboxBatchAsync"/>. It is the only outbox
+  /// surface of a claim: a batch carries no outbox rows (#3397).
   /// </summary>
   public List<Guid> OutboxStreamIds { get; init; } = [];
 
@@ -6968,6 +7068,22 @@ public record MessageFailure {
   /// <inheritdoc cref="PartitionNumber"/>
   /// <docs>fundamentals/work-coordinator/partition-assignment#fencing</docs>
   public long? PartitionEpoch { get; init; }
+
+  /// <summary>
+  /// The stack trace of the exception behind the failure, when the worker caught one (#3406). The outbox failure path
+  /// records it on a schedule occurrence's run row; for any other message it is not stored.
+  /// </summary>
+  /// <docs>fundamentals/temporal/temporal-engine#run-history</docs>
+  /// <tests>tests/Whizbang.Core.Unit.Workers.Tests/Workers/MessagePublishStrategyTests.cs:ToFailure_CarriesTheResultAsync</tests>
+  public string? StackTrace { get; init; }
+
+  /// <summary>
+  /// How long the failed attempt took, for a schedule occurrence (#3406). The failure flush fills it from what the
+  /// pre-fire gate timed; it is <see langword="null"/> for every other message.
+  /// </summary>
+  /// <docs>fundamentals/temporal/temporal-engine#run-history</docs>
+  /// <tests>tests/Whizbang.Core.Component.Tests/Workers/OccurrenceOutcomeFlushTests.cs:AFailedOccurrence_IsReportedWithHowLongItsAttemptTookAsync</tests>
+  public int? DurationMilliseconds { get; init; }
 }
 
 /// <summary>

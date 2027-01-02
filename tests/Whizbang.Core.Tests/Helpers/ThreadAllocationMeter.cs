@@ -36,8 +36,15 @@ namespace Whizbang.Core.Tests.Helpers;
 /// <para>
 /// When the counted calls did not all allocate the same, the meter writes to the test's output which ones differed, by
 /// how much, and what the process did around each (collections, lock waits, methods compiled). The count is
-/// not changed by it. 64 bytes once appeared in one count of 1,000 dispatcher invokes and in none of 12 million repeats;
-/// neither a collection nor a wait on a lock costs that call 64 bytes, and the total alone could not say more.
+/// not changed by it.
+/// </para>
+/// <para>
+/// The runtime's count itself is exact only while no background collection runs. 64 bytes once appeared in one count of
+/// 1,000 dispatcher invokes and in none of 12 million repeats, and 48 later, in one call with no collection, lock wait or
+/// compile around it (#3428). Measured on net11.0 on Linux, with other threads asking for background collections: 8 to 72
+/// bytes were added to about one call in 32,000, for plain arrays as for a service scope, and to none in the same runs
+/// with concurrent collection off. The meter therefore counts only in a process that runs with it off (the test project's
+/// <c>&lt;ConcurrentGarbageCollection&gt;false&lt;/ConcurrentGarbageCollection&gt;</c>).
 /// </para>
 /// <para>
 /// Tiered compilation is not the only thing that replaces code in the background. The dependency injection container's
@@ -193,6 +200,12 @@ internal static class ThreadAllocationMeter {
         "Value=\"true\" /> in the test project): with it on, a service's resolver is compiled on another thread and " +
         "installed whenever that finishes, and its first run compiles it on this thread inside the count.");
     }
+    if (!runtime.BackgroundCollectionsOff()) {
+      throw new InvalidOperationException(
+        "Allocations are counted only with background collections off " +
+        "(<ConcurrentGarbageCollection>false</ConcurrentGarbageCollection> in the test project): while one runs, the " +
+        "runtime's count of a thread's allocations drifts by a few dozen bytes the call did not allocate.");
+    }
     if (!runtime.RunsAlone()) {
       throw new InvalidOperationException(
         "Allocations are counted only in a test that runs alone ([NotInParallel] with no key): another test running at " +
@@ -289,6 +302,7 @@ internal static class ThreadAllocationMeter {
 /// <param name="RunsAlone">Whether the current test runs alone, with no other test running at the same time.</param>
 /// <param name="ResolverCompilationOff">Whether the dependency injection container's dynamic engine is off.</param>
 /// <param name="TieredCompilationOff">Whether the process runs with tiered compilation off.</param>
+/// <param name="BackgroundCollectionsOff">Whether the process never collects in the background.</param>
 /// <param name="AllocatedBytes">The bytes allocated so far on the measuring thread.</param>
 /// <param name="CompiledMethods">The methods compiled so far on the measuring thread.</param>
 /// <param name="Collect">Runs a full, blocking collection, confirmed to have collected.</param>
@@ -301,6 +315,7 @@ internal sealed record MeterRuntime(
     Func<bool> RunsAlone,
     Func<bool> ResolverCompilationOff,
     Func<bool> TieredCompilationOff,
+    Func<bool> BackgroundCollectionsOff,
     Func<long> AllocatedBytes,
     Func<long> CompiledMethods,
     Action Collect,
@@ -323,6 +338,7 @@ internal sealed record MeterRuntime(
     static () => RunsAloneIn(TestContext.Current),
     static () => AppContext.TryGetSwitch("Microsoft.Extensions.DependencyInjection.DisableDynamicEngine", out var off) && off,
     static () => AppContext.TryGetSwitch("System.Runtime.TieredCompilation", out var tiered) && !tiered,
+    static () => AppContext.TryGetSwitch("System.GC.Concurrent", out var concurrent) && !concurrent,
     GC.GetAllocatedBytesForCurrentThread,
     static () => System.Runtime.JitInfo.GetCompiledMethodCount(currentThread: true),
     static () => CollectConfirmed(GC.Collect),

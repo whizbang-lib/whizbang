@@ -60,7 +60,7 @@ public sealed partial class SubscriptionBackfillWorker(
         bool foundWork;
         try {
           foundWork = await TickAsync(elapsed, now, stoppingToken).ConfigureAwait(false);
-        } catch (Exception ex) when (ex is not OperationCanceledException) {
+        } catch (Exception ex) when (ex is not OperationCanceledException || !stoppingToken.IsCancellationRequested) {
           LogTickFailed(_logger, ex);
           foundWork = true;   // a failing tick is not known to be idle: keep the one-second step
         }

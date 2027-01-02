@@ -248,7 +248,7 @@ public class ClaimWorkerDoorbellInFlightTests {
         NotifyDrainLingerSeconds = 0,
       }),
       logger: NullLogger<ClaimWorker>.Instance,
-      outboxChannel: new WorkChannelWriter(),
+      newWorkSignal: new NewWorkSignal(),
       inboxChannel: new InboxChannelWriter(),
       perspectiveChannel: new PerspectiveChannelWriter(),
       perspectiveDrainChannel: channels.Perspective,
@@ -257,6 +257,7 @@ public class ClaimWorkerDoorbellInFlightTests {
       signalingGate: new AvailableGate(),
       pinnedPool: NoOpPinnedConnectionPool.Instance,
       signalBus: NullSignalBus.Instance,
+      publishStrategy: TransportPresentPublishStrategy.Instance,
       timeProvider: sp.GetRequiredService<TimeProvider>());
   }
 
@@ -337,12 +338,12 @@ public class ClaimWorkerDoorbellInFlightTests {
       return tcs;
     }
 
-    private static WorkBatch _empty() => new() { OutboxWork = [], InboxWork = [], PerspectiveWork = [] };
+    private static WorkBatch _empty() => new() { InboxWork = [], PerspectiveWork = [] };
 
     private WorkBatch _offering() => lane switch {
-      Lane.Perspective => new() { OutboxWork = [], InboxWork = [], PerspectiveWork = [], PerspectiveStreamIds = [stream] },
-      Lane.Outbox => new() { OutboxWork = [], InboxWork = [], PerspectiveWork = [], OutboxStreamIds = [stream] },
-      _ => new() { OutboxWork = [], InboxWork = [], PerspectiveWork = [], InboxStreamIds = [stream] },
+      Lane.Perspective => new() { InboxWork = [], PerspectiveWork = [], PerspectiveStreamIds = [stream] },
+      Lane.Outbox => new() { InboxWork = [], PerspectiveWork = [], OutboxStreamIds = [stream] },
+      _ => new() { InboxWork = [], PerspectiveWork = [], InboxStreamIds = [stream] },
     };
   }
 

@@ -22,7 +22,15 @@ public interface IScheduleManager {
   /// <summary>Resume a Paused schedule. Returns whether the transition applied.</summary>
   Task<bool> ResumeAsync(Guid scheduleId, long? expectedVersion = null, CancellationToken cancellationToken = default);
 
-  /// <summary>Cancel a schedule (no future fires). Returns whether the transition applied.</summary>
+  /// <summary>
+  /// Cancel a schedule: it fires no more, and the occurrences it already fired that have not been delivered yet
+  /// (waiting to be picked up, deferred by a pre-fire hook, waiting on a retry) are canceled in the same transaction and
+  /// recorded as <see cref="ScheduleRunStatus.Canceled"/> (#3410). An occurrence an instance already holds is not
+  /// interrupted. Returns whether the transition applied; for a schedule that already fired its last occurrence,
+  /// whether an undelivered occurrence of it was canceled.
+  /// </summary>
+  /// <docs>fundamentals/temporal/temporal-engine#canceling-a-schedule</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/ScheduleCancelCascadeTests.cs</tests>
   Task<bool> CancelAsync(Guid scheduleId, long? expectedVersion = null, CancellationToken cancellationToken = default);
 
   /// <summary>

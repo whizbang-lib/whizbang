@@ -120,14 +120,19 @@ public class ReceiveDoorbellCostSqlTests : EFCoreTestBase {
     foreach (var (owner, stream) in new[] { (live, liveStream), (dead, deadStream) }) {
       await _executeAsync(conn,
         $"INSERT INTO wh_active_streams (stream_id, partition_number, assigned_instance_id) VALUES ('{stream}', 0, '{owner}')");
-      // A fresh found-work watermark: a live owner is draining, so its doorbell is suppressed.
-      await _executeAsync(conn, $"""
-        INSERT INTO wh_notify_state (instance_id, payload_kind, last_work_at, last_attempt_at, rapid_run, effective_window_ms, fired_count, suppressed_count)
-        VALUES ('{owner}', 'inbox', clock_timestamp(), NULL, 0, 0, 0, 0)
-        """);
     }
 
     await using var tx = await conn.BeginTransactionAsync();
+    // A fresh found-work watermark: a live owner is draining, so its doorbell is suppressed. The doorbell measures the
+    // watermark's age against its own transaction's NOW() and suppresses only inside the window (the 50 ms floor for a
+    // first ring). Seeded in the doorbell's transaction from that same NOW(), the age is zero whatever the server's
+    // speed; seeded before it from the wall clock, the age was the time the statements in between took.
+    foreach (var owner in new[] { live, dead }) {
+      await _executeAsync(conn, $"""
+        INSERT INTO wh_notify_state (instance_id, payload_kind, last_work_at, last_attempt_at, rapid_run, effective_window_ms, fired_count, suppressed_count)
+        VALUES ('{owner}', 'inbox', NOW(), NULL, 0, 0, 0, 0)
+        """, tx);
+    }
     await _executeAsync(conn,
       $"SELECT notify_instance_owners_with_payload('inbox', 'inbox', ARRAY['{liveStream}', '{deadStream}']::uuid[])", tx);
     var toLive = await _doorbellsAsync(conn, live, tx);

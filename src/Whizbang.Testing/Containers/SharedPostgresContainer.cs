@@ -67,12 +67,20 @@ public static class SharedPostgresContainer {
 
   /// <summary>
   /// Attempts to initialize the shared PostgreSQL container.
-  /// Returns true if initialization succeeds, false if Docker or PostgreSQL is not available.
-  /// Unlike <see cref="InitializeAsync"/>, this method does not throw on infrastructure unavailability.
+  /// Returns true if initialization succeeds, false if Docker is not there. A container that does not become ready while
+  /// Docker is there is a failure, and is thrown as <see cref="InitializeAsync"/> throws it (#3458).
   /// </summary>
   /// <param name="cancellationToken">Cancellation token.</param>
-  /// <returns>True if the container is ready; false if Docker/PostgreSQL is unavailable.</returns>
-  public static async Task<bool> TryInitializeAsync(CancellationToken cancellationToken = default) {
+  /// <returns>True if the container is ready; false if Docker is not there.</returns>
+  /// <exception cref="InvalidOperationException">Docker is there and the container did not become ready.</exception>
+  public static Task<bool> TryInitializeAsync(CancellationToken cancellationToken = default) =>
+    TryInitializeAsync(SharedRabbitMqContainer.IsDockerAvailableAsync, InitializeAsync, cancellationToken);
+
+  /// <summary>
+  /// <see cref="TryInitializeAsync(CancellationToken)"/> with how Docker is looked for and how the container is started.
+  /// </summary>
+  internal static async Task<bool> TryInitializeAsync(
+      Func<CancellationToken, Task<bool>> isDockerAvailable, Func<CancellationToken, Task> initialize, CancellationToken cancellationToken) {
     // Check BOTH flags. Without `_connectionString is not null`, this method can return
     // true after observing _initialized==true but a concurrent DisposeAsync() may have
     // already nulled _connectionString — leaving the caller to throw on the very next
@@ -82,31 +90,37 @@ public static class SharedPostgresContainer {
       return true;
     }
 
-    if (!await SharedRabbitMqContainer.IsDockerAvailableAsync(cancellationToken)) {
+    if (!await isDockerAvailable(cancellationToken)) {
       Console.WriteLine("[SharedPostgresContainer] Docker is not available - skipping container initialization");
       return false;
     }
 
-    try {
-      await InitializeAsync(cancellationToken);
-      return true;
-    } catch (Exception ex) when (ex is not OperationCanceledException) {
-      Console.WriteLine($"[SharedPostgresContainer] Container initialization failed: {ex.Message}");
-      return false;
-    }
+    await initialize(cancellationToken);
+    return true;
   }
 
   /// <summary>
-  /// Initializes the shared PostgreSQL container, or skips the test if Docker/PostgreSQL is not available.
+  /// Initializes the shared PostgreSQL container, or skips the test where Docker is not there.
   /// Use this in <c>[Before(Test)]</c> methods for integration tests that require PostgreSQL.
-  /// Throws <see cref="SkipTestException"/> when infrastructure is unavailable, causing TUnit to
-  /// report the test as skipped rather than failed.
+  /// A skipped test proves nothing, so it skips only on a developer machine without Docker: on CI that fails, and so does
+  /// a container that does not become ready while Docker is there, everywhere (#3458).
   /// </summary>
   /// <param name="cancellationToken">Cancellation token.</param>
-  /// <exception cref="SkipTestException">Thrown when Docker or PostgreSQL is not available.</exception>
-  public static async Task InitializeOrSkipAsync(CancellationToken cancellationToken = default) {
-    if (!await TryInitializeAsync(cancellationToken)) {
-      throw new SkipTestException("PostgreSQL container is not available (Docker may not be running)");
+  /// <exception cref="SkipTestException">Docker is not there, and this is not a CI run.</exception>
+  /// <exception cref="InvalidOperationException">Docker is not there on CI, or the container did not become ready.</exception>
+  /// <tests>tests/Whizbang.Testing.Integration.Tests/Containers/SharedContainerReadinessTests.cs:InitializeOrSkip_DockerIsThereAndTheContainerNeverBecomesReady_FailsAndSaysWhyAsync</tests>
+  public static Task InitializeOrSkipAsync(CancellationToken cancellationToken = default) =>
+    InitializeOrSkipAsync(SharedRabbitMqContainer.IsDockerAvailableAsync, InitializeAsync, SharedContainerRequirement.IsCi, cancellationToken);
+
+  /// <summary>
+  /// <see cref="InitializeOrSkipAsync(CancellationToken)"/> with how Docker is looked for, how the container is started and
+  /// whether this is a CI run.
+  /// </summary>
+  internal static async Task InitializeOrSkipAsync(
+      Func<CancellationToken, Task<bool>> isDockerAvailable, Func<CancellationToken, Task> initialize, bool isCi,
+      CancellationToken cancellationToken) {
+    if (!await TryInitializeAsync(isDockerAvailable, initialize, cancellationToken)) {
+      throw SharedContainerRequirement.DockerIsAbsent("PostgreSQL", isCi);
     }
   }
 
@@ -150,85 +164,136 @@ public static class SharedPostgresContainer {
     using var linkedCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, timeoutCts.Token);
     var ct = linkedCts.Token;
 
-    await _initLock.WaitAsync(ct);
+    await StartOnceAsync(_initLock, () => _initialized, _startAsync, _sweepAsync, ct);
+  }
+
+  /// <summary>
+  /// The connection string to the container's base database on <paramref name="port"/>, with the setup hang guard
+  /// (<see cref="PerTestDatabaseFactory.SETUP_STATEMENT_GUARD_SECONDS"/>) as its connect timeout.
+  /// </summary>
+  /// <param name="port">The host port the container's PostgreSQL is published on.</param>
+  /// <returns>The base connection string every fixture builds its own from.</returns>
+  /// <remarks>
+  /// <para>
+  /// Npgsql bounds a whole open (socket, startup, authentication and, on the first open of a connection string, the
+  /// type load) by its connect timeout, 15 seconds by default. Every test process on a machine shares this container,
+  /// and beside other shards' load a fresh database's first open took longer than that: fixtures failed in their
+  /// <c>[Before(Test)]</c> with "The operation has timed out" before any of their code ran (#3463). Opening a
+  /// connection is never what a test asserts on, so the open gets the guard here, where every fixture's connection
+  /// string starts, rather than in each fixture.
+  /// </para>
+  /// <para>
+  /// The command timeout keeps Npgsql's default: a query a test makes of the code under test is bounded as before.
+  /// </para>
+  /// </remarks>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/TestIsolation/SharedContainerConnectGuardTests.cs</tests>
+  private static string _baseConnectionString(int port) =>
+    $"Host=localhost;Port={port};Database={DATABASE};Username={USERNAME};Password={PASSWORD};Timeout={PerTestDatabaseFactory.SETUP_STATEMENT_GUARD_SECONDS}";
+
+  /// <summary>
+  /// Starts the container once: callers that arrive while it starts wait for it, and find it ready. Whoever started it
+  /// also begins <paramref name="tidy"/>, which nobody waits for.
+  /// </summary>
+  /// <remarks>
+  /// Tidying once ran before the gate was released. On a server with databases to drop it outlasted the time a caller
+  /// waits for the container, and every test waiting then failed although the container was ready.
+  /// </remarks>
+  /// <tests>tests/Whizbang.Testing.Integration.Tests/Containers/SharedPostgresStartTests.cs:Start_TheSweepNeverEnds_HoldsUpNeitherTheFirstCallerNorTheNextAsync</tests>
+  internal static async Task StartOnceAsync(
+      SemaphoreSlim gate, Func<bool> isReady, Func<CancellationToken, Task> start, Func<Task> tidy,
+      CancellationToken cancellationToken) {
+    await gate.WaitAsync(cancellationToken);
     try {
-      // Double-check after acquiring lock
-      if (_initialized) {
+      if (isReady()) {
         return;
       }
+      await start(cancellationToken);
+    } finally {
+      _ = gate.Release();
+    }
+    _ = tidy();
+  }
 
-      Console.WriteLine(BANNER_LINE);
-      Console.WriteLine("[SharedPostgresContainer] Initializing shared PostgreSQL container...");
-      Console.WriteLine(BANNER_LINE);
+  /// <summary>
+  /// Drops the scratch databases an earlier run abandoned, once the container is known good. See
+  /// <see cref="PerTestDatabaseFactory.SweepAbandonedAsync(string?, TimeSpan?, TimeProvider?, CancellationToken)"/> for why
+  /// they are worth more than disk: a session left idle in a transaction inside one of them holds a snapshot open, and
+  /// that is enough to fail a migration test that is perfectly correct. It runs beside the tests, and what a process does
+  /// not get to is the next one's. No caller's cancellation ends it, because no caller waits for it.
+  /// </summary>
+  private static async Task _sweepAsync() {
+    try {
+      _ = await PerTestDatabaseFactory.SweepAbandonedAsync();
+    } catch (Exception ex) {
+      Console.WriteLine($"[SharedPostgresContainer] The sweep of abandoned databases stopped: {ex.Message}");
+    }
+  }
 
-      try {
-        // Retry loop to handle race conditions with parallel test processes
-        const int MAX_RETRIES = 3;
-        for (var attempt = 1; attempt <= MAX_RETRIES; attempt++) {
-          // Check if container already exists and is running
-          var existingPort = await _getExistingContainerPortAsync(ct);
-          if (existingPort.HasValue) {
-            Console.WriteLine($"[SharedPostgresContainer] Found existing container '{CONTAINER_NAME}' on port {existingPort.Value}");
-            _connectionString = $"Host=localhost;Port={existingPort.Value};Database={DATABASE};Username={USERNAME};Password={PASSWORD}";
+  /// <summary>Finds the running container or creates it, and returns once it answers.</summary>
+  private static async Task _startAsync(CancellationToken ct) {
+    Console.WriteLine(BANNER_LINE);
+    Console.WriteLine("[SharedPostgresContainer] Initializing shared PostgreSQL container...");
+    Console.WriteLine(BANNER_LINE);
 
-            // Verify connection works
-            await _verifyConnectionAsync(ct);
+    try {
+      // Retry loop to handle race conditions with parallel test processes
+      const int MAX_RETRIES = 3;
+      for (var attempt = 1; attempt <= MAX_RETRIES; attempt++) {
+        // Check if container already exists and is running
+        var existingPort = await _getExistingContainerPortAsync(ct);
+        if (existingPort.HasValue) {
+          Console.WriteLine($"[SharedPostgresContainer] Found existing container '{CONTAINER_NAME}' on port {existingPort.Value}");
+          _connectionString = _baseConnectionString(existingPort.Value);
 
-            Console.WriteLine(BANNER_LINE);
-            Console.WriteLine("[SharedPostgresContainer] Reusing existing PostgreSQL container!");
-            Console.WriteLine($"[SharedPostgresContainer] Connection: {_connectionString}");
-            Console.WriteLine(BANNER_LINE);
-            break;
-          }
+          // Verify connection works
+          await _verifyConnectionAsync(ct);
 
-          // Try to create new container using raw Docker command
-          Console.WriteLine($"[SharedPostgresContainer] No existing container found, creating '{CONTAINER_NAME}'... (attempt {attempt}/{MAX_RETRIES})");
-
-          try {
-            var hostPort = await _createContainerWithDockerAsync(ct);
-            _connectionString = $"Host=localhost;Port={hostPort};Database={DATABASE};Username={USERNAME};Password={PASSWORD}";
-
-            // Verify connection works
-            await _verifyConnectionAsync(ct);
-
-            Console.WriteLine(BANNER_LINE);
-            Console.WriteLine("[SharedPostgresContainer] PostgreSQL container ready!");
-            Console.WriteLine($"[SharedPostgresContainer] Connection: {_connectionString}");
-            Console.WriteLine(BANNER_LINE);
-            break;
-          } catch (Exception ex) when (attempt < MAX_RETRIES && ex.Message.Contains("Conflict")) {
-            // Another process created the container - wait and retry detection
-            Console.WriteLine("[SharedPostgresContainer] Container was created by another process, retrying detection...");
-            await Task.Delay(2000, ct);
-          }
+          Console.WriteLine(BANNER_LINE);
+          Console.WriteLine("[SharedPostgresContainer] Reusing existing PostgreSQL container!");
+          Console.WriteLine($"[SharedPostgresContainer] Connection: {_connectionString}");
+          Console.WriteLine(BANNER_LINE);
+          break;
         }
 
-        await _stopWaitingOnTheDiskAsync(ct);
-        _initialized = true;
-      } catch (Exception ex) {
-        // Mark initialization as failed
-        _initializationFailed = true;
-        _lastInitializationError = ex;
+        // Try to create new container using raw Docker command
+        Console.WriteLine($"[SharedPostgresContainer] No existing container found, creating '{CONTAINER_NAME}'... (attempt {attempt}/{MAX_RETRIES})");
 
-        Console.WriteLine(BANNER_LINE);
-        Console.WriteLine($"[SharedPostgresContainer] Initialization FAILED: {ex.Message}");
-        Console.WriteLine(BANNER_LINE);
+        try {
+          var hostPort = await _createContainerWithDockerAsync(ct);
+          _connectionString = _baseConnectionString(hostPort);
 
-        throw new InvalidOperationException(
-          "Failed to initialize shared PostgreSQL container. " +
-          $"Error: {ex.Message}. " +
-          "This is a fatal error - remaining tests will be skipped.",
-          ex
-        );
+          // Verify connection works
+          await _verifyConnectionAsync(ct);
+
+          Console.WriteLine(BANNER_LINE);
+          Console.WriteLine("[SharedPostgresContainer] PostgreSQL container ready!");
+          Console.WriteLine($"[SharedPostgresContainer] Connection: {_connectionString}");
+          Console.WriteLine(BANNER_LINE);
+          break;
+        } catch (Exception ex) when (attempt < MAX_RETRIES && ex.Message.Contains("Conflict")) {
+          // Another process created the container - wait and retry detection
+          Console.WriteLine("[SharedPostgresContainer] Container was created by another process, retrying detection...");
+          await Task.Delay(2000, ct);
+        }
       }
-      // Scratch databases an earlier run abandoned, dropped once per process now that the container
-      // is known good. See PerTestDatabaseFactory.SweepAbandonedAsync for why they are worth more
-      // than disk: a session left idle in a transaction inside one of them holds a snapshot open,
-      // and that is enough to fail a migration test that is perfectly correct. The sweep answers
-      // its own failures, so nothing here depends on it succeeding.
-      _ = await PerTestDatabaseFactory.SweepAbandonedAsync(cancellationToken: ct);
-    } finally {
-      _initLock.Release();
+
+      await _stopWaitingOnTheDiskAsync(ct);
+      _initialized = true;
+    } catch (Exception ex) {
+      // Mark initialization as failed
+      _initializationFailed = true;
+      _lastInitializationError = ex;
+
+      Console.WriteLine(BANNER_LINE);
+      Console.WriteLine($"[SharedPostgresContainer] Initialization FAILED: {ex.Message}");
+      Console.WriteLine(BANNER_LINE);
+
+      throw new InvalidOperationException(
+        "Failed to initialize shared PostgreSQL container. " +
+        $"Error: {ex.Message}. " +
+        "Every test that needs it fails.",
+        ex
+      );
     }
   }
 
@@ -267,17 +332,20 @@ public static class SharedPostgresContainer {
   }
 
   /// <summary>
-  /// Creates the container using raw Docker CLI command (not Testcontainers library).
-  /// This ensures the container persists across test processes.
+  /// The <c>docker run</c> arguments the container is created with: detached, and published on a port Docker picks.
   /// </summary>
-  private static async Task<int> _createContainerWithDockerAsync(CancellationToken ct) {
-    // Use docker run with --detach and --publish to create a persistent container
-    var arguments = $"run --detach --name {CONTAINER_NAME} " +
+  /// <tests>tests/Whizbang.Testing.Integration.Tests/Containers/SharedPostgresStartTests.cs:RunArguments_GiveTheServerMoreSharedMemoryThanDockerDoesAsync</tests>
+  internal static string RunArguments() =>
+    $"run --detach --name {CONTAINER_NAME} " +
       $"-e POSTGRES_USER={USERNAME} " +
       $"-e POSTGRES_PASSWORD={PASSWORD} " +
       $"-e POSTGRES_DB={DATABASE} " +
       $"--publish 0:{CONTAINER_PORT} " +
       "--restart no " +
+      // The server keeps its statistics and its parallel queries' memory in /dev/shm, which Docker limits to 64 MB. A
+      // container kept for weeks filled that, and a query failed with "could not resize shared memory segment". This is a
+      // limit, not a reservation.
+      "--shm-size 1g " +
       $"{CiImages.Resolve(IMAGE_NAME)} " +
       "-c max_connections=500 " +
       // Durability off from the start; see _stopWaitingOnTheDiskAsync, which also turns it off on a
@@ -288,7 +356,12 @@ public static class SharedPostgresContainer {
       // and it is what lets the statement-statistics reader be tested at all.
       "-c shared_preload_libraries=pg_stat_statements";
 
-    var result = await ProcessRunner.RunAsync(DockerExecutable.PathOrThrow, arguments, ct);
+  /// <summary>
+  /// Creates the container using raw Docker CLI command (not Testcontainers library).
+  /// This ensures the container persists across test processes.
+  /// </summary>
+  private static async Task<int> _createContainerWithDockerAsync(CancellationToken ct) {
+    var result = await ProcessRunner.RunAsync(DockerExecutable.PathOrThrow, RunArguments(), ct);
     var stdOut = result.StandardOutput;
     if (result.ExitCode != 0) {
       throw new InvalidOperationException($"Docker run failed: {result.StandardError}");

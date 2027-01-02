@@ -228,6 +228,24 @@ public class OperatingModeLocksTests {
     await Assert.That(async () => await locks.ReconcileAsync(null!, CancellationToken.None)).Throws<ArgumentNullException>();
   }
 
+  /// <summary>
+  /// #2988: the holdings are in the datastore and are every instance's. An instance that cannot reach it leaves them alone,
+  /// and reconciles them on the transition that reports it back.
+  /// </summary>
+  [Test]
+  public async Task WhileTheDatastoreIsUnreachable_NothingIsReconciled_UntilItAnswersAgainAsync() {
+    var (locks, store, _, engine) = _build(mode: NORMAL);
+    var lost = await engine.ApplyDatastoreAsync(
+      new DatastoreCondition(false, true, DatastoreFailureReasons.CONNECTION_REFUSED, DateTimeOffset.UnixEpoch), CancellationToken.None);
+
+    await locks.ApplyAsync(lost, CancellationToken.None);
+    await Assert.That(store.Calls).IsEmpty();
+    await locks.ApplyAsync(await engine.ApplyDatastoreAsync(DatastoreCondition.Connected, CancellationToken.None), CancellationToken.None);
+
+    await Assert.That(store.Calls).Contains("redispatch");
+    await Assert.That(async () => await locks.ApplyAsync(null!, CancellationToken.None)).Throws<ArgumentNullException>();
+  }
+
   [Test]
   public async Task ForceRelease_OfTheOperatingModesHolding_IsRefusedWhileItsCapabilityHolds_AndAnyOtherIsPassedOnAsync() {
     var (locks, store, options, engine) = _build();

@@ -41,6 +41,46 @@ public class BatchFlusherRetryTests {
     FlushRetryMaxBackoffMs = MAX_BACKOFF_MS,
   };
 
+  /// <summary>
+  /// #3445: a flush that ends in a cancellation nobody asked this flusher for (a wait inside the flush that was given up
+  /// on) is a failed flush, not a stop. Taken for a stop it ended the loop for the life of the process, with nothing
+  /// logged, while writers kept queueing items nobody read.
+  /// </summary>
+  [Test]
+  [Timeout(30000)]
+  public async Task FlushIsCanceledWithoutAStop_RetriesTheBatch_AndFlushesTheNextOneAsync(CancellationToken cancellationToken) {
+    var calls = new List<int>();
+    var firstDelivered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+    var secondDelivered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+    var logger = new CapturingLogger<BatchFlusher<int>>();
+    var clock = new ArmingClock();
+    await using var flusher = new BatchFlusher<int>(
+      flush: (items, _) => {
+        calls.Add(items[0]);
+        if (calls.Count == 1) {
+          throw new OperationCanceledException("a wait inside the flush was given up on");
+        }
+        (items[0] == 1 ? firstDelivered : secondDelivered).TrySetResult();
+        return Task.CompletedTask;
+      },
+      options: _retryOptions(maxAttempts: 5, flushAt: 1),
+      logger: logger,
+      timeProvider: clock);
+
+    await flusher.Writer.WriteAsync(1, cancellationToken);
+    await clock.WaitForArmedAsync(TimeSpan.FromMilliseconds(FIRST_BACKOFF_MS), cancellationToken);
+    clock.Advance(TimeSpan.FromMilliseconds(FIRST_BACKOFF_MS));
+    await firstDelivered.Task.WaitAsync(cancellationToken);
+    await flusher.Writer.WriteAsync(2, cancellationToken);
+    await secondDelivered.Task.WaitAsync(cancellationToken);
+    await flusher.DisposeAsync();
+
+    await Assert.That(calls).IsEquivalentTo([1, 1, 2], TUnit.Assertions.Enums.CollectionOrdering.Matching);
+    await Assert.That(flusher.ItemsFlushed).IsEqualTo(2L);
+    await Assert.That(logger.Snapshot().Count(e => e.Level == LogLevel.Warning && e.Message.Contains("retrying", StringComparison.Ordinal))).IsEqualTo(1)
+      .Because("the failed flush is visible, as any other failed flush is");
+  }
+
   [Test]
   [Timeout(30000)]
   public async Task FlushFailsOnce_RetriesTheSameBatchAndDeliversItAsync(CancellationToken cancellationToken) {

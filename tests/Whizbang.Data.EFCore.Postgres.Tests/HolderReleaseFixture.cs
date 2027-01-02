@@ -5,6 +5,7 @@ using Npgsql;
 using NpgsqlTypes;
 using Whizbang.Core.ValueObjects;
 using Whizbang.Core.Workers;
+using Whizbang.Testing.Containers;
 
 namespace Whizbang.Data.EFCore.Postgres.Tests;
 
@@ -250,9 +251,17 @@ internal static class HolderReleaseFixture {
     return (T)(await cmd.ExecuteScalarAsync())!;
   }
 
-  public static async Task ExecAsync(NpgsqlConnection conn, string sql, params (string Name, object Value)[] parameters) {
+  public static Task ExecAsync(NpgsqlConnection conn, string sql, params (string Name, object Value)[] parameters) =>
+    _execAsync(conn, sql, commandTimeout: null, parameters);
+
+  /// <summary>Arranges a large store: bounded as setup is, because how long storing it takes is not what a test asserts on.</summary>
+  public static Task SeedStoreAsync(NpgsqlConnection conn, string sql, params (string Name, object Value)[] parameters) =>
+    _execAsync(conn, sql, PerTestDatabaseFactory.SETUP_STATEMENT_GUARD_SECONDS, parameters);
+
+  private static async Task _execAsync(NpgsqlConnection conn, string sql, int? commandTimeout, (string Name, object Value)[] parameters) {
     await using var cmd = conn.CreateCommand();
     cmd.CommandText = sql;
+    cmd.CommandTimeout = commandTimeout ?? cmd.CommandTimeout;
     foreach (var (name, value) in parameters) {
       cmd.Parameters.AddWithValue(name, value);
     }

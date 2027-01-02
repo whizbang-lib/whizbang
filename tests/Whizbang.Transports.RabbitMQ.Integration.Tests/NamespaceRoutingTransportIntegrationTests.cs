@@ -37,14 +37,9 @@ public sealed class NamespaceRoutingTransportIntegrationTests {
   private RabbitMQTransport? _transport;
 
   [Before(Test)]
-  public async Task SetupAsync() {
-    _virtualHost = await SharedRabbitMqContainer.CreateVirtualHostAsync("namespace-routing");
-
-    // Create connection for this test
-    var factory = new ConnectionFactory {
-      Uri = new Uri(_virtualHost.ConnectionString)
-    };
-    _connection = await factory.CreateConnectionAsync();
+  public async Task SetupAsync(CancellationToken cancellationToken) {
+    _virtualHost = await SharedRabbitMqContainer.CreateVirtualHostAsync("namespace-routing", cancellationToken: cancellationToken);
+    _connection = await RabbitMqTestBroker.ConnectAsync(_virtualHost.ConnectionString, cancellationToken);
     _channelPool = new RabbitMQChannelPool(_connection, maxChannels: 5);
 
     // Use JsonContextRegistry to get combined options with all registered types
@@ -60,7 +55,7 @@ public sealed class NamespaceRoutingTransportIntegrationTests {
       logger: null
     );
 
-    await _transport.InitializeAsync();
+    await _transport.InitializeAsync(cancellationToken);
   }
 
   [After(Test)]
@@ -71,7 +66,7 @@ public sealed class NamespaceRoutingTransportIntegrationTests {
   // ========================================
 
   [Test]
-  [Timeout(90000)]
+  [Timeout(RabbitMqTestBroker.TEST_HANG_GUARD_MILLISECONDS)]
   public async Task PublishAsync_WithNamespaceRouting_HierarchicalNamespace_RoutesToCorrectExchangeAsync(
     CancellationToken cancellationToken
   ) {
@@ -90,7 +85,7 @@ public sealed class NamespaceRoutingTransportIntegrationTests {
     // reach this queue too, and an uncorrelated awaiter would complete on it instead.
     var envelope = _createTestEnvelope();
     var awaiter = new MessageIdAwaiter(envelope.MessageId.ToString());
-    var subscription = await _transport!.SubscribeAsync(
+    var subscription = await _transport!.SubscribeRetryingTimeoutsAsync(
       awaiter.Handler,
       _createTestDestination(topic),
       cancellationToken
@@ -104,7 +99,7 @@ public sealed class NamespaceRoutingTransportIntegrationTests {
 
       // Assert - Message should arrive at "orders" exchange
       try {
-        var receivedMessageId = await awaiter.WaitAsync(BrokerWaits.Signal, cancellationToken);
+        var receivedMessageId = await awaiter.WaitAsync(RabbitMqTestBroker.DeliveryHangGuard, cancellationToken);
         await Assert.That(receivedMessageId).IsEqualTo(envelope.MessageId.ToString());
       } catch (TimeoutException) {
         Assert.Fail($"Message should arrive at exchange '{topic}' within timeout");
@@ -115,7 +110,7 @@ public sealed class NamespaceRoutingTransportIntegrationTests {
   }
 
   [Test]
-  [Timeout(90000)]
+  [Timeout(RabbitMqTestBroker.TEST_HANG_GUARD_MILLISECONDS)]
   public async Task PublishAsync_WithNamespaceRouting_FlatNamespace_ExtractsFromTypeNameAsync(
     CancellationToken cancellationToken
   ) {
@@ -134,7 +129,7 @@ public sealed class NamespaceRoutingTransportIntegrationTests {
     // reach this queue too, and an uncorrelated awaiter would complete on it instead.
     var envelope = _createTestEnvelope();
     var awaiter = new MessageIdAwaiter(envelope.MessageId.ToString());
-    var subscription = await _transport!.SubscribeAsync(
+    var subscription = await _transport!.SubscribeRetryingTimeoutsAsync(
       awaiter.Handler,
       _createTestDestination(topic),
       cancellationToken
@@ -148,7 +143,7 @@ public sealed class NamespaceRoutingTransportIntegrationTests {
 
       // Assert - Message should arrive at namespace exchange
       try {
-        var receivedMessageId = await awaiter.WaitAsync(BrokerWaits.Signal, cancellationToken);
+        var receivedMessageId = await awaiter.WaitAsync(RabbitMqTestBroker.DeliveryHangGuard, cancellationToken);
         await Assert.That(receivedMessageId).IsEqualTo(envelope.MessageId.ToString());
       } catch (TimeoutException) {
         Assert.Fail($"Message should arrive at exchange '{topic}' within timeout");
@@ -159,7 +154,7 @@ public sealed class NamespaceRoutingTransportIntegrationTests {
   }
 
   [Test]
-  [Timeout(90000)]
+  [Timeout(RabbitMqTestBroker.TEST_HANG_GUARD_MILLISECONDS)]
   public async Task PublishAsync_WithCompositeRouting_ChainsStrategiesCorrectlyAsync(
     CancellationToken cancellationToken
   ) {
@@ -181,7 +176,7 @@ public sealed class NamespaceRoutingTransportIntegrationTests {
     // reach this queue too, and an uncorrelated awaiter would complete on it instead.
     var envelope = _createTestEnvelope();
     var awaiter = new MessageIdAwaiter(envelope.MessageId.ToString());
-    var subscription = await _transport!.SubscribeAsync(
+    var subscription = await _transport!.SubscribeRetryingTimeoutsAsync(
       awaiter.Handler,
       _createTestDestination(topic),
       cancellationToken
@@ -195,7 +190,7 @@ public sealed class NamespaceRoutingTransportIntegrationTests {
 
       // Assert - Message should arrive at "orders-01" exchange
       try {
-        var receivedMessageId = await awaiter.WaitAsync(BrokerWaits.Signal, cancellationToken);
+        var receivedMessageId = await awaiter.WaitAsync(RabbitMqTestBroker.DeliveryHangGuard, cancellationToken);
         await Assert.That(receivedMessageId).IsEqualTo(envelope.MessageId.ToString());
       } catch (TimeoutException) {
         Assert.Fail($"Message should arrive at exchange '{topic}' within timeout");
@@ -206,7 +201,7 @@ public sealed class NamespaceRoutingTransportIntegrationTests {
   }
 
   [Test]
-  [Timeout(90000)]
+  [Timeout(RabbitMqTestBroker.TEST_HANG_GUARD_MILLISECONDS)]
   public async Task PublishAsync_WithCustomRoutingFunction_UsesCustomLogicAsync(
     CancellationToken cancellationToken
   ) {
@@ -227,7 +222,7 @@ public sealed class NamespaceRoutingTransportIntegrationTests {
     // reach this queue too, and an uncorrelated awaiter would complete on it instead.
     var envelope = _createTestEnvelope();
     var awaiter = new MessageIdAwaiter(envelope.MessageId.ToString());
-    var subscription = await _transport!.SubscribeAsync(
+    var subscription = await _transport!.SubscribeRetryingTimeoutsAsync(
       awaiter.Handler,
       _createTestDestination(topic),
       cancellationToken
@@ -241,7 +236,7 @@ public sealed class NamespaceRoutingTransportIntegrationTests {
 
       // Assert - Message should arrive at custom exchange
       try {
-        var receivedMessageId = await awaiter.WaitAsync(BrokerWaits.Signal, cancellationToken);
+        var receivedMessageId = await awaiter.WaitAsync(RabbitMqTestBroker.DeliveryHangGuard, cancellationToken);
         await Assert.That(receivedMessageId).IsEqualTo(envelope.MessageId.ToString());
       } catch (TimeoutException) {
         Assert.Fail($"Message should arrive at exchange '{topic}' within timeout");
@@ -252,7 +247,7 @@ public sealed class NamespaceRoutingTransportIntegrationTests {
   }
 
   [Test]
-  [Timeout(90000)]
+  [Timeout(RabbitMqTestBroker.TEST_HANG_GUARD_MILLISECONDS)]
   public async Task PublishAsync_MultipleMessages_RouteToCorrectExchangesAsync(
     CancellationToken cancellationToken
   ) {
@@ -281,7 +276,7 @@ public sealed class NamespaceRoutingTransportIntegrationTests {
     try {
       // Set up a consumer for each topic
       foreach (var (topic, awaiter) in awaiters) {
-        var subscription = await _transport!.SubscribeAsync(
+        var subscription = await _transport!.SubscribeRetryingTimeoutsAsync(
           awaiter.Handler,
           _createTestDestination(topic),
           cancellationToken
@@ -301,7 +296,7 @@ public sealed class NamespaceRoutingTransportIntegrationTests {
       // Assert - each message arrives at its own exchange
       foreach (var (_, expectedTopic, envelope) in expected) {
         try {
-          var receivedMessageId = await awaiters[expectedTopic].WaitAsync(BrokerWaits.Signal, cancellationToken);
+          var receivedMessageId = await awaiters[expectedTopic].WaitAsync(RabbitMqTestBroker.DeliveryHangGuard, cancellationToken);
           await Assert.That(receivedMessageId).IsEqualTo(envelope.MessageId.ToString());
         } catch (TimeoutException) {
           Assert.Fail($"Message should arrive at exchange '{expectedTopic}' within timeout");
@@ -315,7 +310,7 @@ public sealed class NamespaceRoutingTransportIntegrationTests {
   }
 
   [Test]
-  [Timeout(90000)]
+  [Timeout(RabbitMqTestBroker.TEST_HANG_GUARD_MILLISECONDS)]
   public async Task PublishAsync_WithEventsNamespace_ReturnsFullNamespaceAsync(
     CancellationToken cancellationToken
   ) {
@@ -334,7 +329,7 @@ public sealed class NamespaceRoutingTransportIntegrationTests {
     // reach this queue too, and an uncorrelated awaiter would complete on it instead.
     var envelope = _createTestEnvelope();
     var awaiter = new MessageIdAwaiter(envelope.MessageId.ToString());
-    var subscription = await _transport!.SubscribeAsync(
+    var subscription = await _transport!.SubscribeRetryingTimeoutsAsync(
       awaiter.Handler,
       _createTestDestination(topic),
       cancellationToken
@@ -348,7 +343,7 @@ public sealed class NamespaceRoutingTransportIntegrationTests {
 
       // Assert
       try {
-        var receivedMessageId = await awaiter.WaitAsync(BrokerWaits.Signal, cancellationToken);
+        var receivedMessageId = await awaiter.WaitAsync(RabbitMqTestBroker.DeliveryHangGuard, cancellationToken);
         await Assert.That(receivedMessageId).IsEqualTo(envelope.MessageId.ToString());
       } catch (TimeoutException) {
         Assert.Fail($"Message should arrive at exchange '{topic}' within timeout");

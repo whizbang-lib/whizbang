@@ -190,17 +190,6 @@ public sealed class AllOptionsBindingMatrixTests {
   }
 
   [Test]
-  public async Task OutboxPublishWorkerOptions_BindsTurnkeyAsync() {
-    await using var provider = _hostWith(new Dictionary<string, string?> {
-      ["Whizbang:Workers:OutboxPublish:Enabled"] = "true",
-    });
-    var options = provider.GetRequiredService<IOptions<Whizbang.Core.Workers.OutboxPublishWorkerOptions>>().Value;
-    await Assert.That(options.Enabled).IsTrue()
-      .Because("#646: an options class the turnkey pipeline registers but never binds is a "
-             + "silent lie — the documented section must reach the running instance");
-  }
-
-  [Test]
   public async Task InboxDispatchWorkerOptions_BindsTurnkeyAsync() {
     await using var provider = _hostWith(new Dictionary<string, string?> {
       ["Whizbang:Workers:InboxDispatch:MaxConcurrentDispatch"] = "17",

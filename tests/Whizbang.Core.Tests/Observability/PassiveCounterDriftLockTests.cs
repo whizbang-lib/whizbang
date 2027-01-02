@@ -122,7 +122,8 @@ public class PassiveCounterDriftLockTests {
       .ToList();
     await Assert.That(gates).Contains("receive");
     await Assert.That(gates).Contains("inbox");
-    await Assert.That(gates).Contains("outbox");
+    await Assert.That(gates).DoesNotContain("outbox")
+      .Because("nothing discards on the way out, so no series is declared that could never count (#3397)");
     recorder.Dispose();
   }
 

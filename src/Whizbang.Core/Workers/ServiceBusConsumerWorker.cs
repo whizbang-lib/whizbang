@@ -485,7 +485,7 @@ public partial class ServiceBusConsumerWorker(
     strategy.QueueInboxMessage(newInboxMessage);
     LogBeforeFlush(_logger, newInboxMessage.MessageId, newInboxMessage.IsEvent, newInboxMessage.StreamId);
     var workBatch = await strategy.FlushAndGetBatchAsync(WorkBatchOptions.SkipInboxClaiming, ct);
-    LogAfterFlush(_logger, workBatch.InboxWork.Count, workBatch.OutboxWork.Count, workBatch.PerspectiveWork.Count);
+    LogAfterFlush(_logger, workBatch.InboxWork.Count, workBatch.PerspectiveWork.Count);
     var myWork = workBatch.InboxWork.Where(w => w.MessageId == envelope.MessageId.Value).ToList();
     LogWorkReturned(_logger, envelope.MessageId.Value, myWork.Count, newInboxMessage.IsEvent);
     return myWork;
@@ -1127,9 +1127,9 @@ public partial class ServiceBusConsumerWorker(
   [LoggerMessage(
     EventId = 21,
     Level = LogLevel.Debug,
-    Message = "ServiceBus after FlushAsync: TotalInboxWork={InboxWorkCount}, TotalOutboxWork={OutboxWorkCount}, TotalPerspectiveWork={PerspectiveWorkCount}"
+    Message = "ServiceBus after FlushAsync: TotalInboxWork={InboxWorkCount}, TotalPerspectiveWork={PerspectiveWorkCount}"
   )]
-  static partial void LogAfterFlush(ILogger logger, int inboxWorkCount, int outboxWorkCount, int perspectiveWorkCount);
+  static partial void LogAfterFlush(ILogger logger, int inboxWorkCount, int perspectiveWorkCount);
 
   [LoggerMessage(
     EventId = 22,

@@ -38,6 +38,17 @@ public sealed class EphemeralOptions {
   /// <tests>tests/Whizbang.Core.Unit.Workers.Tests/Workers/RetentionSettingsBridgeTests.cs</tests>
   public int? ReapScanBatchSize { get; set; }
 
+  /// <summary>
+  /// When the time to live of a scheduled ephemeral event starts (#3407): when it is due, the default, or when it is
+  /// stored. Publishes <c>wh_settings.ephemeral_ttl_starts_when_stored</c>; the database default (no row) is the due
+  /// time. Unset (<see langword="null"/>) leaves the stored value alone. It dates the events stored from then on: an
+  /// expiry already stamped is not rewritten.
+  /// </summary>
+  /// <docs>fundamentals/events/ephemeral-events#a-scheduled-events-time-to-live</docs>
+  /// <tests>tests/Whizbang.Core.Unit.Workers.Tests/Workers/RetentionSettingsBridgeTests.cs:ScheduledTimeToLiveStart_PublishesWhetherTheClockStartsWhenStoredAsync</tests>
+  /// <tests>tests/Whizbang.Core.Unit.Workers.Tests/Workers/RetentionSettingsBindingTests.cs:EphemeralRetention_BindsFromItsEnvironmentVariablesAsync</tests>
+  public ScheduledTimeToLiveStart? ScheduledTimeToLiveStart { get; set; }
+
   /// <summary>The opt-in prune of ancient ephemeral pointers, under <c>Whizbang:Ephemeral:PointerPrune</c>.</summary>
   /// <docs>operations/configuration/configuration-reference#database-side-settings</docs>
   /// <tests>tests/Whizbang.Core.Unit.Workers.Tests/Workers/RetentionSettingsBindingTests.cs:EphemeralRetention_BindsFromItsEnvironmentVariablesAsync</tests>

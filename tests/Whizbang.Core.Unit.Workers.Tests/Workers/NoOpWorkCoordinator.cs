@@ -30,7 +30,6 @@ internal class NoOpWorkCoordinator : IWorkCoordinator {
 
   public Task<WorkBatch> ClaimWorkAsync(ClaimWorkRequest request, CancellationToken cancellationToken = default) =>
     Task.FromResult(new WorkBatch {
-      OutboxWork = [],
       InboxWork = [],
       PerspectiveWork = [],
       SyncInquiryResults = null

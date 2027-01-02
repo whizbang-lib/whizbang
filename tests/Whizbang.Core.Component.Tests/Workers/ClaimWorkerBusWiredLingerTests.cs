@@ -100,7 +100,7 @@ public class ClaimWorkerBusWiredLingerTests {
         NotifyDrainLingerSeconds = lingerSeconds,
       }),
       logger: NullLogger<ClaimWorker>.Instance,
-      outboxChannel: new WorkChannelWriter(),
+      newWorkSignal: new NewWorkSignal(),
       inboxChannel: new InboxChannelWriter(),
       perspectiveChannel: new PerspectiveChannelWriter(),
       perspectiveDrainChannel: new PerspectiveDrainChannel(),
@@ -108,7 +108,8 @@ public class ClaimWorkerBusWiredLingerTests {
       inboxDrainChannel: new InboxDrainChannel(),
       signalingGate: new AvailableGate(),
       pinnedPool: NoOpPinnedConnectionPool.Instance,
-      signalBus: bus);
+      signalBus: bus,
+      publishStrategy: TransportPresentPublishStrategy.Instance);
 
     var waits = new List<int>();
     var enough = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -163,7 +164,6 @@ public class ClaimWorkerBusWiredLingerTests {
       var call = Interlocked.Increment(ref _calls);
       Guid stream = sameWork ? _stream : TrackedGuid.New();
       return Task.FromResult(new WorkBatch {
-        OutboxWork = [],
         InboxWork = [],
         PerspectiveWork = [],
         OutboxStreamIds = workOnCalls.Contains(call) ? [stream] : [],

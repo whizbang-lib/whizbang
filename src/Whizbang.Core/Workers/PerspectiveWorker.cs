@@ -49,7 +49,6 @@ public partial class PerspectiveWorker(
   IOptions<PerspectiveStreamLockOptions> streamLockOptions,
   IOptions<PerspectiveStreamAffinityOptions> streamAffinityOptions,
   IProcessedEventCacheObserver processedEventCacheObserver,
-  IWorkChannelWriter workChannelWriter,
   IOptions<PerspectiveRewindOptions> rewindOptions,
   IPerspectiveChannelWriter perspectiveChannelWriter,
   IPerspectiveCompletionChannel perspectiveCompletionChannel,
@@ -81,7 +80,7 @@ public partial class PerspectiveWorker(
   Whizbang.Core.Observability.DeadLetterMetrics? deadLetterMetrics = null,
   // Renewal enqueues (ILeaseRenewalChannel) are filtered by the flush against this registry —
   // an id with no registered LeaseHandle is silently skipped. The collective sink registers its
-  // leased work rows here so per-batch renewals actually land (mirrors OutboxPublishWorker).
+  // leased work rows here so per-batch renewals actually land.
   LeaseRegistry? leaseRegistry = null,
   // Drain measurement for the claim loop's outstanding budget. Perspective rows are leased
   // and charge attempts like any other work, so the budget counts them — and a work kind
@@ -375,6 +374,7 @@ public partial class PerspectiveWorker(
   internal int PendingWakeWaiters => _perspectiveWake.PendingWaiters;
 
   /// <summary>NOTIFY signal handler — wakes the consumer loop when a Perspective signal arrives (signals coalesce).</summary>
+  /// <tests>tests/Whizbang.Core.Component.Tests/Workers/PerspectiveWorkerDeepPathChannelTests.cs:Worker_WithNotificationListener_SubscribesCoalescesAndUnsubscribesAsync</tests>
   private void _onPerspectiveSignal(Whizbang.Core.Notifications.WorkSignalCategory category) {
     if (category != Whizbang.Core.Notifications.WorkSignalCategory.Perspective) {
       return;
@@ -465,11 +465,6 @@ public partial class PerspectiveWorker(
   private int _isIdle = 1;
   private int _batchCycleCount;
 
-  // Wake signal: allows external callers to interrupt the polling delay
-  // so the worker processes new perspective events immediately.
-  private readonly SemaphoreSlim _pollWakeSignal = new(0, 1);
-  private int _wakeSignaled;  // Guard to prevent SemaphoreFullException on redundant wake calls
-
   // PostLifecycle runs fire-and-forget in a dedicated scope so the next drain cycle's
   // claim/apply phases can overlap with the prior cycle's PostLifecycle handlers. The
   // next cycle awaits this task before firing its own PostLifecycle so invocations
@@ -506,24 +501,6 @@ public partial class PerspectiveWorker(
   /// Useful for integration tests to wait for perspective processing completion.
   /// </summary>
   public event WorkProcessingIdleHandler? OnWorkProcessingIdle;
-
-  /// <summary>
-  /// Signals the worker to wake immediately and poll for new perspective events,
-  /// instead of waiting for the next scheduled polling interval.
-  /// </summary>
-  /// <remarks>
-  /// Use this when new events have been written to the event store (e.g., after a
-  /// transport consumer processes a received message) and you want perspectives
-  /// to materialize immediately. Safe to call from any thread; redundant calls are harmless.
-  /// </remarks>
-  /// <docs>operations/workers/perspective-worker#immediate-poll</docs>
-  /// <tests>tests/Whizbang.Core.Component.Tests/Workers/PerspectiveWorkerDeepPathChannelTests.cs:RequestImmediatePoll_CalledRepeatedly_CoalescesWithoutThrowingAsync</tests>
-  /// <tests>tests/Whizbang.Core.Component.Tests/Workers/PerspectiveWorkerDeepPathChannelTests.cs:Worker_WithNotificationListener_SubscribesCoalescesAndUnsubscribesAsync</tests>
-  public void RequestImmediatePoll() {
-    if (Interlocked.CompareExchange(ref _wakeSignaled, 1, 0) == 0) {
-      _pollWakeSignal.Release();
-    }
-  }
 
   /// <summary>
   /// Event fired after a complete batch cycle finishes, including all phases:
@@ -681,14 +658,7 @@ public partial class PerspectiveWorker(
       return;
     }
 
-    // Subscribe to new perspective work signals so we poll immediately when events arrive. The channel writer is a
-    // singleton that outlives this worker, so the run that adds the handler removes it (#2409).
-    workChannelWriter.OnNewPerspectiveWorkAvailable += RequestImmediatePoll;
-    try {
-      await _runConsumersAsync(startupRewinds, stoppingToken).ConfigureAwait(false);
-    } finally {
-      workChannelWriter.OnNewPerspectiveWorkAvailable -= RequestImmediatePoll;
-    }
+    await _runConsumersAsync(startupRewinds, stoppingToken).ConfigureAwait(false);
   }
 
   /// <summary>
@@ -1339,7 +1309,6 @@ public partial class PerspectiveWorker(
     // Synthesize a WorkBatch shaped to feed the existing reconciliation + processing helpers.
     // Outbox/inbox lists stay empty — those categories have their own workers.
     var workBatch = new WorkBatch {
-      OutboxWork = [],
       InboxWork = [],
       PerspectiveWork = workItems,
       PerspectiveStreamIds = drainStreamIds,
@@ -3683,8 +3652,8 @@ public partial class PerspectiveWorker(
   /// </remarks>
   /// <summary>
   /// Registers a <see cref="LeaseHandle"/> for each leased sink work row so the per-batch renewal
-  /// enqueues survive <c>LeaseRenewalWorker</c>'s registry filter (mirrors OutboxPublishWorker's
-  /// handle-per-work registration). TryGet-guarded: a re-offered row whose prior handle is still
+  /// enqueues survive <c>LeaseRenewalWorker</c>'s registry filter, one handle per work row.
+  /// TryGet-guarded: a re-offered row whose prior handle is still
   /// registered is skipped rather than thrown — the drain caller catches only
   /// <see cref="OperationCanceledException"/>, so a Register throw here would fault the host.
   /// </summary>
@@ -5518,7 +5487,12 @@ public partial class PerspectiveWorker(
     try {
       while (!ct.IsCancellationRequested) {
         await Task.Delay(_streamLockOptions.KeepAliveInterval, _timeProvider, ct);
-        await _streamLocker.RenewLockAsync(streamId, perspectiveName, _instanceProvider.InstanceId, ct);
+        try {
+          await _streamLocker.RenewLockAsync(streamId, perspectiveName, _instanceProvider.InstanceId, ct);
+        } catch (OperationCanceledException ex) when (!ct.IsCancellationRequested) {
+          // The renewal's own wait was given up on (#3445). Ending here would let the lock lapse under a rewind that goes on.
+          LogLockRenewalCanceled(_logger, ex, perspectiveName, streamId);
+        }
       }
     } catch (OperationCanceledException) {
       // Expected when the operation completes and keepalive is stopped
@@ -6327,6 +6301,23 @@ public partial class PerspectiveWorker(
     Message = "Rewind of {PerspectiveName} on stream {StreamId} (trigger {TriggerEventId}) found no event to apply here, but the store "
             + "holds a newer rewind or an event the perspective reads: its queued rows are left for the next lease (#3464)")]
   private static partial void LogEmptyRewindNotSettled(ILogger logger, string perspectiveName, Guid streamId, Guid triggerEventId);
+
+  // Called from PerspectiveWorker.FlaggedRewinds.cs; declared here for the same reason (#2484).
+  [LoggerMessage(EventId = 106, Level = LogLevel.Information,
+    Message = "Rewind of {PerspectiveName} on stream {StreamId} was refused and its late event {DroppedEventId} dropped: the history "
+            + "it needs is gone. Its flag is cleared and its {RowCount} queued row(s) settled; the row and the cursor's position are "
+            + "left as they are (#3478)")]
+  private static partial void LogRefusedRewindSettled(
+    ILogger logger, string perspectiveName, Guid streamId, Guid droppedEventId, int rowCount);
+
+  [LoggerMessage(EventId = 107, Level = LogLevel.Debug,
+    Message = "Rewind of {PerspectiveName} on stream {StreamId} was refused for late event {DroppedEventId}, but a rewind was asked for "
+            + "again meanwhile: its queued rows are left for the next lease (#3478)")]
+  private static partial void LogRefusedRewindNotSettled(ILogger logger, string perspectiveName, Guid streamId, Guid droppedEventId);
+
+  [LoggerMessage(EventId = 108, Level = LogLevel.Warning,
+    Message = "Renewing the lock of {PerspectiveName} on stream {StreamId} was canceled with nobody stopping it; the next interval renews it again")]
+  private static partial void LogLockRenewalCanceled(ILogger logger, Exception exception, string perspectiveName, Guid streamId);
 
   // Called from PerspectiveWorker.LeasedWithoutFailure.cs; declared here for the same reason (#2484).
   [LoggerMessage(EventId = 94, Level = LogLevel.Warning,

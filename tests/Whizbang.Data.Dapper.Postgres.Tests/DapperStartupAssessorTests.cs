@@ -14,6 +14,7 @@ using Whizbang.Core.Versioning;
 using Whizbang.Core.Workers;
 using Whizbang.Data.Postgres;
 using Whizbang.Testing.Containers;
+using Whizbang.Tests.PostgresDiagnostics;
 
 namespace Whizbang.Data.Dapper.Postgres.Tests;
 
@@ -31,15 +32,21 @@ public class DapperStartupAssessorTests {
   ];
 
   private PerTestDatabase _database;
+  private PostgresWaitReport? _waits;
 
   [Before(Test)]
   public async Task SetupAsync() {
     await SharedPostgresContainer.InitializeAsync();
     _database = await PerTestDatabaseFactory.CreateAsync("dapper_assess");
+    // #3403: a test that stalls says, in its output, the step it was on and what its sessions were waiting for.
+    _waits = PostgresWaitReport.Start(_database.ConnectionString, TestContext.Current);
   }
 
   [After(Test)]
   public async Task TeardownAsync() {
+    if (_waits is not null) {
+      await _waits.DisposeAsync();
+    }
     NpgsqlConnection.ClearAllPools();
     await PerTestDatabaseFactory.DropAsync(_database.Name);
   }
@@ -286,10 +293,14 @@ public class DapperStartupAssessorTests {
 
   [Test]
   public async Task ARestoredDatabase_WhoseChangesThisBuildDefinesIdentically_ServesWhateverVersionAppliedThemAsync() {
+    _waits!.Step("starting the schema");
     await _startAsync();
+    _waits.Step("restoring the ledger as another environment left it");
     await _restoreFromAnotherEnvironmentAsync();
 
+    _waits.Step("assessing");
     var assessment = await _assessAtAsync("0.0.0-preview.restored");
+    _waits.Step("assessed");
 
     await Assert.That(assessment.Verdict).IsNotEqualTo(StartupVerdict.StandDown).Because(assessment.Reason);
     await Assert.That(assessment.Rollback).IsNull().Because(assessment.Reason);

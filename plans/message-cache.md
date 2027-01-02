@@ -30,7 +30,7 @@ owner has to make before phase 2 starts.
   | TransportReceive / Envelope | `AsbReceiveDecisionMaker.Decide`; `RabbitMQTransport` (batch and single); `InMemoryWireTransport` (testing wire) |
   | OffloadRehydration / Envelope | `BodyClaimRehydrator.MaybeRehydrateAsync` |
   | EventStoreRead / Payload, Metadata, Scope | `EFCoreEventStore._deserializePayload` (every typed read) and `DeserializeStreamEvents` (perspective drain); orphaned-lifecycle event read in `EFCoreWorkCoordinator` |
-  | LifecycleStage / Payload | `FlushPayloads.GetOrRead` (distribute stages, outbox and inbox; once per flush since step 1); `OutboxDrainWorker._tryResolveTypedEnvelope`; `OutboxPublishWorker`; `ServiceBusConsumerWorker` (two sites) |
+  | LifecycleStage / Payload | `FlushPayloads.GetOrRead` (distribute stages, outbox and inbox; once per flush since step 1); `OutboxDrainWorker._tryResolveTypedEnvelope`; `ServiceBusConsumerWorker` (two sites) |
   | ReceptorDispatch / Payload | `InboxDispatchWorker._resolveTypedEnvelope` (cache miss only) |
   | MultiStreamRun / Payload, Scope | `MultiStreamCommandBinding` read-back (miss only); `MultiStreamCommandWorker` scope restore |
   | Redelivery / Payload | `RedeliveryPump._buildComposite` |

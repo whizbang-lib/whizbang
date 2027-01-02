@@ -36,7 +36,7 @@ public sealed class PolicyRecordingOutbox : IWorkCoordinatorStrategy {
   public Task FlushAsync(WorkBatchOptions flags, CancellationToken ct = default) => FlushAndGetBatchAsync(flags, ct);
 
   public Task<WorkBatch> FlushAndGetBatchAsync(WorkBatchOptions flags, CancellationToken ct = default) =>
-    Task.FromResult(new WorkBatch { OutboxWork = [], InboxWork = [], PerspectiveWork = [] });
+    Task.FromResult(new WorkBatch { InboxWork = [], PerspectiveWork = [] });
 }
 
 /// <summary>An outbox whose every queue call fails, to drive the failure paths.</summary>
@@ -50,7 +50,7 @@ public sealed class ThrowingOutbox : IWorkCoordinatorStrategy {
   public Task FlushAsync(WorkBatchOptions flags, CancellationToken ct = default) => Task.CompletedTask;
 
   public Task<WorkBatch> FlushAndGetBatchAsync(WorkBatchOptions flags, CancellationToken ct = default) =>
-    Task.FromResult(new WorkBatch { OutboxWork = [], InboxWork = [], PerspectiveWork = [] });
+    Task.FromResult(new WorkBatch { InboxWork = [], PerspectiveWork = [] });
 }
 
 /// <summary>A developer hook that refuses every dispatch with the given cause.</summary>
@@ -82,7 +82,7 @@ public sealed class BlockingFlushOutbox : IWorkCoordinatorStrategy {
   public async Task<WorkBatch> FlushAndGetBatchAsync(WorkBatchOptions flags, CancellationToken ct = default) {
     FlushStarted.TrySetResult();
     await Task.Delay(Timeout.Infinite, ct);
-    return new WorkBatch { OutboxWork = [], InboxWork = [], PerspectiveWork = [] };
+    return new WorkBatch { InboxWork = [], PerspectiveWork = [] };
   }
 }
 

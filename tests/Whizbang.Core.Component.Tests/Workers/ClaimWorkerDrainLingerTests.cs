@@ -72,7 +72,6 @@ public class ClaimWorkerDrainLingerTests {
         if (call <= _signals.Count) { _signals[call - 1].TrySetResult(); }
       }
       return Task.FromResult(new WorkBatch {
-        OutboxWork = [],
         InboxWork = [],
         PerspectiveWork = [],
         OutboxStreamIds = WorkOnCalls.Contains(call) ? [TrackedGuid.New()] : [],
@@ -101,7 +100,7 @@ public class ClaimWorkerDrainLingerTests {
       notificationListener: new NoOpWorkNotificationListener(),
       options: Options.Create(options),
       logger: NullLogger<ClaimWorker>.Instance,
-      outboxChannel: new WorkChannelWriter(),
+      newWorkSignal: new NewWorkSignal(),
       inboxChannel: new InboxChannelWriter(),
       perspectiveChannel: new PerspectiveChannelWriter(),
       perspectiveDrainChannel: new PerspectiveDrainChannel(),
@@ -110,6 +109,7 @@ public class ClaimWorkerDrainLingerTests {
       signalingGate: new AvailableGate(),
       pinnedPool: NoOpPinnedConnectionPool.Instance,
       signalBus: NullSignalBus.Instance,
+      publishStrategy: TransportPresentPublishStrategy.Instance,
       busLiveness: liveness);
   }
 

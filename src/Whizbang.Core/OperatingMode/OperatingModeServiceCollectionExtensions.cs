@@ -97,6 +97,22 @@ public static class OperatingModeServiceCollectionExtensions {
       ResolutionRetryDelay,
       sp.GetLoggerOrNullLogger<OperatingStateResolutionService>()));
     services.AddHostedServiceAtStage(StartupStage.Coordinate, static sp => sp.GetRequiredService<OperatingStateResolutionService>());
+    // #2988: watches this instance's datastore, stops it pulling messages while that cannot be reached, and disconnects it
+    // after the fault window. A database driver registers the probe; without one nothing is watched.
+    Configuration.ProcessWideOptionsBinding.AddDatastoreConnection(services);
+    Configuration.ProcessWideOptionsBinding.AddDatabaseAvailability(services);
+    services.TryAddSingleton<DatastoreConnection>();
+    services.TryAddSingleton(static sp => new DatastoreConnectionMonitor(
+      sp.GetService<IDatastoreProbe>(),
+      sp.GetRequiredService<OperatingStateEngine>(),
+      sp.GetRequiredService<DatastoreConnection>(),
+      sp.GetRequiredService<Whizbang.Core.Workers.IDatabaseAvailability>(),
+      sp.GetRequiredService<IOptions<DatastoreConnectionOptions>>().Value,
+      (sp.GetService<Whizbang.Core.Health.WhizbangHealthOptions>() ?? new Whizbang.Core.Health.WhizbangHealthOptions()).FaultAfter,
+      sp.GetService<TimeProvider>() ?? TimeProvider.System,
+      sp.GetLoggerOrNullLogger<DatastoreConnectionMonitor>(),
+      sp.GetService<System.Diagnostics.Metrics.IMeterFactory>()));
+    services.AddHostedServiceAtStage(StartupStage.Coordinate, static sp => sp.GetRequiredService<DatastoreConnectionMonitor>());
     // ReadOnly refuses new commands at the dispatcher: one dispatch-policy hook covers every dispatch path.
     services.TryAddEnumerable(ServiceDescriptor.Singleton<Whizbang.Core.Dispatch.Policy.IDispatchPolicyHook, OperatingModeCommandAcceptanceHook>(
       static sp => new OperatingModeCommandAcceptanceHook(sp.GetRequiredService<IOperatingState>())));

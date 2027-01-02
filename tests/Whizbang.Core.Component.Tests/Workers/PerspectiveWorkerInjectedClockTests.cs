@@ -173,6 +173,32 @@ public partial class PerspectiveWorkerInjectedClockTests {
     await keepalive.WaitAsync(cancellationToken);
   }
 
+  /// <summary>
+  /// #3445: a renewal that ends canceled while the rewind goes on is tried again at the next interval. It ended the
+  /// keepalive before, and the lock lapsed under the rewind it protects.
+  /// </summary>
+  [Test]
+  [Timeout(30000)]
+  public async Task LockKeepalive_ARenewalCanceledWithoutAStop_RenewsAgainAtTheNextIntervalAsync(CancellationToken cancellationToken) {
+    var keepAlive = TimeSpan.FromMilliseconds(150);
+    var clock = new ArmingClock();
+    var locker = new CountingLocker { CancelNextRenewal = true };
+    var fx = _build(clock, streamLocker: locker,
+      streamLockOptions: new PerspectiveStreamLockOptions { KeepAliveInterval = keepAlive });
+
+    using var cts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+    var keepalive = fx.Worker.StartLockKeepaliveAsync(Guid.CreateVersion7(), PERSPECTIVE, cts.Token);
+    await clock.Armed(keepAlive, 1).WaitAsync(cancellationToken);
+    clock.Advance(keepAlive);
+    await Task.WhenAny(keepalive, clock.Armed(keepAlive, 2)).WaitAsync(cancellationToken);
+    await Assert.That(keepalive.IsCompleted).IsFalse().Because("the rewind has not ended, so its lock is still needed");
+    clock.Advance(keepAlive);
+    await locker.Renewals(2).WaitAsync(cancellationToken);
+
+    await cts.CancelAsync();
+    await keepalive.WaitAsync(cancellationToken);
+  }
+
   // ============================================================
   // Affinity gate ages
   // ============================================================
@@ -322,7 +348,6 @@ public partial class PerspectiveWorkerInjectedClockTests {
       streamLockOptions: Options.Create(streamLockOptions ?? new PerspectiveStreamLockOptions()),
       streamAffinityOptions: Options.Create(affinityOptions ?? new PerspectiveStreamAffinityOptions()),
       processedEventCacheObserver: NullProcessedEventCacheObserver.Instance,
-      workChannelWriter: new WorkChannelWriter(),
       rewindOptions: Options.Create(rewindOptions ?? new PerspectiveRewindOptions()),
       perspectiveChannelWriter: workChannel ?? new PerspectiveChannelWriter(),
       perspectiveCompletionChannel: new CapturingPerspectiveCompletionChannel(),
@@ -495,6 +520,7 @@ public partial class PerspectiveWorkerInjectedClockTests {
   private sealed class CountingLocker : IPerspectiveStreamLocker {
     private readonly Counter _renewals = new();
     public int RenewCount => _renewals.Count;
+    public bool CancelNextRenewal { get; set; }
     public Task Renewals(int count) => _renewals.Reached(count);
 
     public Task<bool> TryAcquireLockAsync(Guid streamId, string perspectiveName, Guid instanceId, string reason, CancellationToken ct = default) =>
@@ -502,6 +528,10 @@ public partial class PerspectiveWorkerInjectedClockTests {
 
     public Task RenewLockAsync(Guid streamId, string perspectiveName, Guid instanceId, CancellationToken ct = default) {
       _renewals.Increment();
+      if (CancelNextRenewal) {
+        CancelNextRenewal = false;
+        return Task.FromException(new OperationCanceledException("the command timed out"));
+      }
       return Task.CompletedTask;
     }
 
@@ -616,7 +646,7 @@ public partial class PerspectiveWorkerInjectedClockTests {
     }
 
     public Task<WorkBatch> ClaimWorkAsync(ClaimWorkRequest request, CancellationToken cancellationToken = default) =>
-      Task.FromResult(new WorkBatch { OutboxWork = [], InboxWork = [], PerspectiveWork = [] });
+      Task.FromResult(new WorkBatch { InboxWork = [], PerspectiveWork = [] });
     public Task StoreInboxMessagesAsync(InboxMessage[] messages, int partitionCount, CancellationToken cancellationToken = default) => Task.CompletedTask;
     public Task StoreOutboxMessagesAsync(OutboxMessage[] messages, int partitionCount, CancellationToken cancellationToken = default) => Task.CompletedTask;
     public Task ReportPerspectiveCompletionAsync(PerspectiveCursorCompletion completion, CancellationToken cancellationToken = default) => Task.CompletedTask;

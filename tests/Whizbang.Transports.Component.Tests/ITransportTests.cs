@@ -155,7 +155,7 @@ public class ITransportTests {
   /// a message fits the wire. <c>null</c> means the transport has no enforced
   /// limit (e.g., in-process, RabbitMQ at 128 MB default). Non-null transports
   /// (e.g., Azure Service Bus Standard at 256 KB) drive offload-strategy
-  /// decisions in <c>OutboxPublishWorker</c>.
+  /// decisions on the outbox publish path.
   /// </summary>
   /// <remarks>
   /// InProcessTransport carries no wire so it has no size ceiling — returns null.

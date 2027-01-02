@@ -45,7 +45,7 @@ public partial class BatchWorkCoordinatorStrategy : IWorkCoordinatorStrategy, IW
   private readonly IServiceScopeFactory _scopeFactory;
   private readonly ILifecycleMessageDeserializer _lifecycleMessageDeserializer;
   private readonly IOptionsMonitor<TracingOptions> _tracingOptions;
-  private readonly IWorkChannelWriter _workChannelWriter;
+  private readonly INewWorkSignal _newWorkSignal;
   private readonly WorkCoordinatorMetrics? _metrics;
   private readonly LifecycleMetrics? _lifecycleMetrics;
   // The process-wide deferred outbox channel this strategy drains at the start of every flush (#2228).
@@ -96,7 +96,7 @@ public partial class BatchWorkCoordinatorStrategy : IWorkCoordinatorStrategy, IW
     IServiceScopeFactory scopeFactory,
     ILifecycleMessageDeserializer lifecycleMessageDeserializer,
     IOptionsMonitor<TracingOptions> tracingOptions,
-    IWorkChannelWriter workChannelWriter,
+    INewWorkSignal newWorkSignal,
     DetachedLifecycleWork detachedWork,
     IDeferredOutboxChannel deferredChannel,
     WorkCoordinatorMetrics? metrics = null,
@@ -114,7 +114,7 @@ public partial class BatchWorkCoordinatorStrategy : IWorkCoordinatorStrategy, IW
     _scopeFactory = scopeFactory;
     _lifecycleMessageDeserializer = lifecycleMessageDeserializer;
     _tracingOptions = tracingOptions;
-    _workChannelWriter = workChannelWriter;
+    _newWorkSignal = newWorkSignal;
     ArgumentNullException.ThrowIfNull(detachedWork);
     _detachedWork = detachedWork;
     _metrics = metrics;
@@ -295,7 +295,6 @@ public partial class BatchWorkCoordinatorStrategy : IWorkCoordinatorStrategy, IW
     } else if (!await _flushGate.WaitAsync(0, CancellationToken.None).ConfigureAwait(false)) {
       LogFlushAlreadyInProgress(_logger);
       return new WorkBatch {
-        OutboxWork = [],
         InboxWork = [],
         PerspectiveWork = []
       };
@@ -325,7 +324,6 @@ public partial class BatchWorkCoordinatorStrategy : IWorkCoordinatorStrategy, IW
           _metrics?.EmptyFlushCalls.Add(1, new KeyValuePair<string, object?>("strategy", STRATEGY_NAME));
           LogNoQueuedOperations(_logger);
           return new WorkBatch {
-            OutboxWork = [],
             InboxWork = [],
             PerspectiveWork = []
           };
@@ -355,7 +353,7 @@ public partial class BatchWorkCoordinatorStrategy : IWorkCoordinatorStrategy, IW
           outboxMessages, inboxMessages, outboxCompletions, inboxCompletions,
           outboxFailures, inboxFailures, _lifecycleMessageDeserializer,
           _logger, _tracingOptions, _lifecycleMetrics,
-          WorkChannelWriter: _workChannelWriter, PendingAuditMessages: null,
+          NewWorkSignal: _newWorkSignal, PendingAuditMessages: null,
           SkipLifecycle: skipLifecycle,
           Metrics: _metrics, Strategy: STRATEGY_NAME, DetachedWork: _detachedWork,
           // #2313: this flush carries many callers' queued messages, so a pre-store refusal costs only its own message
@@ -363,7 +361,7 @@ public partial class BatchWorkCoordinatorStrategy : IWorkCoordinatorStrategy, IW
         ct
       );
 
-      LogBatchFlushCompleted(_logger, workBatch.OutboxWork.Count, workBatch.InboxWork.Count);
+      LogBatchFlushCompleted(_logger, workBatch.InboxWork.Count);
 
       OnBatchFlushed?.Invoke(new WorkBatchFlushedArgs(workBatch, trigger));
 
@@ -564,9 +562,9 @@ public partial class BatchWorkCoordinatorStrategy : IWorkCoordinatorStrategy, IW
   [LoggerMessage(
     EventId = 9,
     Level = LogLevel.Information,
-    Message = "Batch flush completed: {OutboxWork} outbox work, {InboxWork} inbox work returned"
+    Message = "Batch flush completed: {InboxWork} inbox work returned"
   )]
-  static partial void LogBatchFlushCompleted(ILogger logger, int outboxWork, int inboxWork);
+  static partial void LogBatchFlushCompleted(ILogger logger, int inboxWork);
 
   [LoggerMessage(
     EventId = 10,

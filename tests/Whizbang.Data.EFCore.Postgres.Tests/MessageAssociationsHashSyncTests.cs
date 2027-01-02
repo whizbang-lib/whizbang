@@ -189,12 +189,13 @@ public class MessageAssociationsHashSyncTests : EFCoreTestBase {
   }
 
   // ════════════════════════════════════════════════════════════════════════
-  // Cascade cleanup: pending wh_perspective_events rows for a removed
-  // association must be cleared; non-pending rows must be preserved (audit).
+  // #3478: registration leaves the queue alone. The instance registering may be a
+  // restarted pod of an older release, and the rows a newer release's to apply; rows
+  // nobody reads are removed by the unregistered-perspective maintenance step.
   // ════════════════════════════════════════════════════════════════════════
 
   [Test]
-  public async Task RemovedAssociation_ClearsPendingPerspectiveEventsOnlyAsync() {
+  public async Task RemovedAssociation_LeavesItsPerspectiveEventsAsync() {
     await using var conn = new NpgsqlConnection(ConnectionString);
     await conn.OpenAsync();
 
@@ -202,7 +203,7 @@ public class MessageAssociationsHashSyncTests : EFCoreTestBase {
       "Whizbang.Data.EFCore.Postgres.Tests.Perspectives.OrphanPerspective";
     // Canonical "TypeName, AssemblyName" form — normalize_event_type passes this through
     // unchanged, so wh_message_associations.normalized_message_type and
-    // wh_event_store.event_type end up equal and the cascade JOIN matches.
+    // wh_event_store.event_type end up equal.
     const string OrphanMessageType = "Whizbang.Tests.GhostRemovedEvent, Whizbang.Tests";
 
     var streamId = Guid.NewGuid();
@@ -250,9 +251,12 @@ public class MessageAssociationsHashSyncTests : EFCoreTestBase {
     var completed = await conn.QueryFirstOrDefaultAsync<dynamic>(
       $"SELECT * FROM wh_perspective_events WHERE event_work_id = '{completedWorkId}'");
 
-    await Assert.That((object?)pending).IsNull()
-      .Because("Pending (status=0) perspective_events rows for a removed association must be cleaned up");
-    await Assert.That((object?)completed).IsNotNull()
-      .Because("Non-pending (status!=0) perspective_events rows must be preserved as audit state");
+    var association = await conn.QueryFirstOrDefaultAsync<dynamic>(
+      $"SELECT * FROM wh_message_associations WHERE message_type = '{OrphanMessageType}'");
+
+    await Assert.That((object?)association).IsNull().Because("the association this service no longer has is removed");
+    await Assert.That((object?)pending).IsNotNull()
+      .Because("a row whose type this instance does not read may be a newer release's to apply");
+    await Assert.That((object?)completed).IsNotNull();
   }
 }

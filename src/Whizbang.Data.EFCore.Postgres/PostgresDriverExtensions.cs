@@ -688,9 +688,13 @@ public static class PostgresDriverExtensions {
         selector.Services.AddSingleton<IWhizbangHealthSource>(sp =>
           ConnectivityHealthSource.AlwaysRequired(
             "event-store",
-            ct => PingEventStoreAsync(sp.GetRequiredService<NpgsqlDataSource>(), ct),
+            ct => EventStoreAnswersAsync(sp, ct),
             sp.GetRequiredService<IWhizbangLifecycleState>(),
             "event-store database unreachable"));
+        // #2988: the same question, asked by the instance itself: while the database does not answer it pulls no message
+        // from the transport, and after the fault window it is Disconnected. A host that registers no data source of its
+        // own has nothing to ask, and is not watched.
+        selector.Services.AddWhizbangDatastoreProbe(static sp => sp.GetService<NpgsqlDataSource>() is { } source ? source.CreateConnection : null);
 
         // TURNKEY: table statistics for OTel metrics, the same provider and collector the Dapper driver
         // registers. The provider schema-qualifies its queries: pass the model's default schema so
@@ -878,6 +882,23 @@ public static class PostgresDriverExtensions {
   internal static void ConfigureMaintenanceLaneSlot(NpgsqlDataSourceBuilder builder) {
     builder.ConfigureJsonOptions(Whizbang.Core.Serialization.JsonContextRegistry.CreateCombinedOptions());
     builder.UseVector();
+  }
+
+  /// <summary>
+  /// Whether the event store answers, for readiness (#2988). While the instance watches its datastore this is what the
+  /// watch last found, so a busy service is never taken out of traffic for having every pooled connection at work.
+  /// Before the watch starts, the datastore's probe is asked; a host with nothing to probe pings through its data source.
+  /// </summary>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/DatastoreUnderPressureTests.cs</tests>
+  internal static async ValueTask<bool> EventStoreAnswersAsync(IServiceProvider services, CancellationToken cancellationToken) {
+    if (services.GetService<Whizbang.Core.OperatingMode.DatastoreConnectionMonitor>() is { IsWatching: true } monitor) {
+      return monitor.Condition.Reachable;
+    }
+    if (services.GetService<Whizbang.Core.OperatingMode.IDatastoreProbe>() is { } probe) {
+      await probe.ProbeAsync(cancellationToken).ConfigureAwait(false);
+      return true;
+    }
+    return await PingEventStoreAsync(services.GetRequiredService<NpgsqlDataSource>(), cancellationToken).ConfigureAwait(false);
   }
 
   internal static async ValueTask<bool> PingEventStoreAsync(NpgsqlDataSource dataSource, CancellationToken cancellationToken) {

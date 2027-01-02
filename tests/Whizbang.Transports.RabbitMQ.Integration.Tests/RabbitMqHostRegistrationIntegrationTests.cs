@@ -46,7 +46,7 @@ namespace Whizbang.Transports.RabbitMQ.Integration.Tests;
 public sealed class RabbitMqHostRegistrationIntegrationTests {
 
   [Test]
-  [Timeout(90000)]
+  [Timeout(RabbitMqTestBroker.TEST_HANG_GUARD_MILLISECONDS)]
   public async Task AddRabbitMQTransport_WithNoPreRegisteredConnection_OpensARealBrokerConnectionAsync(
       CancellationToken cancellationToken) {
     await using var virtualHost = await SharedRabbitMqContainer.CreateVirtualHostAsync("host-registration", cancellationToken: cancellationToken);
@@ -73,7 +73,7 @@ public sealed class RabbitMqHostRegistrationIntegrationTests {
   }
 
   [Test]
-  [Timeout(120000)]
+  [Timeout(RabbitMqTestBroker.TEST_HANG_GUARD_MILLISECONDS)]
   public async Task DrainDeadLetterQueue_WithACoordinatorRegistered_ImportsThroughTheSeamAndAcksTheBrokerCopyAsync(
       CancellationToken cancellationToken) {
     await using var virtualHost = await SharedRabbitMqContainer.CreateVirtualHostAsync("host-registration", cancellationToken: cancellationToken);
@@ -92,7 +92,7 @@ public sealed class RabbitMqHostRegistrationIntegrationTests {
     var dlq = $"{subscriber}-{exchange}.dlq";
 
     var transport = _asRabbitMqTransport(provider);
-    var subscription = await transport.SubscribeAsync(
+    var subscription = await transport.SubscribeRetryingTimeoutsAsync(
       (_, _, _) => Task.CompletedTask, _destination(exchange, subscriber), cancellationToken);
     try {
       var envelope = _createTestEnvelope();
@@ -130,7 +130,7 @@ public sealed class RabbitMqHostRegistrationIntegrationTests {
   }
 
   [Test]
-  [Timeout(120000)]
+  [Timeout(RabbitMqTestBroker.TEST_HANG_GUARD_MILLISECONDS)]
   public async Task DrainDeadLetterQueue_WithNoCoordinatorRegistered_LeavesTheMessageOnTheBrokerDlqAsync(
       CancellationToken cancellationToken) {
     await using var virtualHost = await SharedRabbitMqContainer.CreateVirtualHostAsync("host-registration", cancellationToken: cancellationToken);
@@ -145,7 +145,7 @@ public sealed class RabbitMqHostRegistrationIntegrationTests {
     var dlq = $"{subscriber}-{exchange}.dlq";
 
     var transport = _asRabbitMqTransport(provider);
-    var subscription = await transport.SubscribeAsync(
+    var subscription = await transport.SubscribeRetryingTimeoutsAsync(
       (_, _, _) => Task.CompletedTask, _destination(exchange, subscriber), cancellationToken);
     try {
       var envelope = _createTestEnvelope();
@@ -236,7 +236,7 @@ public sealed class RabbitMqHostRegistrationIntegrationTests {
       };
       var consumerTag = await channel.BasicConsumeAsync(dlqName, autoAck: false, consumer, ct);
       try {
-        await arrived.Task.WaitAsync(TimeSpan.FromSeconds(60), ct);
+        await arrived.Task.WaitAsync(RabbitMqTestBroker.DeliveryHangGuard, ct);
       } finally {
         await channel.BasicCancelAsync(consumerTag, cancellationToken: ct);
       }
@@ -291,7 +291,7 @@ public sealed class RabbitMqHostRegistrationIntegrationTests {
     }
 
     public Task<WorkBatch> ClaimWorkAsync(ClaimWorkRequest request, CancellationToken cancellationToken = default) =>
-      Task.FromResult(new WorkBatch { OutboxWork = [], InboxWork = [], PerspectiveWork = [] });
+      Task.FromResult(new WorkBatch { InboxWork = [], PerspectiveWork = [] });
 
     public Task StoreInboxMessagesAsync(InboxMessage[] messages, int partitionCount, CancellationToken cancellationToken = default) =>
       Task.CompletedTask;

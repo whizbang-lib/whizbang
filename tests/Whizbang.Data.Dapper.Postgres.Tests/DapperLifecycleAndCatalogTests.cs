@@ -211,6 +211,23 @@ public class DapperLifecycleAndCatalogTests : PostgresTestBase {
       .IsEqualTo(1L);
   }
 
+  [Test]
+  public async Task ARefusedRewind_IsSettledWithItsRow_AndNotUnderAnOldGenerationAsync() {
+    var coordinator = _coordinator();
+    var queued = await _queuedEmptyRewindAsync();
+    var stream = queued.StreamId;
+    var generation = await _scalarAsync<long>("SELECT COALESCE(generation, 0) FROM wh_perspective_cursors WHERE stream_id = @stream", new { stream });
+    var rewind = new RefusedRewind(stream, queued.PerspectiveName, queued.TriggerEventId, queued.EventWorkIds, generation - 1);
+
+    var fenced = await coordinator.SettleRefusedRewindAsync(rewind);
+    var settled = await coordinator.SettleRefusedRewindAsync(rewind with { Generation = generation });
+
+    await Assert.That((fenced, settled)).IsEqualTo((false, true));
+    await Assert.That(await _scalarAsync<long>("SELECT COUNT(*) FROM wh_perspective_events WHERE stream_id = @stream", new { stream })).IsEqualTo(0L);
+    await Assert.That(await _scalarAsync<long>("SELECT COUNT(*) FROM wh_perspective_cursors WHERE stream_id = @stream AND (status & 32) = 0", new { stream }))
+      .IsEqualTo(1L);
+  }
+
   /// <summary>A flagged cursor with its trigger queued and nothing for the perspective to replay, named with no generation.</summary>
   private async Task<EmptyRewind> _queuedEmptyRewindAsync() {
     var stream = Guid.NewGuid();

@@ -47,7 +47,7 @@ public class ScopedWorkCoordinatorStrategyFullCoverageTests {
     var sut = new ScopedWorkCoordinatorStrategy(
       coordinator: coordinator,
       instanceProvider: instanceProvider,
-      workChannelWriter: null,
+      newWorkSignal: null,
       options: options,
       logger: NullLogger<ScopedWorkCoordinatorStrategy>.Instance,
       inboxChannelWriter: new InboxChannelWriter(), detachedWork: new DetachedLifecycleWork()
@@ -82,7 +82,7 @@ public class ScopedWorkCoordinatorStrategyFullCoverageTests {
     var sut = new ScopedWorkCoordinatorStrategy(
       coordinator: coordinator,
       instanceProvider: instanceProvider,
-      workChannelWriter: null,
+      newWorkSignal: null,
       options: options,
       logger: logger,
       inboxChannelWriter: new InboxChannelWriter(), detachedWork: new DetachedLifecycleWork()
@@ -114,7 +114,7 @@ public class ScopedWorkCoordinatorStrategyFullCoverageTests {
     var sut = new ScopedWorkCoordinatorStrategy(
       coordinator: coordinator,
       instanceProvider: instanceProvider,
-      workChannelWriter: null,
+      newWorkSignal: null,
       options: options,
       logger: NullLogger<ScopedWorkCoordinatorStrategy>.Instance,
       inboxChannelWriter: new InboxChannelWriter(),
@@ -152,7 +152,7 @@ public class ScopedWorkCoordinatorStrategyFullCoverageTests {
     var sut = new ScopedWorkCoordinatorStrategy(
       coordinator: coordinator,
       instanceProvider: instanceProvider,
-      workChannelWriter: null,
+      newWorkSignal: null,
       options: options,
       logger: NullLogger<ScopedWorkCoordinatorStrategy>.Instance,
       inboxChannelWriter: new InboxChannelWriter(),
@@ -192,7 +192,7 @@ public class ScopedWorkCoordinatorStrategyFullCoverageTests {
     var sut = new ScopedWorkCoordinatorStrategy(
       coordinator: coordinator,
       instanceProvider: instanceProvider,
-      workChannelWriter: null,
+      newWorkSignal: null,
       options: options,
       logger: logger,
       inboxChannelWriter: new InboxChannelWriter(), detachedWork: new DetachedLifecycleWork()
@@ -226,7 +226,7 @@ public class ScopedWorkCoordinatorStrategyFullCoverageTests {
     var sut = new ScopedWorkCoordinatorStrategy(
       coordinator: coordinator,
       instanceProvider: instanceProvider,
-      workChannelWriter: null,
+      newWorkSignal: null,
       options: options,
       logger: logger,
       inboxChannelWriter: new InboxChannelWriter(),
@@ -236,9 +236,9 @@ public class ScopedWorkCoordinatorStrategyFullCoverageTests {
 
     // Act
     var result = await sut.FlushAndGetBatchAsync(WorkBatchOptions.None);
+    await Assert.That(result.InboxWork).IsEmpty();
 
     // Assert
-    await Assert.That(result.OutboxWork).IsEmpty();
     await Assert.That(coordinator.ProcessWorkBatchCallCount).IsEqualTo(0);
 
     // Cleanup
@@ -260,7 +260,7 @@ public class ScopedWorkCoordinatorStrategyFullCoverageTests {
     var sut = new ScopedWorkCoordinatorStrategy(
       coordinator: coordinator,
       instanceProvider: instanceProvider,
-      workChannelWriter: null,
+      newWorkSignal: null,
       options: options,
       logger: NullLogger<ScopedWorkCoordinatorStrategy>.Instance,
       inboxChannelWriter: new InboxChannelWriter(), detachedWork: new DetachedLifecycleWork()
@@ -291,7 +291,7 @@ public class ScopedWorkCoordinatorStrategyFullCoverageTests {
     var sut = new ScopedWorkCoordinatorStrategy(
       coordinator: coordinator,
       instanceProvider: instanceProvider,
-      workChannelWriter: null,
+      newWorkSignal: null,
       options: options,
       logger: logger,
       inboxChannelWriter: new InboxChannelWriter(),
@@ -333,7 +333,7 @@ public class ScopedWorkCoordinatorStrategyFullCoverageTests {
     var sut = new ScopedWorkCoordinatorStrategy(
       coordinator: throwingCoordinator,
       instanceProvider: instanceProvider,
-      workChannelWriter: null,
+      newWorkSignal: null,
       options: options,
       logger: NullLogger<ScopedWorkCoordinatorStrategy>.Instance,
       inboxChannelWriter: new InboxChannelWriter(), detachedWork: new DetachedLifecycleWork()
@@ -379,7 +379,7 @@ public class ScopedWorkCoordinatorStrategyFullCoverageTests {
     var sut = new ScopedWorkCoordinatorStrategy(
       coordinator: coordinator,
       instanceProvider: instanceProvider,
-      workChannelWriter: null,
+      newWorkSignal: null,
       options: options,
       logger: logger,
       inboxChannelWriter: new InboxChannelWriter(), detachedWork: new DetachedLifecycleWork()
@@ -412,7 +412,7 @@ public class ScopedWorkCoordinatorStrategyFullCoverageTests {
     var sut = new ScopedWorkCoordinatorStrategy(
       coordinator: coordinator,
       instanceProvider: instanceProvider,
-      workChannelWriter: null,
+      newWorkSignal: null,
       options: options,
       logger: NullLogger<ScopedWorkCoordinatorStrategy>.Instance,
       inboxChannelWriter: new InboxChannelWriter(),
@@ -448,7 +448,7 @@ public class ScopedWorkCoordinatorStrategyFullCoverageTests {
     var sut = new ScopedWorkCoordinatorStrategy(
       coordinator: coordinator,
       instanceProvider: instanceProvider,
-      workChannelWriter: null,
+      newWorkSignal: null,
       options: options,
       logger: NullLogger<ScopedWorkCoordinatorStrategy>.Instance,
       inboxChannelWriter: new InboxChannelWriter(), detachedWork: new DetachedLifecycleWork()
@@ -479,7 +479,7 @@ public class ScopedWorkCoordinatorStrategyFullCoverageTests {
     var sut = new ScopedWorkCoordinatorStrategy(
       coordinator: coordinator,
       instanceProvider: instanceProvider,
-      workChannelWriter: null,
+      newWorkSignal: null,
       options: options,
       logger: NullLogger<ScopedWorkCoordinatorStrategy>.Instance,
       inboxChannelWriter: new InboxChannelWriter(), detachedWork: new DetachedLifecycleWork()
@@ -528,7 +528,7 @@ public class ScopedWorkCoordinatorStrategyFullCoverageTests {
     var sut = new ScopedWorkCoordinatorStrategy(
       coordinator: coordinator,
       instanceProvider: instanceProvider,
-      workChannelWriter: null,
+      newWorkSignal: null,
       options: options,
       logger: NullLogger<ScopedWorkCoordinatorStrategy>.Instance,
       inboxChannelWriter: new InboxChannelWriter(), detachedWork: new DetachedLifecycleWork()

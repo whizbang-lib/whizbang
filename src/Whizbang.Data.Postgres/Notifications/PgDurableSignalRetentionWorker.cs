@@ -78,7 +78,7 @@ public sealed partial class PgDurableSignalRetentionWorker(
     while (!stoppingToken.IsCancellationRequested) {
       try {
         await SweepOnceAsync(stoppingToken);
-      } catch (OperationCanceledException) {
+      } catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested) {
         break;
       } catch (Exception ex) {
         LogSweepFailed(_logger, ex);

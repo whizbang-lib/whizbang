@@ -515,23 +515,6 @@ public class SubscriptionBackfillWorkerTests {
   }
 
   [Test]
-  [Timeout(30_000)]
-  public async Task ExecuteAsync_CancellationInsideATick_EndsTheLoopAsync(CancellationToken testToken) {
-    var clock = new FakeTimeProvider(_now);
-    var (worker, coordinator, _) = _build(_options(), [_cursor(_orders, "orders-svc", PLACED)], clock: clock);
-    coordinator.FailReadsRemaining = 1;
-    coordinator.FailReadsWith = new OperationCanceledException();
-
-    await worker.StartAsync(testToken);
-    clock.Advance(TimeSpan.FromSeconds(1));
-    await worker.ExecuteTask!.WaitAsync(testToken);
-
-    await Assert.That(worker.ExecuteTask.Status).IsEqualTo(TaskStatus.RanToCompletion)
-      .Because("a cancellation is the way out of the loop, never a failed tick to log and retry");
-    await worker.StopAsync(CancellationToken.None);
-  }
-
-  [Test]
   public async Task Tick_AWindowUnansweredForEveryAttempt_OnAHostWithoutMetrics_StillEndsTheBackfillAsync() {
     var cursor = _cursor(_orders, "orders-svc", PLACED) with { Window = 1, AnswerDueBy = _now.AddSeconds(-1), WindowAttempts = 3 };
     var (worker, coordinator, _) = _build(_options(attempts: 3), [cursor]);
@@ -714,7 +697,6 @@ public class SubscriptionBackfillWorkerTests {
     public List<(SubscriptionBackfillCursor RequestedFrom, long Window)> Withdrawals { get; } = [];
     public int Reads { get; private set; }
     public int FailReadsRemaining { get; set; }
-    public Exception? FailReadsWith { get; set; }
     public TaskCompletionSource FirstMark { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
     public TaskCompletionSource FirstReadFailed { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
@@ -723,7 +705,7 @@ public class SubscriptionBackfillWorkerTests {
       if (FailReadsRemaining > 0) {
         FailReadsRemaining--;
         FirstReadFailed.TrySetResult();
-        return Task.FromException<IReadOnlyList<SubscriptionBackfillCursor>>(FailReadsWith ?? new InvalidOperationException("store unavailable"));
+        return Task.FromException<IReadOnlyList<SubscriptionBackfillCursor>>(new InvalidOperationException("store unavailable"));
       }
       return Task.FromResult<IReadOnlyList<SubscriptionBackfillCursor>>([.. Cursors]);
     }

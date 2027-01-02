@@ -177,7 +177,7 @@ public sealed partial class StandbyWatcher : BackgroundService {
     while (!stoppingToken.IsCancellationRequested) {
       try {
         await TickForTestsAsync(stoppingToken).ConfigureAwait(false);
-      } catch (OperationCanceledException) {
+      } catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested) {
         break;
       }
 #pragma warning disable CA1031, RCS1075 // the watcher is a guardian loop: a transient read failure

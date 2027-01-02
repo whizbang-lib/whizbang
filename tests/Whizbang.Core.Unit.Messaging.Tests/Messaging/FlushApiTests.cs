@@ -68,9 +68,9 @@ public class FlushApiTests {
     var strategy = _createScopedStrategy(coordinator);
 
     var result = await strategy.FlushAndGetBatchAsync(WorkBatchOptions.None);
+    await TUnit.Assertions.Assert.That(result.InboxWork).IsEmpty();
 
     await TUnit.Assertions.Assert.That(coordinator.ProcessWorkBatchCallCount).IsEqualTo(0);
-    await TUnit.Assertions.Assert.That(result.OutboxWork).Count().IsEqualTo(0);
   }
 
   [Test]
@@ -198,9 +198,9 @@ public class FlushApiTests {
     var strategy = _createIntervalStrategy(coordinator);
 
     var result = await strategy.FlushAndGetBatchAsync(WorkBatchOptions.None);
+    await TUnit.Assertions.Assert.That(result.InboxWork).IsEmpty();
 
     await TUnit.Assertions.Assert.That(coordinator.ProcessWorkBatchCallCount).IsEqualTo(0);
-    await TUnit.Assertions.Assert.That(result.OutboxWork).Count().IsEqualTo(0);
 
     await strategy.DisposeAsync();
   }
@@ -290,11 +290,11 @@ public class FlushApiTests {
   private static ScopedWorkCoordinatorStrategy _createScopedStrategy(
     IWorkCoordinator coordinator,
     WorkCoordinatorOptions? options = null,
-    IWorkChannelWriter? channelWriter = null) {
+    INewWorkSignal? channelWriter = null) {
     return new ScopedWorkCoordinatorStrategy(
       coordinator: coordinator,
       instanceProvider: new FakeServiceInstanceProvider(),
-      workChannelWriter: channelWriter,
+      newWorkSignal: channelWriter,
       options: options ?? new WorkCoordinatorOptions(),
       logger: NullLogger<ScopedWorkCoordinatorStrategy>.Instance,
       inboxChannelWriter: new InboxChannelWriter(), detachedWork: new DetachedLifecycleWork()
@@ -312,7 +312,7 @@ public class FlushApiTests {
       tracingOptions: new StaticOptionsMonitor<TracingOptions>(new TracingOptions()),
       deferredChannel: new DeferredOutboxChannel(),
       systemEventOptions: Options.Create(new SystemEventOptions()),
-      workChannelWriter: new WorkChannelWriter(),
+      newWorkSignal: new NewWorkSignal(),
       auditDecisionHook: null, detachedWork: new DetachedLifecycleWork()
     );
   }
@@ -326,7 +326,7 @@ public class FlushApiTests {
       scopeFactory: new ServiceCollection().BuildServiceProvider().GetRequiredService<IServiceScopeFactory>(),
       lifecycleMessageDeserializer: new JsonLifecycleMessageDeserializer(),
       tracingOptions: new StaticOptionsMonitor<TracingOptions>(new TracingOptions()),
-      workChannelWriter: new WorkChannelWriter(),
+      newWorkSignal: new NewWorkSignal(),
       inboxChannelWriter: new InboxChannelWriter(), detachedWork: new DetachedLifecycleWork(), deferredChannel: new global::Whizbang.Core.Messaging.DeferredOutboxChannel()
 );
   }

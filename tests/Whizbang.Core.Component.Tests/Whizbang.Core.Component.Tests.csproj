@@ -21,6 +21,9 @@
          run the code their warm call compiled and nothing the runtime does when it promotes a method is counted
          against them (#2886, #2955). -->
     <TieredCompilation>false</TieredCompilation>
+    <!-- No collection runs in the background: while one does, the runtime's count of a thread's allocations drifts by a
+         few dozen bytes. ThreadAllocationMeter counts only with this off (#3428). -->
+    <ConcurrentGarbageCollection>false</ConcurrentGarbageCollection>
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="../../src/Whizbang.Core/Whizbang.Core.csproj" />
@@ -54,6 +57,7 @@
     <Compile Include="../Whizbang.Core.Unit.Perspectives.Tests/Perspectives/RebuildEventDispatcherDouble.cs" Link="Shared/Perspectives/RebuildEventDispatcherDouble.cs" />
     <Compile Include="../Whizbang.Core.Unit.Workers.Tests/Workers/FakeDispatcher.cs" Link="Shared/Workers/FakeDispatcher.cs" />
     <Compile Include="../Whizbang.Core.Unit.Workers.Tests/Workers/WorkerTestEvents.cs" Link="Shared/Workers/WorkerTestEvents.cs" />
+    <Compile Include="../Whizbang.Core.Unit.Workers.Tests/Workers/InboxDispatchUnitHarness.cs" Link="Shared/Workers/InboxDispatchUnitHarness.cs" />
     <Compile Include="../Whizbang.Core.Unit.Workers.Tests/Workers/CheckpointTopicProbeEvents.cs" Link="Shared/Workers/CheckpointTopicProbeEvents.cs" />
     <Compile Include="../Whizbang.Core.Unit.Workers.Tests/Workers/FakeDbException.cs" Link="Shared/Workers/FakeDbException.cs" />
     <Compile Include="../Whizbang.Core.Unit.Workers.Tests/Workers/FakeClockPump.cs" Link="Shared/Workers/FakeClockPump.cs" />

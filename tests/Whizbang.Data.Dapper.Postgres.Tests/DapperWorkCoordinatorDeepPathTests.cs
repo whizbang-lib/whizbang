@@ -3,6 +3,7 @@
 
 using System.Text.Json;
 using Dapper;
+using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using Npgsql;
 using TUnit.Assertions;
@@ -20,8 +21,8 @@ namespace Whizbang.Data.Dapper.Postgres.Tests;
 /// leave unwalked:
 /// <list type="bullet">
 ///   <item><description><c>ClaimWorkAsync</c> row-classification arms — the
-///     <c>perspective_stream</c> accumulation branch and the outbox/inbox
-///     <see cref="NotImplementedException"/> guard (Phase C placeholder).</description></item>
+///     <c>perspective_stream</c> accumulation branch and the outbox and inbox arms, which return the
+///     stream a held row is on (#3399).</description></item>
 ///   <item><description><c>GetStreamEventsAsync</c> ownership-gate variants from migration 059 —
 ///     live-owner, dead-owner, unexpired foreign lease, and expired-lease reclaim.</description></item>
 ///   <item><description><c>CompletePerspectiveEventsAsync</c> with non-empty work ids in both
@@ -177,7 +178,7 @@ public class DapperWorkCoordinatorDeepPathTests : PostgresTestBase {
   }
 
   [Test]
-  public async Task ClaimWorkAsync_OwnedOutboxWork_ThrowsNotImplementedAsync() {
+  public async Task ClaimWorkAsync_OwnedOutboxWork_ReturnsItsStreamAsync() {
     var c = _build();
     var instanceId = (Guid)TrackedGuid.New();
     var streamId = (Guid)TrackedGuid.New();
@@ -192,18 +193,16 @@ public class DapperWorkCoordinatorDeepPathTests : PostgresTestBase {
       "UPDATE wh_outbox SET instance_id = @i, lease_expiry = NOW() + INTERVAL '5 minutes' WHERE message_id = @m",
       new { i = instanceId, m = msgId });
 
-    var threw = false;
-    try {
-      await c.ClaimWorkAsync(new ClaimWorkRequest(
-        instanceId, "svc-claim-o", "host-claim-o", 1,
-        MaxStreams: 50, PartitionCount: 100, LeaseSeconds: 300));
-    } catch (NotImplementedException) { threw = true; }
-    await Assert.That(threw).IsTrue()
-      .Because("Dapper ClaimWorkAsync must refuse outbox rows until the Phase C envelope path lands.");
+    var batch = await c.ClaimWorkAsync(new ClaimWorkRequest(
+      instanceId, "svc-claim-o", "host-claim-o", 1,
+      MaxStreams: 50, PartitionCount: 100, LeaseSeconds: 300));
+
+    await Assert.That(batch.OutboxStreamIds).IsEquivalentTo([streamId])
+      .Because("a claim re-offers the outbox stream this instance holds (#3399); the drain fetches its rows");
   }
 
   [Test]
-  public async Task ClaimWorkAsync_OwnedInboxWork_ThrowsNotImplementedAsync() {
+  public async Task ClaimWorkAsync_OwnedInboxWork_ReturnsItsStreamAsync() {
     var c = _build();
     var instanceId = (Guid)TrackedGuid.New();
     var streamId = (Guid)TrackedGuid.New();
@@ -220,14 +219,13 @@ public class DapperWorkCoordinatorDeepPathTests : PostgresTestBase {
       "UPDATE wh_inbox_state SET instance_id = @i, lease_expiry = NOW() + INTERVAL '5 minutes' WHERE message_id = @m",
       new { i = instanceId, m = msgId });
 
-    var threw = false;
-    try {
-      await c.ClaimWorkAsync(new ClaimWorkRequest(
-        instanceId, "svc-claim-i", "host-claim-i", 1,
-        MaxStreams: 50, PartitionCount: 100, LeaseSeconds: 300));
-    } catch (NotImplementedException) { threw = true; }
-    await Assert.That(threw).IsTrue()
-      .Because("Dapper ClaimWorkAsync must refuse inbox rows until the Phase C envelope path lands.");
+    var batch = await c.ClaimWorkAsync(new ClaimWorkRequest(
+      instanceId, "svc-claim-i", "host-claim-i", 1,
+      MaxStreams: 50, PartitionCount: 100, LeaseSeconds: 300));
+
+    await Assert.That(batch.InboxStreamIds).IsEquivalentTo([streamId])
+      .Because("a claim re-offers the inbox stream this instance holds (#3399); the drain fetches its rows");
+    await Assert.That(batch.InboxWork).IsEmpty();
   }
 
   // ----- GetStreamEventsAsync ownership-gate variants (migration 059) -----
@@ -468,5 +466,65 @@ public class DapperWorkCoordinatorDeepPathTests : PostgresTestBase {
       .Because("the cursor is never moved backward to the dropped event");
     await Assert.That(Status & 32).IsEqualTo(0)
       .Because("with nothing left pending the rewind flag clears");
+  }
+
+  // ----- A report that names no event (#3478) -----
+
+  /// <summary>
+  /// A run that applied nothing (a refused rewind, an empty batch) reports no position. The EF Core store skips such a
+  /// report; this one wrote it, which took Completed and the rewind flag off the cursor.
+  /// </summary>
+  [Test]
+  [Arguments(false, true)]
+  [Arguments(true, true)]
+  [Arguments(true, false)]
+  public async Task AReportThatNamesNoEvent_LeavesTheCursorAsItIsAsync(bool failed, bool logged) {
+    var logger = new NoEventReportLogger();
+    var c = new DapperWorkCoordinator(ConnectionString, _jsonOptions, logged ? logger : null);
+    const string perspective = "NoEventReportedPerspective";
+    var streamId = (Guid)TrackedGuid.New();
+    var late = (Guid)TrackedGuid.New();
+    var frontier = (Guid)TrackedGuid.New();
+    await using var conn = new NpgsqlConnection(ConnectionString);
+    await conn.OpenAsync();
+    await _seedEventStoreRowAsync(conn, late, streamId, version: 1, commitSequence: 72L);
+    await _seedEventStoreRowAsync(conn, frontier, streamId, version: 2, commitSequence: 100L);
+    await conn.ExecuteAsync(@"
+      INSERT INTO wh_perspective_cursors
+        (stream_id, perspective_name, last_event_id, status, rewind_trigger_event_id, rewind_flagged_at, rewind_first_flagged_at)
+      VALUES (@s, @p, @f, 34, @e, NOW(), NOW())",
+      new { s = streamId, p = perspective, f = frontier, e = late });
+    const string cursor = "SELECT to_jsonb(c)::text FROM wh_perspective_cursors c WHERE stream_id = @s AND perspective_name = @p";
+    var before = await conn.ExecuteScalarAsync<string>(cursor, new { s = streamId, p = perspective });
+
+    await (failed
+      ? c.ReportPerspectiveFailureAsync(new PerspectiveCursorFailure {
+        StreamId = streamId,
+        PerspectiveName = perspective,
+        LastEventId = Guid.Empty,
+        Status = PerspectiveProcessingStatus.Failed,
+        Error = "nothing was read"
+      })
+      : c.ReportPerspectiveCompletionAsync(new PerspectiveCursorCompletion {
+        StreamId = streamId,
+        PerspectiveName = perspective,
+        LastEventId = Guid.Empty,
+        Status = PerspectiveProcessingStatus.None,
+        DroppedStragglers = [late]
+      }));
+
+    await Assert.That(await conn.ExecuteScalarAsync<string>(cursor, new { s = streamId, p = perspective })).IsEqualTo(before)
+      .Because("nothing was applied, so there is no position to record, and the rewind is still asked for");
+    await Assert.That(logger.Messages.Count(m => m.Contains(perspective, StringComparison.Ordinal)
+        && m.Contains("names no event", StringComparison.Ordinal))).IsEqualTo(logged ? 1 : 0)
+      .Because("what is skipped is said, when there is a logger to say it to");
+  }
+
+  private sealed class NoEventReportLogger : ILogger<DapperWorkCoordinator> {
+    public List<string> Messages { get; } = [];
+    public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
+    public bool IsEnabled(LogLevel logLevel) => true;
+    public void Log<TState>(LogLevel logLevel, Microsoft.Extensions.Logging.EventId eventId, TState state, Exception? exception, Func<TState, Exception?, string> formatter) =>
+      Messages.Add(formatter(state, exception));
   }
 }

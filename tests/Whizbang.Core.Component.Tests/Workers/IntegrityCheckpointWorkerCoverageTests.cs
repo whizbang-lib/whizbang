@@ -33,32 +33,6 @@ public class IntegrityCheckpointWorkerCoverageTests {
   // regressed to letting the exception escape, a pod stopped while still waiting for migrations
   // would fault its BackgroundService instead of shutting down quietly, and every fast restart
   // during a rolling deploy would log a crash for something that is not one.
-  // Target: line 54 — the break in the the OperationCanceledException handler around
-  // `RunCheckpointOnceAsync` inside the main loop. If a spurious cancellation from a cycle were
-  // treated like a generic failure (logged and retried) instead of ending the loop, a worker that
-  // should have exited cleanly on shutdown would instead spin retrying a call whose token is
-  // already dead.
-  [Test]
-  [Timeout(30000)]
-  public async Task ExecuteAsync_CycleThrowsOperationCanceled_BreaksTheLoopWithoutRetryingAsync(
-      CancellationToken testToken) {
-    var coordinator = new ThrowingCoordinator { ThrowOperationCanceled = true };
-    var worker = _loopWorker(coordinator, new StreamIntegrityOptions { CheckpointIntervalSeconds = 1 });
-
-    await worker.StartAsync(testToken);
-    await coordinator.FirstCall.Task.WaitAsync(TimeSpan.FromSeconds(20), testToken);
-    var executeTask = worker.ExecuteTask;
-    await executeTask!.WaitAsync(TimeSpan.FromSeconds(20), testToken)
-      .ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
-    await worker.StopAsync(CancellationToken.None);
-
-    await Assert.That(executeTask.IsCompleted).IsTrue();
-    await Assert.That(executeTask.IsFaulted).IsFalse();
-    await Assert.That(coordinator.Calls).IsEqualTo(1)
-      .Because("an OperationCanceledException from the cycle itself must end the loop immediately "
-             + "— retrying a call whose cancellation already fired can never succeed");
-  }
-
   // Target: line 176 — `return 0;` when the origin has no bucket types AND no historically
   // audited types to fan out to, even though transport/serializer/catalog/routing are all wired.
   // Without this fallback an origin with nothing to checkpoint on its own event topics would
@@ -216,19 +190,6 @@ public class IntegrityCheckpointWorkerCoverageTests {
   // load-bearing half: the worker must return, not fall through into the checkpoint loop against a
   // schema that is not there.
 
-  private static IntegrityCheckpointWorker _loopWorker(
-      ThrowingCoordinator coordinator, StreamIntegrityOptions options) {
-    var services = new ServiceCollection();
-    services.AddScoped<IWorkCoordinator>(_ => coordinator);
-    services.AddSingleton<IDispatcher>(new CaptureDispatcher());
-    services.AddSingleton<IServiceInstanceProvider>(new InstanceProvider("origin-svc"));
-    var sp = services.BuildServiceProvider();
-    return new IntegrityCheckpointWorker(
-      sp.GetRequiredService<IServiceScopeFactory>(),
-      Options.Create(options),
-      NullLogger<IntegrityCheckpointWorker>.Instance);
-  }
-
   private sealed class CheckpointCoordinator : NoOpWorkCoordinator, IWorkCoordinator {
     public IntegrityCheckpointWindow? Window { get; init; }
     public Guid LocalServiceId { get; } = TrackedGuid.New().Value;
@@ -242,31 +203,6 @@ public class IntegrityCheckpointWorkerCoverageTests {
 
     public Task<Guid> GetLocalServiceIdAsync(CancellationToken cancellationToken = default) =>
       Task.FromResult(LocalServiceId);
-  }
-
-  /// <summary>Counts cycles and can fail the first one with a chosen exception shape.</summary>
-  private sealed class ThrowingCoordinator : NoOpWorkCoordinator, IWorkCoordinator {
-    private int _calls;
-    public int Calls => Volatile.Read(ref _calls);
-    public bool ThrowOperationCanceled { get; init; }
-    public TaskCompletionSource FirstCall { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
-
-    public Task<Guid> GetLocalServiceIdAsync(CancellationToken cancellationToken = default) =>
-      Task.FromResult(TrackedGuid.New().Value);
-
-    public Task<IReadOnlyList<string>> GetOwnAuditedEventTypesAsync(CancellationToken cancellationToken = default) =>
-      Task.FromResult<IReadOnlyList<string>>([]);
-
-    public Task<IntegrityCheckpointWindow?> AdvanceIntegrityCheckpointAsync(CancellationToken cancellationToken = default) {
-      Interlocked.Increment(ref _calls);
-      FirstCall.TrySetResult();
-      if (ThrowOperationCanceled) {
-        // A synthetic cancellation NOT tied to stoppingToken — proves the loop breaks on ANY
-        // OperationCanceledException from the cycle, not only a real shutdown signal.
-        throw new OperationCanceledException("simulated cycle-level cancellation");
-      }
-      return Task.FromResult<IntegrityCheckpointWindow?>(null);
-    }
   }
 
   private sealed class CaptureDispatcher : FakeDispatcher, IDispatcher {

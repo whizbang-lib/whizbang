@@ -52,7 +52,7 @@ public class StreamAffinityWorkCoordinatorStrategyCoverageTests {
   [Test]
   public async Task FlushAndGetBatchAsync_DelegatesToInnerStrategyAndReturnsItsBatchAsync() {
     await using var batch = new SlidingWindowOutboxBatchStrategy(flush: (_, _) => Task.CompletedTask, logger: NullLogger<SlidingWindowOutboxBatchStrategy>.Instance);
-    var expectedBatch = new WorkBatch { OutboxWork = [], InboxWork = [], PerspectiveWork = [] };
+    var expectedBatch = new WorkBatch { InboxWork = [], PerspectiveWork = [] };
     var inner = new RecordingFlushInner { BatchToReturn = expectedBatch };
     var sut = new StreamAffinityWorkCoordinatorStrategy(inner: inner, outboxBatch: batch, logger: NullLogger.Instance, auditDecisionHook: null);
     using var cts = new CancellationTokenSource();
@@ -119,7 +119,7 @@ public class StreamAffinityWorkCoordinatorStrategyCoverageTests {
     public CancellationToken LastFlushCt;
     public int FlushAndGetBatchCallCount;
     public CancellationToken LastFlushAndGetBatchCt;
-    public WorkBatch BatchToReturn = new() { OutboxWork = [], InboxWork = [], PerspectiveWork = [] };
+    public WorkBatch BatchToReturn = new() { InboxWork = [], PerspectiveWork = [] };
 
     public void QueueOutboxMessage(OutboxMessage message) { }
     public void QueueInboxMessage(InboxMessage message) { }

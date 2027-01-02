@@ -65,8 +65,9 @@ public class DatabaseAvailabilityMiddleware(
 
   /// <summary>
   /// Returns 503 with a JSON error body and Retry-After header when the schema gate has not yet
-  /// signaled ready and the request is gated (not exempt, and — in <see cref="AvailabilityGateMode.MutationsOnly"/>
-  /// mode — a mutating request); otherwise delegates to the next middleware.
+  /// signaled ready, or the instance is disconnected from its datastore (#2988), and the request is gated (not exempt
+  /// and, in <see cref="AvailabilityGateMode.MutationsOnly"/> mode, a mutating request); otherwise delegates to the next
+  /// middleware.
   /// </summary>
   public async Task InvokeAsync(HttpContext context) {
     if (!_schemaReadyGate.IsReady && !_isExempt(context.Request.Path) && _isGated(context.Request.Method)) {
@@ -74,6 +75,19 @@ public class DatabaseAvailabilityMiddleware(
       context.Response.Headers.RetryAfter = "30";
       context.Response.ContentType = "application/json";
       await context.Response.Body.WriteAsync(_responseBody, context.RequestAborted);
+      return;
+    }
+
+    // #2988: while the instance is disconnected from its datastore, a request the gate covers is refused with the reason.
+    // Under the default mode that is every mutation; a read then fails on the datastore itself, so a health endpoint the
+    // gate does not know by path is never answered 503 here, which could restart the host.
+    if (_operatingState is { Mode: Whizbang.Core.OperatingMode.OperatingModes.DISCONNECTED }
+        && !_isExempt(context.Request.Path) && _isGated(context.Request.Method)) {
+      context.Response.StatusCode = StatusCodes.Status503ServiceUnavailable;
+      context.Response.Headers[OPERATING_MODE_HEADER] = Whizbang.Core.OperatingMode.OperatingModes.DISCONNECTED;
+      context.Response.Headers.RetryAfter = "30";
+      context.Response.ContentType = "application/json";
+      await context.Response.Body.WriteAsync(_disconnectedBody, context.RequestAborted);
       return;
     }
 
@@ -90,6 +104,9 @@ public class DatabaseAvailabilityMiddleware(
 
     await _next(context);
   }
+
+  private static readonly byte[] _disconnectedBody = Encoding.UTF8.GetBytes(
+    """{"error":"Service temporarily unavailable","reason":"datastore_disconnected"}""");
 
   private static readonly byte[] _operatingModeBody = Encoding.UTF8.GetBytes(
     """{"error":"Service not accepting changes","reason":"operating_mode"}""");
