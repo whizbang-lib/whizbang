@@ -98,7 +98,7 @@ nothing. They must go quiet.
 | Check | Starts from | Grows with |
 |---|---|---|
 | Comparison with other services | The seal of each origin | New events |
-| This service's own read models (coverage) | The "verified through" mark, the open gaps, and streams put back in scope | New events |
+| This service's own read models (coverage) | The "verified through" mark, and the open list of (stream, perspective) pairs | New events |
 | Full coverage pass | Where it stopped, spread over 24 hours | The history, slowly |
 
 **What went wrong (#3496).** The coverage audit read the whole store at every audit and forgot the result, even when it
@@ -109,8 +109,29 @@ largest query cost by far.
 what that list missed. One day is the agreed period: a gap of a kind we know is found at the next audit, and one of a kind
 we do not know within about a day.
 
-**If you add a way to remove a cursor or pending work,** put the stream back in scope in the same transaction. Otherwise
-only the full pass will find what you broke.
+**Removing a cursor puts its pair back on the open list by itself.** Triggers on the tables do it, in the same
+transaction, so nobody has to remember a call (gravity). Pending work needs nothing: a pair with no cursor stays listed
+while its work is pending. `PerspectiveCoverageOpeningsGuardTests` finds every statement that removes a cursor or pending
+work and fails on one that is neither handled nor listed with a reason. A new kind of table or a new way to move or rename
+events needs its own trigger: read [perspective-coverage-audit.md](perspective-coverage-audit.md) first.
+
+**"Within about a day" has a condition.** The full pass is spread over `CoverageFullPassPeriod` and read inside the
+audits' time budget. On a store too large for that it takes longer, and says so (`coverage_full_pass_overdue_hours`).
+
+**The mark depends on the order commit sequences are handed out in.** It reads "everything above the last position", so
+a sequence drawn later must be higher, whichever session draws it. The sequence had a cache of 100, which gave each
+session a private block: after the stamper role moved, a session could stamp below positions already stamped. It now has
+a cache of one (migration 1980). Never give `wh_commit_seq` a cache again, and never read "above a position" from a
+sequence that has one. The mark also waits for stamps still in flight, because a stamp commits after it draws its number.
+
+## What an eviction records
+
+A row removed by a retention limit leaves a record of how far it had folded, so the audit does not take the missing row
+for a gap. "How far" must be judged in the order the replay really uses (`wh_received_stream_order`, the one definition),
+never by version alone: a rebuild leaves the cursor on the last event in replay order, and a live fold on the highest
+version. Judged by version, rebuilt rows were evicted with a record set too low, reported as gaps, and rebuilt again at
+every lap (#3444, then #3524). A record that was written too low is not raised afterward: nothing says where its cursor
+stood, so raising it could hide a real gap. It heals with one more rebuild.
 
 ## What was considered and rejected
 
@@ -144,6 +165,7 @@ only the full pass will find what you broke.
 | `Whizbang:StreamIntegrity:CheckpointIntervalSeconds` | 60 | Also how long a consumer waits between two looks at an open gap |
 | `Whizbang:StreamIntegrity:CheckpointHeartbeatMinutes` | 15 | How long an idle origin stays silent |
 | `Whizbang:StreamIntegrity:AuditIntervalMinutes` | 1440 | |
+| `Whizbang:StreamIntegrity:CoverageFullPassPeriod` | 24 hours | The backstop for gaps of a kind nobody listed |
 
 ## Related
 
@@ -151,4 +173,5 @@ only the full pass will find what you broke.
   `fundamentals/workers/idle-footprint`, `resilience/stream-integrity`
 - [load-under-bulk-import.md](load-under-bulk-import.md): what a flood costs, the other end of the same design
 - [integrity-convergence-harness.md](integrity-convergence-harness.md): how an integrity change is proven
-- Issues: #665, #2348, #2958, #3294, #3382, #3495, #3496, #3497
+- [perspective-coverage-audit.md](perspective-coverage-audit.md): the mark, the open list and the full pass in detail
+- Issues: #665, #2348, #2958, #3294, #3382, #3444, #3495, #3496, #3497, #3524, #3525
