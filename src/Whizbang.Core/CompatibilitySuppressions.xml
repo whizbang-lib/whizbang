@@ -123,6 +123,48 @@
   </Suppression>
   <Suppression>
     <DiagnosticId>CP0002</DiagnosticId>
+    <Target>M:Whizbang.Core.Messaging.BatchWorkCoordinatorStrategy.#ctor(Whizbang.Core.Messaging.IWorkCoordinator,Whizbang.Core.Observability.IServiceInstanceProvider,Whizbang.Core.Messaging.WorkCoordinatorOptions,Microsoft.Extensions.Logging.ILogger{Whizbang.Core.Messaging.BatchWorkCoordinatorStrategy},Microsoft.Extensions.DependencyInjection.IServiceScopeFactory,Whizbang.Core.Messaging.ILifecycleMessageDeserializer,Microsoft.Extensions.Options.IOptionsMonitor{Whizbang.Core.Tracing.TracingOptions},Whizbang.Core.Messaging.IWorkChannelWriter,Whizbang.Core.Messaging.DetachedLifecycleWork,Whizbang.Core.Messaging.IDeferredOutboxChannel,Whizbang.Core.Observability.WorkCoordinatorMetrics,Whizbang.Core.Observability.LifecycleMetrics,Whizbang.Core.Validation.GuidOrderingValidator)</Target>
+    <Left>lib/net10.0/Whizbang.Core.dll</Left>
+    <Right>lib/net10.0/Whizbang.Core.dll</Right>
+    <IsBaselineSuppression>true</IsBaselineSuppression>
+  </Suppression>
+  <Suppression>
+    <DiagnosticId>CP0002</DiagnosticId>
+    <Target>M:Whizbang.Core.Messaging.BatchWorkCoordinatorStrategy.#ctor(Whizbang.Core.Messaging.IWorkCoordinator,Whizbang.Core.Observability.IServiceInstanceProvider,Whizbang.Core.Messaging.WorkCoordinatorOptions,Microsoft.Extensions.Logging.ILogger{Whizbang.Core.Messaging.BatchWorkCoordinatorStrategy},Microsoft.Extensions.DependencyInjection.IServiceScopeFactory,Whizbang.Core.Messaging.ILifecycleMessageDeserializer,Microsoft.Extensions.Options.IOptionsMonitor{Whizbang.Core.Tracing.TracingOptions},Whizbang.Core.Messaging.IWorkChannelWriter,Whizbang.Core.Messaging.DetachedLifecycleWork,Whizbang.Core.Messaging.IDeferredOutboxChannel,Whizbang.Core.Observability.WorkCoordinatorMetrics,Whizbang.Core.Observability.LifecycleMetrics,Whizbang.Core.Validation.GuidOrderingValidator)</Target>
+    <Left>lib/net11.0/Whizbang.Core.dll</Left>
+    <Right>lib/net11.0/Whizbang.Core.dll</Right>
+    <IsBaselineSuppression>true</IsBaselineSuppression>
+  </Suppression>
+  <Suppression>
+    <DiagnosticId>CP0002</DiagnosticId>
+    <Target>M:Whizbang.Core.Messaging.ImmediateWorkCoordinatorStrategy.#ctor(Whizbang.Core.Messaging.IWorkCoordinator,Whizbang.Core.Observability.IServiceInstanceProvider,Whizbang.Core.Messaging.WorkCoordinatorOptions,Microsoft.Extensions.Logging.ILogger{Whizbang.Core.Messaging.ImmediateWorkCoordinatorStrategy},Microsoft.Extensions.DependencyInjection.IServiceScopeFactory,Whizbang.Core.Messaging.ILifecycleMessageDeserializer,Microsoft.Extensions.Options.IOptionsMonitor{Whizbang.Core.Tracing.TracingOptions},Whizbang.Core.Messaging.IDeferredOutboxChannel,Microsoft.Extensions.Options.IOptions{Whizbang.Core.SystemEvents.SystemEventOptions},Whizbang.Core.Messaging.IWorkChannelWriter,Whizbang.Core.SystemEvents.IAuditDecisionHook,Whizbang.Core.Messaging.DetachedLifecycleWork,Whizbang.Core.Observability.WorkCoordinatorMetrics,Whizbang.Core.Observability.LifecycleMetrics,Whizbang.Core.Tags.CoalesceGroupResolver,Whizbang.Core.SystemEvents.AuditTypeResolver,Whizbang.Core.Validation.GuidOrderingValidator)</Target>
+    <Left>lib/net10.0/Whizbang.Core.dll</Left>
+    <Right>lib/net10.0/Whizbang.Core.dll</Right>
+    <IsBaselineSuppression>true</IsBaselineSuppression>
+  </Suppression>
+  <Suppression>
+    <DiagnosticId>CP0002</DiagnosticId>
+    <Target>M:Whizbang.Core.Messaging.ImmediateWorkCoordinatorStrategy.#ctor(Whizbang.Core.Messaging.IWorkCoordinator,Whizbang.Core.Observability.IServiceInstanceProvider,Whizbang.Core.Messaging.WorkCoordinatorOptions,Microsoft.Extensions.Logging.ILogger{Whizbang.Core.Messaging.ImmediateWorkCoordinatorStrategy},Microsoft.Extensions.DependencyInjection.IServiceScopeFactory,Whizbang.Core.Messaging.ILifecycleMessageDeserializer,Microsoft.Extensions.Options.IOptionsMonitor{Whizbang.Core.Tracing.TracingOptions},Whizbang.Core.Messaging.IDeferredOutboxChannel,Microsoft.Extensions.Options.IOptions{Whizbang.Core.SystemEvents.SystemEventOptions},Whizbang.Core.Messaging.IWorkChannelWriter,Whizbang.Core.SystemEvents.IAuditDecisionHook,Whizbang.Core.Messaging.DetachedLifecycleWork,Whizbang.Core.Observability.WorkCoordinatorMetrics,Whizbang.Core.Observability.LifecycleMetrics,Whizbang.Core.Tags.CoalesceGroupResolver,Whizbang.Core.SystemEvents.AuditTypeResolver,Whizbang.Core.Validation.GuidOrderingValidator)</Target>
+    <Left>lib/net11.0/Whizbang.Core.dll</Left>
+    <Right>lib/net11.0/Whizbang.Core.dll</Right>
+    <IsBaselineSuppression>true</IsBaselineSuppression>
+  </Suppression>
+  <Suppression>
+    <DiagnosticId>CP0002</DiagnosticId>
+    <Target>M:Whizbang.Core.Messaging.IntervalWorkCoordinatorStrategy.#ctor(Whizbang.Core.Messaging.IWorkCoordinator,Whizbang.Core.Observability.IServiceInstanceProvider,Whizbang.Core.Messaging.WorkCoordinatorOptions,Microsoft.Extensions.Logging.ILogger{Whizbang.Core.Messaging.IntervalWorkCoordinatorStrategy},Microsoft.Extensions.DependencyInjection.IServiceScopeFactory,Whizbang.Core.Messaging.ILifecycleMessageDeserializer,Microsoft.Extensions.Options.IOptionsMonitor{Whizbang.Core.Tracing.TracingOptions},Whizbang.Core.Messaging.IWorkChannelWriter,Whizbang.Core.Messaging.IInboxChannelWriter,Whizbang.Core.Messaging.DetachedLifecycleWork,Whizbang.Core.Messaging.IDeferredOutboxChannel,Whizbang.Core.Observability.WorkCoordinatorMetrics,Whizbang.Core.Observability.LifecycleMetrics,Whizbang.Core.Validation.GuidOrderingValidator)</Target>
+    <Left>lib/net10.0/Whizbang.Core.dll</Left>
+    <Right>lib/net10.0/Whizbang.Core.dll</Right>
+    <IsBaselineSuppression>true</IsBaselineSuppression>
+  </Suppression>
+  <Suppression>
+    <DiagnosticId>CP0002</DiagnosticId>
+    <Target>M:Whizbang.Core.Messaging.IntervalWorkCoordinatorStrategy.#ctor(Whizbang.Core.Messaging.IWorkCoordinator,Whizbang.Core.Observability.IServiceInstanceProvider,Whizbang.Core.Messaging.WorkCoordinatorOptions,Microsoft.Extensions.Logging.ILogger{Whizbang.Core.Messaging.IntervalWorkCoordinatorStrategy},Microsoft.Extensions.DependencyInjection.IServiceScopeFactory,Whizbang.Core.Messaging.ILifecycleMessageDeserializer,Microsoft.Extensions.Options.IOptionsMonitor{Whizbang.Core.Tracing.TracingOptions},Whizbang.Core.Messaging.IWorkChannelWriter,Whizbang.Core.Messaging.IInboxChannelWriter,Whizbang.Core.Messaging.DetachedLifecycleWork,Whizbang.Core.Messaging.IDeferredOutboxChannel,Whizbang.Core.Observability.WorkCoordinatorMetrics,Whizbang.Core.Observability.LifecycleMetrics,Whizbang.Core.Validation.GuidOrderingValidator)</Target>
+    <Left>lib/net11.0/Whizbang.Core.dll</Left>
+    <Right>lib/net11.0/Whizbang.Core.dll</Right>
+    <IsBaselineSuppression>true</IsBaselineSuppression>
+  </Suppression>
+  <Suppression>
+    <DiagnosticId>CP0002</DiagnosticId>
     <Target>M:Whizbang.Core.Messaging.ScopedWorkCoordinatorStrategy.#ctor(Whizbang.Core.Messaging.IWorkCoordinator,Whizbang.Core.Observability.IServiceInstanceProvider,Whizbang.Core.Messaging.IWorkChannelWriter,Whizbang.Core.Messaging.WorkCoordinatorOptions,Microsoft.Extensions.Logging.ILogger{Whizbang.Core.Messaging.ScopedWorkCoordinatorStrategy},Whizbang.Core.Messaging.IInboxChannelWriter,Whizbang.Core.Messaging.DetachedLifecycleWork,Whizbang.Core.Messaging.ScopedWorkCoordinatorDependencies,Whizbang.Core.Observability.WorkCoordinatorMetrics,Whizbang.Core.Observability.LifecycleMetrics)</Target>
     <Left>lib/net10.0/Whizbang.Core.dll</Left>
     <Right>lib/net10.0/Whizbang.Core.dll</Right>
