@@ -168,10 +168,16 @@ public static class SharedPostgresContainer {
   }
 
   /// <summary>
-  /// Starts the container once: callers that arrive while it starts wait for it, and find it ready.
+  /// Starts the container once: callers that arrive while it starts wait for it, and find it ready. Whoever started it
+  /// also begins <paramref name="tidy"/>, which nobody waits for.
   /// </summary>
+  /// <remarks>
+  /// Tidying once ran before the gate was released. On a server with databases to drop it outlasted the time a caller
+  /// waits for the container, and every test waiting then failed although the container was ready.
+  /// </remarks>
+  /// <tests>tests/Whizbang.Testing.Integration.Tests/Containers/SharedPostgresStartTests.cs:Start_TheSweepNeverEnds_HoldsUpNeitherTheFirstCallerNorTheNextAsync</tests>
   internal static async Task StartOnceAsync(
-      SemaphoreSlim gate, Func<bool> isReady, Func<CancellationToken, Task> start, Func<CancellationToken, Task> tidy,
+      SemaphoreSlim gate, Func<bool> isReady, Func<CancellationToken, Task> start, Func<Task> tidy,
       CancellationToken cancellationToken) {
     await gate.WaitAsync(cancellationToken);
     try {
@@ -179,14 +185,26 @@ public static class SharedPostgresContainer {
         return;
       }
       await start(cancellationToken);
-      await tidy(cancellationToken);
     } finally {
       _ = gate.Release();
     }
+    _ = tidy();
   }
 
-  private static Task _sweepAsync(CancellationToken cancellationToken) =>
-    PerTestDatabaseFactory.SweepAbandonedAsync(cancellationToken: cancellationToken);
+  /// <summary>
+  /// Drops the scratch databases an earlier run abandoned, once the container is known good. See
+  /// <see cref="PerTestDatabaseFactory.SweepAbandonedAsync(string?, TimeSpan?, TimeProvider?, CancellationToken)"/> for why
+  /// they are worth more than disk: a session left idle in a transaction inside one of them holds a snapshot open, and
+  /// that is enough to fail a migration test that is perfectly correct. It runs beside the tests, and what a process does
+  /// not get to is the next one's. No caller's cancellation ends it, because no caller waits for it.
+  /// </summary>
+  private static async Task _sweepAsync() {
+    try {
+      _ = await PerTestDatabaseFactory.SweepAbandonedAsync();
+    } catch (Exception ex) {
+      Console.WriteLine($"[SharedPostgresContainer] The sweep of abandoned databases stopped: {ex.Message}");
+    }
+  }
 
   /// <summary>Finds the running container or creates it, and returns once it answers.</summary>
   private static async Task _startAsync(CancellationToken ct) {
@@ -293,6 +311,7 @@ public static class SharedPostgresContainer {
   /// <summary>
   /// The <c>docker run</c> arguments the container is created with: detached, and published on a port Docker picks.
   /// </summary>
+  /// <tests>tests/Whizbang.Testing.Integration.Tests/Containers/SharedPostgresStartTests.cs:RunArguments_GiveTheServerMoreSharedMemoryThanDockerDoesAsync</tests>
   internal static string RunArguments() =>
     $"run --detach --name {CONTAINER_NAME} " +
       $"-e POSTGRES_USER={USERNAME} " +
@@ -300,6 +319,10 @@ public static class SharedPostgresContainer {
       $"-e POSTGRES_DB={DATABASE} " +
       $"--publish 0:{CONTAINER_PORT} " +
       "--restart no " +
+      // The server keeps its statistics and its parallel queries' memory in /dev/shm, which Docker limits to 64 MB. A
+      // container kept for weeks filled that, and a query failed with "could not resize shared memory segment". This is a
+      // limit, not a reservation.
+      "--shm-size 1g " +
       $"{CiImages.Resolve(IMAGE_NAME)} " +
       "-c max_connections=500 " +
       // Durability off from the start; see _stopWaitingOnTheDiskAsync, which also turns it off on a

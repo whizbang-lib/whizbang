@@ -29,7 +29,7 @@ public class SharedPostgresStartTests {
       ready = true;
       return Task.CompletedTask;
     }
-    Task sweepAsync(CancellationToken _) {
+    Task sweepAsync() {
       sweeps++;
       return neverEnds.Task;
     }

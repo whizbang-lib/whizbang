@@ -679,6 +679,7 @@ if ($includeIntegrationTests -or $onlyIntegrationTests) {
             Write-Host "Starting shared PostgreSQL container..." -ForegroundColor Yellow
         }
         docker run --detach --name whizbang-test-postgres `
+            --shm-size 1g `
             -e POSTGRES_USER=whizbang_user `
             -e POSTGRES_PASSWORD=whizbang_pass `
             -e POSTGRES_DB=whizbang_test `
