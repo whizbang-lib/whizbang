@@ -155,6 +155,8 @@ public class WorkCoordinatorDriverParityTests {
     [nameof(IWorkCoordinator.RecordIntegrityDomainClaimsAsync)] = INTEGRITY,
     [nameof(IWorkCoordinator.RecordSubscriptionBackfillAnswerAsync)] = INTEGRITY,
     [nameof(IWorkCoordinator.RegisterConsumedTypesAsync)] = INTEGRITY,
+    // #3375: a new name of a consumed type is registered by the subscription-growth pass only, as the registration above is.
+    [nameof(IWorkCoordinator.RegisterRenamedConsumedTypesAsync)] = INTEGRITY,
     [nameof(IWorkCoordinator.RequeueConsumedTypeBackfillAsync)] = INTEGRITY,
     [nameof(IWorkCoordinator.SelectRedeliveryEventsAsync)] = INTEGRITY,
     [nameof(IWorkCoordinator.TryClaimIntegrityAuditCycleAsync)] = INTEGRITY,
