@@ -371,6 +371,8 @@ public abstract class DapperEventStoreBase : IEventStore {
       SourceStreamVersion = row.OriginStreamVersion,
       // #3193: its commit sequence here, when the read selects it: a replay decides "committed after" by it alone (#3154).
       LocalCommitSequence = row.CommitSequence,
+      // #2435: the row is a marker, read as the newest copy of its key.
+      BodyMarker = row.Marker,
     };
   }
 
@@ -412,6 +414,11 @@ public abstract class DapperEventStoreBase : IEventStore {
     public string EventData { get; set; } = string.Empty;
     public string Metadata { get; set; } = string.Empty;
     public string? Scope { get; set; }
+    /// <summary>
+    /// The marker context (#2435), set by a store that resolves body locators when <see cref="EventData"/> and
+    /// <see cref="EventType"/> are another event's, read at this row's position; null for a row read with its own body.
+    /// </summary>
+    public EventBodyMarker? Marker { get; set; }
     /// <summary>The row's position in its stream (<c>wh_event_store.version</c>), when the read selects it.</summary>
     public long? Version { get; set; }
     /// <summary>

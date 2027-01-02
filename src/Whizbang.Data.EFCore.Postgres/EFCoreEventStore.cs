@@ -39,8 +39,11 @@ public sealed class EFCoreEventStore<TDbContext>(
   ILogger<EFCoreEventStore<TDbContext>>? logger = null,
   Whizbang.Core.IEphemeralModeResolver? ephemeralModeResolver = null,
   Whizbang.Core.Validation.GuidOrderingValidator? guidOrdering = null,
-  Whizbang.Core.DataProtection.ProtectedPayloadLeases? protectedPayloads = null) : IEventStore
+  Whizbang.Core.DataProtection.ProtectedPayloadLeases? protectedPayloads = null,
+  Whizbang.Core.Lifecycle.SupersedeLayouts? supersedeLayouts = null) : IEventStore
   where TDbContext : DbContext {
+  // #2435: what a read does with a marker of each superseding type; none delivers every marker.
+  private readonly Whizbang.Core.Lifecycle.SupersedeLayouts? _supersedeLayouts = supersedeLayouts;
   // #2850: resolves the keys of a protected payload before it is written or read; none refuses such a payload.
   private readonly Whizbang.Core.DataProtection.ProtectedPayloadLeases _protectedPayloads =
     protectedPayloads ?? Whizbang.Core.DataProtection.ProtectedPayloadLeases.None;
@@ -78,6 +81,11 @@ public sealed class EFCoreEventStore<TDbContext>(
     public JsonElement? EventData { get; init; }
     public EnvelopeMetadata? Metadata { get; init; }
     public PerspectiveScope? Scope { get; init; }
+    // #2435: set when EventData and EventType are another event's, read at this event's position.
+    public EventBodyMarker? Marker { get; init; }
+
+    // A body row with no content: the body is not stored inline, so its locator says what the read returns (#2435).
+    public bool IsLocated => EventData is null && Metadata is not null;
   }
 
   /// <summary>
@@ -124,6 +132,84 @@ public sealed class EFCoreEventStore<TDbContext>(
       Metadata = b != null ? b.Metadata : null,
     };
 #pragma warning restore IDE0031
+
+  /// <summary>
+  /// The rows of a read with every body resolved (#2435): the one path under every read of this store. A row whose body
+  /// is stored inline is returned as it is read, so a stream that holds no locator is streamed exactly as before and pays
+  /// nothing. From the first row whose body is not inline, the rest of the read is taken to its end (one statement runs
+  /// on the connection at a time) and those rows are resolved together in one statement
+  /// (<see cref="Whizbang.Data.Postgres.EventBodyLocatorSql"/>), then returned in their order: a marker as the newest copy
+  /// of its key, under that copy's type, with its marker context; a marker its type skips, or one no copy of whose key is
+  /// stored whole, with no body, which every caller passes over as it passes over a reaped body.
+  /// </summary>
+  /// <docs>fundamentals/events/body-locator#the-read-path</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/SupersededMarkerReadTests.cs</tests>
+  private async IAsyncEnumerable<EventRow> _rowsAsync(
+      IQueryable<EventStoreRecord> pointers, [EnumeratorCancellation] CancellationToken cancellationToken) {
+    List<EventRow>? held = null;
+    await foreach (var row in _bodyAwareRows(pointers).AsAsyncEnumerable().WithCancellation(cancellationToken)) {
+      if (held is null && !row.IsLocated) {
+        yield return row;
+        continue;
+      }
+      (held ??= []).Add(row);
+    }
+    if (held is null) {
+      yield break;
+    }
+    var located = await _locateAsync([.. held.Where(r => r.IsLocated).Select(r => r.Id)], cancellationToken).ConfigureAwait(false);
+    foreach (var row in held) {
+      yield return row.IsLocated ? _located(row, located[row.Id]) : row;
+    }
+  }
+
+  /// <summary><see cref="_rowsAsync"/>, read to its end.</summary>
+  private async Task<List<EventRow>> _rowListAsync(IQueryable<EventStoreRecord> pointers, CancellationToken cancellationToken) {
+    var rows = new List<EventRow>();
+    await foreach (var row in _rowsAsync(pointers, cancellationToken).ConfigureAwait(false)) {
+      rows.Add(row);
+    }
+    return rows;
+  }
+
+  // What the store holds for the bodies of the given events, resolved; on the context's connection and in its transaction.
+  private async Task<Dictionary<Guid, Whizbang.Data.Postgres.LocatedEventBody>> _locateAsync(Guid[] eventIds, CancellationToken cancellationToken) {
+    var prefix = PgIdentifier.QualifyPrefix(
+      EFCoreWorkCoordinator<TDbContext>.ResolveSchema(_context.Model, typeof(EventStoreRecord), logger: null));
+    await _context.Database.OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
+    try {
+      await using var command = _context.Database.GetDbConnection().CreateWhizbangCommand();
+      command.Transaction = _context.Database.CurrentTransaction?.GetDbTransaction();
+      return await Whizbang.Data.Postgres.EventBodyLocatorSql.ResolveAsync(
+        command, prefix, eventIds, _supersedeLayouts, _logger, cancellationToken).ConfigureAwait(false);
+    } finally {
+      await _context.Database.CloseConnectionAsync().ConfigureAwait(false);
+    }
+  }
+
+  // The row as the read returns it: a marker carries its source's body and type; anything else keeps no body.
+  private static EventRow _located(EventRow row, Whizbang.Data.Postgres.LocatedEventBody located) {
+    var body = located.Body;
+    if (body.Resolution != EventBodyResolution.Marker) {
+      return row;
+    }
+    using var document = JsonDocument.Parse(body.Data!);
+    return new EventRow {
+      Id = row.Id,
+      StreamId = row.StreamId,
+      EventType = body.EventType,
+      Version = row.Version,
+      IsFirstInStream = row.IsFirstInStream,
+      CommitSequence = row.CommitSequence,
+      OriginServiceId = row.OriginServiceId,
+      OriginCommitSequence = row.OriginCommitSequence,
+      OriginStreamVersion = row.OriginStreamVersion,
+      EventData = document.RootElement.Clone(),
+      Metadata = row.Metadata,
+      Scope = row.Scope,
+      Marker = body.Marker,
+    };
+  }
 
   /// <summary>
   /// Appends an event to the specified stream.
@@ -250,13 +336,12 @@ public sealed class EFCoreEventStore<TDbContext>(
 
     // Query events from the specified sequence onwards (body-aware: offloaded bodies join in,
     // reaped pointer-only rows are skipped).
-    var query = _bodyAwareRows(_context.Set<EventStoreRecord>()
+    var query = _rowsAsync(_context.Set<EventStoreRecord>()
       .AsNoTracking()
       .Where(e => e.StreamId == streamId && e.Version >= fromSequence)
-      .OrderBy(e => e.Version))
-      .AsAsyncEnumerable();
+      .OrderBy(e => e.Version), cancellationToken);
 
-    await foreach (var record in query.WithCancellation(cancellationToken)) {
+    await foreach (var record in query.ConfigureAwait(false)) {
       if (record.EventData is null || record.Metadata is null) {
         continue;   // reaped ephemeral body — consumed, snapshot-covered history
       }
@@ -276,6 +361,7 @@ public sealed class EFCoreEventStore<TDbContext>(
         // #1738: every read carries the stream version, which is how the archive seam sees a gap at the start of a stream
         // without asking the archive.
         LocalStreamVersion = record.Version,
+        BodyMarker = record.Marker,
       };
 
       yield return envelope;
@@ -300,9 +386,9 @@ public sealed class EFCoreEventStore<TDbContext>(
     var pointers = fromEventId is { } from
       ? _afterInStream(streamId, from)
       : _context.Set<EventStoreRecord>().AsNoTracking().Where(e => e.StreamId == streamId);
-    var query = _bodyAwareRows(pointers.OrderBy(e => e.Version).ThenBy(e => e.Id)).AsAsyncEnumerable();
+    var query = _rowsAsync(pointers.OrderBy(e => e.Version).ThenBy(e => e.Id), cancellationToken);
 
-    await foreach (var record in query.WithCancellation(cancellationToken)) {
+    await foreach (var record in query.ConfigureAwait(false)) {
       if (record.EventData is null || record.Metadata is null) {
         continue;   // reaped ephemeral body — consumed, snapshot-covered history
       }
@@ -322,6 +408,7 @@ public sealed class EFCoreEventStore<TDbContext>(
         // #1738: every read carries the stream version, which is how the archive seam sees a gap at the start of a stream
         // without asking the archive.
         LocalStreamVersion = record.Version,
+        BodyMarker = record.Marker,
       };
 
       yield return envelope;
@@ -537,16 +624,15 @@ public sealed class EFCoreEventStore<TDbContext>(
     // the two agreeing for any caller that takes the read as it comes.
     // "After" an event is after its position in the stream, its version (#2379): reading after its id selected nothing
     // when the event carries the stream's highest id, and a rewind from a snapshot there replayed nothing, forever.
-    var query = _bodyAwareRows((fromEventId == null
+    var query = _rowsAsync((fromEventId == null
       ? _context.Set<EventStoreRecord>()
           .AsNoTracking()
           .Where(e => e.StreamId == streamId)
       : _afterInStream(streamId, fromEventId.Value))
           .OrderBy(e => e.Version)
-          .ThenBy(e => e.Id))
-      .AsAsyncEnumerable();
+          .ThenBy(e => e.Id), cancellationToken);
 
-    await foreach (var record in query.WithCancellation(cancellationToken)) {
+    await foreach (var record in query.ConfigureAwait(false)) {
       if (_envelopeOf(record, typeMap) is { } envelope) {
         yield return envelope;
       }
@@ -612,8 +698,7 @@ public sealed class EFCoreEventStore<TDbContext>(
                    join floor in floorOf on e.StreamId equals floor.StreamId
                    where e.Version >= floor.Version
                    select e;
-    var rows = await _bodyAwareRows(pointers.OrderBy(e => e.StreamId).ThenBy(e => e.Version).ThenBy(e => e.Id))
-      .ToListAsync(cancellationToken);
+    var rows = await _rowListAsync(pointers.OrderBy(e => e.StreamId).ThenBy(e => e.Version).ThenBy(e => e.Id), cancellationToken);
     var held = rows.Where(r => anchorIds.Contains(r.Id)).ToDictionary(r => r.Id, r => (r.StreamId, r.Version));
     var floors = new Dictionary<Guid, int>();
     foreach (var (stream, anchors) in anchorsByStream) {
@@ -668,8 +753,8 @@ public sealed class EFCoreEventStore<TDbContext>(
   private async Task _readManyIntoAsync(
       IQueryable<EventStoreRecord> pointers, Dictionary<string, Type> typeMap, Dictionary<Guid, List<MessageEnvelope<IEvent>>> read,
       CancellationToken cancellationToken) {
-    var rows = _bodyAwareRows(pointers.OrderBy(e => e.StreamId).ThenBy(e => e.Version).ThenBy(e => e.Id));
-    await foreach (var record in rows.AsAsyncEnumerable().WithCancellation(cancellationToken)) {
+    var rows = _rowsAsync(pointers.OrderBy(e => e.StreamId).ThenBy(e => e.Version).ThenBy(e => e.Id), cancellationToken);
+    await foreach (var record in rows.ConfigureAwait(false)) {
       if (_envelopeOf(record, typeMap) is { } envelope) {
         read[record.StreamId].Add(envelope);
       }
@@ -708,6 +793,7 @@ public sealed class EFCoreEventStore<TDbContext>(
       // The stream's own order (#1352): replay folds by version, because a commit sequence stamped after the fact
       // can run backward against the order the stream was written in.
       LocalStreamVersion = record.Version,
+      BodyMarker = record.Marker,
       // Decided by the query from the event's position, whatever the read starts after (#1878).
       IsFirstInLocalStream = record.IsFirstInStream,
       // Origin identity rides the replay read: the rewind's origin-order slotting keys on it
@@ -738,8 +824,7 @@ public sealed class EFCoreEventStore<TDbContext>(
       Guid upToEventId,
       CancellationToken cancellationToken = default) {
 
-    var records = await _bodyAwareRows(_betweenInStream(streamId, afterEventId, upToEventId))
-      .ToListAsync(cancellationToken);
+    var records = await _rowListAsync(_betweenInStream(streamId, afterEventId, upToEventId), cancellationToken);
 
     // Deserialize to message envelopes
     var envelopes = new List<MessageEnvelope<TMessage>>(records.Count);
@@ -758,6 +843,7 @@ public sealed class EFCoreEventStore<TDbContext>(
         Hops = hops,
         DispatchContext = record.Metadata.DispatchContext ?? new MessageDispatchContext { Mode = DispatchModes.Outbox, Source = MessageSource.Local },
         LocalStreamVersion = record.Version,  // #1738: see ReadAsync
+        BodyMarker = record.Marker,
       });
     }
 
@@ -794,8 +880,7 @@ public sealed class EFCoreEventStore<TDbContext>(
       Guid upToEventId,
       IReadOnlyList<Type> eventTypes,
       CancellationToken cancellationToken) {
-    var records = await _bodyAwareRows(_betweenInStream(streamId, afterEventId, upToEventId))
-      .ToListAsync(cancellationToken);
+    var records = await _rowListAsync(_betweenInStream(streamId, afterEventId, upToEventId), cancellationToken);
 
     // Canonical normalized stored-EventType -> Type lookup, shared by every read path.
     var typeLookup = EventTypeMatchingHelper.BuildTypeLookup(eventTypes);
@@ -822,6 +907,7 @@ public sealed class EFCoreEventStore<TDbContext>(
         Hops = hops,
         DispatchContext = record.Metadata.DispatchContext ?? new MessageDispatchContext { Mode = DispatchModes.Outbox, Source = MessageSource.Local },
         LocalStreamVersion = record.Version,  // #1738: see ReadAsync
+        BodyMarker = record.Marker,
       });
     }
 
@@ -1016,6 +1102,8 @@ public sealed class EFCoreEventStore<TDbContext>(
       IsFirstInLocalStream = raw.IsFirstInStream,
       // 576 (#2551): the event's stream position, which the drain applies the stream in, never its id.
       LocalStreamVersion = raw.Version,
+      // #2435: the row is a marker, read as the newest copy of its key; the drain resolved it.
+      BodyMarker = raw.BodyMarker,
     };
   }
 

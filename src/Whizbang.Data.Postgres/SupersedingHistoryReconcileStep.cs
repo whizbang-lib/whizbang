@@ -37,7 +37,8 @@ public readonly record struct SupersedingHistoryReconcileResult(
 /// (<see cref="TypeHistoryWalker"/>, #2205): in commit order through the type's index, a window of
 /// <see cref="SCAN_SIZE"/> of them per batch and each batch its own transaction. It reads each unflagged event's key from
 /// its payload with the generated accessor the write paths use, and has the SQL stamp the flag and the key and queue every
-/// event a newer one of its stream, type and key supersedes. The superseded-event reaper then deletes a queued event only past every one of its gates.
+/// event a newer one of its stream, type and key supersedes. The superseded-event reaper then acts on a queued event, by
+/// its type's layout (<see cref="SupersedeLayoutStep"/>, #2435), only past every one of its gates.
 /// A type's superseding group (#2124) is stamped with its key; when the group a type declares changes, its walk starts
 /// again from the first event and re-stamps every stored event of the type whose group differs, so a type that joins a
 /// group later has its history superseded within the group. A walk completes only once it has read past the type's newest

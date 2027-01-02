@@ -42,9 +42,12 @@ public partial class DapperWorkCoordinator(
   Whizbang.Core.Validation.GuidOrderingValidator? guidOrdering = null,
   Whizbang.Core.Observability.WorkCoordinatorMetrics? metrics = null,
   PartitionTenures? tenures = null,
-  Whizbang.Core.Addressing.IntegrityCapabilityAnnouncement? integrity = null
+  Whizbang.Core.Addressing.IntegrityCapabilityAnnouncement? integrity = null,
+  Whizbang.Core.Lifecycle.SupersedeLayouts? supersedeLayouts = null
 ) : IWorkCoordinator {
 #pragma warning restore S107
+  // #2435: what a read does with a marker of each superseding type; none delivers every marker.
+  private readonly Whizbang.Core.Lifecycle.SupersedeLayouts? _supersedeLayouts = supersedeLayouts;
   // #3087: this instance's integrity capability level, from the one source the addressed-delivery hello reads; every beat
   // says it.
   private readonly int _integrityLevel = Whizbang.Core.Addressing.IntegrityCapability.LevelOf(integrity);
@@ -564,7 +567,8 @@ public partial class DapperWorkCoordinator(
       new { p_instance_id = instanceId, p_stream_ids = streamIds, p_now = now },
       commandTimeout: CoordinatorCommandTimeout.SECONDS);
 
-    // #2591: a row without a body is named reaped (an ephemeral event) or missing (any other).
+    // #2591: a row without a body is named reaped (an ephemeral event) or missing (any other). #2435: one whose event
+    // gave up its body to a newer copy of its key is read as that copy, through the one resolver.
     var rows = await Whizbang.Data.Postgres.MissingEventBodySql.NameAsync(__scope.Connection, prefix, [.. results.Select(r => new StreamEventData {
       StreamId = r.out_stream_id,
       EventId = r.out_event_id,
@@ -580,7 +584,7 @@ public partial class DapperWorkCoordinator(
       Version = r.out_version,
       CursorGeneration = r.out_cursor_generation,
       FollowsCursorAt = r.out_follows_cursor_at,
-    })], cancellationToken).ConfigureAwait(false);
+    })], _supersedeLayouts, (ILogger?)_logger ?? Microsoft.Extensions.Logging.Abstractions.NullLogger.Instance, cancellationToken).ConfigureAwait(false);
 
     // #2556: each fetched piece of work is recorded under its stream's claimed tenure, which its result then names.
     return _recordedPerspective(rows, r => r.EventWorkId, r => r.StreamId);
@@ -849,15 +853,18 @@ public partial class DapperWorkCoordinator(
       new { p_event_ids = idArr },
       commandTimeout: CoordinatorCommandTimeout.SECONDS);
 
-    return [.. rows.Select(r => new StreamEventData {
+    // #2435: an event that gave up its body to a newer copy of its key is read as that copy; one with no body to read is
+    // left out.
+    return await Whizbang.Data.Postgres.MissingEventBodySql.ReadableAsync(__scope.Connection, prefix, [.. rows.Select(r => new StreamEventData {
       StreamId = r.out_stream_id,
       EventId = r.out_event_id,
       EventType = r.out_event_type,
-      EventData = r.out_event_data,
+      EventData = r.out_event_data ?? string.Empty,
+      UnreadableReason = r.out_event_data is null ? StreamEventData.BODY_MISSING : null,
       Metadata = r.out_metadata,
       Scope = r.out_scope,
       EventWorkId = Guid.Empty
-    })];
+    })], _supersedeLayouts, (ILogger?)_logger ?? Microsoft.Extensions.Logging.Abstractions.NullLogger.Instance, cancellationToken).ConfigureAwait(false);
   }
 
 #pragma warning disable CA1707, IDE1006, S1144 // Dapper DTO with snake_case to match SQL function output columns.
@@ -955,7 +962,7 @@ public partial class DapperWorkCoordinator(
     public Guid out_stream_id { get; set; }
     public Guid out_event_id { get; set; }
     public string out_event_type { get; set; } = string.Empty;
-    public string out_event_data { get; set; } = string.Empty;
+    public string? out_event_data { get; set; }   // NULL when the body is not stored inline (#2435)
     public string? out_metadata { get; set; }
     public string? out_scope { get; set; }
   }
