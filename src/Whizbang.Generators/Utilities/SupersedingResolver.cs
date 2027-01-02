@@ -36,12 +36,12 @@ internal static class SupersedingResolver {
   }
 
   /// <summary>
-  /// The layout the type's nearest <c>[Superseding]</c> names (#2435), as the number of its <c>SupersedeLayout</c> member;
-  /// 0 (<c>Default</c>) when it names none or the type has no declaration. Taken as written: whether this release builds
-  /// the layout is decided at startup, where configuration may override it.
+  /// The layout a <c>[Superseding]</c> declaration names (#2435), as the number of its <c>SupersedeLayout</c> member; 0
+  /// (<c>Default</c>) when it names none. Taken as written: whether this release builds the layout is decided at startup,
+  /// where configuration may override it.
   /// </summary>
-  public static int Layout(INamedTypeSymbol type) =>
-    _nearest(type)?.NamedArguments.FirstOrDefault(a => a.Key == "Layout").Value.Value as int? ?? 0;
+  private static int _layoutOf(AttributeData declaration) =>
+    declaration.NamedArguments.FirstOrDefault(a => a.Key == "Layout").Value.Value as int? ?? 0;
 
   // The nearest [Superseding], on the type or a base type, or null. A type with no declaration walks up to System.Object.
   private static AttributeData? _nearest(INamedTypeSymbol type) {
@@ -87,10 +87,11 @@ internal static class SupersedingResolver {
     if (!declared || EphemeralResolver.IsEphemeral(type)) {
       return default;
     }
+    var layout = _layoutOf(_nearest(type)!);
     var keys = KeyProperties(type);
     return keys.Count switch {
-      0 => new SupersedingRegistration(true, null, null, group, Layout(type)),
-      1 => new SupersedingRegistration(true, keys[0].Name, KeyJsonName(keys[0]), group, Layout(type)),
+      0 => new SupersedingRegistration(true, null, null, group, layout),
+      1 => new SupersedingRegistration(true, keys[0].Name, KeyJsonName(keys[0]), group, layout),
       _ => default,
     };
   }
