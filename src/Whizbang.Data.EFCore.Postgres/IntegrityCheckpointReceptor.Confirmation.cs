@@ -113,7 +113,7 @@ public sealed partial class IntegrityCheckpointReceptor {
     try {
       // Settledness is measured ONCE per confirmation, service-wide. A consumer that is merely BEHIND
       // reports the same deficit on both confirmation cycles and confirms a gap while nothing has
-      // been lost — the events are queued, not missing. Repairing then re-delivers work that is
+      // been lost: the events are queued, not missing. Repairing then re-delivers work that is
       // already coming, which lengthens the queue that produced the false gap.
       //
       // null means the backend cannot answer. That is UNMEASURED, never settled: "nothing
@@ -122,8 +122,8 @@ public sealed partial class IntegrityCheckpointReceptor {
 
       // UNMEASURED falls back to the previous behavior rather than gating. A backend that has not
       // implemented the count would otherwise have self-healing silently switched off by a package
-      // upgrade — the same silent-disable this codebase refuses elsewhere ("the 0s are precisely the
-      // silent-disable this method exists to make impossible"). Stores that CAN report get the gate —
+      // upgrade: the same silent-disable this codebase refuses elsewhere ("the 0s are precisely the
+      // silent-disable this method exists to make impossible"). Stores that CAN report get the gate:
       // stores that cannot get a loud one-line warning and the old behavior.
       if (backlog is null) {
         LogSettlednessUnmeasurable(logger, originServiceName);
@@ -133,7 +133,7 @@ public sealed partial class IntegrityCheckpointReceptor {
         authority,
         backlog,
         // The full repair-decision policy for issue #582: three service-wide settledness signals
-        // (depth, lag, live leases — any one vetoes, because each alone is fooled), a per-window
+        // (depth, lag, live leases: any one vetoes, because each alone is fooled), a per-window
         // attempt budget that resets while the window is healing, and a global bound on how many
         // windows may be under repair at once. It existed, fully tested, with no caller; the storm it
         // was written to prevent happened anyway. The fallback keeps state per process so an unwired
@@ -154,7 +154,7 @@ public sealed partial class IntegrityCheckpointReceptor {
         await _confirmOneAsync(on, confirmation, taken[settled], cancellationToken).ConfigureAwait(false);
       }
 
-      // Only a CAP warrants the warning — with publishing disabled (the production default) the
+      // Only a CAP warrants the warning: with publishing disabled (the production default) the
       // published count is always 0 and every confirmed gap would trigger it. Same rationale as
       // the manifest receptor's divergence-cap warning.
       if (on.Options.PublishReportEvents && confirmation.Confirmed > confirmation.Reported) {
@@ -193,7 +193,7 @@ public sealed partial class IntegrityCheckpointReceptor {
       ConsumerLag: backlog?.OldestUnprocessedAge ?? TimeSpan.Zero,
       ActiveLeaseCount: (int)Math.Min(backlog?.ActiveLeasedRows ?? 0, int.MaxValue));
     if (actual >= pending.ExpectedCount) {
-      // Healed in flight — the straggler arrived between checkpoints. Releasing the window's
+      // Healed in flight: the straggler arrived between checkpoints. Releasing the window's
       // repair slot is what lets the global budget breathe: a slot held by a healed window would
       // starve a genuinely stuck one. Confirmation memory clears too, so a genuine
       // regression of the same window warns afresh.
@@ -206,11 +206,11 @@ public sealed partial class IntegrityCheckpointReceptor {
     }
 
     // #667: a deficit measured while the service is VISIBLY behind is expected
-    // back-pressure, not loss — during a bulk ingest the producer runs ahead by design
+    // back-pressure, not loss: during a bulk ingest the producer runs ahead by design
     // and every in-flight window would read "expected N, have 0". CONFIRMED must mean
     // the pipeline is drained and the events are genuinely absent, so an unsettled
     // service defers: no confirmation, no warning, the pending carries to a later
-    // cycle. UNMEASURED (backlog null) keeps the old behavior — same rationale as the
+    // cycle. UNMEASURED (backlog null) keeps the old behavior: same rationale as the
     // repair gate above: a store that cannot report must not have detection silently
     // switched off by an upgrade.
     //
@@ -269,7 +269,7 @@ public sealed partial class IntegrityCheckpointReceptor {
       IntegrityRepairPolicy.GapObservation observation, CancellationToken cancellationToken) {
     // The policy decides from the SERVICE's settledness, never this instance's. Any of depth,
     // lag or live leases vetoes; a window that stopped healing exhausts its attempt budget; and
-    // the global budget bounds how many windows may be under repair at once — the only cap that
+    // the global budget bounds how many windows may be under repair at once: the only cap that
     // limits the RATE at which repair adds load, since per-checkpoint caps reset every cadence.
     // #2658: granted only once it can leave. A grant whose send was then skipped spent an attempt on an ask that never
     // left and recorded neither a wait nor a window for it.
@@ -308,8 +308,8 @@ public sealed partial class IntegrityCheckpointReceptor {
     confirmation.Confirmed++;
 
     // Log the confirmation before the publish gate (a capped report must not lose its log
-    // line) — but WARN only on the window's FIRST confirmation (#667). An origin that
-    // keeps checkpointing the same watermark re-registers the same deficit every cycle —
+    // line): but WARN only on the window's FIRST confirmation (#667). An origin that
+    // keeps checkpointing the same watermark re-registers the same deficit every cycle:
     // per-cycle repeats of an identical warning bury the log precisely when there is most
     // to read. Re-confirmations stay visible at Debug and countable on the meter.
     if (on.Tracker.MarkConfirmed(pending)) {

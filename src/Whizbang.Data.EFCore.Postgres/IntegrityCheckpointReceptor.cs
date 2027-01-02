@@ -16,11 +16,11 @@ using Whizbang.Core.Workers;
 namespace Whizbang.Data.EFCore.Postgres;
 
 /// <summary>
-/// Stream-integrity Phase B, consumer side — the built-in bridge that verifies a received
+/// Stream-integrity Phase B, consumer side: the built-in bridge that verifies a received
 /// <see cref="IntegrityCheckpoint"/> against this service's own persisted receipts. Deficits found
 /// in a window become PENDING; a deficit still present when the origin's NEXT checkpoint arrives, or one checkpoint
 /// interval later when none does (#3497, <see cref="IIntegrityGapRecheck"/>), is CONFIRMED (two-cycle confirmation,
-/// absorbing in-flight stragglers) — a typed
+/// absorbing in-flight stragglers): a typed
 /// <see cref="IntegrityGapDetected"/> report publishes, and at
 /// <see cref="IntegrityRepairMode.AutoRepairCapped"/> a scoped
 /// <see cref="RequestRedeliveryCommand"/> goes back to the origin WIRE-ONLY, directed via the R0

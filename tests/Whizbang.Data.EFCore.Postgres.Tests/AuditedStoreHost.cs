@@ -43,7 +43,7 @@ internal sealed class AuditedStoreHost : IAsyncDisposable {
 
   public NpgsqlConnection Connection { get; }
   public StreamIntegrityOptions Settings { get; }
-  public FakeTimeProvider Clock { get; } = new(DateTimeOffset.UtcNow);
+  public FakeTimeProvider Clock { get; } = new(DateTimeOffset.UtcNow); // review-checks:allow the fake clock starts beside the database clock, whose NOW() the audit compares it to; tests move it only with Advance
 
   /// <summary>Opens the host over a test's database, with the perspective registered for the event type.</summary>
   public static async Task<AuditedStoreHost> CreateAsync(
