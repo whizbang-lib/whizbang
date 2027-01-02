@@ -1,11 +1,50 @@
 -- Copyright (c) whizbang-lib contributors.
 -- SPDX-License-Identifier: MIT
 
--- The reverse of 1980_TheOutboxReOfferPassesOverAStreamThatWaits.sql (#3365): claim_work as 1840 left it, verbatim.
+-- Migration: 1972_TheOutboxReOfferPassesOverAStreamThatWaits.sql
+-- Date: 2027-01-01
+-- Description: The claim does not offer the outbox drain a stream whose leased rows all wait behind a row this instance does
+--              not hold (#3365).
+--
+--              Since 1691 the drain's fetch returns nothing of such a stream until the earlier row is sent. claim_work still
+--              offered it on every poll, most urgent first. When the claim was narrowed to one stream, a waiting stream took
+--              that place on every poll and no other stream's rows were sent until the wait ended. 1802 fixed the same case for
+--              the inbox.
+--
+--                claim_work             copied from its last word (1840), with one change: the outbox re-offer passes over a
+--                                       stream whose first pending row is not one this instance holds under a live lease, by
+--                                       the rule the fetch follows.
+--
+--              A stream is offered again at the first poll that finds its first pending row held here.
+--
+--              Cost: no write, statement or round trip added; one index probe per stream offered. Only when one of those waits
+--              are the held rows walked a second time. One claim, 1840 then 1972, median of 9, PostgreSQL 17, a window of
+--              1,000 rows, no acquisition:
+--                1,000 held rows on 1,000 streams, batch 100      197 -> 512 buffers, 1.4 -> 1.5 ms
+--                10,000 held rows on 1,000 streams, batch 1       1,201 -> 1,219 buffers, 1.3 -> 1.4 ms
+--                10,000 held rows on 1,000 streams, batch 100     1,201 -> 1,516 buffers, 1.4 -> 1.5 ms
+--                1,000 held rows, 900 streams waiting, batch 1    211 -> 4,142 buffers, 1.9 -> 3.5 ms
+--                10,000 held rows, 900 streams waiting, batch 1   2,071 -> 32,288 buffers, 1.6 -> 12.8 ms, and the stream
+--                                       offered is one the drain can send
+--
+--              Rolling deploys: no signature change. An instance of an earlier release runs the same function.
+--
+-- Reversal: reversible (the down file restores 1840's claim_work verbatim)
+-- Dependencies: 1840 (claim_work, and which rows count for an instance with no transport), 1691 (the fetch's rule), 579
+--               (idx_outbox_stream_emission)
 -- Objects: claim_work
+-- Constants: the double-underscore tokens in this file (for example __EMPTY_UUID__) are substituted from
+--            Migrations/constants.txt at apply time (README rule 12).
 
+-- ---------------------------------------------------------------------------------------------
+-- claim_work: copied from its last word (1840), with the 1972 delta in the outbox re-offer.
+-- ---------------------------------------------------------------------------------------------
 SELECT __SCHEMA__.drop_all_overloads('claim_work');
 
+-- <docs>fundamentals/work-coordinator/claim-loop#the-re-offer-hands-on-only-what-the-drain-can-fetch</docs>
+-- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/OutboxWaitingStreamsDoNotCrowdTheReOfferTests.cs:AWaitingUrgentStream_DoesNotKeepALeasedDispatchableStreamFromTheDrainAsync</tests>
+-- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/OutboxWaitingStreamsDoNotCrowdTheReOfferTests.cs:WaitingRowsThatFillTheBatch_StopNeitherLeasedNorNewWorkAsync</tests>
+-- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/OutboxWaitingStreamsDoNotCrowdTheReOfferTests.cs:AWaitingStream_IsOfferedAgainOnceItsHeadIsDue_AndGoesOutInOrderAsync</tests>
 -- <docs>fundamentals/work-coordinator/claim-loop</docs>
 -- <docs>fundamentals/identity/whizbang-ids#a-receptor-invoked-locally</docs>
 -- <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/ClaimDerivationSchemeSqlTests.cs</tests>
@@ -675,40 +714,106 @@ BEGIN
       NULL::VARCHAR(200)            AS perspective_name,
       h.priority                    AS priority,   -- 166: what this row was scheduled on
       NULL::TIMESTAMPTZ             AS received_at
+    -- 1972 (#3365): a stream waits when its first pending row, in emission order, is not one this instance holds under a live
+    -- lease: a failed row waiting for its retry, a row another instance leases, one nobody holds. The drain's fetch returns
+    -- nothing at or behind such a row (1691, and 1840 for which rows count), so the stream is not offered. The streams are
+    -- chosen as before and each is asked about by one probe of idx_outbox_stream_emission, which ends at its first such row.
+    -- Only when one of them waits are the held rows walked again with the waiting ones passed over: their place may belong to a
+    -- row past the window.
     FROM (
-      SELECT DISTINCT ON (held.stream_key) held.*
-      FROM (
-        SELECT o.message_id, o.stream_id, o.partition_number, o.status, o.attempts, o.priority, o.created_at,
-               CASE WHEN o.stream_id IS NULL OR o.stream_id = __EMPTY_UUID__::uuid
-                    THEN o.message_id ELSE o.stream_id END AS stream_key
-        FROM __SCHEMA__.wh_outbox o
-        WHERE o.instance_id = p_instance_id
-          AND o.processed_at IS NULL
-          AND o.coalesce_group IS NULL  -- 115: pending singles; the index predicate
-          AND o.lease_expiry > v_now
-          AND o.published_at IS NULL  -- skip debug-mode forensic rows (production never sets this, row is deleted)
-          AND (o.scheduled_for IS NULL OR o.scheduled_for <= v_now)
-          AND (p_in_flight_outbox_streams IS NULL
-               OR NOT ((CASE WHEN o.stream_id IS NULL OR o.stream_id = __EMPTY_UUID__::uuid
-                             THEN o.message_id ELSE o.stream_id END) = ANY(p_in_flight_outbox_streams)))
-        -- 166: priority first, arrival as the tiebreak. Every other queue in the path honors the
-        -- number the producer declared -- the inbox through its band lanes, the read-model claim by
-        -- ordering on it -- and this one selected by arrival alone, so a reply someone was waiting for
-        -- published behind whatever bulk work happened to be queued first.
-        --
-        -- On the NUMBER, not the band, because that is what the priority contract says: scheduling
-        -- works on the bucket, and inside a bucket the number orders work.
-        --
-        -- This costs no index HERE. The branch is already narrowed to one instance's leased rows by
-        -- idx_outbox_outstanding_by_instance, and it already sorts, because that index carries
-        -- lease_expiry rather than created_at. Measured on a deployed database the plan is identical
-        -- either way (Sort, cost 1.12..1.13), so priority joins an existing sort key. The ACQUISITION
-        -- side is the one that needed idx_outbox_pending_priority_arrival (166); that restraint
-        -- matters because the outbox is the hottest write path during a bulk load.
-        ORDER BY o.priority, o.created_at, o.message_id
-        LIMIT GREATEST(p_max_streams, v_outbox_bound, 0)
-      ) held
-      ORDER BY held.stream_key, held.priority, held.created_at, held.message_id
+      WITH chosen AS MATERIALIZED (
+        SELECT s.*, CASE WHEN s.stream_id IS NULL OR s.stream_id = __EMPTY_UUID__::uuid THEN FALSE ELSE COALESCE((
+          SELECT (f.instance_id = p_instance_id AND f.lease_expiry > v_now) IS NOT TRUE
+          FROM __SCHEMA__.wh_outbox f
+          WHERE f.stream_id = s.stream_id
+            AND f.processed_at IS NULL
+            AND f.published_at IS NULL
+            AND f.coalesce_group IS NULL
+            AND (f.scheduled_for IS NULL OR f.scheduled_for <= v_now
+                 OR ((f.status & 32768) <> 0 AND f.scheduled_for < 'infinity'::TIMESTAMPTZ))
+            AND (COALESCE(p_has_transport, TRUE) OR f.destination IS NULL OR f.destination = '')
+          ORDER BY f.emission_position
+          LIMIT 1), FALSE) END AS waits
+        FROM (
+          SELECT u.* FROM (
+            SELECT DISTINCT ON (held.stream_key) held.*
+            FROM (
+              SELECT o.message_id, o.stream_id, o.partition_number, o.status, o.attempts, o.priority, o.created_at,
+                     CASE WHEN o.stream_id IS NULL OR o.stream_id = __EMPTY_UUID__::uuid
+                          THEN o.message_id ELSE o.stream_id END AS stream_key
+              FROM __SCHEMA__.wh_outbox o
+              WHERE o.instance_id = p_instance_id
+                AND o.processed_at IS NULL
+                AND o.coalesce_group IS NULL  -- 115: pending singles; the index predicate
+                AND o.lease_expiry > v_now
+                AND o.published_at IS NULL  -- skip debug-mode forensic rows (production never sets this, row is deleted)
+                AND (o.scheduled_for IS NULL OR o.scheduled_for <= v_now)
+                AND (p_in_flight_outbox_streams IS NULL
+                     OR NOT ((CASE WHEN o.stream_id IS NULL OR o.stream_id = __EMPTY_UUID__::uuid
+                                   THEN o.message_id ELSE o.stream_id END) = ANY(p_in_flight_outbox_streams)))
+              -- 166: priority first, arrival as the tiebreak. Every other queue in the path honors the
+              -- number the producer declared -- the inbox through its band lanes, the read-model claim by
+              -- ordering on it -- and this one selected by arrival alone, so a reply someone was waiting for
+              -- published behind whatever bulk work happened to be queued first.
+              --
+              -- On the NUMBER, not the band, because that is what the priority contract says: scheduling
+              -- works on the bucket, and inside a bucket the number orders work.
+              --
+              -- This costs no index HERE. The branch is already narrowed to one instance's leased rows by
+              -- idx_outbox_outstanding_by_instance, and it already sorts, because that index carries
+              -- lease_expiry rather than created_at. Measured on a deployed database the plan is identical
+              -- either way (Sort, cost 1.12..1.13), so priority joins an existing sort key. The ACQUISITION
+              -- side is the one that needed idx_outbox_pending_priority_arrival (166); that restraint
+              -- matters because the outbox is the hottest write path during a bulk load.
+              ORDER BY o.priority, o.created_at, o.message_id
+              LIMIT GREATEST(p_max_streams, v_outbox_bound, 0)
+            ) held
+            ORDER BY held.stream_key, held.priority, held.created_at, held.message_id
+          ) u
+          ORDER BY u.priority, u.created_at, u.message_id
+          LIMIT p_max_streams
+        ) s
+      )
+      SELECT c.* FROM chosen c WHERE NOT (SELECT COALESCE(bool_or(x.waits), FALSE) FROM chosen x)
+      UNION ALL
+      SELECT v.*, FALSE FROM (
+        SELECT DISTINCT ON (held.stream_key) held.*
+        FROM (
+          SELECT w.* FROM (
+          SELECT o.message_id, o.stream_id, o.partition_number, o.status, o.attempts, o.priority, o.created_at,
+                 CASE WHEN o.stream_id IS NULL OR o.stream_id = __EMPTY_UUID__::uuid
+                      THEN o.message_id ELSE o.stream_id END AS stream_key
+          FROM __SCHEMA__.wh_outbox o
+          WHERE o.instance_id = p_instance_id
+            AND o.processed_at IS NULL
+            AND o.coalesce_group IS NULL
+            AND o.lease_expiry > v_now
+            AND o.published_at IS NULL
+            AND (o.scheduled_for IS NULL OR o.scheduled_for <= v_now)
+            AND (p_in_flight_outbox_streams IS NULL
+                 OR NOT ((CASE WHEN o.stream_id IS NULL OR o.stream_id = __EMPTY_UUID__::uuid
+                               THEN o.message_id ELSE o.stream_id END) = ANY(p_in_flight_outbox_streams)))
+          ORDER BY o.priority, o.created_at, o.message_id
+          OFFSET 0  -- sorted first, so a row is asked about only until the window is full
+          ) w
+          WHERE NOT CASE WHEN w.stream_id IS NULL OR w.stream_id = __EMPTY_UUID__::uuid THEN FALSE ELSE COALESCE((
+            SELECT (f.instance_id = p_instance_id AND f.lease_expiry > v_now) IS NOT TRUE
+            FROM __SCHEMA__.wh_outbox f
+            WHERE f.stream_id = w.stream_id
+              AND f.processed_at IS NULL
+              AND f.published_at IS NULL
+              AND f.coalesce_group IS NULL
+              AND (f.scheduled_for IS NULL OR f.scheduled_for <= v_now
+                   OR ((f.status & 32768) <> 0 AND f.scheduled_for < 'infinity'::TIMESTAMPTZ))
+              AND (COALESCE(p_has_transport, TRUE) OR f.destination IS NULL OR f.destination = '')
+            ORDER BY f.emission_position
+            LIMIT 1), FALSE) END
+          ORDER BY w.priority, w.created_at, w.message_id
+          LIMIT GREATEST(p_max_streams, v_outbox_bound, 0)
+        ) held
+        ORDER BY held.stream_key, held.priority, held.created_at, held.message_id
+      ) v
+      WHERE (SELECT COALESCE(bool_or(x.waits), FALSE) FROM chosen x)
     ) h
     ORDER BY h.priority, h.created_at, h.message_id
     LIMIT p_max_streams;
@@ -1161,6 +1266,7 @@ END;
 -- inside the command timeout with the empty-table plans. Planning per call costs milliseconds.
 $$ LANGUAGE plpgsql SET plan_cache_mode = force_custom_plan;
 COMMENT ON FUNCTION __SCHEMA__.claim_work(UUID, TEXT, TEXT, INTEGER, INTEGER, INTEGER, INTEGER, DOUBLE PRECISION, INTEGER, BOOLEAN, INTEGER, BOOLEAN, INTERVAL, INTEGER, INTERVAL, INTEGER, INTEGER, BIGINT, BIGINT, BOOLEAN, TEXT, BOOLEAN, SMALLINT, BOOLEAN, DOUBLE PRECISION, INTEGER, UUID[], UUID[], UUID[], BOOLEAN) IS
+  '1972 (#3365): the outbox re-offer passes over a stream whose first pending row this instance does not hold, since the drain can fetch nothing of it. '
   '1840 (#3426): p_has_transport (default TRUE) is handed to the outbox acquisition: FALSE, from an instance with no transport, leases only rows with no destination and leaves the rest unleased and uncharged. '
   '1500 (#3218): the inbox and perspective re-offer walks test the in-flight lists where their results are selected, not in '
   'their per-step probe, so a stream in flight costs one probe however many rows it holds, and costs no step of the batch. '

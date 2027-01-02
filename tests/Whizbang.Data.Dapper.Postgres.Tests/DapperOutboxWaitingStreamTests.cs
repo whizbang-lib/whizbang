@@ -17,7 +17,7 @@ namespace Whizbang.Data.Dapper.Postgres.Tests;
 /// one it can send, not an urgent one that waits for a failed row's retry (#3365).
 /// </summary>
 /// <docs>fundamentals/work-coordinator/claim-loop#the-re-offer-hands-on-only-what-the-drain-can-fetch</docs>
-/// <code-under-test>src/Whizbang.Data.Postgres/Migrations/1980_TheOutboxReOfferPassesOverAStreamThatWaits.sql</code-under-test>
+/// <code-under-test>src/Whizbang.Data.Postgres/Migrations/1972_TheOutboxReOfferPassesOverAStreamThatWaits.sql</code-under-test>
 public class DapperOutboxWaitingStreamTests : PostgresTestBase {
   private static readonly Guid _a = new("00000000-0000-0000-0000-00000000000a");
 

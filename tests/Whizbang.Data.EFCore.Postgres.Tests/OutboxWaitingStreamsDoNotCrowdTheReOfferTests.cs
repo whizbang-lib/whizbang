@@ -22,7 +22,7 @@ namespace Whizbang.Data.EFCore.Postgres.Tests;
 /// of what was fetched.
 /// </remarks>
 /// <docs>fundamentals/work-coordinator/claim-loop#the-re-offer-hands-on-only-what-the-drain-can-fetch</docs>
-/// <code-under-test>src/Whizbang.Data.Postgres/Migrations/1980_TheOutboxReOfferPassesOverAStreamThatWaits.sql</code-under-test>
+/// <code-under-test>src/Whizbang.Data.Postgres/Migrations/1972_TheOutboxReOfferPassesOverAStreamThatWaits.sql</code-under-test>
 [Category("Integration")]
 [Category("Shard5")]
 public class OutboxWaitingStreamsDoNotCrowdTheReOfferTests : EFCoreTestBase {
