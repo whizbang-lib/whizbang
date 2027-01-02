@@ -1,0 +1,36 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <IsPackable>true</IsPackable>
+    <Description>The names and pure functions that the library and the tools that read a running system must agree on, at a stated version: transport entity names first. Dependency-free, reflection-free, and loadable in a browser as well as on a server.</Description>
+    <!-- The README package table groups by these (scripts/Update-ReadmeStats.ps1). -->
+    <WhizbangPackageTier>Foundation</WhizbangPackageTier>
+    <WhizbangPackageArea>Shared contracts</WhizbangPackageArea>
+    <RootNamespace>Whizbang.Contracts</RootNamespace>
+    <IsTrimmable>true</IsTrimmable>
+    <IsAotCompatible>true</IsAotCompatible>
+    <EnableTrimAnalyzer>true</EnableTrimAnalyzer>
+    <EnableSingleFileAnalyzer>true</EnableSingleFileAnalyzer>
+    <!-- No stable release yet, so there is no public API baseline on nuget.org to compare with (docs/RELEASING.md,
+         "Public API baseline"). Remove after the first stable release that carries this package. -->
+    <WhizbangUnreleasedPackage>true</WhizbangUnreleasedPackage>
+    <!-- #3536: this assembly has its own version track, contracts-version.txt beside this file, bumped only when a
+         shared name or function changes (ContractSemanticsGoldenTests fails a change without a new version). The
+         package ships at the release's one version, as Whizbang.Rules does. -->
+  </PropertyGroup>
+
+  <!-- #3536: the assembly loads in a browser WebAssembly client. Naming the browser as a supported platform makes the
+       platform compatibility analyzer (CA1416) report every call to an API the browser does not have, and warnings are
+       errors here, so such a call does not build. ContractsAssemblyGuardTests holds this item in place. -->
+  <ItemGroup>
+    <SupportedPlatform Include="browser" />
+  </ItemGroup>
+
+  <!-- The one reference (ContractsAssemblyGuardTests): the version range type and its negotiation come from
+       Whizbang.Rules, which has no reference of its own. Nothing here enters the integrity rules' fingerprint or
+       ledger: the reference points one way. -->
+  <ItemGroup>
+    <ProjectReference Include="../Whizbang.Rules/Whizbang.Rules.csproj" />
+  </ItemGroup>
+
+</Project>

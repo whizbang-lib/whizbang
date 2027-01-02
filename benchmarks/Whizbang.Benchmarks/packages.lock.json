@@ -382,6 +382,12 @@
         "resolved": "4.7.0",
         "contentHash": "VybpaOQQhqE6siHppMktjfGBw1GCwvCqiufqmP8F1nj7fTUNtW35LOEt3UZTEsECfo+ELAl/9o9nJx3U91i7vA=="
       },
+      "SoftwareExtravaganza.Whizbang.Contracts": {
+        "type": "Project",
+        "dependencies": {
+          "SoftwareExtravaganza.Whizbang.Rules": "[0.100.0-local.111, )"
+        }
+      },
       "SoftwareExtravaganza.Whizbang.Core": {
         "type": "Project",
         "dependencies": {
@@ -392,6 +398,7 @@
           "Microsoft.Extensions.Hosting": "[10.0.16, )",
           "Microsoft.Extensions.Http": "[10.0.16, )",
           "Microsoft.Extensions.Logging.Abstractions": "[10.0.16, )",
+          "SoftwareExtravaganza.Whizbang.Contracts": "[0.100.0-local.111, )",
           "SoftwareExtravaganza.Whizbang.Rules": "[0.100.0-local.111, )"
         }
       },
@@ -775,6 +782,12 @@
           "System.CodeDom": "9.0.5"
         }
       },
+      "SoftwareExtravaganza.Whizbang.Contracts": {
+        "type": "Project",
+        "dependencies": {
+          "SoftwareExtravaganza.Whizbang.Rules": "[0.100.0-local.111, )"
+        }
+      },
       "SoftwareExtravaganza.Whizbang.Core": {
         "type": "Project",
         "dependencies": {
@@ -783,6 +796,7 @@
           "Microsoft.Extensions.FileSystemGlobbing": "[11.0.1, )",
           "Microsoft.Extensions.Hosting": "[11.0.1, )",
           "Microsoft.Extensions.Http": "[11.0.1, )",
+          "SoftwareExtravaganza.Whizbang.Contracts": "[0.100.0-local.111, )",
           "SoftwareExtravaganza.Whizbang.Rules": "[0.100.0-local.111, )"
         }
       },

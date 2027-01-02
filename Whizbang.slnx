@@ -54,6 +54,7 @@
     <Project Path="samples/ECommerce/tests/ECommerce.ShippingWorker.Tests/ECommerce.ShippingWorker.Tests.csproj" />
   </Folder>
   <Folder Name="/src/">
+    <Project Path="src/Whizbang.Contracts/Whizbang.Contracts.csproj" />
     <Project Path="src/Whizbang.Core/Whizbang.Core.csproj" />
     <Project Path="src/Whizbang.Data.Dapper.Custom/Whizbang.Data.Dapper.Custom.csproj" />
     <Project Path="src/Whizbang.Data.Dapper.Postgres/Whizbang.Data.Dapper.Postgres.csproj" />
@@ -111,6 +112,7 @@
     <Project Path="tests/Whizbang.Central.Integration.Tests/Whizbang.Central.Integration.Tests.csproj" />
     <Project Path="tests/Whizbang.CLI.Tests/Whizbang.CLI.Tests.csproj" />
     <Project Path="tests/Whizbang.CLI.Component.Tests/Whizbang.CLI.Component.Tests.csproj" />
+    <Project Path="tests/Whizbang.Contracts.Tests/Whizbang.Contracts.Tests.csproj" />
     <Project Path="tests/Whizbang.Core.Component.Tests/Whizbang.Core.Component.Tests.csproj" />
     <Project Path="tests/Whizbang.Core.Integration.Tests/Whizbang.Core.Integration.Tests.csproj" />
     <Project Path="tests/Whizbang.Core.Tests/Whizbang.Core.Tests.csproj" />

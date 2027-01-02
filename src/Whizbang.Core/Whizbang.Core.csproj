@@ -80,6 +80,8 @@ internal static class WhizbangVersionInfo
     <ProjectReference Include="../Whizbang.Generators/Whizbang.Generators.csproj" OutputItemType="Analyzer" ReferenceOutputAssembly="false" />
     <!-- #2343: the eligibility rules, the rule fingerprint and the SQL rule's source, in their own library. -->
     <ProjectReference Include="../Whizbang.Rules/Whizbang.Rules.csproj" />
+    <!-- #3536: the names and pure functions the library shares with the tools that read a running system. -->
+    <ProjectReference Include="../Whizbang.Contracts/Whizbang.Contracts.csproj" />
   </ItemGroup>
   <ItemGroup>
     <!-- Pinned-type ledger as an AdditionalFile (mirrors what the NuGet .props does for consumers):

@@ -1,0 +1,19 @@
+# The shared contracts versions and what each step costs a deployment that still runs the version before it (#3536).
+# ContractVersionLedgerTests holds the code to this file. Never edit a line; append.
+#
+# Rows: <axis> <version> <class> <contracts library version> <issue>
+#   axis    naming (ContractSemantics.NAMING_VERSION): the names of topics, subscriptions, queues and exchanges
+#   class   what the step from the version before costs:
+#           A  additive: a name that did not exist before; every earlier name is unchanged (no cost)
+#           B  reader-local: only what a reader shows changed; no broker entity is named differently (no cost)
+#           C  enumerable rename: a stated set of broker entities is named differently, and the step ships with the
+#              way a deployment moves from the old name to the new one while both versions run
+#           D  every entity is named differently (cannot be kept; the versions before it are dropped)
+#           -  the first version of the axis
+#
+# Floors: floor <axis> <version> <approval>
+#   The oldest version this release can still name entities under. Every version above it must be class A, B or C.
+#   Raising a floor drops versions: it needs the owner's explicit approval for each, recorded on the line. The first
+#   floor of an axis is its first version and drops nothing.
+naming 1 - 1.0.0 #3539
+floor naming 1 first-version-#3539

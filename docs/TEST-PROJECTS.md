@@ -117,9 +117,9 @@ the tags that were already broken, each with a reason.
 
 ## Projects
 
-### Unit (44)
+### Unit (45)
 
-`tests/`: `Whizbang.Central.Client.Tests`, `Whizbang.Central.Tests`, `Whizbang.CLI.Tests`, `Whizbang.Core.Tests`, `Whizbang.Core.Unit.DataProtection.Tests`,
+`tests/`: `Whizbang.Central.Client.Tests`, `Whizbang.Central.Tests`, `Whizbang.CLI.Tests`, `Whizbang.Contracts.Tests`, `Whizbang.Core.Tests`, `Whizbang.Core.Unit.DataProtection.Tests`,
 `Whizbang.Core.Unit.Dispatcher.Tests`, `Whizbang.Core.Unit.Messaging.Tests`, `Whizbang.Core.Unit.Perspectives.Tests`,
 `Whizbang.Core.Unit.Workers.Tests`, `Whizbang.Data.Schema.Tests`,
 `Whizbang.Data.Tests`, `Whizbang.Documentation.Tests`, `Whizbang.Execution.Tests`,

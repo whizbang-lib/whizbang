@@ -266,6 +266,14 @@ The eligibility rules storage cleanup and stream integrity share, versioned only
 | Package | Version | What it is for |
 |---|---|---|
 | [Whizbang.Rules](https://www.nuget.org/packages/SoftwareExtravaganza.Whizbang.Rules/) | [![NuGet](https://img.shields.io/nuget/vpre/SoftwareExtravaganza.Whizbang.Rules.svg?label=)](https://www.nuget.org/packages/SoftwareExtravaganza.Whizbang.Rules/) | The eligibility rules storage cleanup and stream integrity share: the per-type rule model, the rule fingerprint, the pair comparison and the SQL eligibility rule's source. |
+
+#### Shared contracts
+
+The names and pure functions the library shares with the tools that read a running system, at a stated version.
+
+| Package | Version | What it is for |
+|---|---|---|
+| [Whizbang.Contracts](https://www.nuget.org/packages/SoftwareExtravaganza.Whizbang.Contracts/) | [![NuGet](https://img.shields.io/nuget/vpre/SoftwareExtravaganza.Whizbang.Contracts.svg?label=)](https://www.nuget.org/packages/SoftwareExtravaganza.Whizbang.Contracts/) | The names and pure functions that the library and the tools that read a running system must agree on, at a stated version: transport entity names first. |
 <!-- /auto:packages -->
 
 ## Requirements

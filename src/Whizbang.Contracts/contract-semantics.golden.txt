@@ -1,0 +1,5 @@
+# The contracts library's version track (#3536): one line per released contracts version, "<version> <semantics hash>".
+# ContractSemanticsGoldenTests computes the hash of what the shared contracts give today (every axis and its floor, and
+# each shared name for a fixed set of inputs) and fails unless it equals the last line, whose version
+# contracts-version.txt names. A change to a shared name therefore appends a line with a new version; never edit a line.
+1.0.0 d87cc314e9906497cd1953ffadc227c07fa2eec3df292a9ca707bffacf110168
