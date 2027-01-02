@@ -164,85 +164,95 @@ public static class SharedPostgresContainer {
     using var linkedCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, timeoutCts.Token);
     var ct = linkedCts.Token;
 
-    await _initLock.WaitAsync(ct);
+    await StartOnceAsync(_initLock, () => _initialized, _startAsync, _sweepAsync, ct);
+  }
+
+  /// <summary>
+  /// Starts the container once: callers that arrive while it starts wait for it, and find it ready.
+  /// </summary>
+  internal static async Task StartOnceAsync(
+      SemaphoreSlim gate, Func<bool> isReady, Func<CancellationToken, Task> start, Func<CancellationToken, Task> tidy,
+      CancellationToken cancellationToken) {
+    await gate.WaitAsync(cancellationToken);
     try {
-      // Double-check after acquiring lock
-      if (_initialized) {
+      if (isReady()) {
         return;
       }
+      await start(cancellationToken);
+      await tidy(cancellationToken);
+    } finally {
+      _ = gate.Release();
+    }
+  }
 
-      Console.WriteLine(BANNER_LINE);
-      Console.WriteLine("[SharedPostgresContainer] Initializing shared PostgreSQL container...");
-      Console.WriteLine(BANNER_LINE);
+  private static Task _sweepAsync(CancellationToken cancellationToken) =>
+    PerTestDatabaseFactory.SweepAbandonedAsync(cancellationToken: cancellationToken);
 
-      try {
-        // Retry loop to handle race conditions with parallel test processes
-        const int MAX_RETRIES = 3;
-        for (var attempt = 1; attempt <= MAX_RETRIES; attempt++) {
-          // Check if container already exists and is running
-          var existingPort = await _getExistingContainerPortAsync(ct);
-          if (existingPort.HasValue) {
-            Console.WriteLine($"[SharedPostgresContainer] Found existing container '{CONTAINER_NAME}' on port {existingPort.Value}");
-            _connectionString = $"Host=localhost;Port={existingPort.Value};Database={DATABASE};Username={USERNAME};Password={PASSWORD}";
+  /// <summary>Finds the running container or creates it, and returns once it answers.</summary>
+  private static async Task _startAsync(CancellationToken ct) {
+    Console.WriteLine(BANNER_LINE);
+    Console.WriteLine("[SharedPostgresContainer] Initializing shared PostgreSQL container...");
+    Console.WriteLine(BANNER_LINE);
 
-            // Verify connection works
-            await _verifyConnectionAsync(ct);
+    try {
+      // Retry loop to handle race conditions with parallel test processes
+      const int MAX_RETRIES = 3;
+      for (var attempt = 1; attempt <= MAX_RETRIES; attempt++) {
+        // Check if container already exists and is running
+        var existingPort = await _getExistingContainerPortAsync(ct);
+        if (existingPort.HasValue) {
+          Console.WriteLine($"[SharedPostgresContainer] Found existing container '{CONTAINER_NAME}' on port {existingPort.Value}");
+          _connectionString = $"Host=localhost;Port={existingPort.Value};Database={DATABASE};Username={USERNAME};Password={PASSWORD}";
 
-            Console.WriteLine(BANNER_LINE);
-            Console.WriteLine("[SharedPostgresContainer] Reusing existing PostgreSQL container!");
-            Console.WriteLine($"[SharedPostgresContainer] Connection: {_connectionString}");
-            Console.WriteLine(BANNER_LINE);
-            break;
-          }
+          // Verify connection works
+          await _verifyConnectionAsync(ct);
 
-          // Try to create new container using raw Docker command
-          Console.WriteLine($"[SharedPostgresContainer] No existing container found, creating '{CONTAINER_NAME}'... (attempt {attempt}/{MAX_RETRIES})");
-
-          try {
-            var hostPort = await _createContainerWithDockerAsync(ct);
-            _connectionString = $"Host=localhost;Port={hostPort};Database={DATABASE};Username={USERNAME};Password={PASSWORD}";
-
-            // Verify connection works
-            await _verifyConnectionAsync(ct);
-
-            Console.WriteLine(BANNER_LINE);
-            Console.WriteLine("[SharedPostgresContainer] PostgreSQL container ready!");
-            Console.WriteLine($"[SharedPostgresContainer] Connection: {_connectionString}");
-            Console.WriteLine(BANNER_LINE);
-            break;
-          } catch (Exception ex) when (attempt < MAX_RETRIES && ex.Message.Contains("Conflict")) {
-            // Another process created the container - wait and retry detection
-            Console.WriteLine("[SharedPostgresContainer] Container was created by another process, retrying detection...");
-            await Task.Delay(2000, ct);
-          }
+          Console.WriteLine(BANNER_LINE);
+          Console.WriteLine("[SharedPostgresContainer] Reusing existing PostgreSQL container!");
+          Console.WriteLine($"[SharedPostgresContainer] Connection: {_connectionString}");
+          Console.WriteLine(BANNER_LINE);
+          break;
         }
 
-        await _stopWaitingOnTheDiskAsync(ct);
-        _initialized = true;
-      } catch (Exception ex) {
-        // Mark initialization as failed
-        _initializationFailed = true;
-        _lastInitializationError = ex;
+        // Try to create new container using raw Docker command
+        Console.WriteLine($"[SharedPostgresContainer] No existing container found, creating '{CONTAINER_NAME}'... (attempt {attempt}/{MAX_RETRIES})");
 
-        Console.WriteLine(BANNER_LINE);
-        Console.WriteLine($"[SharedPostgresContainer] Initialization FAILED: {ex.Message}");
-        Console.WriteLine(BANNER_LINE);
+        try {
+          var hostPort = await _createContainerWithDockerAsync(ct);
+          _connectionString = $"Host=localhost;Port={hostPort};Database={DATABASE};Username={USERNAME};Password={PASSWORD}";
 
-        throw new InvalidOperationException(
-          "Failed to initialize shared PostgreSQL container. " +
-          $"Error: {ex.Message}. " +
-          "Every test that needs it fails.",
-          ex
-        );
+          // Verify connection works
+          await _verifyConnectionAsync(ct);
+
+          Console.WriteLine(BANNER_LINE);
+          Console.WriteLine("[SharedPostgresContainer] PostgreSQL container ready!");
+          Console.WriteLine($"[SharedPostgresContainer] Connection: {_connectionString}");
+          Console.WriteLine(BANNER_LINE);
+          break;
+        } catch (Exception ex) when (attempt < MAX_RETRIES && ex.Message.Contains("Conflict")) {
+          // Another process created the container - wait and retry detection
+          Console.WriteLine("[SharedPostgresContainer] Container was created by another process, retrying detection...");
+          await Task.Delay(2000, ct);
+        }
       }
-      // Scratch databases an earlier run abandoned, dropped once per process now that the container
-      // is known good. See PerTestDatabaseFactory.SweepAbandonedAsync for why they are worth more
-      // than disk: a session left idle in a transaction inside one of them holds a snapshot open,
-      // and that is enough to fail a migration test that is perfectly correct. The sweep answers
-      // its own failures, so nothing here depends on it succeeding.
-      _ = await PerTestDatabaseFactory.SweepAbandonedAsync(cancellationToken: ct);
-    } finally {
-      _initLock.Release();
+
+      await _stopWaitingOnTheDiskAsync(ct);
+      _initialized = true;
+    } catch (Exception ex) {
+      // Mark initialization as failed
+      _initializationFailed = true;
+      _lastInitializationError = ex;
+
+      Console.WriteLine(BANNER_LINE);
+      Console.WriteLine($"[SharedPostgresContainer] Initialization FAILED: {ex.Message}");
+      Console.WriteLine(BANNER_LINE);
+
+      throw new InvalidOperationException(
+        "Failed to initialize shared PostgreSQL container. " +
+        $"Error: {ex.Message}. " +
+        "Every test that needs it fails.",
+        ex
+      );
     }
   }
 
@@ -281,12 +291,10 @@ public static class SharedPostgresContainer {
   }
 
   /// <summary>
-  /// Creates the container using raw Docker CLI command (not Testcontainers library).
-  /// This ensures the container persists across test processes.
+  /// The <c>docker run</c> arguments the container is created with: detached, and published on a port Docker picks.
   /// </summary>
-  private static async Task<int> _createContainerWithDockerAsync(CancellationToken ct) {
-    // Use docker run with --detach and --publish to create a persistent container
-    var arguments = $"run --detach --name {CONTAINER_NAME} " +
+  internal static string RunArguments() =>
+    $"run --detach --name {CONTAINER_NAME} " +
       $"-e POSTGRES_USER={USERNAME} " +
       $"-e POSTGRES_PASSWORD={PASSWORD} " +
       $"-e POSTGRES_DB={DATABASE} " +
@@ -302,7 +310,12 @@ public static class SharedPostgresContainer {
       // and it is what lets the statement-statistics reader be tested at all.
       "-c shared_preload_libraries=pg_stat_statements";
 
-    var result = await ProcessRunner.RunAsync(DockerExecutable.PathOrThrow, arguments, ct);
+  /// <summary>
+  /// Creates the container using raw Docker CLI command (not Testcontainers library).
+  /// This ensures the container persists across test processes.
+  /// </summary>
+  private static async Task<int> _createContainerWithDockerAsync(CancellationToken ct) {
+    var result = await ProcessRunner.RunAsync(DockerExecutable.PathOrThrow, RunArguments(), ct);
     var stdOut = result.StandardOutput;
     if (result.ExitCode != 0) {
       throw new InvalidOperationException($"Docker run failed: {result.StandardError}");
