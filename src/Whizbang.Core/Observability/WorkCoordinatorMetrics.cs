@@ -112,14 +112,6 @@ public sealed class WorkCoordinatorMetrics {
   /// <summary>Total messages buffered for publish.</summary>
   public PassiveCounter<long> PublisherBufferedMessages { get; }
 
-  // Maintenance
-
-  /// <summary>Duration per maintenance task.</summary>
-  public Histogram<double> MaintenanceTaskDuration { get; }
-
-  /// <summary>Rows cleaned per task.</summary>
-  public Histogram<long> MaintenanceTaskRowsAffected { get; }
-
   // Gate
 
   /// <summary>
@@ -311,8 +303,6 @@ public sealed class WorkCoordinatorMetrics {
     PublisherLeaseRenewals = meter.CreatePassiveCounter<long>("whizbang.publisher.lease_renewals", description: "Lease renewals due to transport not ready");
     PublisherBufferedMessages = meter.CreatePassiveCounter<long>("whizbang.publisher.buffered_messages", description: "Total messages buffered for publish");
 
-    MaintenanceTaskDuration = meter.CreateHistogram<double>("whizbang.maintenance.task.duration", "ms", "Duration per maintenance task");
-    MaintenanceTaskRowsAffected = meter.CreateHistogram<long>("whizbang.maintenance.task.rows_affected", description: "Rows cleaned per task");
 
     GateHoldDuration = meter.CreateHistogram<double>("whizbang.gate.hold_duration_ms", "ms", "WorkCoordinatorGate slot-held duration; tagged with caller");
 

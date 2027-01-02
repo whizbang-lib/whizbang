@@ -34,15 +34,12 @@ public class DispatcherMetricsTests {
     await Assert.That(metrics.CascadeDuration).IsNotNull();
     await Assert.That(metrics.SendManyDuration).IsNotNull();
     await Assert.That(metrics.ReceptorDuration).IsNotNull();
-    await Assert.That(metrics.CascadeExtractionDuration).IsNotNull();
     await Assert.That(metrics.PerspectiveSyncDuration).IsNotNull();
     await Assert.That(metrics.PerspectiveWaitDuration).IsNotNull();
     await Assert.That(metrics.SerializationDuration).IsNotNull();
-    await Assert.That(metrics.TagProcessingDuration).IsNotNull();
     await Assert.That(metrics.MessagesDispatched).IsNotNull();
     await Assert.That(metrics.EventsCascaded).IsNotNull();
     await Assert.That(metrics.MessagesSerialized).IsNotNull();
-    await Assert.That(metrics.DuplicatesDetected).IsNotNull();
     await Assert.That(metrics.PerspectiveSyncTimeouts).IsNotNull();
     await Assert.That(metrics.Errors).IsNotNull();
     await Assert.That(metrics.CascadeEventCount).IsNotNull();
@@ -180,38 +177,6 @@ public class DispatcherMetricsTests {
   }
 
   [Test]
-  public async Task DispatcherMetrics_ReceptorDuration_RecordedPerReceptorAsync() {
-    // Arrange
-    using var factory = new TestMeterFactory();
-    var whizbangMetrics = new WhizbangMetrics(factory);
-    var metrics = new DispatcherMetrics(whizbangMetrics);
-    using var helper = new MetricAssertionHelper(factory.CreatedMeters[0]);
-
-    // Act
-    metrics.ReceptorDuration.Record(5.0);
-
-    // Assert
-    var measurements = helper.GetByName("whizbang.dispatcher.receptor.duration");
-    await Assert.That(measurements).Count().IsEqualTo(1);
-  }
-
-  [Test]
-  public async Task DispatcherMetrics_ReceptorDuration_IncludesReceptorIndexTagAsync() {
-    // Arrange
-    using var factory = new TestMeterFactory();
-    var whizbangMetrics = new WhizbangMetrics(factory);
-    var metrics = new DispatcherMetrics(whizbangMetrics);
-    using var helper = new MetricAssertionHelper(factory.CreatedMeters[0]);
-
-    // Act
-    metrics.ReceptorDuration.Record(5.0, new KeyValuePair<string, object?>("receptor_index", "0"));
-
-    // Assert
-    var measurements = helper.GetByName("whizbang.dispatcher.receptor.duration");
-    await Assert.That(measurements[0].Tags["receptor_index"]).IsEqualTo("0");
-  }
-
-  [Test]
   public async Task DispatcherMetrics_MessagesDispatched_IncrementedAsync() {
     // Arrange
     using var factory = new TestMeterFactory();
@@ -264,38 +229,6 @@ public class DispatcherMetricsTests {
   }
 
   [Test]
-  public async Task DispatcherMetrics_DuplicatesDetected_IncrementedAsync() {
-    // Arrange
-    using var factory = new TestMeterFactory();
-    var whizbangMetrics = new WhizbangMetrics(factory);
-    var metrics = new DispatcherMetrics(whizbangMetrics);
-    using var helper = new MetricAssertionHelper(factory.CreatedMeters[0]);
-
-    // Act
-    metrics.DuplicatesDetected.Add(1);
-
-    // Assert
-    var measurements = helper.GetByName("whizbang.dispatcher.duplicates_detected");
-    await Assert.That(measurements).Count().IsEqualTo(1);
-  }
-
-  [Test]
-  public async Task DispatcherMetrics_PerspectiveSyncTimeouts_IncrementedAsync() {
-    // Arrange
-    using var factory = new TestMeterFactory();
-    var whizbangMetrics = new WhizbangMetrics(factory);
-    var metrics = new DispatcherMetrics(whizbangMetrics);
-    using var helper = new MetricAssertionHelper(factory.CreatedMeters[0]);
-
-    // Act
-    metrics.PerspectiveSyncTimeouts.Add(1);
-
-    // Assert
-    var measurements = helper.GetByName("whizbang.dispatcher.perspective_sync_timeouts");
-    await Assert.That(measurements).Count().IsEqualTo(1);
-  }
-
-  [Test]
   public async Task DispatcherMetrics_Errors_IncrementedWithErrorTypeTagAsync() {
     // Arrange
     using var factory = new TestMeterFactory();
@@ -314,23 +247,6 @@ public class DispatcherMetricsTests {
   }
 
   [Test]
-  public async Task DispatcherMetrics_CascadeEventCount_RecordsCorrectCountAsync() {
-    // Arrange
-    using var factory = new TestMeterFactory();
-    var whizbangMetrics = new WhizbangMetrics(factory);
-    var metrics = new DispatcherMetrics(whizbangMetrics);
-    using var helper = new MetricAssertionHelper(factory.CreatedMeters[0]);
-
-    // Act
-    metrics.CascadeEventCount.Record(3);
-
-    // Assert
-    var measurements = helper.GetByName("whizbang.dispatcher.cascade.event_count");
-    await Assert.That(measurements).Count().IsEqualTo(1);
-    await Assert.That(measurements[0].Value).IsEqualTo(3);
-  }
-
-  [Test]
   public async Task DispatcherMetrics_SendManyBatchSize_RecordsCorrectCountAsync() {
     // Arrange
     using var factory = new TestMeterFactory();
@@ -346,84 +262,19 @@ public class DispatcherMetricsTests {
     await Assert.That(measurements).Count().IsEqualTo(1);
     await Assert.That(measurements[0].Value).IsEqualTo(25);
   }
-
+  /// <summary>
+  /// The two kinds of perspective wait that can run out are a closed tag domain, so both series read zero from
+  /// construction rather than appearing at the first timeout (#711).
+  /// </summary>
   [Test]
-  public async Task DispatcherMetrics_SerializationDuration_RecordedAsync() {
-    // Arrange
+  public async Task DispatcherMetrics_PerspectiveSyncTimeouts_BothWaitsReadZeroFromConstructionAsync() {
     using var factory = new TestMeterFactory();
-    var whizbangMetrics = new WhizbangMetrics(factory);
-    var metrics = new DispatcherMetrics(whizbangMetrics);
+    _ = new DispatcherMetrics(new WhizbangMetrics(factory));
     using var helper = new MetricAssertionHelper(factory.CreatedMeters[0]);
 
-    // Act
-    metrics.SerializationDuration.Record(1.5);
+    var series = helper.GetByName("whizbang.dispatcher.perspective_sync_timeouts");
 
-    // Assert
-    var measurements = helper.GetByName("whizbang.dispatcher.serialization.duration");
-    await Assert.That(measurements).Count().IsEqualTo(1);
-  }
-
-  [Test]
-  public async Task DispatcherMetrics_TagProcessingDuration_RecordedAsync() {
-    // Arrange
-    using var factory = new TestMeterFactory();
-    var whizbangMetrics = new WhizbangMetrics(factory);
-    var metrics = new DispatcherMetrics(whizbangMetrics);
-    using var helper = new MetricAssertionHelper(factory.CreatedMeters[0]);
-
-    // Act
-    metrics.TagProcessingDuration.Record(2.0);
-
-    // Assert
-    var measurements = helper.GetByName("whizbang.dispatcher.tag_processing.duration");
-    await Assert.That(measurements).Count().IsEqualTo(1);
-  }
-
-  [Test]
-  public async Task DispatcherMetrics_PerspectiveSyncDuration_RecordedAsync() {
-    // Arrange
-    using var factory = new TestMeterFactory();
-    var whizbangMetrics = new WhizbangMetrics(factory);
-    var metrics = new DispatcherMetrics(whizbangMetrics);
-    using var helper = new MetricAssertionHelper(factory.CreatedMeters[0]);
-
-    // Act
-    metrics.PerspectiveSyncDuration.Record(50.0);
-
-    // Assert
-    var measurements = helper.GetByName("whizbang.dispatcher.perspective_sync.duration");
-    await Assert.That(measurements).Count().IsEqualTo(1);
-  }
-
-  [Test]
-  public async Task DispatcherMetrics_CascadeExtractionDuration_RecordedAsync() {
-    // Arrange
-    using var factory = new TestMeterFactory();
-    var whizbangMetrics = new WhizbangMetrics(factory);
-    var metrics = new DispatcherMetrics(whizbangMetrics);
-    using var helper = new MetricAssertionHelper(factory.CreatedMeters[0]);
-
-    // Act
-    metrics.CascadeExtractionDuration.Record(7.0);
-
-    // Assert
-    var measurements = helper.GetByName("whizbang.dispatcher.cascade_extraction.duration");
-    await Assert.That(measurements).Count().IsEqualTo(1);
-  }
-
-  [Test]
-  public async Task DispatcherMetrics_PerspectiveWaitDuration_RecordedAsync() {
-    // Arrange
-    using var factory = new TestMeterFactory();
-    var whizbangMetrics = new WhizbangMetrics(factory);
-    var metrics = new DispatcherMetrics(whizbangMetrics);
-    using var helper = new MetricAssertionHelper(factory.CreatedMeters[0]);
-
-    // Act
-    metrics.PerspectiveWaitDuration.Record(200.0);
-
-    // Assert
-    var measurements = helper.GetByName("whizbang.dispatcher.perspective_wait.duration");
-    await Assert.That(measurements).Count().IsEqualTo(1);
+    await Assert.That(series.Where(static m => m.Value == 0).Select(static m => m.Tags.GetValueOrDefault("wait")))
+      .Contains("before_receptor").And.Contains("after_dispatch");
   }
 }

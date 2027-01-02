@@ -1,6 +1,7 @@
 // Copyright (c) whizbang-lib contributors.
 // SPDX-License-Identifier: MIT
 
+using ECommerce.AppHost;
 #if AZURESERVICEBUS
 using Whizbang.Hosting.Azure.ServiceBus;
 #elif RABBITMQ
@@ -110,10 +111,13 @@ messagingInfra.WithQueueBinding("bff-inbox-queue", "inbox", "bff-service");
 #endif
 
 // Add all ECommerce services with infrastructure dependencies
+// WithTelemetryProfile passes the Telemetry settings to each service: the tracing profile (Default or Full) and,
+// when set, your own OTLP endpoint. See TelemetryProfile.cs.
 // IMPORTANT: Using --no-build to prevent concurrent rebuild conflicts on shared libraries (Whizbang.Core)
 // The preLaunchTask in VSCode builds all services once before launching Aspire
 var orderService = builder.AddDotnetProject("orderservice", "../ECommerce.OrderService.API/ECommerce.OrderService.API.csproj")
     .WithArgs("--no-build")
+    .WithTelemetryProfile(builder.Configuration)
     .WithReference(ordersDb, "db")
     .WithReference(messagingInfra)
     .WaitFor(ordersDb)
@@ -122,6 +126,7 @@ var orderService = builder.AddDotnetProject("orderservice", "../ECommerce.OrderS
 
 var inventoryWorker = builder.AddDotnetProject("inventoryworker", "../ECommerce.InventoryWorker/ECommerce.InventoryWorker.csproj")
     .WithArgs("--no-build")
+    .WithTelemetryProfile(builder.Configuration)
     .WithReference(inventoryDb, "db")
     .WithReference(messagingInfra)
     .WaitFor(inventoryDb)
@@ -129,6 +134,7 @@ var inventoryWorker = builder.AddDotnetProject("inventoryworker", "../ECommerce.
 
 var paymentWorker = builder.AddDotnetProject("paymentworker", "../ECommerce.PaymentWorker/ECommerce.PaymentWorker.csproj")
     .WithArgs("--no-build")
+    .WithTelemetryProfile(builder.Configuration)
     .WithReference(paymentDb, "db")
     .WithReference(messagingInfra)
     .WaitFor(paymentDb)
@@ -136,6 +142,7 @@ var paymentWorker = builder.AddDotnetProject("paymentworker", "../ECommerce.Paym
 
 var shippingWorker = builder.AddDotnetProject("shippingworker", "../ECommerce.ShippingWorker/ECommerce.ShippingWorker.csproj")
     .WithArgs("--no-build")
+    .WithTelemetryProfile(builder.Configuration)
     .WithReference(shippingDb, "db")
     .WithReference(messagingInfra)
     .WaitFor(shippingDb)
@@ -143,6 +150,7 @@ var shippingWorker = builder.AddDotnetProject("shippingworker", "../ECommerce.Sh
 
 var notificationWorker = builder.AddDotnetProject("notificationworker", "../ECommerce.NotificationWorker/ECommerce.NotificationWorker.csproj")
     .WithArgs("--no-build")
+    .WithTelemetryProfile(builder.Configuration)
     .WithReference(notificationDb, "db")
     .WithReference(messagingInfra)
     .WaitFor(notificationDb)
@@ -156,6 +164,7 @@ var angularApp = builder.AddJavaScriptApp("ui", "../ECommerce.UI", "start")
 
 var bffService = builder.AddDotnetProject("bff", "../ECommerce.BFF.API/ECommerce.BFF.API.csproj")
     .WithArgs("--no-build")
+    .WithTelemetryProfile(builder.Configuration)
     .WithReference(bffDb, "db")
     .WithReference(messagingInfra)
     .WithReference(angularApp)  // BFF can discover Angular URL for CORS

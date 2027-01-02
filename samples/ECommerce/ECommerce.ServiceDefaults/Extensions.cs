@@ -10,6 +10,8 @@ using Microsoft.Extensions.ServiceDiscovery;
 using OpenTelemetry;
 using OpenTelemetry.Metrics;
 using OpenTelemetry.Trace;
+using Whizbang.Core.Startup;
+using Whizbang.Observability.DependencyInjection;
 
 namespace Microsoft.Extensions.Hosting;
 
@@ -21,6 +23,8 @@ public static class Extensions {
     builder.ConfigureOpenTelemetry();
 
     builder.AddDefaultHealthChecks();
+
+    builder.AddTopologyManifestDump();
 
     builder.Services.AddServiceDiscovery();
 
@@ -53,7 +57,9 @@ public static class Extensions {
         .WithMetrics(metrics => {
           metrics.AddAspNetCoreInstrumentation()
                   .AddHttpClientInstrumentation()
-                  .AddRuntimeInstrumentation();
+                  .AddRuntimeInstrumentation()
+                  // Every Whizbang meter (dispatcher, transport, work coordinator, perspectives, dead letters, ...)
+                  .AddWhizbangInstrumentation();
         })
         .WithTracing(tracing => {
           tracing.AddAspNetCoreInstrumentation()
@@ -62,11 +68,9 @@ public static class Extensions {
                   //.AddGrpcClientInstrumentation()
 #pragma warning restore S125
                   .AddHttpClientInstrumentation()
-                  // Whizbang ActivitySources for distributed tracing
-                  .AddSource("Whizbang.Execution")   // Dispatch activities (parent spans)
-                  .AddSource("Whizbang.Tracing")     // Handler traces (child spans for [WhizbangTrace])
-                  .AddSource("Whizbang.Transport")   // Transport operations
-                  .AddSource("Whizbang.Hosting");    // Hosting/infrastructure operations
+                  // Every Whizbang ActivitySource. Which optional spans they emit is set by Whizbang:Tracing
+                  // (the AppHost's full-tracing launch profile turns them all on).
+                  .AddWhizbangInstrumentation();
         });
 
     builder._addOpenTelemetryExporters();
@@ -78,6 +82,7 @@ public static class Extensions {
     var useOtlpExporter = !string.IsNullOrWhiteSpace(builder.Configuration["OTEL_EXPORTER_OTLP_ENDPOINT"]);
 
     if (useOtlpExporter) {
+      // One exporter for all three signals: metrics, traces and the logs added above.
       builder.Services.AddOpenTelemetry().UseOtlpExporter();
     }
 
@@ -89,6 +94,18 @@ public static class Extensions {
     //       .UseAzureMonitor();
     //}
 #pragma warning restore S125
+
+    return builder;
+  }
+
+  /// <summary>
+  /// Writes the service's topology manifest to a file at startup when Telemetry:TopologyDumpDirectory is set.
+  /// Hosted with its start point, like every worker in a sample: it starts once the service accepts commands.
+  /// </summary>
+  public static IHostApplicationBuilder AddTopologyManifestDump(this IHostApplicationBuilder builder) {
+    if (!string.IsNullOrWhiteSpace(builder.Configuration[TopologyManifestDump.DIRECTORY_KEY])) {
+      builder.Services.AddWhizbangWorker<TopologyManifestDump>();
+    }
 
     return builder;
   }
