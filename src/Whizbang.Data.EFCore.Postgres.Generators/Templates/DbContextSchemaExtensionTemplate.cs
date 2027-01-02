@@ -39,9 +39,14 @@ public static class __DBCONTEXT_CLASS__SchemaExtensions {
   // #2619: the event types this host's perspectives fan out, read from its fan-out registry for the same pass. The step
   // writes each as a perspective association to the collective sink, and the hash covers them.
   private static readonly global::System.Threading.AsyncLocal<global::System.Collections.Generic.IReadOnlyList<string>?> _fanOutEventTypes = new();
+  // The message types renamed through their ledger, for the same pass: the step registers each under its former names
+  // too, and the hash covers them.
+  private static readonly global::System.Threading.AsyncLocal<global::System.Collections.Generic.IReadOnlyList<global::Whizbang.Core.Perspectives.RenamedMessageType>?> _renamedTypes = new();
   private static string _associationsHash =>
-    global::Whizbang.Core.Perspectives.CollectiveRoutingAssociations.AssociationsHash(
-      _perspectiveAssociationsHash, _collectiveEventTypes.Value, _fanOutEventTypes.Value);
+    global::Whizbang.Core.Perspectives.RenamedTypeAssociations.HashWithFormerNames(
+      global::Whizbang.Core.Perspectives.CollectiveRoutingAssociations.AssociationsHash(
+        _perspectiveAssociationsHash, _collectiveEventTypes.Value, _fanOutEventTypes.Value),
+      _renamedTypes.Value);
   private const string _associationsHashKey = "associations:__DBCONTEXT_CLASS__";
   /// <summary>
   /// Ensures Whizbang database schema is fully initialized for __DBCONTEXT_CLASS__.
@@ -175,6 +180,7 @@ public static class __DBCONTEXT_CLASS__SchemaExtensions {
       "__LIBRARY_VERSION__", _ledgerApplicationVersion.Value ?? Whizbang.Data.Postgres.SchemaLedgerVersion.UNKNOWN));
     _collectiveEventTypes.Value = Whizbang.Data.EFCore.Postgres.SchemaCollectiveHandlers.Resolve(dbContext, serviceProvider);
     _fanOutEventTypes.Value = Whizbang.Data.EFCore.Postgres.SchemaCollectiveHandlers.ResolveFanOutEventTypes(dbContext, serviceProvider);
+    _renamedTypes.Value = Whizbang.Data.EFCore.Postgres.SchemaCollectiveHandlers.ResolveRenamedTypes(dbContext, serviceProvider);
     var sw = global::System.Diagnostics.Stopwatch.StartNew();
     var migrationsApplied = 0;
     // #2596: whether this start's own pass applied anything, so the Converge stage runs its shared work again.
@@ -1082,6 +1088,7 @@ public static class __DBCONTEXT_CLASS__SchemaExtensions {
       this __DBCONTEXT_FQN__ dbContext, CancellationToken cancellationToken = default, IServiceProvider? serviceProvider = null) {
     _collectiveEventTypes.Value = Whizbang.Data.EFCore.Postgres.SchemaCollectiveHandlers.Resolve(dbContext, serviceProvider);
     _fanOutEventTypes.Value = Whizbang.Data.EFCore.Postgres.SchemaCollectiveHandlers.ResolveFanOutEventTypes(dbContext, serviceProvider);
+    _renamedTypes.Value = Whizbang.Data.EFCore.Postgres.SchemaCollectiveHandlers.ResolveRenamedTypes(dbContext, serviceProvider);
     await using var connectionScope = await Whizbang.Data.Postgres.CoordinatorConnectionScope.AcquireForEfCoreAsync(
       (Npgsql.NpgsqlConnection)dbContext.Database.GetDbConnection(), cancellationToken);
     var connection = connectionScope.Connection;
@@ -1132,9 +1139,11 @@ public static class __DBCONTEXT_CLASS__SchemaExtensions {
       content[$"perspective:{name}"] = _contentHash(sql);
     }
     // The hash the associations step records, over this host's collective handlers, without setting the pass's own.
-    var associations = global::Whizbang.Core.Perspectives.CollectiveRoutingAssociations.AssociationsHash(
-      _perspectiveAssociationsHash, Whizbang.Data.EFCore.Postgres.SchemaCollectiveHandlers.Resolve(dbContext, serviceProvider),
-      Whizbang.Data.EFCore.Postgres.SchemaCollectiveHandlers.ResolveFanOutEventTypes(dbContext, serviceProvider));
+    var associations = global::Whizbang.Core.Perspectives.RenamedTypeAssociations.HashWithFormerNames(
+      global::Whizbang.Core.Perspectives.CollectiveRoutingAssociations.AssociationsHash(
+        _perspectiveAssociationsHash, Whizbang.Data.EFCore.Postgres.SchemaCollectiveHandlers.Resolve(dbContext, serviceProvider),
+        Whizbang.Data.EFCore.Postgres.SchemaCollectiveHandlers.ResolveFanOutEventTypes(dbContext, serviceProvider)),
+      Whizbang.Data.EFCore.Postgres.SchemaCollectiveHandlers.ResolveRenamedTypes(dbContext, serviceProvider));
     if (associations.Length > 0) {
       content[_associationsHashKey] = associations;
     }

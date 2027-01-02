@@ -148,6 +148,7 @@ public static partial class AuditOutboxMessageBuilder {
     var auditEnvelope = new MessageEnvelope<JsonElement> {
       MessageId = MessageId.New(),
       Payload = auditJson,
+      Contract = MessageContracts.Registered.StampOf(typeof(EventAudited)),
       Hops = causationHops,
       DispatchContext = new MessageDispatchContext { Mode = DispatchModes.Outbox, Source = MessageSource.Outbox },
       // An audit record is written on the audit band, whatever number the audited event carried. It
@@ -169,7 +170,8 @@ public static partial class AuditOutboxMessageBuilder {
       Envelope = auditEnvelope,
       Metadata = new EnvelopeMetadata {
         MessageId = auditEnvelope.MessageId,
-        Hops = auditEnvelope.CopyHops()
+        Hops = auditEnvelope.CopyHops(),
+        Contract = auditEnvelope.Contract,
       },
 #pragma warning disable RS0030 // versioned on purpose: an envelope type a receiver resolves the envelope from (#2267)
       EnvelopeType = Whizbang.Core.Messaging.EnvelopeTypeNameHelper.Format(TypeNameFormatter.AssemblyQualifiedName(auditEventType)),

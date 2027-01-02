@@ -79,10 +79,13 @@ internal static class ReceivedInboxMessageBuilder {
       return declared;
     }
     // A type nobody here declares or consumes (a recovered dead letter): the perspective list, kept as a positive signal
-    // for hosts without the registry, then the payload's own marker.
+    // for hosts without the registry, then, for a payload that says nothing of itself, the type its name stands for
+    // (#3375), then the payload's own marker.
     var eventTypeProvider = scope.GetService<IEventTypeProvider>();
     return (eventTypeProvider is { IsAvailable: true }
         && EventTypeMatchingHelper.IsEventType(messageTypeName, eventTypeProvider.GetEventTypes()))
+      || (payload is JsonElement && StoredTypeResolver.IsEvent(messageTypeName))
+      || StoredTypeResolver.IsRepresentedAsEvent(messageTypeName)
       || payload is IEvent;
   }
 
@@ -111,6 +114,8 @@ internal static class ReceivedInboxMessageBuilder {
     }
     // The payload type, whichever form the row recorded it in: a broker import made before #934 recorded the envelope.
     var messageTypeName = EventTypeMatchingHelper.ExtractInnerPayloadTypeName(redelivery.MessageType);
+    // #3375: a dead letter can carry a name this process hasn't met.
+    LearnedMessageNames.Registered.Learn(messageTypeName, envelope.Contract);
     var row = Build(
       new ReceivedEnvelope(envelope, envelope, EnvelopeTypeNameHelper.Format(messageTypeName), messageTypeName,
         ClassifiesAsEvent(scope, messageTypeName, envelope.Payload)),
@@ -186,7 +191,9 @@ internal static class ReceivedInboxMessageBuilder {
         // #2124: and the group its producer stamped.
         SupersedingGroup = Lifecycle.SupersedingEvents.GroupOf(payload, messageTypeName),
         // #2850: the subjects of a protected event, read from its (never protected) subject id members.
-        SubjectIds = DataProtection.ProtectedTypes.SubjectIdsOf(payload, messageTypeName)
+        SubjectIds = DataProtection.ProtectedTypes.SubjectIdsOf(payload, messageTypeName),
+        // #3372: the version of the payload this row stores: the sender's when it is kept as sent, else this service's.
+        Contract = jsonEnvelope.Contract,
       },
       MessageType = messageTypeName,
       SourceServiceId = envelope.SourceServiceId,

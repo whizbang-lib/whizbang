@@ -355,6 +355,16 @@ public sealed class DeadLetterRecoveryOptions {
   /// </remarks>
   public int LoopBreakerCooldownMinutes { get; set; } = 60;
 
+  /// <summary>
+  /// Minutes a message can wait for a version this service doesn't have before the service's health is Degraded (#3375).
+  /// Default <c>1440</c>, a day. Set to 0 to never have it be.
+  /// </summary>
+  /// <remarks>
+  /// A wait is what a service deployed after its senders has by design, and it ends by itself with the deploy that brings the
+  /// version. One that goes on is a deploy that was forgotten, and the messages are not handled meanwhile.
+  /// </remarks>
+  public int WaitingForAVersionWarningMinutes { get; set; } = 1_440;
+
   private const string HOLD_FOR_REVIEW = "HoldForReview";
   private const string AGGRESSIVE_RETRY = "AggressiveRetry";
 
@@ -415,6 +425,9 @@ public sealed class DeadLetterRecoveryOptions {
     // held there; the first start of a later build replays it once (ReplayMissingRegistrationsAfterDeploy), and the worker
     // gives that replay its one attempt.
     [MessageFailureReason.SerializerRegistrationMissing] = new("HoldUntilDeploy", 0, TimeSpan.Zero, HoldForReviewAfterExhaustion: true),
+    // #3375: no retry of this build reads a version it doesn't have. The first start of a build that has it releases it, and
+    // the worker gives that its one attempt.
+    [MessageFailureReason.WrittenByALaterVersion] = new("HoldUntilRead", 0, TimeSpan.Zero, HoldForReviewAfterExhaustion: true),
   };
 }
 

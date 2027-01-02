@@ -287,7 +287,9 @@ public sealed partial class CoalesceShipWorker(
       InnerStreamVersions = [.. batch.Singles.Select(m => m.SourceStreamVersion)],
       // #2832: and each single's derivation fingerprint, read from its stored envelope, so its child is compared like a
       // direct delivery at every receiver: a repeat is silent, another emission under its id is refused.
-      InnerDerivationFingerprints = [.. batch.Singles.Select(m => m.Envelope.DerivationFingerprint)]
+      InnerDerivationFingerprints = [.. batch.Singles.Select(m => m.Envelope.DerivationFingerprint)],
+      // #3372: and the version each single's payload was written as.
+      InnerContracts = MessageContractStamp.ListOf(batch.Singles.Select(m => m.Envelope.Contract))
     };
   }
 
@@ -350,7 +352,8 @@ public sealed partial class CoalesceShipWorker(
       Envelope = serialized.JsonEnvelope,
       Metadata = new EnvelopeMetadata {
         MessageId = envelope.MessageId,
-        Hops = envelope.CopyHops()
+        Hops = envelope.CopyHops(),
+        Contract = serialized.JsonEnvelope.Contract,
       },
       EnvelopeType = serialized.EnvelopeType,
       StreamId = composite.StreamId,

@@ -42,9 +42,9 @@ public sealed class WorkerPipelineIdempotencyTests {
 
     var steps = services.Where(sd => sd.ServiceType == typeof(IStartupStep)).ToList();
 
-    await Assert.That(steps.Count).IsEqualTo(4)
-      .Because("Assess, Migrate, Rewrite and SubjectKeyStore are the framework's four steps; a second call must not "
-             + "add four more: that is the duplicate-name refusal that stopped hosts at startup");
+    await Assert.That(steps.Count).IsEqualTo(6)
+      .Because("Assess, Migrate, LearnedMessageNames, MessageContracts, Rewrite and SubjectKeyStore are the framework's six steps; a second call must not "
+             + "add six more: that is the duplicate-name refusal that stopped hosts at startup");
   }
 
   [Test]
@@ -65,7 +65,7 @@ public sealed class WorkerPipelineIdempotencyTests {
     var steps = provider.GetServices<IStartupStep>().ToList();
     var resolved = StartupStepOrderResolver.Resolve([.. steps.Select(s => s.Descriptor)]);
 
-    await Assert.That(resolved.Count).IsEqualTo(4)
+    await Assert.That(resolved.Count).IsEqualTo(6)
       .Because("this is the call StartupPipelineRunner makes on boot; if it throws here it throws "
              + "inside a BackgroundService and the default StopHost behavior takes the host down");
   }

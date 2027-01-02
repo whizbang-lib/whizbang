@@ -8,7 +8,9 @@ using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 using Whizbang.Core.Messaging;
 using Whizbang.Core.Observability;
+using Whizbang.Core.Perspectives;
 using Whizbang.Core.Routing;
+using Whizbang.Core.Serialization;
 using Whizbang.Core.Workers;
 
 namespace Whizbang.Core.Addressing;
@@ -132,6 +134,7 @@ internal sealed class ConsumerDirectory : IConsumerDirectory {
   private readonly AddressedDeliveryOptions _options;
   private readonly TimeProvider _time;
   private readonly IMessageTypeCatalog _catalog;
+  private readonly IReadOnlyList<RenamedMessageType> _formerNames;
   private readonly AddressedDeliveryMetrics _metrics;
   private readonly DateTimeOffset _startedAt;
   private readonly Lock _gate = new();
@@ -155,8 +158,11 @@ internal sealed class ConsumerDirectory : IConsumerDirectory {
     _options = options.Value;
     _time = timeProvider;
     _catalog = catalog;
+    // Of this build's own messages alone: what it reads of others' under another name, it doesn't send.
+    _formerNames = RenamedTypeAssociations.From(catalog, new MessageRepresentations());
     _metrics = metrics;
     _startedAt = timeProvider.GetUtcNow();
+    FormerNameWriting.Follow(this);
     metrics.Observe(() => (Volatile.Read(ref _snapshot).Entries.Count, State));
   }
 
@@ -179,6 +185,12 @@ internal sealed class ConsumerDirectory : IConsumerDirectory {
 
   /// <summary>Whether warm-up is over: the handshake timeout has passed since start, or every entry held at start (and
   /// still held) was heard since.</summary>
+  /// <summary>
+  /// Whether a service that reads what this one sends may be on an earlier version (#3375). True until the directory knows
+  /// every one of them.
+  /// </summary>
+  internal bool MayAReaderBeBehind => State != ConsumerDirectoryState.Settled || Volatile.Read(ref _snapshot).IsAnyBehind;
+
   private bool _warmUpEnded(DateTimeOffset now) {
     lock (_gate) {
       var ended = now - _startedAt >= _options.HandshakeTimeout
@@ -203,7 +215,7 @@ internal sealed class ConsumerDirectory : IConsumerDirectory {
       foreach (var entry in consumed) {
         _heardAt[entry.ServiceName] = now - entry.HeardAgo;
       }
-      Volatile.Write(ref _snapshot, Snapshot.Build(entries));
+      Volatile.Write(ref _snapshot, Snapshot.Build(entries, _formerNames));
       Volatile.Write(ref _loaded, true);
     }
     Changed?.Invoke();
@@ -295,7 +307,7 @@ internal sealed class ConsumerDirectory : IConsumerDirectory {
 
   /// <summary>One immutable view of the entries: recipients by type and by namespace, and the per-type stamp cache.</summary>
   private sealed class Snapshot {
-    public static readonly Snapshot Empty = Build([]);
+    public static readonly Snapshot Empty = Build([], []);
 
     private Snapshot(
         IReadOnlyList<ConsumerDirectoryEntry> entries, Dictionary<string, SortedSet<string>> typeRecipients,
@@ -309,13 +321,16 @@ internal sealed class ConsumerDirectory : IConsumerDirectory {
 
     public IReadOnlyList<ConsumerDirectoryEntry> Entries { get; }
 
+    /// <summary>Whether a service here may read an earlier version of something than this build sends.</summary>
+    public bool IsAnyBehind { get; private init; }
+
     public Dictionary<string, string> Hashes { get; } = new(StringComparer.Ordinal);
 
     public Dictionary<string, SortedSet<string>> TypeRecipients { get; }
 
     public ConcurrentDictionary<string, AddressedStamp> Cache { get; } = new(StringComparer.Ordinal);
 
-    public static Snapshot Build(IReadOnlyList<ConsumerDirectoryEntry> entries) {
+    public static Snapshot Build(IReadOnlyList<ConsumerDirectoryEntry> entries, IReadOnlyList<RenamedMessageType> formerNames) {
       var byType = new Dictionary<string, SortedSet<string>>(StringComparer.Ordinal);
       var byNamespace = new Dictionary<string, SortedSet<string>>(StringComparer.Ordinal);
       // Only what a service consumes addresses it; what it authors (#2059) never does.
@@ -327,22 +342,33 @@ internal sealed class ConsumerDirectory : IConsumerDirectory {
           _add(byNamespace, ns.ToLowerInvariant(), entry.ServiceName);
         }
       }
-      var snapshot = new Snapshot(entries, byType, byNamespace);
+      // #3375: a service not deployed since a message was renamed lists the name it had, and recognizes the new one by its key.
+      foreach (var (service, type) in formerNames.SelectMany(type => type.FormerNames
+          .SelectMany(former => _recipients(former, byType, byNamespace)).Select(service => (service, type.CurrentName))).ToList()) {
+        _add(byType, type, service);
+      }
+      // Here and not per message: what a service reads changes when it is deployed.
+      var snapshot = new Snapshot(entries, byType, byNamespace) {
+        IsAnyBehind = ReaderVersions.IsAnyBehind(entries, MessageContracts.Registered.PastTheFirst, formerNames),
+      };
       foreach (var entry in entries.Where(e => e.Kind == ConsumerDirectoryKinds.CONSUMED)) {
         snapshot.Hashes[CommandInboxNaming.NormalizeServiceName(entry.ServiceName)] = entry.KeepSetHash;
       }
       return snapshot;
     }
 
-    public IReadOnlyList<string> Recipients(string payloadTypeName) {
+    public IReadOnlyList<string> Recipients(string payloadTypeName) => [.. _recipients(payloadTypeName, TypeRecipients, _namespaceRecipients)];
+
+    private static SortedSet<string> _recipients(
+        string payloadTypeName, Dictionary<string, SortedSet<string>> types, Dictionary<string, SortedSet<string>> namespaces) {
       var recipients = new SortedSet<string>(StringComparer.Ordinal);
-      if (TypeRecipients.TryGetValue(payloadTypeName, out var byType)) {
+      if (types.TryGetValue(payloadTypeName, out var byType)) {
         recipients.UnionWith(byType);
       }
-      if (KeepSetEnumerator.NamespaceOf(payloadTypeName) is { } ns && _namespaceRecipients.TryGetValue(ns, out var byNamespace)) {
+      if (KeepSetEnumerator.NamespaceOf(payloadTypeName) is { } ns && namespaces.TryGetValue(ns, out var byNamespace)) {
         recipients.UnionWith(byNamespace);
       }
-      return [.. recipients];
+      return recipients;
     }
 
     private static void _add(Dictionary<string, SortedSet<string>> map, string key, string service) {

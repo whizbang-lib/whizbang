@@ -734,6 +734,32 @@ public class InboxDispatchWorkerGapTests {
     await Assert.That(store.Moves.Single().Reason).IsEqualTo(MessageFailureReason.CompositeExpansionFailure);
   }
 
+  /// <summary>
+  /// #3374: a child no local type can hold is this build's gap, and only that reason gets a dead letter replayed after a
+  /// deploy.
+  /// </summary>
+  [Test]
+  public async Task CompositeWithARefusedChild_DeadLettersAsThisBuildsGapAsync() {
+    var store = new CapturingDeadLetterStore();
+    await using var sp = new ServiceCollection()
+      .AddSingleton<IEnvelopeSerializer>(new RefusingSerializer())
+      .BuildServiceProvider();
+    var worker = _buildCompositeWorker(
+      sp, new FakeHandlerCommitChannel(), NullLogger<InboxDispatchWorker>.Instance, new OverCapComposite(1),
+      deadLetterStore: store,
+      generationProvider: new FakeGenerationProvider());
+
+    await worker.ProcessOneInnerAsync(_makeWork(), CancellationToken.None);
+
+    await Assert.That(store.Moves.Single().Reason).IsEqualTo(MessageFailureReason.SerializerRegistrationMissing);
+  }
+
+  private sealed class RefusingSerializer : IEnvelopeSerializer {
+    public SerializedEnvelope SerializeEnvelope<TMessage>(IMessageEnvelope<TMessage> envelope) =>
+      throw new MessageRepresentationRefusedException("Elsewhere.Refused, Elsewhere.Contracts", ["Mine (any version) requires Note"]);
+    public object DeserializeMessage(MessageEnvelope<JsonElement> jsonEnvelope, string messageTypeName) => throw new NotSupportedException();
+  }
+
   // ============================================================
   // Deserialize failure + discard-policy short-circuit
   // ============================================================

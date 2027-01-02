@@ -367,7 +367,8 @@ public class AddressedDeliveryHandshakeTests {
   public async Task Protocol_NegotiatesTheHighestCommonVersion_AndAMissingRangeReadsAsOneAsync() {
     await Assert.That(AddressedDeliveryProtocol.Negotiate(0, 0)).IsEqualTo(1);
     await Assert.That(AddressedDeliveryProtocol.Negotiate(1, 5)).IsEqualTo(AddressedDeliveryProtocol.MAX);
-    await Assert.That(AddressedDeliveryProtocol.Negotiate(2, 5)).IsEqualTo(0);
+    await Assert.That(AddressedDeliveryProtocol.Negotiate(1, 1)).IsEqualTo(1).Because("a service on an earlier release is still understood");
+    await Assert.That(AddressedDeliveryProtocol.Negotiate(AddressedDeliveryProtocol.MAX + 1, AddressedDeliveryProtocol.MAX + 4)).IsEqualTo(0);
     await Assert.That(AddressedDeliveryProtocol.Negotiate(3, 1)).IsEqualTo(0).Because("a reversed range is malformed");
   }
 

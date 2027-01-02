@@ -1,0 +1,28 @@
+{
+  "format": 1,
+  "message": "Whizbang.Sagas.SagaCancelAccepted",
+  "version": 1,
+  "type": "Whizbang.Sagas.SagaCancelAccepted",
+  "pinnedId": "41617afe-5ab2-4385-bdc3-84d98a30c7f0",
+  "kind": "event",
+  "reasons": [],
+  "fields": [
+    { "name": "IsClosed", "type": "bool", "required": true },
+    { "name": "SagaId", "type": "guid", "required": true },
+    { "name": "SagaName", "type": "string", "required": true },
+    { "name": "Status", "type": "{Whizbang.Sagas.SagaCancelStatus}", "required": true },
+    { "name": "StreamId", "type": "guid", "streamId": true }
+  ],
+  "types": [
+    {
+      "name": "Whizbang.Sagas.SagaCancelStatus",
+      "kind": "enum",
+      "members": [
+        "AlreadyCanceled=1",
+        "AlreadyFinal=2",
+        "Canceled=0"
+      ]
+    }
+  ],
+  "hash": "509706cd139e2b2c9055b63b591e34e7522a1b5e570b647520804660849562dc"
+}

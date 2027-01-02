@@ -3025,7 +3025,7 @@ public class EFCoreServiceRegistrationGenerator : IIncrementalGenerator {
         // Called through its class, fully qualified: the associations are generated into <assembly name>.Generated and
         // this extension into <context namespace>.Generated, so an unqualified extension call resolves only for a
         // context declared in the assembly-name namespace, and any other failed to compile (CS1061, #3105).
-        registerAssociationsCode = $"await global::{associationsNamespace}.EFCorePerspectiveAssociationExtensions.RegisterPerspectiveAssociationsAsync(dbContext, \"{dbContext.Schema}\", \"{assemblyName}\", logger, cancellationToken, _collectiveEventTypes.Value, _fanOutEventTypes.Value);";
+        registerAssociationsCode = $"await global::{associationsNamespace}.EFCorePerspectiveAssociationExtensions.RegisterPerspectiveAssociationsAsync(dbContext, \"{dbContext.Schema}\", \"{assemblyName}\", logger, cancellationToken, _collectiveEventTypes.Value, _fanOutEventTypes.Value, _renamedTypes.Value);";
         // Reference the AssociationsHash constant emitted by EFCorePerspectiveAssociationGenerator
         // in this same assembly. Using the generated const avoids recomputing the hash here.
         associationsHashExpr = $"global::{associationsNamespace}.EFCorePerspectiveAssociationExtensions.AssociationsHash";

@@ -5408,7 +5408,7 @@ public abstract partial class Dispatcher(
       // #2850: a protected payload is sealed under its keys, resolved (created on first use) before it is serialized.
       MessageEnvelope<JsonElement> jsonEnvelope;
       await using (var keys = await _protectedPayloads.AcquireForWriteAsync(eventData).ConfigureAwait(false)) {
-        using (keys.Enter()) {
+        using (keys.EnterForWrite()) {
           jsonEnvelope = _serializeToJsonEnvelope(eventData, eventType, messageId, _outboxCopyDispatchContext());
         }
       }
@@ -5469,9 +5469,8 @@ public abstract partial class Dispatcher(
   /// Serializes event data to a JsonElement envelope using the runtime type's JSON type info.
   /// </summary>
   private static MessageEnvelope<JsonElement> _serializeToJsonEnvelope(IMessage eventData, Type eventType, MessageId messageId, MessageDispatchContext dispatchContext) {
-    var typeNameForLookup = TypeNameFormatter.Format(eventType);   // the registry looks names up in the wire form (#2267)
     var combinedOptions = Serialization.JsonContextRegistry.CreateCombinedOptions();
-    var jsonTypeInfo = Serialization.JsonContextRegistry.GetTypeInfoByName(typeNameForLookup, combinedOptions)
+    var jsonTypeInfo = Messaging.StoredTypeResolver.TypeInfoOf(eventType, combinedOptions)
       ?? throw new InvalidOperationException(
         $"No JSON type info found for {TypeNameFormatter.DisplayName(eventType)}. Ensure the type is registered in a JsonSerializerContext.");
 
@@ -5484,6 +5483,8 @@ public abstract partial class Dispatcher(
       DispatchContext = dispatchContext,
       // #2832: the fingerprint of the inputs the id was derived from, as EnvelopeSerializer stamps it on the typed path.
       DerivationFingerprint = DerivationFingerprints.Of(eventData, messageId.Value),
+      // #3372: and the version the payload was just written as.
+      Contract = MessageContracts.Registered.StampOf(eventData),
     };
   }
 
@@ -5574,7 +5575,8 @@ public abstract partial class Dispatcher(
         SupersedingKey = Whizbang.Core.Lifecycle.SupersedingEvents.KeyOf(eventData),
         SupersedingGroup = Whizbang.Core.Lifecycle.SupersedingEvents.GroupOf(eventData),
         // #2850: the subjects a protected event's values belong to, which the emit chain copies to the row.
-        SubjectIds = Whizbang.Core.DataProtection.ProtectedTypes.SubjectIdsOf(eventData)
+        SubjectIds = Whizbang.Core.DataProtection.ProtectedTypes.SubjectIdsOf(eventData),
+        Contract = jsonEnvelope.Contract,
       },
 #pragma warning disable RS0030 // versioned on purpose: an envelope type a receiver resolves the envelope from (#2267)
       EnvelopeType = Whizbang.Core.Messaging.EnvelopeTypeNameHelper.Format(TypeNameFormatter.AssemblyQualifiedName(eventType)),
@@ -6972,7 +6974,8 @@ public abstract partial class Dispatcher(
         SupersedingKey = Whizbang.Core.Lifecycle.SupersedingEvents.KeyOf(payload),
         SupersedingGroup = Whizbang.Core.Lifecycle.SupersedingEvents.GroupOf(payload),
         // #2850: the subjects a protected event's values belong to, which the emit chain copies to the row.
-        SubjectIds = Whizbang.Core.DataProtection.ProtectedTypes.SubjectIdsOf(payload)
+        SubjectIds = Whizbang.Core.DataProtection.ProtectedTypes.SubjectIdsOf(payload),
+        Contract = serialized.JsonEnvelope.Contract,
       },
       EnvelopeType = serialized.EnvelopeType,
       StreamId = streamId,

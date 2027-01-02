@@ -1,0 +1,32 @@
+{
+  "format": 1,
+  "message": "Whizbang.Core.Addressing.AddressedDeliveryKeepSet",
+  "version": 1,
+  "type": "Whizbang.Core.Addressing.AddressedDeliveryKeepSet",
+  "pinnedId": "edaeda67-f8af-446f-bcad-efb906627640",
+  "kind": "event",
+  "reasons": [],
+  "fields": [
+    { "name": "KeepSet", "type": "{Whizbang.Core.Addressing.AddressedKeepSet}", "required": true },
+    { "name": "ProtocolMax", "type": "int" },
+    { "name": "ProtocolMin", "type": "int" },
+    { "name": "Recipient", "type": "string", "nullable": true },
+    { "name": "Sender", "type": "string", "required": true },
+    { "name": "StreamId", "type": "guid", "required": true, "streamId": true }
+  ],
+  "types": [
+    {
+      "name": "Whizbang.Core.Addressing.AddressedKeepSet",
+      "kind": "object",
+      "fields": [
+        { "name": "Complete", "type": "bool" },
+        { "name": "Generation", "type": "long", "required": true },
+        { "name": "Hash", "type": "string", "required": true },
+        { "name": "Kind", "type": "string", "default": "\"consumed\"" },
+        { "name": "Namespaces", "type": "list<string>", "default": "[]" },
+        { "name": "Types", "type": "list<string>", "default": "[]" }
+      ]
+    }
+  ],
+  "hash": "d375969a1a3066fe5c429913029445a309123dd0f8a235e8b96f15d25b07f82b"
+}

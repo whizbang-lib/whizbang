@@ -168,7 +168,7 @@ public sealed class EFCoreEventStore<TDbContext>(
     string eventDataJson;
     // #2850: a protected payload is sealed under its keys, resolved before it is serialized.
     await using (var keys = await _protectedPayloads.AcquireForWriteAsync(envelope.Payload, cancellationToken).ConfigureAwait(false)) {
-      using (keys.Enter()) {
+      using (keys.EnterForWrite()) {
         eventDataJson = JsonSerializer.Serialize(envelope.Payload, typeInfo);
       }
     }
@@ -260,6 +260,9 @@ public sealed class EFCoreEventStore<TDbContext>(
       if (record.EventData is null || record.Metadata is null) {
         continue;   // reaped ephemeral body — consumed, snapshot-covered history
       }
+      if (!EventTypeMatchingHelper.IsReadAs<TMessage>(record.EventType, record.EventData.Value, record.Metadata.Contract, _jsonOptions, _protectedPayloads)) {
+        continue;   // another type's event in the same stream
+      }
       // Deserialize the event payload using JsonTypeInfo for AOT compatibility
       var eventData = (TMessage)_deserializePayload(record, record.EventData.Value, typeof(TMessage));
 
@@ -271,6 +274,7 @@ public sealed class EFCoreEventStore<TDbContext>(
       var envelope = new MessageEnvelope<TMessage> {
         MessageId = MessageId.From(record.Id),
         Payload = eventData,
+        Contract = record.Metadata.Contract,
         Hops = hops,
         DispatchContext = record.Metadata.DispatchContext ?? new MessageDispatchContext { Mode = DispatchModes.Outbox, Source = MessageSource.Local },
         // #1738: every read carries the stream version, which is how the archive seam sees a gap at the start of a stream
@@ -306,6 +310,9 @@ public sealed class EFCoreEventStore<TDbContext>(
       if (record.EventData is null || record.Metadata is null) {
         continue;   // reaped ephemeral body — consumed, snapshot-covered history
       }
+      if (!EventTypeMatchingHelper.IsReadAs<TMessage>(record.EventType, record.EventData.Value, record.Metadata.Contract, _jsonOptions, _protectedPayloads)) {
+        continue;   // another type's event in the same stream
+      }
       // Deserialize the event payload using JsonTypeInfo for AOT compatibility
       var eventData = (TMessage)_deserializePayload(record, record.EventData.Value, typeof(TMessage));
 
@@ -317,6 +324,7 @@ public sealed class EFCoreEventStore<TDbContext>(
       var envelope = new MessageEnvelope<TMessage> {
         MessageId = MessageId.From(record.Id),
         Payload = eventData,
+        Contract = record.Metadata.Contract,
         Hops = hops,
         DispatchContext = record.Metadata.DispatchContext ?? new MessageDispatchContext { Mode = DispatchModes.Outbox, Source = MessageSource.Local },
         // #1738: every read carries the stream version, which is how the archive seam sees a gap at the start of a stream
@@ -682,11 +690,12 @@ public sealed class EFCoreEventStore<TDbContext>(
   /// </summary>
   private MessageEnvelope<IEvent>? _envelopeOf(EventRow record, Dictionary<string, Type> typeMap) {
     // Look up the concrete type from the EventType column (canonical resolver, skip unknowns)
-    if (!EventTypeMatchingHelper.TryResolveType(typeMap, record.EventType, out var concreteType)) {
-      return null;
-    }
     if (record.EventData is null || record.Metadata is null) {
       return null;   // reaped ephemeral body, consumed, snapshot-covered history
+    }
+    if (!EventTypeMatchingHelper.TryResolveReadType(
+        typeMap, record.EventType, record.EventData.Value, record.Metadata.Contract, _jsonOptions, _protectedPayloads, out var concreteType)) {
+      return null;
     }
 
     // Deserialize the event payload to the concrete type
@@ -702,6 +711,7 @@ public sealed class EFCoreEventStore<TDbContext>(
     var envelope = new MessageEnvelope<IEvent> {
       MessageId = EnvelopeMetadata.MessageIdOf(record.Metadata, record.Id),
       Payload = (IEvent)eventData,
+      Contract = record.Metadata.Contract,
       Hops = hops,
       DispatchContext = record.Metadata.DispatchContext ?? new MessageDispatchContext { Mode = DispatchModes.Outbox, Source = MessageSource.Local },
       LocalCommitSequence = record.CommitSequence,
@@ -748,6 +758,9 @@ public sealed class EFCoreEventStore<TDbContext>(
       if (record.EventData is null || record.Metadata is null) {
         continue;   // reaped ephemeral body — consumed, snapshot-covered history
       }
+      if (!EventTypeMatchingHelper.IsReadAs<TMessage>(record.EventType, record.EventData.Value, record.Metadata.Contract, _jsonOptions, _protectedPayloads)) {
+        continue;   // another type's event in the same stream
+      }
       var eventData = (TMessage)_deserializePayload(record, record.EventData.Value, typeof(TMessage));
 
       var hops = _restoreScopeInHops(record.Metadata, record.Scope);
@@ -755,6 +768,7 @@ public sealed class EFCoreEventStore<TDbContext>(
       envelopes.Add(new MessageEnvelope<TMessage> {
         MessageId = EnvelopeMetadata.MessageIdOf(record.Metadata, record.Id),
         Payload = eventData,
+        Contract = record.Metadata.Contract,
         Hops = hops,
         DispatchContext = record.Metadata.DispatchContext ?? new MessageDispatchContext { Mode = DispatchModes.Outbox, Source = MessageSource.Local },
         LocalStreamVersion = record.Version,  // #1738: see ReadAsync
@@ -805,11 +819,12 @@ public sealed class EFCoreEventStore<TDbContext>(
 
     foreach (var record in records) {
       // Skip events that aren't in the perspective's list
-      if (!EventTypeMatchingHelper.TryResolveType(typeLookup, record.EventType, out var concreteType)) {
-        continue;
-      }
       if (record.EventData is null || record.Metadata is null) {
         continue;   // reaped ephemeral body — consumed, snapshot-covered history
+      }
+      if (!EventTypeMatchingHelper.TryResolveReadType(
+          typeLookup, record.EventType, record.EventData.Value, record.Metadata.Contract, _jsonOptions, _protectedPayloads, out var concreteType)) {
+        continue;
       }
 
       var eventData = _deserializePayload(record, record.EventData.Value, concreteType);
@@ -819,6 +834,7 @@ public sealed class EFCoreEventStore<TDbContext>(
       envelopes.Add(new MessageEnvelope<IEvent> {
         MessageId = EnvelopeMetadata.MessageIdOf(record.Metadata, record.Id),
         Payload = (IEvent)eventData,
+        Contract = record.Metadata.Contract,
         Hops = hops,
         DispatchContext = record.Metadata.DispatchContext ?? new MessageDispatchContext { Mode = DispatchModes.Outbox, Source = MessageSource.Local },
         LocalStreamVersion = record.Version,  // #1738: see ReadAsync
@@ -945,6 +961,9 @@ public sealed class EFCoreEventStore<TDbContext>(
       MessageEnvelope<IEvent>? envelope;
       try {
         envelope = _tryBuildEnvelopeFromStreamEvent(raw, typeMap);
+      } catch (MessageRepresentationRefusedException) {
+        // Left out, it would look like an event another local type reads, which the drain completes (#3374).
+        throw;
       } catch (Exception ex) {
         // A stored event failed to deserialize — corrupt data, a schema/type mismatch, or a
         // polymorphic payload whose "$type" was reordered out of first position by jsonb (see
@@ -981,7 +1000,7 @@ public sealed class EFCoreEventStore<TDbContext>(
   private MessageEnvelope<IEvent>? _tryBuildEnvelopeFromStreamEvent(
       StreamEventData raw,
       Dictionary<string, Type> typeMap) {
-    if (!EventTypeMatchingHelper.TryResolveType(typeMap, raw.EventType, out var concreteType)) {
+    if (!EventTypeMatchingHelper.TryResolveReadType(typeMap, raw.EventType, raw.EventData, MessageContractStamp.InText(raw.Metadata), _jsonOptions, _protectedPayloads, out var concreteType)) {
       return null;
     }
 
@@ -1006,6 +1025,7 @@ public sealed class EFCoreEventStore<TDbContext>(
     return new MessageEnvelope<IEvent> {
       MessageId = EnvelopeMetadata.MessageIdOf(metadata, raw.EventId),
       Payload = (IEvent)eventData,
+      Contract = metadata?.Contract,
       Hops = hops,
       DispatchContext = metadata?.DispatchContext ?? new MessageDispatchContext { Mode = DispatchModes.Outbox, Source = MessageSource.Local },
       // Drain-mode parity with ReadPolymorphicAsync — carry the local commit_sequence stamp

@@ -18,6 +18,8 @@
     <ProjectReference Include="../../src/Whizbang.Core/Whizbang.Core.csproj" />
     <ProjectReference Include="../../src/Whizbang.Data.Postgres/Whizbang.Data.Postgres.csproj" />
     <ProjectReference Include="../../src/Whizbang.Testing/Whizbang.Testing.csproj" />
+    <!-- Run as the process it is, by the message contract lock tests. -->
+    <ProjectReference Include="../../tools/Whizbang.CLI/Whizbang.CLI.csproj" />
     <!-- Source Generator reference -->
     <ProjectReference Include="../../src/Whizbang.Generators/Whizbang.Generators.csproj" OutputItemType="Analyzer" ReferenceOutputAssembly="false" />
   </ItemGroup>
@@ -42,5 +44,14 @@
       <_IndependentDeployHostFile Include="%(IndependentDeployHost.RootDir)%(IndependentDeployHost.Directory)**/*" Exclude="%(IndependentDeployHost.RootDir)%(IndependentDeployHost.Directory)**/*.xml" DeployedBuild="%(IndependentDeployHost.DeployedBuild)" />
     </ItemGroup>
     <Copy SourceFiles="@(_IndependentDeployHostFile)" DestinationFolder="$(OutDir)independent-deploy/%(_IndependentDeployHostFile.DeployedBuild)/%(_IndependentDeployHostFile.RecursiveDir)" SkipUnchangedFiles="true" />
+  </Target>
+  <!-- The message contract lock tests (#3372) build real projects with the generators package's own analyzer and build files,
+       placed beside the tests for the same reason as the hosts above. -->
+  <Target Name="PlaceContractLockBuildFiles" AfterTargets="CopyFilesToOutputDirectory">
+    <ItemGroup>
+      <_ContractLockBuildFile Include="@(Analyzer)" Condition="'%(Filename)' == 'Whizbang.Generators'" />
+      <_ContractLockBuildFile Include="$(MSBuildThisFileDirectory)../../src/Whizbang.Generators/build/*" />
+    </ItemGroup>
+    <Copy SourceFiles="@(_ContractLockBuildFile)" DestinationFolder="$(OutDir)contract-locks" SkipUnchangedFiles="true" />
   </Target>
 </Project>

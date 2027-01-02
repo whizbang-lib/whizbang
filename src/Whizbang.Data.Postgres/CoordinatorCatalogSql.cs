@@ -226,7 +226,7 @@ internal static class CoordinatorCatalogSql {
   }
 
   /// <summary>
-  /// Finishes a flagged rewind whose replay found nothing to apply (<c>wh_settle_empty_rewind</c>, migration 1881, #3464):
+  /// Finishes a flagged rewind whose replay found nothing to apply (<c>wh_settle_empty_rewind</c>, migrations 1881 and 2003, #3464):
   /// its flag cleared and its rows completed together. False when the store holds something for the perspective after all,
   /// or a newer flag, and then nothing is written.
   /// </summary>
@@ -235,12 +235,51 @@ internal static class CoordinatorCatalogSql {
   /// <tests>tests/Whizbang.Data.Dapper.Postgres.Tests/DapperLifecycleAndCatalogTests.cs:AnEmptyRewind_IsSettledWithItsRow_AndNotTwiceUnderAnOldGenerationAsync</tests>
   internal static async Task<bool> SettleEmptyRewindAsync(
       DbCommand cmd, string prefix, EmptyRewind rewind, CancellationToken cancellationToken) {
-    cmd.CommandText = $"SELECT {prefix}wh_settle_empty_rewind(@stream_id, @perspective_name, @trigger_event_id, @event_work_ids, @generation)";
+    cmd.CommandText = $"SELECT {prefix}wh_settle_empty_rewind(@stream_id, @perspective_name, @trigger_event_id, @event_work_ids, @generation, @read_as_another, @read_through)";
     cmd.Parameters.Add(new NpgsqlParameter("stream_id", NpgsqlDbType.Uuid) { Value = rewind.StreamId });
     cmd.Parameters.Add(new NpgsqlParameter("perspective_name", NpgsqlDbType.Text) { Value = rewind.PerspectiveName });
     cmd.Parameters.Add(new NpgsqlParameter("trigger_event_id", NpgsqlDbType.Uuid) { Value = rewind.TriggerEventId });
     cmd.Parameters.Add(new NpgsqlParameter("event_work_ids", NpgsqlDbType.Array | NpgsqlDbType.Uuid) { Value = rewind.EventWorkIds.ToArray() });
     cmd.Parameters.Add(new NpgsqlParameter("generation", NpgsqlDbType.Bigint) { Value = (object?)rewind.Generation ?? DBNull.Value });
+    cmd.Parameters.Add(new NpgsqlParameter("read_as_another", NpgsqlDbType.Array | NpgsqlDbType.Text) { Value = rewind.ReadAsAnother.ToArray() });
+    cmd.Parameters.Add(new NpgsqlParameter("read_through", NpgsqlDbType.Bigint) { Value = (object?)rewind.ReadThroughVersion ?? DBNull.Value });
+    // The function returns exactly one boolean.
+    return (bool)(await cmd.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false))!;
+  }
+
+  /// <summary>Keeps names other services gave messages of this one (<c>wh_keep_learned_message_names</c>, migration 2004, #3375).</summary>
+  /// <docs>fundamentals/events/message-contract-versions</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/LearnedMessageNamesSqlTests.cs</tests>
+  internal static async Task<int> KeepLearnedMessageNamesAsync(
+      DbCommand cmd, string prefix, IReadOnlyCollection<LearnedMessageName> names, CancellationToken cancellationToken) {
+    cmd.CommandText = $"SELECT {prefix}wh_keep_learned_message_names(@names, @keys, @current_names)";
+    cmd.Parameters.Add(new NpgsqlParameter(nameof(names), NpgsqlDbType.Array | NpgsqlDbType.Text) { Value = names.Select(static n => n.Name).ToArray() });
+    cmd.Parameters.Add(new NpgsqlParameter("keys", NpgsqlDbType.Array | NpgsqlDbType.Text) { Value = names.Select(static n => n.Key).ToArray() });
+    cmd.Parameters.Add(new NpgsqlParameter("current_names", NpgsqlDbType.Array | NpgsqlDbType.Text) { Value = names.Select(static n => n.CurrentName).ToArray() });
+    return await cmd.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+  }
+
+  /// <summary>The names <see cref="KeepLearnedMessageNamesAsync"/> kept, in order.</summary>
+  /// <docs>fundamentals/events/message-contract-versions</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/LearnedMessageNamesSqlTests.cs</tests>
+  internal static async Task<IReadOnlyList<LearnedMessageName>> LearnedMessageNamesAsync(DbCommand cmd, string prefix, CancellationToken cancellationToken) {
+    cmd.CommandText = $"SELECT name, message_key, current_name FROM {prefix}wh_learned_message_names ORDER BY name";
+    var names = new List<LearnedMessageName>();
+    await using var reader = await cmd.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+    while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false)) {
+      names.Add(new(reader.GetString(0), reader.GetString(1), reader.GetString(2)));
+    }
+    return names;
+  }
+
+  /// <summary>Records which message contracts an instance has (<c>wh_record_message_contracts</c>, migration 2005, #3375).</summary>
+  /// <docs>operations/startup/rolling-upgrades#the-same-message-contracts</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/UpgradeStandDownE2ETests.cs</tests>
+  internal static async Task<bool> RecordMessageContractsAsync(
+      DbCommand cmd, string prefix, Guid instanceId, string? fingerprint, CancellationToken cancellationToken) {
+    cmd.CommandText = $"SELECT {prefix}wh_record_message_contracts(@instance_id, @message_contracts)";
+    cmd.Parameters.Add(new NpgsqlParameter("instance_id", NpgsqlDbType.Uuid) { Value = instanceId });
+    cmd.Parameters.Add(new NpgsqlParameter("message_contracts", NpgsqlDbType.Text) { Value = (object?)fingerprint ?? DBNull.Value });
     // The function returns exactly one boolean.
     return (bool)(await cmd.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false))!;
   }

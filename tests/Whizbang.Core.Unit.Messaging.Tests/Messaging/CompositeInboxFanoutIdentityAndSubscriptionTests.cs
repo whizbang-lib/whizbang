@@ -127,6 +127,31 @@ public class CompositeInboxFanoutIdentityAndSubscriptionTests {
     await Assert.That(first.Children[0].MessageId).IsNotEqualTo(first.Children[1].MessageId);
   }
 
+  /// <summary>
+  /// #3375: an origin that renamed an event redelivers it under the new name. It is kept as the event it is here, and one
+  /// under another message's name holds the bundle, which a later build reads whole.
+  /// </summary>
+  [Test]
+  public async Task TryExpand_ARedeliveredEventItsOriginRenamed_IsTheOneItsKeyNamesAsync() {
+    Whizbang.Core.Messaging.MessageContracts.Registered.RegisterKey(typeof(FakeRowAdded), "fanout/added");
+    Whizbang.Core.Messaging.MessageContracts.Registered.RegisterKey(typeof(RowRemoved), "fanout/removed");
+    Whizbang.Core.Serialization.JsonContextRegistry.RegisterTypeName(TypeNameFormatter.Format(typeof(RowRemoved)), typeof(RowRemoved),
+      Whizbang.Core.Serialization.JsonContextRegistry.CreateCombinedOptions().TypeInfoResolver!);
+    var name = $"Shop.Rows.Renamed{Guid.CreateVersion7():N}, Shop.Contracts";
+    CompositeInboxFanout.FanoutResult expand(string typeName) => CompositeInboxFanout.TryExpand(new RedeliveryComposite {
+      StreamId = Guid.CreateVersion7(),
+      InnerPayloads = [JsonElement.Parse("{}")],
+      InnerTypeNames = [typeName],
+      InnerEventIds = [Guid.CreateVersion7()],
+      InnerContracts = [new MessageContractStamp { Key = "fanout/added", Version = 1 }],
+    }, _source(Guid.CreateVersion7()), _scope(), hasConsumer: t => StoredTypeResolver.TryResolve(t, out _));
+
+    await Assert.That(expand(name).Children.Single().MessageType).IsEqualTo(name);
+    var swapped = expand(TypeNameFormatter.Format(typeof(RowRemoved)));
+    await Assert.That(swapped.Outcome).IsEqualTo(CompositeInboxFanout.FanoutOutcome.Refused);
+    await Assert.That(swapped.Children).IsEmpty();
+  }
+
   [Test]
   public async Task TryExpand_IdentityPreservingComposite_KeepsTheCallersIdsAsync() {
     var streamId = Guid.CreateVersion7();

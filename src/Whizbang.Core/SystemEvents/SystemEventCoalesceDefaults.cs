@@ -76,7 +76,9 @@ public static class SystemEventCoalesceDefaults {
       // identity instead of collapsing every child onto one stream. A record's own stream is its id, not the
       // ledger it travels on: the receiver keys each stored row by the stream its child lands on, so
       // restoring children onto the shared ledger would fold a tenant's whole trail into one row.
-      InnerStreamIds = [.. batch.Singles.Select(_recordStreamOf)]
+      InnerStreamIds = [.. batch.Singles.Select(_recordStreamOf)],
+      // #3372: the version each record's payload was written as.
+      InnerContracts = Observability.MessageContractStamp.ListOf(batch.Singles.Select(m => m.Envelope.Contract))
     };
   }
 

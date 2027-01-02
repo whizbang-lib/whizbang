@@ -1,0 +1,23 @@
+{
+  "format": 1,
+  "message": "Whizbang.Sagas.SagaReclaimDueEvent",
+  "version": 1,
+  "type": "Whizbang.Sagas.SagaReclaimDueEvent",
+  "pinnedId": "f85a2e45-24cf-4d3f-97b0-1e0525272d13",
+  "kind": "event",
+  "reasons": [],
+  "fields": [
+    { "name": "Attempt", "type": "int" },
+    { "name": "CausationId", "type": "guid", "nullable": true },
+    { "name": "ClosedAt", "type": "datetimeoffset" },
+    { "name": "CorrelationId", "type": "guid", "nullable": true },
+    { "name": "EntityId", "type": "guid" },
+    { "name": "MessageId", "type": "guid", "default": "TrackedGuid . New ( )" },
+    { "name": "OccurredAt", "type": "datetimeoffset", "default": "DateTimeOffset . UtcNow" },
+    { "name": "OperationName", "type": "string", "nullable": true },
+    { "name": "SagaName", "type": "string", "default": "\"\"" },
+    { "name": "StreamId", "type": "guid", "streamId": true }
+  ],
+  "types": [],
+  "hash": "5b1b099058555887f9e1f55c79170ad996f65adab82023c0618e563c36f0319b"
+}

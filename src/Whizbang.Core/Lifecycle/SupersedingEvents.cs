@@ -251,7 +251,8 @@ public static class SupersedingEvents {
       .Where(property => string.Equals(property.Name, name, comparison))
       .Select(property => (JsonValueKind?)property.Value.ValueKind)
       .FirstOrDefault();
-    return kind is null or JsonValueKind.Null;
+    return kind is null or JsonValueKind.Null
+      && !(FormerMemberNames.TryGetProperty(registration.EventType, payload, name, out var value) && value.ValueKind != JsonValueKind.Null);
   }
 
   private static string? _jsonNameOf(Registration registration, JsonTypeInfo typeInfo) =>

@@ -128,7 +128,9 @@ internal static class ArchivedStreamHistorySql {
   internal static bool AnyHandledOrArchived(IEnumerable<string?> storedTypes, IReadOnlyList<Type> eventTypes) {
     var lookup = global::Whizbang.Core.Messaging.EventTypeMatchingHelper.BuildTypeLookup(eventTypes);
     foreach (var stored in storedTypes) {
-      if (stored is null || global::Whizbang.Core.Messaging.EventTypeMatchingHelper.TryResolveType(lookup, stored, out _)) {
+      if (stored is null
+          || global::Whizbang.Core.Messaging.EventTypeMatchingHelper.TryResolveType(lookup, stored, out _)
+          || global::Whizbang.Core.Messaging.RepresentedMessageReader.IsRepresentedAmong(lookup, stored)) {
         return true;
       }
     }

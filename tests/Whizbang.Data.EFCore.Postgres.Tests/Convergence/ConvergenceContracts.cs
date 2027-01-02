@@ -50,6 +50,25 @@ public sealed record ItemSettingChanged : IEvent {
   public string Value { get; init; } = "";
 }
 
+/// <summary>An entry whose type was renamed after a history of it was stored: older events keep the name they were stored under.</summary>
+public sealed record EntryRenamed : IEvent {
+  /// <summary>The entry, which is the stream.</summary>
+  [StreamId]
+  public Guid EntryId { get; init; }
+
+  /// <summary>Where the entry falls in its stream.</summary>
+  public int Sequence { get; init; }
+}
+
+/// <summary>
+/// <see cref="EntryRenamed"/> as the origin calls it since. No event here, so that nothing knows the name until a scenario deploys
+/// it; each scenario has one of its own, because a process knows a name from then on.
+/// </summary>
+public sealed record EntryFiled;
+
+/// <summary>The same, for the scenario that asks before it is deployed.</summary>
+public sealed record EntryFiledWhileBehind;
+
 /// <summary>How a scenario writes one of the contracts.</summary>
 internal static class ConvergenceEmit {
   private static readonly JsonSerializerOptions _json = new(JsonSerializerDefaults.Web);

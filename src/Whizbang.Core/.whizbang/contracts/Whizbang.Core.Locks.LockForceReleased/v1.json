@@ -1,0 +1,21 @@
+{
+  "format": 1,
+  "message": "Whizbang.Core.Locks.LockForceReleased",
+  "version": 1,
+  "type": "Whizbang.Core.Locks.LockForceReleased",
+  "pinnedId": "1f5c8b3e-9a27-4d61-b7e0-4d2c9e6a8f13",
+  "kind": "event",
+  "reasons": [],
+  "fields": [
+    { "name": "Actor", "type": "string", "required": true },
+    { "name": "Key", "type": "string", "required": true },
+    { "name": "LockName", "type": "string", "required": true },
+    { "name": "OperationId", "type": "guid", "nullable": true },
+    { "name": "Reason", "type": "string", "required": true },
+    { "name": "ScopeKey", "type": "string", "required": true },
+    { "name": "StreamId", "type": "guid", "required": true, "streamId": true },
+    { "name": "Token", "type": "long", "required": true }
+  ],
+  "types": [],
+  "hash": "f277b24a32549e4746398cb604a54ecb2b0f4277af440f25c0a7ac995225cc49"
+}

@@ -83,6 +83,22 @@ public sealed class DeadLetterRecoveryWorkerBranchCoverageTests {
       .Because("an options wrapper with no value is as unusable as no wrapper, and must be refused the same way");
   }
 
+  /// <summary>#3375: each scan says what waits for a version, for the health of the service, and that nothing does any more.</summary>
+  [Test]
+  public async Task AScan_SaysWhatWaitsForAVersion_AndWhenNothingDoesAsync() {
+    var state = new Whizbang.Core.Health.WaitingForAVersionState();
+    var waiting = new MessagesWaitingForAVersion(2, DateTimeOffset.UnixEpoch, "Shop.Orders.OrderPlaced, Shop.Contracts");
+    var svc = new ScriptedRecoveryService { WaitingForAVersion = waiting };
+    var rig = _build(_options(), svc, waitingForAVersion: state);
+
+    await rig.Worker.ScanOnceAsync(CancellationToken.None);
+    await Assert.That(state.Waiting).IsEqualTo(waiting);
+
+    svc.WaitingForAVersion = null;
+    await rig.Worker.ScanOnceAsync(CancellationToken.None);
+    await Assert.That(state.Waiting).IsNull();
+  }
+
   // ==========================================================================
   // Metric emissions with a sink wired
   // ==========================================================================
@@ -525,6 +541,8 @@ public sealed class DeadLetterRecoveryWorkerBranchCoverageTests {
     public int RecordStacksCalls => Volatile.Read(ref _recordStacksCalls);
     public int PruneReturn { get; set; }
     public ServiceBacklog? Backlog { get; set; }
+    public MessagesWaitingForAVersion? WaitingForAVersion { get; set; }
+    public Task<MessagesWaitingForAVersion?> GetWaitingForAVersionAsync(CancellationToken ct = default) => Task.FromResult(WaitingForAVersion);
 
     /// <summary>Completes once the first recovery has run.</summary>
     public Task RecoverSignal => _recoverSignal.Task;
@@ -700,7 +718,8 @@ public sealed class DeadLetterRecoveryWorkerBranchCoverageTests {
       StreamIntegrityOptions? integrity = null,
       TimeProvider? timeProvider = null,
       ILogger<DeadLetterRecoveryWorker>? logger = null,
-      bool registerCoordinator = false) {
+      bool registerCoordinator = false,
+      Whizbang.Core.Health.WaitingForAVersionState? waitingForAVersion = null) {
     var services = new ServiceCollection();
     services.AddSingleton<IDeadLetterRecoveryService>(svc);
     if (registerCoordinator) {
@@ -720,7 +739,8 @@ public sealed class DeadLetterRecoveryWorkerBranchCoverageTests {
       metrics: metrics,
       housekeeping: housekeeping,
       metricsRollup: rollup,
-      timeProvider: timeProvider);
+      timeProvider: timeProvider,
+      waitingForAVersion: waitingForAVersion);
     return new Rig(worker, svc, new ScanCounter(worker), bell);
   }
 

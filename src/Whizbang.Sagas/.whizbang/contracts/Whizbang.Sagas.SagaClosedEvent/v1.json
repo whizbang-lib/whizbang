@@ -1,0 +1,66 @@
+{
+  "format": 1,
+  "message": "Whizbang.Sagas.SagaClosedEvent",
+  "version": 1,
+  "type": "Whizbang.Sagas.SagaClosedEvent",
+  "pinnedId": "6c1f0e9a-4b7d-4e2a-9f35-8d0b2c7e5a41",
+  "kind": "event",
+  "reasons": [],
+  "fields": [
+    { "name": "AbandonAfter", "type": "timespan", "nullable": true },
+    { "name": "CausationId", "type": "guid", "nullable": true },
+    { "name": "ClosedAt", "type": "datetimeoffset" },
+    { "name": "CompletedItems", "type": "int" },
+    { "name": "CorrelationId", "type": "guid", "nullable": true },
+    { "name": "EntityId", "type": "guid" },
+    { "name": "FailedItems", "type": "int" },
+    { "name": "Failures", "type": "list<{Whizbang.Sagas.SagaClosedItemFailure}>", "default": "[]" },
+    { "name": "FailuresOmitted", "type": "int" },
+    { "name": "FinalAt", "type": "datetimeoffset" },
+    { "name": "FinalStatus", "type": "{Whizbang.Sagas.SagaStatus}" },
+    { "name": "InitiatedAt", "type": "datetimeoffset", "nullable": true },
+    { "name": "MessageId", "type": "guid", "default": "TrackedGuid . New ( )" },
+    { "name": "NotStartedItems", "type": "int" },
+    { "name": "OccurredAt", "type": "datetimeoffset", "default": "DateTimeOffset . UtcNow" },
+    { "name": "OperationName", "type": "string", "nullable": true },
+    { "name": "Outcome", "type": "{Whizbang.Sagas.SagaOutcome}", "nullable": true },
+    { "name": "Reason", "type": "string", "default": "\"\"" },
+    { "name": "SagaName", "type": "string", "default": "\"\"" },
+    { "name": "StreamId", "type": "guid", "streamId": true },
+    { "name": "TotalItems", "type": "int" }
+  ],
+  "types": [
+    {
+      "name": "Whizbang.Sagas.SagaClosedItemFailure",
+      "kind": "object",
+      "fields": [
+        { "name": "ErrorMessage", "type": "string", "nullable": true },
+        { "name": "ItemIdentifier", "type": "string" }
+      ]
+    },
+    {
+      "name": "Whizbang.Sagas.SagaOutcome",
+      "kind": "enum",
+      "members": [
+        "Commit=1",
+        "Rollback=2"
+      ]
+    },
+    {
+      "name": "Whizbang.Sagas.SagaStatus",
+      "kind": "enum",
+      "members": [
+        "Abandoned=6",
+        "Canceled=7",
+        "Completed=2",
+        "CompletedWithFailures=3",
+        "Failed=4",
+        "Pending=0",
+        "Reset=5",
+        "Running=1",
+        "Stalled=8"
+      ]
+    }
+  ],
+  "hash": "bc16dae426cdc9f1f903b7f67703f3637f953a2dcb02680e57c944ba1a82032a"
+}

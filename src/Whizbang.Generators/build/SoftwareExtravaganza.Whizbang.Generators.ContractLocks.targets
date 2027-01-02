@@ -1,0 +1,294 @@
+<Project>
+  <!-- Message contract locking (#3372), the build option:
+
+         dotnet build -p:WhizbangLockContracts=new      lock every new version
+         dotnet build -p:WhizbangLockContracts=update   rewrite the locks of changed messages that were never released
+
+       The analyzer that checks the messages in every build (MessageContractAnalyzer) works out the files, because it is
+       the one part of a build that sees every message, the ones other generators add included. It can't write a file, so
+       in such a build it reports each one as a WHIZ223 that carries the file's path and text, the compiler puts them in
+       its log, and the task here writes them. The task runs only when the compiler reported no error, so a project that
+       doesn't build locks nothing. An ordinary build runs none of this and never writes a lock.
+
+       Only Git knows what was released: a lock file that is on the shared branch. An update that would change one is
+       refused as a whole (WHIZ224). WhizbangSharedBranch names the branch; without it, it is the default branch of the
+       remote, or else its develop, main or master. -->
+  <UsingTask TaskName="WhizbangWriteContractLocks" TaskFactory="RoslynCodeTaskFactory" AssemblyFile="$(MSBuildToolsPath)\Microsoft.Build.Tasks.Core.dll">
+    <ParameterGroup>
+      <LogFile ParameterType="System.String" Required="true" />
+      <Directory ParameterType="System.String" Required="true" />
+      <TurnFile ParameterType="System.String" Required="true" />
+      <SharedBranch ParameterType="System.String" />
+      <Released ParameterType="System.String" Output="true" />
+      <Problem ParameterType="System.String" Output="true" />
+    </ParameterGroup>
+    <Task>
+      <Code Type="Class" Language="cs">
+        <![CDATA[
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.IO;
+using System.Linq;
+using System.Text;
+using System.Text.RegularExpressions;
+using System.Threading;
+using Microsoft.Build.Framework;
+using Microsoft.Build.Utilities;
+
+public class WhizbangWriteContractLocks : Task {
+  [Required] public string LogFile { get; set; }
+  [Required] public string Directory { get; set; }
+  [Required] public string TurnFile { get; set; }
+  public string SharedBranch { get; set; }
+  [Output] public string Released { get; set; }
+  [Output] public string Problem { get; set; }
+
+  private sealed class Entry {
+    public string Kind;
+    public string File;
+    public string Path;
+    public byte[] Content;
+    public string Label { get { return File.Replace("/v", " v").Replace(".json", ""); } }
+  }
+
+  // The project's builds for other configurations and target frameworks may be writing the same files.
+  private static readonly TimeSpan LongestTurn = TimeSpan.FromMinutes(2);
+
+  public override bool Execute() {
+    if (!File.Exists(LogFile)) {
+      Problem = "the compiler wrote no log, so there is nothing to lock from. Run the lock command again.";
+      return true;
+    }
+    var entries = Regex.Matches(File.ReadAllText(LogFile), "\"whizbangLock\":\\s*\"(Add|Rewrite|Refresh)\\.([A-Za-z0-9_-]+)\\.([A-Za-z0-9_-]+)\"")
+      .Cast<Match>().Select(Read).ToList();
+    try {
+      using (TakeTurn()) {
+        if (entries.Any(e => e.Kind != "Add")) {
+          entries = WithoutReleased(entries);
+        }
+        if (Problem == null && Released == null) {
+          Write(entries.Where(e => !AlreadySays(e)).ToList());
+        }
+      }
+    } catch (Exception e) when (e is IOException || e is UnauthorizedAccessException) {
+      Problem = e.Message;
+    }
+    return true;
+  }
+
+  private Entry Read(Match match) {
+    var file = Encoding.UTF8.GetString(Decode(match.Groups[2].Value));
+    return new Entry {
+      Kind = match.Groups[1].Value,
+      File = file,
+      Path = Path.Combine(Directory, file.Replace('/', Path.DirectorySeparatorChar)),
+      Content = Decode(match.Groups[3].Value),
+    };
+  }
+
+  private static byte[] Decode(string text) {
+    var padded = text.Replace('-', '+').Replace('_', '/');
+    return Convert.FromBase64String(padded.PadRight(padded.Length + (4 - padded.Length % 4) % 4, '='));
+  }
+
+  private FileStream TakeTurn() {
+    var waited = Stopwatch.StartNew();
+    System.IO.Directory.CreateDirectory(Path.GetDirectoryName(TurnFile));
+    while (true) {
+      try {
+        return new FileStream(TurnFile, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
+      } catch (IOException) when (waited.Elapsed < LongestTurn) {
+        Thread.Sleep(50);
+      }
+    }
+  }
+
+  private static bool AlreadySays(Entry entry) {
+    return File.Exists(entry.Path) && File.ReadAllBytes(entry.Path).SequenceEqual(entry.Content);
+  }
+
+  // Every file is written beside its place first, and what was there is kept until all of them are in it.
+  private void Write(List<Entry> entries) {
+    var conflict = entries.FirstOrDefault(e => e.Kind == "Add" && File.Exists(e.Path));
+    if (conflict != null) {
+      Problem = conflict.File + " was written while this build ran, with another shape. A message must have the same shape in every target framework and configuration of its project.";
+      return;
+    }
+    var before = new Dictionary<Entry, byte[]>();
+    var made = new List<string>();
+    try {
+      foreach (var entry in entries) {
+        MakeFolder(Path.GetDirectoryName(entry.Path), made);
+        File.WriteAllBytes(entry.Path + ".new", entry.Content);
+      }
+      foreach (var entry in entries) {
+        before[entry] = File.Exists(entry.Path) ? File.ReadAllBytes(entry.Path) : null;
+        File.Copy(entry.Path + ".new", entry.Path, true);
+      }
+    } catch (Exception e) when (e is IOException || e is UnauthorizedAccessException) {
+      Problem = e.Message + " Every other lock was put back as it was.";
+      foreach (var entry in before) {
+        PutBack(entry.Key.Path, entry.Value);
+      }
+    }
+    foreach (var entry in entries.Where(e => File.Exists(e.Path + ".new"))) {
+      File.Delete(entry.Path + ".new");
+    }
+    if (Problem != null) {
+      foreach (var folder in Enumerable.Reverse(made).Where(f => !System.IO.Directory.EnumerateFileSystemEntries(f).Any())) {
+        System.IO.Directory.Delete(folder);
+      }
+      return;
+    }
+    foreach (var entry in entries) {
+      Log.LogMessage(MessageImportance.High, "Whizbang: " + (entry.Kind == "Add" ? "locked " : "updated ") + entry.Label);
+    }
+    if (entries.Count > 0) {
+      Log.LogMessage(MessageImportance.High, "Whizbang: commit " + Directory + " with the change.");
+    } else if (System.IO.Directory.Exists(Directory)) {
+      // A solution's other projects declare no messages, and have nothing to say.
+      Log.LogMessage(MessageImportance.High, "Whizbang: every message is locked as it is, so there was nothing to lock.");
+    }
+  }
+
+  private static void MakeFolder(string folder, List<string> made) {
+    if (System.IO.Directory.Exists(folder)) {
+      return;
+    }
+    MakeFolder(Path.GetDirectoryName(folder), made);
+    System.IO.Directory.CreateDirectory(folder);
+    made.Add(folder);
+  }
+
+  private static void PutBack(string path, byte[] content) {
+    if (content != null) {
+      File.WriteAllBytes(path, content);
+    } else if (File.Exists(path)) {
+      File.Delete(path);
+    }
+  }
+
+  // Leaves out labels of released versions, which keep the ones they were released with, and refuses a new shape for one.
+  private List<Entry> WithoutReleased(List<Entry> entries) {
+    var branch = FindSharedBranch();
+    if (branch == null) {
+      return entries;
+    }
+    var released = entries.Where(e => e.Kind != "Add" && Git("cat-file -e \"" + branch + ":./" + e.File + "\"", Directory) != null).ToList();
+    var changed = released.Where(e => e.Kind == "Rewrite").Select(e => e.Label).ToList();
+    if (changed.Count > 0) {
+      Released = string.Join(", ", changed) + " on " + branch;
+    }
+    return entries.Except(released).ToList();
+  }
+
+  // The branch a lock is released by reaching, or null when the project is shared with nobody. Sets Problem when it is
+  // shared but the branch can't be found: then nothing says what was released.
+  private string FindSharedBranch() {
+    var project = Path.GetDirectoryName(Path.GetDirectoryName(Directory));
+    if (Git("rev-parse --is-inside-work-tree", project) == null) {
+      if (IsUnderGit(project)) {
+        Problem = "this is a Git repository, but Git can't be run in it, so which versions were released is unknown.";
+      }
+      return null;
+    }
+    var remote = (Git("remote", project) ?? "").Split('\n').Select(r => r.Trim()).OrderBy(r => r == "origin" ? 0 : 1).FirstOrDefault(r => r.Length > 0);
+    var candidates = !string.IsNullOrWhiteSpace(SharedBranch)
+      ? new[] { remote + "/" + SharedBranch.Trim(), SharedBranch.Trim() }
+      : new[] { (Git("rev-parse --abbrev-ref " + remote + "/HEAD", project) ?? "").Trim(), remote + "/develop", remote + "/main", remote + "/master" };
+    if (remote == null && string.IsNullOrWhiteSpace(SharedBranch)) {
+      return null;
+    }
+    var found = candidates.FirstOrDefault(c => c.Length > 0 && Git("rev-parse --verify --quiet \"" + c + "^{commit}\"", project) != null);
+    if (found == null) {
+      Problem = "the shared branch can't be found, so which versions were released is unknown. Fetch it, or name it with WhizbangSharedBranch.";
+    }
+    return found;
+  }
+
+  private static bool IsUnderGit(string folder) {
+    for (var at = new DirectoryInfo(folder); at != null; at = at.Parent) {
+      var git = Path.Combine(at.FullName, ".git");
+      if (File.Exists(git) || System.IO.Directory.Exists(git)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  // What Git printed, or null when it failed or isn't there.
+  private static string Git(string arguments, string folder) {
+    try {
+      using (var git = Process.Start(new ProcessStartInfo("git", arguments) {
+        WorkingDirectory = folder, UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true, RedirectStandardError = true,
+      })) {
+        var error = git.StandardError.ReadToEndAsync();
+        var output = git.StandardOutput.ReadToEnd();
+        error.Wait();
+        git.WaitForExit();
+        return git.ExitCode == 0 ? output : null;
+      }
+    } catch (System.ComponentModel.Win32Exception) {
+      return null;
+    }
+  }
+}
+        ]]>
+      </Code>
+    </Task>
+  </UsingTask>
+
+  <!-- A library's locks go where it goes (#3375). Its package carries them in whizbang/contracts (NuGet leaves folders out
+       whose names start with a dot), and a project reference leads to them where they are. They describe messages this
+       project may read as types of its own (WHIZ233), removed ones included, and are never taken for its own. -->
+  <ItemGroup Condition="'$(WhizbangContractLocks)' != 'false' And '$(IsPackable)' != 'false'">
+    <None Include="$(MSBuildProjectDirectory)/.whizbang/contracts/**/*.json" Pack="true" PackagePath="whizbang/contracts/%(RecursiveDir)%(Filename)%(Extension)" Visible="false" />
+  </ItemGroup>
+
+  <Target Name="WhizbangFindLibraryContracts" BeforeTargets="CoreCompile" DependsOnTargets="ResolveReferences" Condition="'$(WhizbangContractLocks)' != 'false'">
+    <ItemGroup>
+      <_WhizbangLibraryContracts Include="@(ReferencePath->'%(MSBuildSourceProjectFile)')" Condition="'%(ReferencePath.ReferenceSourceTarget)' == 'ProjectReference'" />
+      <_WhizbangLibraryFolder Include="@(_WhizbangLibraryContracts->'%(RootDir)%(Directory).whizbang/contracts')" />
+      <!-- The package's folder, from lib/<framework>/<assembly> in it. -->
+      <_WhizbangLibraryFolder Include="@(ReferencePath->'%(RootDir)%(Directory)../../whizbang/contracts')" Condition="'%(ReferencePath.NuGetPackageId)' != ''" />
+    </ItemGroup>
+    <ItemGroup>
+      <AdditionalFiles Include="%(_WhizbangLibraryFolder.Identity)/*/v*.json" />
+    </ItemGroup>
+  </Target>
+
+  <!-- The check has to run and leave its log, whatever the project's own settings say and however little changed. -->
+  <Target Name="WhizbangPrepareContractLocks" BeforeTargets="CoreCompile" Condition="'$(WhizbangLockContracts)' != '' And '$(DesignTimeBuild)' != 'true'">
+    <PropertyGroup>
+      <WhizbangContractLockLog>$([System.IO.Path]::GetFullPath('$(IntermediateOutputPath)whizbang-contract-locks.sarif', '$(MSBuildProjectDirectory)'))</WhizbangContractLockLog>
+      <ErrorLog>$(WhizbangContractLockLog),version=2.1</ErrorLog>
+      <RunAnalyzers>true</RunAnalyzers>
+      <RunAnalyzersDuringBuild>true</RunAnalyzersDuringBuild>
+    </PropertyGroup>
+    <Delete Files="$(WhizbangContractLockLog)" />
+    <ItemGroup>
+      <CustomAdditionalCompileInputs Include="$(WhizbangContractLockLog)" />
+    </ItemGroup>
+  </Target>
+
+  <Target Name="WhizbangLockContractsAfterCompile" AfterTargets="CoreCompile" Condition="'$(WhizbangLockContracts)' != '' And '$(DesignTimeBuild)' != 'true'">
+    <WhizbangWriteContractLocks
+      LogFile="$(WhizbangContractLockLog)"
+      Directory="$(MSBuildProjectDirectory)/.whizbang/contracts"
+      TurnFile="$([System.IO.Path]::GetFullPath('$(BaseIntermediateOutputPath)whizbang-contract-locks.turn', '$(MSBuildProjectDirectory)'))"
+      SharedBranch="$(WhizbangSharedBranch)">
+      <Output TaskParameter="Released" PropertyName="WhizbangReleasedContracts" />
+      <Output TaskParameter="Problem" PropertyName="WhizbangContractLockProblem" />
+    </WhizbangWriteContractLocks>
+    <Error Code="WHIZ224"
+           Condition="'$(WhizbangReleasedContracts)' != ''"
+           Text="A released message contract version can't be updated: $(WhizbangReleasedContracts). Nothing was written. Give each change a new version, then run 'whizbang contracts lock --new' or 'dotnet build -p:WhizbangLockContracts=new'." />
+    <Error Code="WHIZ225"
+           Condition="'$(WhizbangContractLockProblem)' != ''"
+           Text="The message contracts were not locked: $(WhizbangContractLockProblem)" />
+    <WhizbangWriteFolderReadme
+      OutputFile="$(MSBuildProjectDirectory)/.whizbang/README.md"
+      Condition="'$(WhizbangEmitFolderReadmes)' != 'false' And Exists('$(MSBuildProjectDirectory)/.whizbang/contracts')" />
+  </Target>
+</Project>

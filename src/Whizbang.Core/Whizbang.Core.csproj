@@ -1,5 +1,7 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
+    <!-- These messages reach services on other versions of this package, so each change to one needs a new version (#3372). -->
+    <WhizbangContractLocks>true</WhizbangContractLocks>
     <IsPackable>true</IsPackable>
     <Description>Core types, interfaces, and messaging infrastructure for building event-driven, CQRS, and event-sourced applications with zero reflection and AOT compatibility.</Description>
     <!-- The README package table groups by these (scripts/Update-ReadmeStats.ps1). -->

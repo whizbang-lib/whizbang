@@ -159,4 +159,39 @@ public class TwoVerdictsTests {
       .Because("the newer-version-online stand-down is cluster-wide and unchanged");
     await Assert.That(newerOnline.HoldsApplication).IsFalse();
   }
+
+  /// <summary>
+  /// #3375: a newer application with the same message contracts is served beside only on the schema as it is. When either
+  /// side has anything to do (a rollback, a stand-down), this instance stands down for the newer one instead of doing it.
+  /// </summary>
+  [Test]
+  [Arguments("serve", "serve", false)]
+  [Arguments("rollback", "serve", true)]
+  [Arguments("standdown", "serve", true)]
+  [Arguments("serve", "rollback", true)]
+  [Arguments("serve", "standdown", true)]
+  public async Task BesideANewerApplicationWithTheSameMessageContracts_ASideWithAnythingToDo_StandsDownForItAsync(
+      string platform, string application, bool standsDownForTheNewer) {
+    var peer = Guid.Parse("0199eeee-0000-0000-0000-000000000003");
+    var me = _me with { MessageContracts = "the-same-contracts" };
+    var (w, _) = _side(SchemaChangeKind.Platform, platform);
+    var (app, _) = _side(SchemaChangeKind.Application, application);
+    AppliedSchemaChange[] ledger = [.. new[] { w, app }.OfType<AppliedSchemaChange>(),
+      new AppliedSchemaChange("100_Old.sql", SchemaChangeKind.Platform, "0.9.0", null)];
+
+    var verdict = PostgresStartupAssessment.ComputeVerdict(me, ledger,
+      [new VersionSighting("1.0.0", "2.0.0", peer) { MessageContracts = "the-same-contracts" }]);
+
+    var forTheNewer = $"instance {peer} is online with application version 2.0.0, newer than this instance's 1.9.0"
+      + "; standing down: never apply anything, hold the data plane, report not-ready-while-alive";
+    if (standsDownForTheNewer) {
+      await Assert.That(verdict.Verdict).IsEqualTo(StartupVerdict.StandDown);
+      await Assert.That(verdict.Reason).IsEqualTo(forTheNewer);
+      await Assert.That(verdict.Rollback).IsNull().Because("nothing is rolled back beside a newer instance");
+      await Assert.That(verdict.StandsDownWithoutMigrating).IsTrue();
+    } else {
+      await Assert.That(verdict.Verdict).IsEqualTo(StartupVerdict.Serve).Because(verdict.Reason);
+      await Assert.That(verdict.Reason).IsNotEqualTo(forTheNewer);
+    }
+  }
 }

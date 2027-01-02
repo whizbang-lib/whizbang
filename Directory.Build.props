@@ -19,6 +19,12 @@
     <WhizbangRoslynBaselineTargetFramework>net10.0</WhizbangRoslynBaselineTargetFramework>
   </PropertyGroup>
 
+  <!-- Message contract locking (#3372) is on by default for consumers. Here it is on in the packages that declare messages,
+       Whizbang.Core and Whizbang.Sagas, by their own project files; the tests and samples declare messages nobody stores. -->
+  <PropertyGroup>
+    <WhizbangContractLocks Condition="'$(WhizbangContractLocks)' == ''">false</WhizbangContractLocks>
+  </PropertyGroup>
+
   <!-- The baseline Roslyn build of an analyzer or generator (#2989): <name>.RoslynBaseline.csproj, beside <name>.csproj,
        imports that project and builds the same source against the baseline Roslyn (Directory.Packages.props). It is the
        same assembly, so its outputs, intermediates and lock file are kept apart from the project's own; the lock file
@@ -241,7 +247,7 @@
                       OutputItemType="Analyzer" ReferenceOutputAssembly="false" PrivateAssets="all" />
   </ItemGroup>
 
-  <!-- WHIZ607/WHIZ608 (#2267), WHIZ610 (#2548), WHIZ612 (#2613) and WHIZ614 (#3019) apply to the library only: every project outside src/
+  <!-- WHIZ607/WHIZ608 (#2267), WHIZ610 (#2548), WHIZ612 (#2613), WHIZ614 (#3019) and WHIZ617 apply to the library only: every project outside src/
        turns them off. -->
   <ItemGroup Condition="!$([System.IO.Path]::GetFullPath('$(MSBuildProjectDirectory)/').StartsWith($([System.IO.Path]::GetFullPath('$(MSBuildThisFileDirectory)src/'))))">
     <GlobalAnalyzerConfigFiles Include="$(MSBuildThisFileDirectory)TypeNaming.OutsideLibrary.globalconfig" />

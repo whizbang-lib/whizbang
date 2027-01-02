@@ -40,7 +40,7 @@ namespace Whizbang.Data.Postgres;
 [System.Diagnostics.CodeAnalysis.SuppressMessage("Major Code Smell", "S3265:Non-flags enums should not be used in bitwise operations", Justification = "NpgsqlDbType composes Array with the element type by design.")]
 internal static class OrphanedLifecycleEventsSql {
   /// <summary>A stored event the reconciliation found orphaned, as read.</summary>
-  internal sealed record Row(Guid EventId, Guid StreamId, string EventData, string EventType, string? Scope, DateTimeOffset CreatedAt);
+  internal sealed record Row(Guid EventId, Guid StreamId, string EventData, string EventType, string? Scope, DateTimeOffset CreatedAt, string? Metadata);
 
   /// <summary>The rows of one page, and where the next one starts; null when the window is read to its end.</summary>
   internal readonly record struct Page(IReadOnlyList<Row> Rows, OrphanedLifecyclePosition? Next);
@@ -83,7 +83,7 @@ internal static class OrphanedLifecycleEventsSql {
         ORDER BY o.created_at, o.event_id
         LIMIT @cap
       )
-      SELECT p.event_id, p.stream_id, eb.event_data, p.event_type, p.scope, p.created_at
+      SELECT p.event_id, p.stream_id, eb.event_data, p.event_type, p.scope, p.created_at, eb.metadata::text
       FROM page p
       LEFT JOIN {prefix}wh_event_body eb ON eb.event_id = p.event_id
       ORDER BY p.created_at, p.event_id";
@@ -217,7 +217,8 @@ internal static class OrphanedLifecycleEventsSql {
     await reader.IsDBNullAsync(2, cancellationToken).ConfigureAwait(false) ? string.Empty : reader.GetString(2),
     reader.GetString(3),
     await reader.IsDBNullAsync(4, cancellationToken).ConfigureAwait(false) ? null : reader.GetString(4),
-    reader.GetFieldValue<DateTimeOffset>(5));
+    reader.GetFieldValue<DateTimeOffset>(5),
+    await reader.IsDBNullAsync(6, cancellationToken).ConfigureAwait(false) ? null : reader.GetString(6));
 
   /// <summary>The rows as events to replay. A row whose stored form cannot be read is reported and left out.</summary>
   internal static IReadOnlyList<OrphanedLifecycleEvent> ToEvents(
@@ -226,7 +227,7 @@ internal static class OrphanedLifecycleEventsSql {
     foreach (var row in rows) {
       try {
         events.Add(new OrphanedLifecycleEvent(
-          row.EventId, row.StreamId, ToEnvelope(row.EventId, row.EventData, row.Scope, jsonOptions, onScopeUnreadable)));
+          row.EventId, row.StreamId, ToEnvelope(row.EventId, row.EventData, row.Scope, row.Metadata, jsonOptions, onScopeUnreadable)));
       } catch (Exception ex) {
         onUnreadable(ex, row);
       }
@@ -264,7 +265,7 @@ internal static class OrphanedLifecycleEventsSql {
   /// is reported to <paramref name="onScopeUnreadable"/> and the event replays unscoped.
   /// </summary>
   internal static MessageEnvelope<JsonElement> ToEnvelope(
-      Guid eventId, string eventData, string? scope, JsonSerializerOptions jsonOptions, Action<Exception> onScopeUnreadable) {
+      Guid eventId, string eventData, string? scope, string? metadata, JsonSerializerOptions jsonOptions, Action<Exception> onScopeUnreadable) {
     JsonElement payload;
     try {
       // GetTypeInfo answers for exactly the type asked or throws (caught below), so this is the JsonElement contract.
@@ -289,6 +290,7 @@ internal static class OrphanedLifecycleEventsSql {
     return new MessageEnvelope<JsonElement> {
       MessageId = new MessageId(eventId),
       Payload = payload,
+      Contract = string.IsNullOrEmpty(metadata) ? null : MessageContractStamp.In(JsonElement.Parse(metadata)),
       Hops = hops,
       DispatchContext = new MessageDispatchContext {
         Mode = DispatchModes.Local,

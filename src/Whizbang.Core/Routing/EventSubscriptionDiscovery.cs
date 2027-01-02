@@ -3,6 +3,8 @@
 
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Options;
+using Whizbang.Core.Messaging;
+using Whizbang.Core.Perspectives;
 
 namespace Whizbang.Core.Routing;
 
@@ -27,6 +29,9 @@ public sealed class EventSubscriptionDiscovery {
   private readonly IEventNamespaceRegistry _registry;
   private readonly RoutingOptions _routingOptions;
   private readonly IRuntimeEventSubscription[] _runtimeSubscriptions;
+  private readonly IConsumerRegistry? _consumers;
+  private readonly IMessageTypeCatalog? _catalog;
+  private readonly MessageUpcasterPipeline? _upcasters;
 
   /// <summary>
   /// Creates a new event subscription discovery service with no events consumed through receptors
@@ -41,9 +46,8 @@ public sealed class EventSubscriptionDiscovery {
   }
 
   /// <summary>
-  /// Creates a new event subscription discovery service. This is the constructor the container
-  /// uses, so every <see cref="IRuntimeEventSubscription"/> a host or library registered is
-  /// subscribed alongside the compile-time discoveries.
+  /// Creates a new event subscription discovery service that knows no former names: a consumed type's topic is its
+  /// current namespace's alone.
   /// </summary>
   /// <param name="routingOptions">Routing options containing manual subscriptions.</param>
   /// <param name="registry">The compile-time event namespace registry.</param>
@@ -54,12 +58,37 @@ public sealed class EventSubscriptionDiscovery {
   public EventSubscriptionDiscovery(
       IOptions<RoutingOptions> routingOptions,
       IEventNamespaceRegistry registry,
-      IEnumerable<IRuntimeEventSubscription> runtimeSubscriptions) {
+      IEnumerable<IRuntimeEventSubscription> runtimeSubscriptions)
+    : this(routingOptions, registry, runtimeSubscriptions, consumers: null, catalog: null) {
+  }
+
+  /// <summary>
+  /// Creates a new event subscription discovery service. This is the constructor the container uses, so every
+  /// <see cref="IRuntimeEventSubscription"/> a host or library registered is subscribed alongside the compile-time
+  /// discoveries, and so is the former namespace of each consumed event a rename moved.
+  /// </summary>
+  /// <param name="routingOptions">Routing options containing manual subscriptions.</param>
+  /// <param name="registry">The compile-time event namespace registry.</param>
+  /// <param name="runtimeSubscriptions">Events consumed through receptors registered at startup.</param>
+  /// <param name="consumers">What this service consumes, or null.</param>
+  /// <param name="catalog">The application's message types with their former names, or null.</param>
+  /// <docs>fundamentals/identity/pinned-type-ledger#what-a-rename-keeps</docs>
+  /// <tests>tests/Whizbang.Core.Unit.Workers.Tests/Routing/EventSubscriptionFormerNamespaceTests.cs</tests>
+  public EventSubscriptionDiscovery(
+      IOptions<RoutingOptions> routingOptions,
+      IEventNamespaceRegistry registry,
+      IEnumerable<IRuntimeEventSubscription> runtimeSubscriptions,
+      IConsumerRegistry? consumers,
+      IMessageTypeCatalog? catalog,
+      MessageUpcasterPipeline? upcasters = null) {
     ArgumentNullException.ThrowIfNull(routingOptions);
     ArgumentNullException.ThrowIfNull(runtimeSubscriptions);
     _routingOptions = routingOptions.Value;
     _registry = registry;
     _runtimeSubscriptions = [.. runtimeSubscriptions];
+    _consumers = consumers;
+    _catalog = catalog;
+    _upcasters = upcasters;
   }
 
   /// <summary>
@@ -99,6 +128,10 @@ public sealed class EventSubscriptionDiscovery {
       namespaces.Add(NamespaceRoutingStrategy.DefaultTypeToTopic(subscription.EventType));
     }
 
+    // A sender not yet released since a rename moved the type publishes to the former namespace's topic, and a message a
+    // local type represents is published to its own sender's.
+    namespaces.UnionWith(_otherNamespacesOfConsumedEvents());
+
     // Add manual subscriptions from RoutingOptions
     foreach (var ns in _routingOptions.SubscribedNamespaces) {
       namespaces.Add(ns);
@@ -118,6 +151,39 @@ public sealed class EventSubscriptionDiscovery {
     }
 
     return namespaces;
+  }
+
+  private IEnumerable<string> _otherNamespacesOfConsumedEvents() {
+    var renamed = RenamedTypeAssociations.From(_catalog, _upcasters);
+    if (renamed.Count == 0) {
+      return [];
+    }
+    var consumed = new HashSet<string>(_consumers?.GetConsumedEventTypes() ?? [], StringComparer.Ordinal);
+    consumed.UnionWith(RuntimeEventTypes.Select(TypeNameFormatter.Format));
+    var wanted = renamed.Where(type => consumed.Contains(type.CurrentName)).ToList();
+    _throwIfRepresentedEventIsOwned(wanted);
+    return wanted
+      .SelectMany(type => type.FormerNames)
+      .Select(TypeNameFormatter.GetNamespace)
+      .OfType<string>()
+      .Select(ns => ns.ToLowerInvariant());
+  }
+
+  // A former name in an owned namespace is this service's own and needs no subscription. A represented one never is: this
+  // service has no type for it, so somebody else publishes it, and dropped with the owned namespaces it would never arrive.
+  private void _throwIfRepresentedEventIsOwned(List<RenamedMessageType> wanted) {
+    var represented = MessageRepresentations.Registered.GetAll().Select(static r => r.Message).ToHashSet(StringComparer.Ordinal);
+    var contradictions = wanted
+      .SelectMany(type => type.FormerNames.Where(represented.Contains).Select(message => (type.CurrentName, Message: message, Namespace: TypeNameFormatter.GetNamespace(message)?.ToLowerInvariant())))
+      .Where(r => r.Namespace is not null && !_routingOptions.AbsorbedNamespaces.Contains(r.Namespace)
+        && OwnedNamespaceMatcher.IsOwned(r.Namespace, _routingOptions.OwnedDomains))
+      .Select(static r => $"'{r.Message}' (represented by '{r.CurrentName}')").ToList();
+    if (contradictions.Count > 0) {
+      throw new InvalidOperationException(
+        "This service represents events of namespaces that are also declared as owned: " + string.Join(", ", contradictions)
+        + ". A service does not subscribe to the namespaces it owns, so these events would never arrive. Either remove the "
+        + "ownership, or call AbsorbNamespaces(...) for the namespace to subscribe to it anyway.");
+    }
   }
 
   /// <summary>The events consumed through receptors registered at startup (<see cref="IRuntimeEventSubscription"/>):

@@ -180,6 +180,33 @@ internal static class ReceiveConsumerGate {
   }
 
   /// <summary>
+  /// Whether <paramref name="typeName"/> names one of the <paramref name="known"/> event types, by its current name or a
+  /// former one: an instance not yet released since a rename still sends the former name.
+  /// </summary>
+  /// <param name="known">The known event types (<see cref="KnownEventTypeNames"/>).</param>
+  /// <param name="typeName">The payload's type name as received.</param>
+  /// <returns>True when the event is known here.</returns>
+  /// <tests>tests/Whizbang.Core.Component.Tests/Workers/ServiceBusConsumerWorkerEchoTests.cs:ThisServicesOwnEvent_UnderItsFormerName_AttributedToAnotherService_IsStoredSettledAsReturnedAsync</tests>
+  /// <tests>tests/Whizbang.Core.Component.Tests/Workers/TransportConsumerWorkerStoresBeforeSkippingTests.cs:ThisServicesOwnEvent_UnderItsFormerName_AttributedToAnotherService_IsStoredSettledAsReturnedAsync</tests>
+  internal static bool IsKnownEvent(HashSet<string> known, string typeName) =>
+    known.Contains(EventTypeMatchingHelper.NormalizeTypeName(typeName))
+    || (StoredTypeResolver.TryGetCurrentName(typeName, out var current) && known.Contains(current));
+
+  /// <summary>
+  /// Whether this service handles the event <paramref name="typeName"/> names: one it knows, or one a known local type stands
+  /// for. Not a question for the echo rule: a service with no type of its own for an event never wrote it, so a stand-in must
+  /// not make the event look like this service's own coming back.
+  /// </summary>
+  /// <param name="known">The known event types (<see cref="KnownEventTypeNames"/>).</param>
+  /// <param name="typeName">The payload's type name as received.</param>
+  /// <returns>True when the event is handled here.</returns>
+  /// <tests>tests/Whizbang.Core.Component.Tests/Workers/TransportConsumerWorkerStoresBeforeSkippingTests.cs:AnEventALocalTypeRepresents_IsStoredLiveAsAnEventAsync</tests>
+  /// <tests>tests/Whizbang.Core.Component.Tests/Workers/TransportConsumerWorkerStoresBeforeSkippingTests.cs:ARepresentedEventInAnOwnedNamespace_IsNeverTakenForThisServicesOwnAsync</tests>
+  internal static bool IsHandledEvent(HashSet<string> known, string typeName) =>
+    IsKnownEvent(known, typeName)
+    || StoredTypeResolver.StandInsOf(typeName).Any(standIn => known.Contains(TypeNameFormatter.Format(standIn.Type)));
+
+  /// <summary>
   /// This service's name for the target gates, or <see langword="null"/> when it cannot know it: no instance provider,
   /// or the provider's unknown identity, which is not a name and must never make every targeted message look foreign.
   /// </summary>

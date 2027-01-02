@@ -1,0 +1,15 @@
+{
+  "format": 1,
+  "message": "Whizbang.Core.Commands.System.RewrapOffloadedBodyKeysCommand",
+  "version": 1,
+  "type": "Whizbang.Core.Commands.System.RewrapOffloadedBodyKeysCommand",
+  "pinnedId": "eb24513b-472e-4a61-bc8e-e9fc3737dead",
+  "kind": "command",
+  "reasons": [],
+  "fields": [
+    { "name": "CipherName", "type": "string" },
+    { "name": "ProviderName", "type": "string" }
+  ],
+  "types": [],
+  "hash": "5a90ddee1f2aa2ad8900b6d982f3b137a59b0ff294e1406b1e5d51689984e8a5"
+}

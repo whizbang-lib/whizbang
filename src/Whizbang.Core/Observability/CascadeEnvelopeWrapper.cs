@@ -42,6 +42,8 @@ internal sealed class CascadeEnvelopeWrapper(IMessageEnvelope inner) : IMessageE
   public MessageDispatchContext DispatchContext { get; } = inner.DispatchContext.WithDefaultDispatch();
   public MessageId MessageId => _inner.MessageId;
   public object Payload => _inner.Payload;
+  /// <inheritdoc />
+  public MessageContractStamp? Contract => _inner.Contract;
   public List<MessageHop> Hops => _inner.Hops;
   // Delegate the per-instance treatment flags (e.g. NoRebroadcast) to the wrapped envelope — wrapping
   // for cascade must not silently drop a fan-out child's flags.

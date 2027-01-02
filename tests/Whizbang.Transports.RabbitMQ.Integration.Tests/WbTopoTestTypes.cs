@@ -3,6 +3,7 @@
 
 using System.Runtime.CompilerServices;
 using System.Text.Json.Serialization;
+using Whizbang.Core;
 using Whizbang.Core.Observability;
 using Whizbang.Core.Serialization;
 
@@ -33,7 +34,31 @@ namespace WbTopo.Fifo2.Commands {
   public sealed record Fifo2Step(string Marker, int Sequence);
 }
 
+namespace WbTopo.Renamed.Commands {
+  /// <summary>A command a rename moved here (<see cref="Whizbang.Transports.RabbitMQ.Integration.Tests.RenamedMessageNames"/>).</summary>
+  public sealed record PlaceRenamedOrder(string Marker) : Whizbang.Core.ICommand;
+}
+
+namespace WbTopo.Renamed.Events {
+  /// <summary>An event a rename moved here (<see cref="Whizbang.Transports.RabbitMQ.Integration.Tests.RenamedMessageNames"/>).</summary>
+  public sealed record RenamedOrderPlaced([property: Whizbang.Core.StreamId] Guid OrderId, string Marker) : Whizbang.Core.IEvent;
+}
+
 namespace Whizbang.Transports.RabbitMQ.Integration.Tests {
+  /// <summary>The names the renamed messages had, which a sender not yet released since still sends.</summary>
+  internal static class RenamedMessageNames {
+    internal const string COMMAND = "WbTopoLegacy.Sales.Commands.SubmitOrder";
+    internal const string EVENT = "WbTopoLegacy.Sales.Events.OrderSubmitted";
+
+    /// <summary>The wire form of a former name, in the contracts' own assembly.</summary>
+    internal static string Wire(string formerName) =>
+      TypeNameFormatter.FormatFormerName(typeof(WbTopo.Renamed.Commands.PlaceRenamedOrder), formerName);
+
+    /// <summary>The envelope's wire form around a former name.</summary>
+    internal static string Envelope(string formerName) =>
+      $"Whizbang.Core.Observability.MessageEnvelope`1[[{Wire(formerName)}]], Whizbang.Core";
+  }
+
   /// <summary>
   /// Source-generated JSON context for the phase-6 flip-lock command types, registered
   /// alongside <see cref="TestJsonContext"/> via JsonContextRegistry.
@@ -46,6 +71,10 @@ namespace Whizbang.Transports.RabbitMQ.Integration.Tests {
   [JsonSerializable(typeof(MessageEnvelope<WbTopo.Fifo.Commands.FifoStep>))]
   [JsonSerializable(typeof(WbTopo.Fifo2.Commands.Fifo2Step))]
   [JsonSerializable(typeof(MessageEnvelope<WbTopo.Fifo2.Commands.Fifo2Step>))]
+  [JsonSerializable(typeof(WbTopo.Renamed.Commands.PlaceRenamedOrder))]
+  [JsonSerializable(typeof(MessageEnvelope<WbTopo.Renamed.Commands.PlaceRenamedOrder>))]
+  [JsonSerializable(typeof(WbTopo.Renamed.Events.RenamedOrderPlaced))]
+  [JsonSerializable(typeof(MessageEnvelope<WbTopo.Renamed.Events.RenamedOrderPlaced>))]
   [JsonSourceGenerationOptions(
     PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase,
     DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull
@@ -61,6 +90,17 @@ namespace Whizbang.Transports.RabbitMQ.Integration.Tests {
       _registerEnvelope<WbTopo.Billing.Commands.ChargeCard>();
       _registerEnvelope<WbTopo.Fifo.Commands.FifoStep>();
       _registerEnvelope<WbTopo.Fifo2.Commands.Fifo2Step>();
+      _registerEnvelope<WbTopo.Renamed.Commands.PlaceRenamedOrder>();
+      _registerEnvelope<WbTopo.Renamed.Events.RenamedOrderPlaced>();
+      _registerFormerName<WbTopo.Renamed.Commands.PlaceRenamedOrder>(RenamedMessageNames.COMMAND);
+      _registerFormerName<WbTopo.Renamed.Events.RenamedOrderPlaced>(RenamedMessageNames.EVENT);
+    }
+
+    // The aliases the generator emits for a ledger's former name.
+    private static void _registerFormerName<TPayload>(string formerName) {
+      JsonContextRegistry.RegisterTypeName(RenamedMessageNames.Wire(formerName), typeof(TPayload), WbTopoJsonContext.Default);
+      JsonContextRegistry.RegisterTypeName(
+        RenamedMessageNames.Envelope(formerName), typeof(MessageEnvelope<TPayload>), WbTopoJsonContext.Default);
     }
 
     private static void _registerEnvelope<TPayload>() {

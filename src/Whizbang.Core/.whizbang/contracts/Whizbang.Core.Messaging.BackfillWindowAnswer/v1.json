@@ -1,0 +1,22 @@
+{
+  "format": 1,
+  "message": "Whizbang.Core.Messaging.BackfillWindowAnswer",
+  "version": 1,
+  "type": "Whizbang.Core.Messaging.BackfillWindowAnswer",
+  "pinnedId": "84fb00a5-2cc2-416b-88e2-132982c701f3",
+  "kind": "command",
+  "reasons": [],
+  "fields": [
+    { "name": "BackfillId", "type": "guid", "required": true },
+    { "name": "EventCount", "type": "int" },
+    { "name": "FirstCommitSequence", "type": "long", "nullable": true },
+    { "name": "HasMore", "type": "bool" },
+    { "name": "HeadCommitSequence", "type": "long", "nullable": true },
+    { "name": "OriginServiceId", "type": "guid" },
+    { "name": "OriginServiceName", "type": "string", "nullable": true },
+    { "name": "StoppedAtCommitSequence", "type": "long", "nullable": true },
+    { "name": "Window", "type": "long", "required": true }
+  ],
+  "types": [],
+  "hash": "90f1f600c465ee4f253145df33a61ba63cf4afd82a6dad2a5d7e957c3dad1f3a"
+}

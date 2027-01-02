@@ -3,11 +3,14 @@
 
 #pragma warning disable CA1707
 
+using Microsoft.Extensions.DependencyInjection;
 using Npgsql;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
 using TUnit.Core;
+using Whizbang.Core;
 using Whizbang.Data.EFCore.Postgres.Tests.Generated;
+using Whizbang.Data.EFCore.Postgres.Tests.Perspectives;
 
 namespace Whizbang.Data.EFCore.Postgres.Tests;
 
@@ -254,5 +257,130 @@ public class MessageAssociationsHashSyncTests : EFCoreTestBase {
       .Because("Pending (status=0) perspective_events rows for a removed association must be cleaned up");
     await Assert.That((object?)completed).IsNotNull()
       .Because("Non-pending (status!=0) perspective_events rows must be preserved as audit state");
+  }
+
+  // ════════════════════════════════════════════════════════════════════════
+  // Rename: a type renamed through its ledger is not a removed one. Work queued
+  // under the former name is still this perspective's work, and an event that
+  // arrives under it (an older sender) must still be queued.
+  // ════════════════════════════════════════════════════════════════════════
+
+  [Test]
+  public async Task RenamedType_KeepsItsFormerNamesAssociation_AndTheWorkQueuedUnderItAsync() {
+    const string former = "Legacy.Contracts.ActionTestCreatedEvent";
+    var stored = TypeNameFormatter.FormatFormerName(typeof(ActionTestCreatedEvent), former);
+    await using var conn = new NpgsqlConnection(ConnectionString);
+    await conn.OpenAsync();
+    var perspective = await conn.QueryFirstAsync<string>(
+      "SELECT target_name FROM wh_message_associations WHERE association_type = 'perspective' "
+      + $"AND message_type LIKE '%ActionTestCreatedEvent%' AND service_name = '{ServiceName}' ORDER BY target_name LIMIT 1");
+    var stream = Guid.CreateVersion7();
+    var eventId = Guid.CreateVersion7();
+    var workId = Guid.CreateVersion7();
+    // The state the release before the rename leaves: its association, a stored event and its queued work.
+    await conn.ExecuteAsync($"DELETE FROM wh_schema_migrations WHERE file_name = '{HashFileName}'");
+    await conn.ExecuteAsync(
+      "INSERT INTO wh_message_associations (message_type, association_type, target_name, service_name, normalized_message_type, created_at, updated_at) "
+      + $"VALUES ('{stored}', 'perspective', '{perspective}', '{ServiceName}', '{stored}', NOW(), NOW())");
+    await conn.ExecuteAsync(
+      "INSERT INTO wh_event_store (event_id, stream_id, aggregate_id, aggregate_type, event_type, version, created_at) "
+      + $"VALUES ('{eventId}', '{stream}', '{stream}', 'TestAggregate', '{stored}', 1, NOW())");
+    await conn.ExecuteAsync(
+      "INSERT INTO wh_perspective_events (event_work_id, stream_id, perspective_name, event_id, status, attempts, created_at) "
+      + $"VALUES ('{workId}', '{stream}', '{perspective}', '{eventId}', 0, 0, NOW())");
+
+    await using var provider = new ServiceCollection()
+      .AddSingleton<IMessageTypeCatalog>(new RenamedCatalog(former)).BuildServiceProvider();
+    await using var dbContext = CreateDbContext();
+    await dbContext.EnsureWhizbangDatabaseInitializedAsync(serviceProvider: provider);
+
+    var work = await conn.QueryFirstAsync<long>($"SELECT COUNT(*) FROM wh_perspective_events WHERE event_work_id = '{workId}'");
+    var associations = await conn.QueryFirstAsync<long>(
+      $"SELECT COUNT(*) FROM wh_message_associations WHERE normalized_message_type = '{stored}' AND target_name = '{perspective}'");
+    using (Assert.Multiple()) {
+      await Assert.That(work).IsEqualTo(1L)
+        .Because("the event was waiting to be applied; a rename must not drop it from the read model");
+      await Assert.That(associations).IsEqualTo(1L)
+        .Because("an older sender still emits the former name, and events are queued by the association that names them");
+    }
+  }
+
+  /// <summary>
+  /// A service that has not been released since the rename still sends the former name. Its event is stored through the
+  /// normal receive path and queued for the perspective, in the same way as one sent under the current name.
+  /// </summary>
+  [Test]
+  public async Task AnEventReceivedUnderAFormerName_IsStoredAsSent_AndQueuedForThePerspectiveAsync() {
+    const string former = "Legacy.Contracts.ReceivedActionTestCreatedEvent";
+    var current = TypeNameFormatter.Format(typeof(ActionTestCreatedEvent));
+    var stored = TypeNameFormatter.FormatFormerName(typeof(ActionTestCreatedEvent), former);
+    await using var provider = new ServiceCollection()
+      .AddSingleton<IMessageTypeCatalog>(new RenamedCatalog(former)).BuildServiceProvider();
+    await using var dbContext = CreateDbContext();
+    await dbContext.EnsureWhizbangDatabaseInitializedAsync(serviceProvider: provider);
+    await using var conn = new NpgsqlConnection(ConnectionString);
+    await conn.OpenAsync();
+    var instance = Guid.CreateVersion7();
+    var underFormer = DrainStorePassFixture.Received(Guid.CreateVersion7()) with { MessageType = stored };
+    var underCurrent = DrainStorePassFixture.Received(Guid.CreateVersion7()) with { MessageType = current };
+
+    await DrainStorePassFixture.StoreAsync(dbContext, conn, underFormer, underCurrent);
+    await DrainStorePassFixture.LeaseAsync(conn, instance, underFormer, underCurrent);
+    await DrainStorePassFixture.FetchStoredAsync(conn, instance, underFormer.StreamId!.Value, underCurrent.StreamId!.Value);
+
+    var queuedForCurrent = await _perspectivesQueuedAsync(conn, underCurrent.MessageId);
+    using (Assert.Multiple()) {
+      await Assert.That(queuedForCurrent).IsNotEmpty().Because("otherwise nothing here queues work and the comparison proves nothing");
+      await Assert.That(await _perspectivesQueuedAsync(conn, underFormer.MessageId)).IsEquivalentTo(queuedForCurrent);
+      await Assert.That(await conn.QueryFirstAsync<string>($"SELECT event_type FROM wh_event_store WHERE event_id = '{underFormer.MessageId}'"))
+        .IsEqualTo(stored).Because("the name a sender used is what is stored");
+    }
+  }
+
+  /// <summary>
+  /// #3374: an event this service only has a local type for, received through the normal path: stored as its sender sent it,
+  /// and queued for every perspective that applies the local type.
+  /// </summary>
+  [Test]
+  public async Task AnEventALocalTypeRepresents_IsStoredAsSent_AndQueuedForThePerspectiveAsync() {
+    const string sent = "Elsewhere.Associations.ActionCreated, Elsewhere.Contracts";
+    await using var dbContext = CreateDbContext();
+    await using var conn = new NpgsqlConnection(ConnectionString);
+    await conn.OpenAsync();
+    var instance = Guid.CreateVersion7();
+    var represented = DrainStorePassFixture.Received(Guid.CreateVersion7()) with { MessageType = sent };
+    var local = DrainStorePassFixture.Received(Guid.CreateVersion7()) with { MessageType = TypeNameFormatter.Format(typeof(ActionTestCreatedEvent)) };
+
+    await DrainStorePassFixture.StoreAsync(dbContext, conn, represented, local);
+    await DrainStorePassFixture.LeaseAsync(conn, instance, represented, local);
+    await DrainStorePassFixture.FetchStoredAsync(conn, instance, represented.StreamId!.Value, local.StreamId!.Value);
+
+    var queuedForLocal = await _perspectivesQueuedAsync(conn, local.MessageId);
+    using (Assert.Multiple()) {
+      await Assert.That(queuedForLocal).IsNotEmpty().Because("otherwise nothing here queues work and the comparison proves nothing");
+      await Assert.That(await _perspectivesQueuedAsync(conn, represented.MessageId)).IsEquivalentTo(queuedForLocal);
+      await Assert.That(await conn.QueryFirstAsync<string>($"SELECT event_type FROM wh_event_store WHERE event_id = '{represented.MessageId}'")).IsEqualTo(sent);
+    }
+  }
+
+  private static async Task<List<string>> _perspectivesQueuedAsync(NpgsqlConnection conn, Guid eventId) {
+    await using var cmd = conn.CreateCommand();
+    cmd.CommandText = "SELECT perspective_name FROM wh_perspective_events WHERE event_id = @e ORDER BY 1";
+    cmd.Parameters.AddWithValue("e", eventId);
+    var names = new List<string>();
+    await using var reader = await cmd.ExecuteReaderAsync();
+    while (await reader.ReadAsync()) {
+      names.Add(reader.GetString(0));
+    }
+    return names;
+  }
+
+  private sealed class RenamedCatalog(string formerName) : IMessageTypeCatalog {
+    public IReadOnlyList<MessageTypeCatalogEntry> GetAll() => [
+      new MessageTypeCatalogEntry(typeof(ActionTestCreatedEvent),
+        TypeNameFormatter.GetFullName(TypeNameFormatter.Format(typeof(ActionTestCreatedEvent))), "event", null) {
+        FormerNames = [formerName],
+      },
+    ];
   }
 }

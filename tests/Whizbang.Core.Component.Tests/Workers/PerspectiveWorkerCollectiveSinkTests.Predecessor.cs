@@ -146,7 +146,13 @@ public partial class PerspectiveWorkerCollectiveSinkTests {
   /// </summary>
   [Test]
   [Timeout(30000)]
-  public async Task CollectiveSink_Predecessor_NotYetArrived_WaitsThenAppliesBothInOrderAsync(CancellationToken cancellationToken) {
+  [Arguments(false)]
+  [Arguments(true)]
+  public async Task CollectiveSink_Predecessor_NotYetArrived_WaitsThenAppliesBothInOrderAsync(bool isRepresented, CancellationToken cancellationToken) {
+    // #3374: the link names the predecessor as its sender does, which for a represented collective is no type here.
+    const string sent = "Elsewhere.Collectives.Flipped, Elsewhere.Contracts";
+    MessageRepresentations.Registered.Register(new(sent, 0, typeof(FlipCollectiveEvent), [], []));
+    var predecessorType = isRepresented ? sent : _flipType;
     var clock = new HoldClock();
     var streamId = TrackedGuid.New().Value;
     var unlinked = _sinkWork(streamId);
@@ -161,7 +167,7 @@ public partial class PerspectiveWorkerCollectiveSinkTests {
     var (worker, harness, coordinator) = _createWorker(
       [unlinked, waiting],
       eventStore: new EventStore {
-        Deserialized = [_flip(unlinkedId, "x"), _flip(waitingId, "b", predecessorId, _flipType), _flip(predecessorId, "a")],
+        Deserialized = [_flip(unlinkedId, "x"), _flip(waitingId, "b", predecessorId, predecessorType), _flip(predecessorId, "a")],
       },
       registry: new Registry([typeof(FlipCollectiveEvent)]),
       dispatcher: dispatcher,

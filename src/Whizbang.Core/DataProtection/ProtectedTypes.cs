@@ -5,6 +5,7 @@ using System.Collections.Concurrent;
 using System.ComponentModel;
 using System.Text.Json;
 using Whizbang.Core.Messaging;
+using Whizbang.Core.Serialization;
 
 namespace Whizbang.Core.DataProtection;
 
@@ -310,7 +311,7 @@ public static class ProtectedTypes {
       yield break;
     }
     foreach (var name in registration.SubjectJsonNames) {
-      yield return payload.TryGetProperty(name, out var value) && value.ValueKind == JsonValueKind.String
+      yield return FormerMemberNames.TryGetProperty(registration.Type, payload, name, out var value) && value.ValueKind == JsonValueKind.String
         && value.TryGetGuid(out var id)
         ? SubjectIdOf(id)
         : null;

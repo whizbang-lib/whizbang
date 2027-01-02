@@ -714,6 +714,37 @@ public class ServiceBusConsumerWorkerCoverageTests {
   // case for a topic carrying another domain's events. Without the guard the lookup would throw
   // inside the registry for every such message, turning a message that should simply be dropped
   // into a receive-loop fault.
+  // The receive loop has a payload by the time it asks, so no message reaches this with none. The answer is asserted
+  // here all the same: nothing handles a payload that is null, and the registry, which throws on a null type, is not asked.
+  [Test]
+  public async Task RuntimeHandles_APayloadThatIsNull_IsHandledByNothing_AndTheRegistryIsNotAskedAsync() {
+    var services = new ServiceCollection();
+    services.TryAddWhizbangDefaults();
+    var scopeFactory = services.BuildServiceProvider().GetRequiredService<IServiceScopeFactory>();
+    var runtimeRegistry = new AlwaysReceptorRegistry();
+    var worker = new ServiceBusConsumerWorker(
+      transport: new TestTransport(),
+      scopeFactory: scopeFactory,
+      logger: new TestLogger<ServiceBusConsumerWorker>(),
+      orderedProcessor: new OrderedStreamProcessor(logger: NullLogger<OrderedStreamProcessor>.Instance),
+      lifecycleMessageDeserializer: new JsonLifecycleMessageDeserializer(),
+      envelopeSerializer: new EnvelopeSerializer(),
+      receptorRegistry: new PermissiveReceptorRegistryQuery(),
+      runtimeReceptorRegistry: runtimeRegistry,
+      eventMarkerResolver: new EventMarkerResolver(NullMessageTypeCatalog.Instance),
+      ephemeralModeResolver: new EphemeralModeResolver(NullMessageTypeCatalog.Instance),
+      routingOptions: Microsoft.Extensions.Options.Options.Create(new Whizbang.Core.Routing.RoutingOptions()),
+      options: new ServiceBusConsumerOptions { Subscriptions = [] });
+
+    var forNoPayload = worker.RuntimeHandles(null, LifecycleStage.PreInboxDetached);
+
+    await Assert.That(forNoPayload).IsFalse().Because("a payload that is null has no type a handler could be registered for");
+    await Assert.That(runtimeRegistry.Questions).IsEmpty().Because("the registry throws on a null type, so it is not asked");
+
+    var forAPayload = worker.RuntimeHandles(new CoverageWorkerTestEvent(), LifecycleStage.PreInboxDetached);
+    await Assert.That(forAPayload).IsTrue().Because("this registry reports a handler for every type, so the answer above is the null payload's");
+  }
+
   [Test]
   public async Task RuntimeHasReceptors_UnresolvedMessageType_ReportsNoReceptorsWithoutAskingTheRegistryAsync() {
     var services = new ServiceCollection();

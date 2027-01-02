@@ -192,6 +192,7 @@ public static class OperationalTableRegistry {
     _state("wh_keep_sets",
       "one row per distinct keep set an instance holds (instances of one release share one); a set no instance holds is removed at every rebuild (#2847)"),
     _state("wh_kept_perspective_tables", "tables a blue-green rebuild kept (#3358); each row goes with its table"),
+    _state("wh_learned_message_names", "configuration: the names other services gave this one's messages (#3375)"),
     _state("wh_legacy_child_id_boundary", "one row: when the pre-#2266 child id lookup began, the bound it reads below (#2868)"),
     _rolling("wh_lifecycle_completions", OperationalCategory.Deliveries, "own retention: LifecycleCompletionRetentionDays (7), daily partitions"),
     _state("wh_lock_history",

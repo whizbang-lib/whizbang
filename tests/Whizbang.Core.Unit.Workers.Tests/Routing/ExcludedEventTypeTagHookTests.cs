@@ -90,6 +90,18 @@ public class ExcludedEventTypeTagHookTests {
       .Because("this host acts on the tag the type carries, so the receive gate keeps it");
   }
 
+  /// <summary>#3374: a hook that acts on a tag of a local type acts on the message it represents.</summary>
+  [Test]
+  public async Task DefaultDiscardPolicy_ATaggedTypeRepresentsTheMessage_ReceiveGateKeepsItAsync() {
+    const string sent = "Elsewhere.Tagged.Happened, Elsewhere.Contracts";
+    MessageRepresentations.Registered.Register(new(sent, 0, typeof(TaggedInContractsEvent), [], []));
+    await using var hooked = _turnkeyProvider(withHook: true);
+    await using var unhooked = _turnkeyProvider(withHook: false);
+
+    await Assert.That(hooked.GetRequiredService<IMessageDiscardPolicy>().EvaluateReceive(sent, "elsewhere.tagged", "sub").ShouldDiscard).IsFalse();
+    await Assert.That(unhooked.GetRequiredService<IMessageDiscardPolicy>().EvaluateReceive(sent, "elsewhere.tagged", "sub").ShouldDiscard).IsTrue();
+  }
+
   [Test]
   [Arguments(true)]
   [Arguments(false)]

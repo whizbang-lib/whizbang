@@ -1031,7 +1031,9 @@ public partial class PerspectiveWorkerDeepPathDrainTests {
       bool withoutEventStore = false,
       IConsumerRegistry? consumerRegistry = null,
       IPerspectiveFanOutRegistry? fanOutRegistry = null,
-      PerspectiveRewindOptions? rewindOptions = null) {
+      PerspectiveRewindOptions? rewindOptions = null,
+      MessageUpcasterPipeline? upcasters = null,
+      IDeadLetterStore? deadLetterStore = null) {
     var instanceProvider = new FakeInstanceProvider();
     var harness = new PerspectiveWorkerTestHarness();
 
@@ -1061,6 +1063,9 @@ public partial class PerspectiveWorkerDeepPathDrainTests {
     }
     if (fanOutRegistry is not null) {
       services.AddSingleton(fanOutRegistry);
+    }
+    if (upcasters is not null) {
+      services.AddSingleton(upcasters);
     }
     services.AddLogging();
     var provider = services.BuildServiceProvider();
@@ -1104,7 +1109,7 @@ public partial class PerspectiveWorkerDeepPathDrainTests {
       perspectiveDrainChannel: drainChannel ?? harness.DrainChannel,
       leaseHandleOptions: leaseHandleOptions ?? Options.Create(new LeaseHandleOptions()),
       leaseRenewalOptions: leaseRenewalOptions ?? Options.Create(new LeaseRenewalWorkerOptions()),
-      deadLetterStore: NullDeadLetterStore.Instance,
+      deadLetterStore: deadLetterStore ?? NullDeadLetterStore.Instance,
       generationProvider: new DefaultGenerationProvider(),
       perspectiveNotificationListener: new NoOpWorkNotificationListener(),
       governor: PerspectiveWorker.CreateDefaultGovernor((Options.Create(options)).Value),
@@ -1215,8 +1220,14 @@ public partial class PerspectiveWorkerDeepPathDrainTests {
     /// <summary>#3464: the empty rewinds the store was asked to settle.</summary>
     public ConcurrentQueue<EmptyRewind> EmptyRewinds { get; } = new();
 
+    private readonly TaskCompletionSource _emptyRewindAsked = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+    /// <summary>Completes once the store was asked to settle one.</summary>
+    public Task EmptyRewindAsked => _emptyRewindAsked.Task;
+
     public Task<bool> SettleEmptyRewindAsync(EmptyRewind rewind, CancellationToken cancellationToken = default) {
       EmptyRewinds.Enqueue(rewind);
+      _emptyRewindAsked.TrySetResult();
       return Task.FromResult(!SettleAnswers.TryDequeue(out var answer) || answer);
     }
 
@@ -1258,6 +1269,8 @@ public partial class PerspectiveWorkerDeepPathDrainTests {
     public bool ThrowOnDeserialize { get; init; }
     /// <summary>A call that is given any of these events throws, as a store or decorator does on one row it cannot read.</summary>
     public HashSet<Guid> ThrowForEventIds { get; init; } = [];
+    /// <summary>What such a call throws.</summary>
+    public Func<Exception> Failure { get; init; } = static () => new InvalidOperationException("simulated deserialization failure");
     public int DeserializeCallCount => Volatile.Read(ref _deserializeCallCount);
 
     public void EnqueueDeserialized(List<MessageEnvelope<IEvent>> envelopes) =>
@@ -1266,7 +1279,7 @@ public partial class PerspectiveWorkerDeepPathDrainTests {
     public List<MessageEnvelope<IEvent>> DeserializeStreamEvents(IReadOnlyList<StreamEventData> streamEvents, IReadOnlyList<Type> eventTypes) {
       Interlocked.Increment(ref _deserializeCallCount);
       if (ThrowOnDeserialize || streamEvents.Any(row => ThrowForEventIds.Contains(row.EventId))) {
-        throw new InvalidOperationException("simulated deserialization failure");
+        throw Failure();
       }
       if (_deserializedResponses.TryDequeue(out var next)) {
         return [.. next];

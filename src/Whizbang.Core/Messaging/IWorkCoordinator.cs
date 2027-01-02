@@ -1499,6 +1499,21 @@ public interface IWorkCoordinator {
     CancellationToken cancellationToken = default) => Task.CompletedTask;
 
   /// <summary>
+  /// Registers new names of types this service consumed all along (#3375): as <see cref="ConsumedTypeBackfillStatus.Baseline"/>
+  /// when what was sent under them was asked for, or as <see cref="ConsumedTypeBackfillStatus.RenamePending"/> while it can't
+  /// be. A name already registered changes only from <see cref="ConsumedTypeBackfillStatus.RenamePending"/>. Default: no-op.
+  /// </summary>
+  /// <param name="eventTypes">The names, as the registry has them.</param>
+  /// <param name="areAskedFor">Whether their events were asked for.</param>
+  /// <param name="cancellationToken">Cancellation token.</param>
+  /// <docs>resilience/stream-integrity#a-renamed-event</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/ConsumedTypeRegistryTests.cs:ANewNameOfAConsumedType_WaitsUntilItIsAskedFor_AndNoOtherStatusChangesAsync</tests>
+  Task RegisterRenamedConsumedTypesAsync(
+    IReadOnlyList<string> eventTypes,
+    bool areAskedFor,
+    CancellationToken cancellationToken = default) => Task.CompletedTask;
+
+  /// <summary>
   /// Stream-integrity Phase S: marks pending expansions as
   /// <see cref="ConsumedTypeBackfillStatus.Requested"/> after the broadcast re-delivery request is
   /// sent. Only Pending rows transition (Baseline/Requested rows are untouched). Default: no-op.
@@ -1509,6 +1524,22 @@ public interface IWorkCoordinator {
   /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/ConsumedTypeRegistryTests.cs</tests>
   Task MarkConsumedTypeBackfillRequestedAsync(
     IReadOnlyList<string> eventTypes,
+    CancellationToken cancellationToken = default) => Task.CompletedTask;
+
+  /// <summary>
+  /// Makes a registered type <see cref="ConsumedTypeBackfillStatus.Pending"/> again, whatever its status, and clears the
+  /// backfills it already ended, so its history is asked for once more from the start. A type whose backfill was requested
+  /// at or after <paramref name="notRequestedSince"/> is left alone, so instances that start together ask once.
+  /// Default: no-op.
+  /// </summary>
+  /// <param name="eventType">The registered type name.</param>
+  /// <param name="notRequestedSince">The time a request must be older than.</param>
+  /// <param name="cancellationToken">Cancellation token.</param>
+  /// <docs>resilience/stream-integrity#phase-s-subscription-expansion-backfill</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/ConsumedTypeRegistryTests.cs:Requeue_MakesATypePendingAgain_UnlessItWasRequestedSinceAsync</tests>
+  Task RequeueConsumedTypeBackfillAsync(
+    string eventType,
+    DateTimeOffset notRequestedSince,
     CancellationToken cancellationToken = default) => Task.CompletedTask;
 
   /// <summary>
@@ -5365,6 +5396,41 @@ public interface IWorkCoordinator {
     CancellationToken cancellationToken = default) => Task.FromResult(0);
 
   /// <summary>
+  /// Keeps the names other services gave messages of this one (#3375), before the first message under each is stored: with
+  /// them, what handles the message under the name its type has here is registered for the new name, so an event under it is
+  /// queued for the perspectives that apply it. A name already kept changes nothing. The default keeps none.
+  /// </summary>
+  /// <param name="names">The names.</param>
+  /// <param name="cancellationToken">Cancellation token.</param>
+  /// <docs>fundamentals/events/message-contract-versions</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/LearnedMessageNamesSqlTests.cs</tests>
+  Task KeepLearnedMessageNamesAsync(IReadOnlyCollection<LearnedMessageName> names, CancellationToken cancellationToken = default) =>
+    Task.CompletedTask;
+
+  /// <summary>
+  /// The names <see cref="KeepLearnedMessageNamesAsync"/> kept, by this instance or another (#3375). A start reads them before
+  /// it reads a message: what is stored under one is of a type this service has.
+  /// </summary>
+  /// <param name="cancellationToken">Cancellation token.</param>
+  /// <returns>The names; the default has none.</returns>
+  /// <docs>fundamentals/events/message-contract-versions</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/LearnedMessageNamesSqlTests.cs</tests>
+  Task<IReadOnlyList<LearnedMessageName>> GetLearnedMessageNamesAsync(CancellationToken cancellationToken = default) =>
+    Task.FromResult<IReadOnlyList<LearnedMessageName>>([]);
+
+  /// <summary>
+  /// Records which message contracts an instance has (#3375, <see cref="MessageContracts.FingerprintOf"/>), for one of an older
+  /// version that starts while it serves to compare with its own. The default, for a store with no fleet, records nothing.
+  /// </summary>
+  /// <param name="instanceId">The instance.</param>
+  /// <param name="fingerprint">One hash of its contracts, or null when that isn't known.</param>
+  /// <param name="cancellationToken">Cancellation token.</param>
+  /// <returns>Whether the instance has a row to record it on.</returns>
+  /// <docs>operations/startup/rolling-upgrades#the-same-message-contracts</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/UpgradeStandDownE2ETests.cs</tests>
+  Task<bool> RecordMessageContractsAsync(Guid instanceId, string? fingerprint, CancellationToken cancellationToken = default) => Task.FromResult(false);
+
+  /// <summary>
   /// Slice 26.6b — returns the local service's stable identity from
   /// <c>wh_service_config</c>. Cached by callers (publish path) at startup; queried
   /// once per process. Default implementation returns <see cref="Guid.Empty"/> for
@@ -5968,6 +6034,14 @@ public record RewindCursorInfo(Guid StreamId, string PerspectiveName, Guid? Last
 /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/FlaggedRewindCarrySqlTests.cs</tests>
 public readonly record struct FlaggedRewindCarry(int Carried, int Cleared);
 
+/// <summary>A name another service gave a message of this one (#3375).</summary>
+/// <param name="Name">The name, as it is stored (<c>Ns.Type, Assembly</c>).</param>
+/// <param name="Key">The message's key, by which it was recognized.</param>
+/// <param name="CurrentName">The stored name the message's type has here.</param>
+/// <docs>fundamentals/events/message-contract-versions</docs>
+/// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/LearnedMessageNamesSqlTests.cs</tests>
+public sealed record LearnedMessageName(string Name, string Key, string CurrentName);
+
 /// <summary>A flagged rewind whose replay found nothing to apply (#3464).</summary>
 /// <param name="StreamId">The stream that was replayed.</param>
 /// <param name="PerspectiveName">The perspective it was replayed for.</param>
@@ -5977,7 +6051,19 @@ public readonly record struct FlaggedRewindCarry(int Carried, int Cleared);
 /// <docs>fundamentals/perspectives/rewind#a-replay-with-nothing-to-apply</docs>
 /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/EmptyRewindSettleSqlTests.cs</tests>
 public sealed record EmptyRewind(
-  Guid StreamId, string PerspectiveName, Guid TriggerEventId, IReadOnlyList<Guid> EventWorkIds, long? Generation);
+  Guid StreamId, string PerspectiveName, Guid TriggerEventId, IReadOnlyList<Guid> EventWorkIds, long? Generation) {
+  /// <summary>
+  /// The stored type names this instance reads for the perspective as another of its types: a converter's input (#2837), or a
+  /// message a local type stands for (#3374). An event of one can come to nothing here, and is then judged, not unknown. The
+  /// association rows name these types too, so without this the store holds the rewind open for them without end.
+  /// </summary>
+  public IReadOnlyList<string> ReadAsAnother { get; init; } = [];
+
+  /// <summary>
+  /// The stream's last version when the replay began: an event after it was not judged, whatever its type. Null judges none.
+  /// </summary>
+  public long? ReadThroughVersion { get; init; }
+}
 
 /// <summary>
 /// An event where all perspectives completed but PostLifecycle was never fired.

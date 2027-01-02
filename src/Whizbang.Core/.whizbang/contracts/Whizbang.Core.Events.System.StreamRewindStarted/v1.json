@@ -1,0 +1,20 @@
+{
+  "format": 1,
+  "message": "Whizbang.Core.Events.System.StreamRewindStarted",
+  "version": 1,
+  "type": "Whizbang.Core.Events.System.StreamRewindStarted",
+  "pinnedId": "e3accb0d-aecb-4b54-9bb5-945d5adf844b",
+  "kind": "event",
+  "reasons": [],
+  "attributes": [
+    "Whizbang.Core.Attributes.AuditEvent(Exclude = true, Reason = \"Infrastructure event, no ambient security context during background rewind\")"
+  ],
+  "fields": [
+    { "name": "PerspectiveNames", "type": "list<string>" },
+    { "name": "StartedAt", "type": "datetimeoffset" },
+    { "name": "StreamId", "type": "guid", "streamId": true },
+    { "name": "TriggerEventId", "type": "guid" }
+  ],
+  "types": [],
+  "hash": "4270f3ae65d3ce5329d16ef6996b51b3d6a130af9abe60560b34b42321e64e0e"
+}

@@ -1,0 +1,23 @@
+{
+  "format": 1,
+  "message": "Whizbang.Core.Messaging.ScheduledIntegritySweep",
+  "version": 1,
+  "type": "Whizbang.Core.Messaging.ScheduledIntegritySweep",
+  "pinnedId": "a7d2e9c4-5b18-4f36-8e0a-1c9b7d4f2a85",
+  "kind": "command",
+  "reasons": [],
+  "fields": [
+    { "name": "Check", "type": "{Whizbang.Core.Workers.IntegrityCheck}", "nullable": true }
+  ],
+  "types": [
+    {
+      "name": "Whizbang.Core.Workers.IntegrityCheck",
+      "kind": "enum",
+      "members": [
+        "FullHistoryCompare=0",
+        "SealRecheck=1"
+      ]
+    }
+  ],
+  "hash": "148a602406d750bc08a76b85b44423ffbc9970632a84251ee6cefb631e0b4e0b"
+}

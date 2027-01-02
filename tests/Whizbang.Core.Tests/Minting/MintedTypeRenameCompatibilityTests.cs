@@ -65,6 +65,57 @@ public class MintedTypeRenameCompatibilityTests {
     await Assert.That(typeInfo!.Type).IsEqualTo(movedEnvelopeType);
   }
 
+  // ── Old-name resolution on event store reads (the lookup built from the types a reader asks for) ──
+
+  [Test]
+  [Arguments(OLD_REDELIVERY, typeof(RedeliveryComposite))]
+  [Arguments(OLD_REDELIVERY + ", Version=1.0.0.0, Culture=neutral, PublicKeyToken=null", typeof(RedeliveryComposite))]
+  [Arguments(OLD_COALESCED, typeof(CoalescedEventsComposite))]
+  [Arguments(OLD_AUDIT, typeof(AuditEventsComposite))]
+  public async Task TryResolveType_OldName_ResolvesToTheMovedTypeTheReaderAskedForAsync(string oldName, Type movedType) {
+    var lookup = EventTypeMatchingHelper.BuildTypeLookup([movedType]);
+
+    var found = EventTypeMatchingHelper.TryResolveType(lookup, oldName, out var resolved);
+
+    await Assert.That(found).IsTrue()
+      .Because("an event stored before the rename must still be read; a name that does not resolve is skipped");
+    await Assert.That(resolved).IsEqualTo(movedType);
+  }
+
+  [Test]
+  [Arguments(OLD_REDELIVERY, true)]
+  [Arguments(OLD_REDELIVERY + ", Version=1.0.0.0, Culture=neutral, PublicKeyToken=null", true)]
+  [Arguments("Whizbang.Core.Minting.RedeliveryComposite, Whizbang.Core", true)]
+  [Arguments(OLD_COALESCED, false)]
+  [Arguments("Whizbang.Core.Minting.CoalescedEventsComposite, Whizbang.Core", false)]
+  [Arguments("Nowhere.Unheard, Nowhere", false)]
+  [Arguments("", false)]
+  public async Task IsReadAs_TakesTheTypesOwnNames_AndNoOtherTypesAsync(string storedName, bool read) =>
+    await Assert.That(EventTypeMatchingHelper.IsReadAs<RedeliveryComposite>(storedName)).IsEqualTo(read);
+
+  [Test]
+  public async Task IsReadAs_AnInterface_IsNotNarrowedAsync() =>
+    await Assert.That(EventTypeMatchingHelper.IsReadAs<IMessage>(OLD_COALESCED)).IsTrue()
+      .Because("no event is stored under an interface's name, so narrowing by it would read nothing");
+
+  [Test]
+  public async Task TryResolveType_OldNameOfATypeTheReaderDidNotAskFor_DoesNotResolveAsync() {
+    var lookup = EventTypeMatchingHelper.BuildTypeLookup([typeof(CoalescedEventsComposite)]);
+
+    var found = EventTypeMatchingHelper.TryResolveType(lookup, OLD_REDELIVERY, out _);
+
+    await Assert.That(found).IsFalse()
+      .Because("a former name widens how a type is found, never which types a reader gets");
+  }
+
+  [Test]
+  public async Task TryResolveCurrentName_OldName_DoesNotResolveAsync() {
+    var lookup = EventTypeMatchingHelper.BuildTypeLookup([typeof(RedeliveryComposite)]);
+
+    await Assert.That(EventTypeMatchingHelper.TryResolveCurrentName(lookup, OLD_REDELIVERY, out _)).IsFalse()
+      .Because("ids and digests depend on the stored name, so a former name never stands for today's type there");
+  }
+
   // ── Old-name deserialization (the inbox-row seam: EnvelopeSerializer.DeserializeMessage) ──
 
   [Test]

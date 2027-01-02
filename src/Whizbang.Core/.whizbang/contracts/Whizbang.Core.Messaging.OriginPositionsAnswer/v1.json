@@ -1,0 +1,37 @@
+{
+  "format": 1,
+  "message": "Whizbang.Core.Messaging.OriginPositionsAnswer",
+  "version": 1,
+  "type": "Whizbang.Core.Messaging.OriginPositionsAnswer",
+  "pinnedId": "49f7cffc-8bb0-41dd-8b43-273b3dc651b2",
+  "kind": "command",
+  "reasons": [],
+  "fields": [
+    { "name": "AnswersStreamVersions", "type": "bool" },
+    { "name": "IntegrityLevel", "type": "int" },
+    { "name": "NotYetStamped", "type": "list<guid>", "default": "[]" },
+    { "name": "OriginServiceId", "type": "guid", "required": true },
+    { "name": "OriginServiceName", "type": "string", "nullable": true },
+    { "name": "Positions", "type": "list<{Whizbang.Core.Messaging.OriginPosition}>", "default": "[]" },
+    { "name": "Purged", "type": "list<guid>", "nullable": true },
+    { "name": "RequestId", "type": "guid", "nullable": true },
+    { "name": "Unknown", "type": "list<guid>", "default": "[]" }
+  ],
+  "types": [
+    {
+      "name": "Whizbang.Core.Messaging.OriginPosition",
+      "kind": "object",
+      "fields": [
+        { "name": "CommitSequence", "type": "long" },
+        { "name": "EventId", "type": "guid" },
+        { "name": "EventType", "type": "string", "nullable": true },
+        { "name": "OriginEventId", "type": "guid", "nullable": true },
+        { "name": "SlotPlace", "type": "long", "nullable": true },
+        { "name": "StreamId", "type": "guid", "nullable": true },
+        { "name": "StreamVersion", "type": "long", "nullable": true },
+        { "name": "TenantScope", "type": "string", "nullable": true }
+      ]
+    }
+  ],
+  "hash": "1049c6890e267dd89b1463d5753705d13c9ffb3f3d34a565514f741dab92df42"
+}

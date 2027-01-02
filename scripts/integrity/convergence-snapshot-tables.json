@@ -252,6 +252,10 @@
         "wh_ephemeral_blockers", "wh_ephemeral_reap_scan_cursors", "wh_ephemeral_type_grace", "wh_event_destruction_hold",
         "wh_subject_erasure_cursor", "wh_subject_erasure_tombstones", "wh_subject_key_reencryptions"
       ]
+    },
+    {
+      "reason": "Names other services gave this one's messages (#3375): a catalog the service learns again from the messages it receives; every stored event keeps its own name, which is what integrity reads.",
+      "tables": ["wh_learned_message_names"]
     }
   ]
 }

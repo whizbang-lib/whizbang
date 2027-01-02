@@ -1278,7 +1278,7 @@ public sealed partial class OutboxDrainWorker : BackgroundService {
   /// </summary>
   private IMessageEnvelope? _tryResolveTypedEnvelope(OutboxWork work) {
     try {
-      var message = _lifecycleMessageDeserializer.DeserializeFromJsonElement(work.Envelope.Payload, work.MessageType);
+      var message = _lifecycleMessageDeserializer.DeserializePayload(work.Envelope, work.MessageType);
       MessageParseDiagnostics.Record(work.MessageId, MessageParseSource.LifecycleStage, MessageParseKind.Payload);
       return work.Envelope.ReconstructWithPayload(message);
     } catch (Exception ex) {
@@ -1351,13 +1351,12 @@ public sealed partial class OutboxDrainWorker : BackgroundService {
       return true;
     }
 
-    var runtimeMessageType = typedEnvelope.Payload?.GetType();
     var hasDetached = !_isGatedOutboxStage(detachedStage)
       || _receptorRegistry.HasReceptors(detachedStage, work.MessageType)
-      || RuntimeHasReceptors(runtimeMessageType, detachedStage);
+      || _runtimeHandles(typedEnvelope.Payload, detachedStage);
     var hasInline = !_isGatedOutboxStage(inlineStage)
       || _receptorRegistry.HasReceptors(inlineStage, work.MessageType)
-      || RuntimeHasReceptors(runtimeMessageType, inlineStage);
+      || _runtimeHandles(typedEnvelope.Payload, inlineStage);
     if (!hasDetached && !hasInline) {
       return true;
     }
@@ -1444,6 +1443,10 @@ public sealed partial class OutboxDrainWorker : BackgroundService {
           or LifecycleStage.PreOutboxInline
           or LifecycleStage.PostOutboxDetached
           or LifecycleStage.PostOutboxInline;
+
+  // The payload's own startup handlers, or those a converter kept of what it was (#2837).
+  private bool _runtimeHandles(object? payload, LifecycleStage stage) =>
+    RuntimeHasReceptors(payload?.GetType(), stage) || ConvertedOriginals.HasKept(payload, _runtimeReceptorRegistry, stage);
 
   /// <summary>
   /// Whether any receptor was registered at runtime for this message type at this stage. Internal
@@ -1552,6 +1555,7 @@ public sealed partial class OutboxDrainWorker : BackgroundService {
       envelope = new MessageEnvelope<JsonElement> {
         MessageId = concrete.MessageId,
         Payload = concrete.Payload,
+        Contract = concrete.Contract,   // #3372: the version its payload was written as
         Hops = concrete.Hops,
         DispatchContext = concrete.DispatchContext,
         Version = concrete.Version,

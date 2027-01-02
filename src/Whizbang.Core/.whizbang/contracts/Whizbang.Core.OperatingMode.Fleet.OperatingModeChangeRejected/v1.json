@@ -1,0 +1,33 @@
+{
+  "format": 1,
+  "message": "Whizbang.Core.OperatingMode.Fleet.OperatingModeChangeRejected",
+  "version": 1,
+  "type": "Whizbang.Core.OperatingMode.Fleet.OperatingModeChangeRejected",
+  "pinnedId": "71b4d0c9-2e6f-4a35-8c81-5d97e3a0f6b2",
+  "kind": "event",
+  "reasons": [],
+  "fields": [
+    { "name": "FleetSequence", "type": "long", "required": true },
+    { "name": "Instance", "type": "guid", "required": true },
+    { "name": "Kind", "type": "{Whizbang.Core.OperatingMode.Fleet.OperatingModeRejectionKind}", "required": true },
+    { "name": "OccurredAt", "type": "datetimeoffset", "required": true },
+    { "name": "Reason", "type": "string", "required": true },
+    { "name": "RequestId", "type": "guid", "required": true },
+    { "name": "Service", "type": "string", "required": true },
+    { "name": "StreamId", "type": "guid", "required": true, "streamId": true }
+  ],
+  "types": [
+    {
+      "name": "Whizbang.Core.OperatingMode.Fleet.OperatingModeRejectionKind",
+      "kind": "enum",
+      "members": [
+        "LoosensPastASourceItDoesNotOwn=1",
+        "Stale=2",
+        "Unauthorized=0",
+        "UnknownMode=3",
+        "Vetoed=4"
+      ]
+    }
+  ],
+  "hash": "2a4d7e889b9bc4e2c574d5b1410834f57ce9bce95fddfc8b6ecfa394cc7997c7"
+}

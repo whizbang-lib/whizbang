@@ -1,0 +1,41 @@
+{
+  "format": 1,
+  "message": "Whizbang.Core.SystemEvents.CommandAudited",
+  "version": 1,
+  "type": "Whizbang.Core.SystemEvents.CommandAudited",
+  "pinnedId": "9d574533-0ca6-4e83-a2ed-6519eab10257",
+  "kind": "event",
+  "reasons": [],
+  "attributes": [
+    "Whizbang.Core.Attributes.AuditEvent(Exclude = true, Reason = \"System event - prevents infinite self-auditing loop\")",
+    "Whizbang.Core.SystemEvents.SystemAuditTag(Tag = \"sys-audit\", Properties = new string[] { \"Id\", \"CommandType\", \"Timestamp\", \"TenantId\", \"UserId\", \"UserName\", \"CorrelationId\", \"CausationId\", \"AuditReason\", \"AuditLevel\", \"ReceptorName\", \"ResponseType\" })"
+  ],
+  "fields": [
+    { "name": "AuditLevel", "type": "{Whizbang.Core.Audit.AuditLevel}" },
+    { "name": "AuditReason", "type": "string", "nullable": true },
+    { "name": "CausationId", "type": "string", "nullable": true },
+    { "name": "CommandBody", "type": "json", "required": true },
+    { "name": "CommandType", "type": "string", "required": true },
+    { "name": "CorrelationId", "type": "string", "nullable": true },
+    { "name": "Id", "type": "guid", "required": true, "streamId": true },
+    { "name": "ReceptorName", "type": "string", "nullable": true },
+    { "name": "ResponseType", "type": "string", "nullable": true },
+    { "name": "Scope", "type": "map<string, string?>", "nullable": true },
+    { "name": "TenantId", "type": "string", "nullable": true },
+    { "name": "Timestamp", "type": "datetimeoffset", "required": true },
+    { "name": "UserId", "type": "string", "nullable": true },
+    { "name": "UserName", "type": "string", "nullable": true }
+  ],
+  "types": [
+    {
+      "name": "Whizbang.Core.Audit.AuditLevel",
+      "kind": "enum",
+      "members": [
+        "Critical=2",
+        "Info=0",
+        "Warning=1"
+      ]
+    }
+  ],
+  "hash": "6d85de92272a8ea978d660d0cd71b345a7d017822361911711c75cfc0434fa7d"
+}

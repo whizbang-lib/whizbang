@@ -134,7 +134,7 @@ public class MessageEnvelopeHandlerNameTests {
   }
 
   [Test]
-  public async Task DispatchContext_WithDefaultDispatch_KeepsHandlerNameAsync() {
+  public async Task DispatchContext_WithDefaultDispatch_AlsoDeliverOriginalToNameAsync() {
     var context = new MessageDispatchContext { Mode = DispatchModes.Local, Source = MessageSource.Local, HandlerName = "OrderHandler" };
 
     var flipped = context.WithDefaultDispatch();

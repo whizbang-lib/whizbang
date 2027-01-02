@@ -1,0 +1,52 @@
+{
+  "format": 1,
+  "message": "Whizbang.Core.Minting.CoalescedEventsComposite",
+  "version": 1,
+  "type": "Whizbang.Core.Minting.CoalescedEventsComposite",
+  "pinnedId": "4cdff50e-b094-4bb8-b6ef-acc86ce2469e",
+  "kind": "message",
+  "reasons": [],
+  "fields": [
+    { "name": "Atomicity", "type": "{Whizbang.Core.Minting.FanoutAtomicity}" },
+    { "name": "FanoutMode", "type": "{Whizbang.Core.Minting.FanoutMode}" },
+    { "name": "Inner", "type": "list<any message>", "default": "[]" },
+    { "name": "InnerCommitSequences", "type": "list<long?>", "nullable": true },
+    { "name": "InnerContracts", "type": "list<{Whizbang.Core.Observability.MessageContractStamp}?>", "nullable": true },
+    { "name": "InnerDerivationFingerprints", "type": "list<int?>", "nullable": true },
+    { "name": "InnerEventIds", "type": "list<guid>", "default": "[]" },
+    { "name": "InnerPayloads", "type": "list<json>", "default": "[]" },
+    { "name": "InnerStreamIds", "type": "list<guid>", "default": "[]" },
+    { "name": "InnerStreamVersions", "type": "list<long?>", "nullable": true },
+    { "name": "InnerTypeNames", "type": "list<string>", "default": "[]" },
+    { "name": "MaxInnerEventsAllowed", "type": "int", "default": "10000" },
+    { "name": "StreamId", "type": "guid", "streamId": true }
+  ],
+  "types": [
+    {
+      "name": "Whizbang.Core.Minting.FanoutAtomicity",
+      "kind": "enum",
+      "members": [
+        "Atomic=1",
+        "Independent=0"
+      ]
+    },
+    {
+      "name": "Whizbang.Core.Minting.FanoutMode",
+      "kind": "enum",
+      "members": [
+        "Auto=0",
+        "Manual=1"
+      ]
+    },
+    {
+      "name": "Whizbang.Core.Observability.MessageContractStamp",
+      "kind": "object",
+      "fields": [
+        { "name": "i", "type": "list<{Whizbang.Core.Observability.MessageContractStamp}?>", "nullable": true, "ignored": "WhenWritingNull", "member": "Inner" },
+        { "name": "k", "type": "string", "nullable": true, "ignored": "WhenWritingNull", "member": "Key" },
+        { "name": "v", "type": "int", "member": "Version" }
+      ]
+    }
+  ],
+  "hash": "127720663f1a2b500683267e790f98d364711560b594e46320249a0e89bbbe80"
+}

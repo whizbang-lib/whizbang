@@ -113,6 +113,34 @@ public class EmptyRewindSettleSqlTests : EFCoreTestBase {
     await Assert.That(await _rowsAsync(conn, stuck.Stream)).IsEqualTo(1L);
   }
 
+  /// <summary>
+  /// #2837: a converter's input is associated with the perspective that applies its output, and the converter can decline
+  /// every event there is. The replay judged them; held open for them, the rows were leased again without end. What the
+  /// replay did not see, or this instance does not read, still holds the rewind open.
+  /// </summary>
+  [Test]
+  [Arguments(true, 2L, true)]
+  [Arguments(true, 1L, false)]
+  [Arguments(true, null, false)]
+  [Arguments(false, 2L, false)]
+  public async Task Settle_WhenTheReplayJudgedTheEventsItReadsAsAnother_IsDone_UnlessThereIsMoreAsync(bool isReadHere, long? readThrough, bool settles) {
+    await using var conn = await _openAsync();
+    var stuck = await _stuckAsync(conn);
+    _ = await _eventAsync(conn, stuck.Stream, 2, READ_TYPE);
+    await using var context = CreateDbContext();
+    var coordinator = new EFCoreWorkCoordinator<WorkCoordinationDbContext>(context, Whizbang.Core.Serialization.JsonContextRegistry.CreateCombinedOptions());
+
+    var settled = await coordinator.SettleEmptyRewindAsync(
+      new(stuck.Stream, PERSPECTIVE, stuck.Trigger, [stuck.Work], await _generationAsync(conn, stuck.Stream)) {
+        ReadAsAnother = ["Probe.Contracts.Another, Probe.Contracts", isReadHere ? READ_TYPE : UNREAD_TYPE],
+        ReadThroughVersion = readThrough,
+      });
+
+    await Assert.That(settled).IsEqualTo(settles);
+    await Assert.That((await _cursorAsync(conn, stuck.Stream)).Status).IsEqualTo(settles ? COMPLETED : COMPLETED | REWIND_REQUIRED);
+    await Assert.That(await _rowsAsync(conn, stuck.Stream)).IsEqualTo(settles ? 0L : 1L);
+  }
+
   [Test]
   public async Task Settle_WhenAQueuedRowBelowTheTriggerIsOneThePerspectiveReads_ChangesNothingAsync() {
     await using var conn = await _openAsync();

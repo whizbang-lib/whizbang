@@ -109,13 +109,15 @@ public sealed class ProtectedPayloadLeases(ISubjectKeyCache? cache, IFieldCipher
   /// <summary>
   /// Enters the keys writing <paramref name="payload"/> needs for the synchronous serializer call that follows: the entry
   /// the envelope serializer and the event stores use. A cache hit completes at once; a miss waits for the key store.
+  /// Everything a message's payload is written with and nothing else is, is entered here: its renamed members' former names
+  /// too, while a service may still read them (<see cref="Serialization.FormerNameWriting"/>).
   /// </summary>
   /// <param name="payload">The typed payload about to be serialized.</param>
   /// <returns>Dispose it right after the serializer call; for a payload with nothing protected it does nothing.</returns>
   public IDisposable EnterForWrite(object? payload) =>
-    payload is null || !ProtectedTypes.IsProtected(payload.GetType())
+    Serialization.FormerNameWriting.WithPayload(payload is null || !ProtectedTypes.IsProtected(payload.GetType())
       ? NoScope.Instance
-      : _entered(AcquireForWriteAsync(payload));
+      : _entered(AcquireForWriteAsync(payload)));
 
   /// <summary>Enters the keys reading one stored or received payload needs, for the synchronous deserializer call that follows.</summary>
   /// <param name="type">The payload's type, or null when unresolved.</param>
@@ -427,6 +429,14 @@ public sealed class ProtectedPayloadLease : IAsyncDisposable, IDisposable {
   /// <summary>Makes the keys current; dispose the result right after the serializer call.</summary>
   /// <returns>The scope.</returns>
   public IDisposable Enter() => _lease is null ? NoScope.Instance : SubjectKeyLeaseScope.Enter(_lease, _cipher!);
+
+  /// <summary>
+  /// <see cref="Enter"/>, to write a message's payload: its renamed members are written under their former names too, while a
+  /// service may still read them, as <see cref="ProtectedPayloadLeases.EnterForWrite"/> does.
+  /// </summary>
+  /// <returns>The scope; dispose it right after the serializer call, with no await in between.</returns>
+  /// <tests>tests/Whizbang.Core.Unit.Dispatcher.Tests/Dispatcher/DispatcherCoverageSweepOutboxTests.cs:PublishToOutboxDynamic_ARenamedMember_IsWrittenUnderItsOldNameTooAsync</tests>
+  public IDisposable EnterForWrite() => Serialization.FormerNameWriting.WithPayload(Enter());
 
   /// <inheritdoc />
   public ValueTask DisposeAsync() => _lease?.DisposeAsync() ?? ValueTask.CompletedTask;

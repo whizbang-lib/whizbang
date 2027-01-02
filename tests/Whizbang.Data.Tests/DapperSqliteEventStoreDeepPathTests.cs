@@ -250,154 +250,10 @@ public sealed class DapperSqliteEventStoreDeepPathTests {
     await Assert.That(payloads[0]).IsEqualTo("event-1");
   }
 
-  [Test]
-  public async Task ReadPolymorphicAsync_EarlyBreak_StopsAfterFirstEventAsync() {
-    // Arrange - two fully-valid legacy rows readable via the object-form MessageId resolver
-    var eventStore = _createLegacyFormatEventStore();
-    var streamId = (Guid)TrackedGuid.New();
-    await _seedLegacyRowAsync(streamId, 0, (Guid)TrackedGuid.New(), "poly-1");
-    await _seedLegacyRowAsync(streamId, 1, (Guid)TrackedGuid.New(), "poly-2");
-
-    // Act - abandon the polymorphic iterator after the first yielded envelope
-    var payloads = new List<string> {
-      ((TestEvent)(await eventStore.ReadPolymorphicAsync(streamId, null, [typeof(TestEvent)]).FirstAsync()).Payload).Payload
-    };
-
-    // Assert
-    await Assert.That(payloads).Count().IsEqualTo(1);
-    await Assert.That(payloads[0]).IsEqualTo("poly-1");
-  }
-
   // ========================================
   // READ POLYMORPHIC: FULL SUCCESS PATH
   // (requires object-form {"Value":...} MessageId contract - see class remarks)
   // ========================================
-
-  [Test]
-  public async Task ReadPolymorphicAsync_LegacyRow_ReconstructsFullEnvelopeAsync() {
-    // Arrange - legacy row with MessageId + Payload but no Hops property
-    var eventStore = _createLegacyFormatEventStore();
-    var streamId = (Guid)TrackedGuid.New();
-    var rowEventId = (Guid)TrackedGuid.New();
-    await _seedLegacyRowAsync(streamId, 0, rowEventId, "reconstructed-event");
-
-    // Act
-    var events = await _readPolymorphicAsync(eventStore, streamId, null, [typeof(TestEvent)]);
-
-    // Assert - envelope fully reconstructed: MessageId, typed payload, empty hops,
-    // and the synthesized Outbox/Local dispatch context
-    await Assert.That(events).Count().IsEqualTo(1);
-    var envelope = events[0];
-    await Assert.That(envelope.MessageId.Value).IsEqualTo(rowEventId);
-    var payload = (TestEvent)envelope.Payload;
-    await Assert.That(payload.StreamId).IsEqualTo(streamId);
-    await Assert.That(payload.Payload).IsEqualTo("reconstructed-event");
-    await Assert.That(envelope.Hops).Count().IsEqualTo(0);
-    await Assert.That(envelope.DispatchContext.Mode).IsEqualTo(DispatchModes.Outbox);
-    await Assert.That(envelope.DispatchContext.Source).IsEqualTo(MessageSource.Local);
-  }
-
-  [Test]
-  public async Task ReadPolymorphicAsync_LegacyRowWithHopsArray_DeserializesHopsAsync() {
-    // Arrange - serialize a real hop list with the same options the store will read with
-    var jsonOptions = _createLegacyMessageIdOptions();
-    var eventStore = _createEventStore(jsonOptions);
-    var streamId = (Guid)TrackedGuid.New();
-    var rowEventId = (Guid)TrackedGuid.New();
-    var instanceId = (Guid)TrackedGuid.New();
-
-    var hops = new List<MessageHop> {
-      new() {
-        Type = HopType.Current,
-        ServiceInstance = new ServiceInstanceInfo {
-          ServiceName = "deep-path-service",
-          InstanceId = instanceId,
-          HostName = "deep-path-host",
-          ProcessId = 777
-        }
-      }
-    };
-    var hopsJson = JsonSerializer.Serialize(hops, jsonOptions.GetTypeInfo(typeof(List<MessageHop>)));
-    var envelopeJson = $$$"""{"MessageId":{"Value":"{{{rowEventId}}}"},"Payload":{"StreamId":"{{{streamId}}}","Payload":"hop-bearing"},"Hops":{{{hopsJson}}}}""";
-    await _seedRawEnvelopeRowAsync(streamId, 0, envelopeJson);
-
-    // Act
-    var events = await _readPolymorphicAsync(eventStore, streamId, null, [typeof(TestEvent)]);
-
-    // Assert - hops round-trip through the legacy "Hops" property
-    await Assert.That(events).Count().IsEqualTo(1);
-    await Assert.That(events[0].Hops).Count().IsEqualTo(1);
-    var hop = events[0].Hops[0];
-    await Assert.That(hop.Type).IsEqualTo(HopType.Current);
-    await Assert.That(hop.ServiceInstance.ServiceName).IsEqualTo("deep-path-service");
-    await Assert.That(hop.ServiceInstance.InstanceId).IsEqualTo(instanceId);
-    await Assert.That(hop.ServiceInstance.HostName).IsEqualTo("deep-path-host");
-    await Assert.That(hop.ServiceInstance.ProcessId).IsEqualTo(777);
-  }
-
-  [Test]
-  public async Task ReadPolymorphicAsync_LegacyRowWithNullHops_ReturnsEmptyHopsAsync() {
-    // Arrange - "Hops" property present but holding the JSON literal null, so the
-    // hops deserialization returns null and falls back to the empty list
-    var eventStore = _createLegacyFormatEventStore();
-    var streamId = (Guid)TrackedGuid.New();
-    var rowEventId = (Guid)TrackedGuid.New();
-    var envelopeJson = $$$"""{"MessageId":{"Value":"{{{rowEventId}}}"},"Payload":{"StreamId":"{{{streamId}}}","Payload":"null-hops"},"Hops":null}""";
-    await _seedRawEnvelopeRowAsync(streamId, 0, envelopeJson);
-
-    // Act
-    var events = await _readPolymorphicAsync(eventStore, streamId, null, [typeof(TestEvent)]);
-
-    // Assert - envelope still reconstructed, hops coalesced to empty
-    await Assert.That(events).Count().IsEqualTo(1);
-    await Assert.That(events[0].Hops).Count().IsEqualTo(0);
-    await Assert.That(((TestEvent)events[0].Payload).Payload).IsEqualTo("null-hops");
-  }
-
-  [Test]
-  public async Task ReadPolymorphicAsync_FirstTypeNotAnEvent_SecondTypeMatchesAsync() {
-    // Arrange - payload deserializes as BOTH ServiceInstanceInfo (registered, but not an
-    // IEvent, so discarded) and TestEvent, exercising continue-then-match in the type loop
-    var eventStore = _createLegacyFormatEventStore();
-    var streamId = (Guid)TrackedGuid.New();
-    var rowEventId = (Guid)TrackedGuid.New();
-    var instanceId = (Guid)TrackedGuid.New();
-    var envelopeJson = $$$"""{"MessageId":{"Value":"{{{rowEventId}}}"},"Payload":{"StreamId":"{{{streamId}}}","Payload":"dual-shape","sn":"legacy-service","ii":"{{{instanceId}}}","hn":"legacy-host","pi":42}}""";
-    await _seedRawEnvelopeRowAsync(streamId, 0, envelopeJson);
-
-    // Act - ServiceInstanceInfo is tried first and rejected as non-IEvent; TestEvent matches
-    var events = await _readPolymorphicAsync(eventStore, streamId, null, [typeof(ServiceInstanceInfo), typeof(TestEvent)]);
-
-    // Assert
-    await Assert.That(events).Count().IsEqualTo(1);
-    var payload = (TestEvent)events[0].Payload;
-    await Assert.That(payload.Payload).IsEqualTo("dual-shape");
-  }
-
-  [Test]
-  public async Task ReadPolymorphicAsync_MixedRows_SkipsMalformedAndReturnsValidAsync() {
-    // Arrange - one malformed row (no MessageId) followed by a valid legacy row,
-    // read with a non-null fromEventId that the valid row's id passes
-    var eventStore = _createLegacyFormatEventStore();
-    var streamId = (Guid)TrackedGuid.New();
-    // A real UUIDv7 (2026-era timestamp) compares greater than Guid.Empty, so the
-    // valid row passes the non-null fromEventId filter while the malformed row is
-    // skipped earlier at MessageId extraction. A non-v7 id would trip the legacy
-    // converter's UUIDv7 enforcement.
-    var fromEventId = Guid.Empty;
-    var rowEventId = (Guid)TrackedGuid.New();
-    var malformedJson = $$$"""{"Payload":{"StreamId":"{{{streamId}}}","Payload":"orphan"}}""";
-    await _seedRawEnvelopeRowAsync(streamId, 0, malformedJson);
-    await _seedLegacyRowAsync(streamId, 1, rowEventId, "survivor");
-
-    // Act - single enumeration takes both the skip arm and the yield arm
-    var events = await _readPolymorphicAsync(eventStore, streamId, fromEventId, [typeof(TestEvent)]);
-
-    // Assert - only the valid row survives the filter
-    await Assert.That(events).Count().IsEqualTo(1);
-    await Assert.That(events[0].MessageId.Value).IsEqualTo(rowEventId);
-    await Assert.That(((TestEvent)events[0].Payload).Payload).IsEqualTo("survivor");
-  }
 
   // ========================================
   // HELPERS
@@ -412,21 +268,6 @@ public sealed class DapperSqliteEventStoreDeepPathTests {
       _testBase.ConnectionFactory,
       jsonOptions,
       new PolicyEngine());
-  }
-
-  private DapperSqliteEventStore _createLegacyFormatEventStore() {
-    return _createEventStore(_createLegacyMessageIdOptions());
-  }
-
-  /// <summary>
-  /// Creates the standard test options with an object-form MessageId contract
-  /// ({"Value":"guid"}) prepended, matching the legacy envelope layout that
-  /// ReadPolymorphicAsync's MessageId extraction expects.
-  /// </summary>
-  private static JsonSerializerOptions _createLegacyMessageIdOptions() {
-    var options = JsonOptionsHelper.CreateOptions();
-    options.TypeInfoResolver = JsonTypeInfoResolver.Combine(new LegacyMessageIdResolver(), options.TypeInfoResolver);
-    return options;
   }
 
   private static MessageEnvelope<TestEvent> _createEnvelope(Guid streamId, string payload) {
@@ -466,23 +307,6 @@ public sealed class DapperSqliteEventStoreDeepPathTests {
     return events;
   }
 
-  private static async Task<List<MessageEnvelope<IEvent>>> _readPolymorphicAsync(
-    DapperSqliteEventStore eventStore, Guid streamId, Guid? fromEventId, IReadOnlyList<Type> eventTypes) {
-    var events = new List<MessageEnvelope<IEvent>>();
-    await foreach (var evt in eventStore.ReadPolymorphicAsync(streamId, fromEventId, eventTypes)) {
-      events.Add(evt);
-    }
-    return events;
-  }
-
-  /// <summary>
-  /// Seeds a legacy-format envelope row with an object-form MessageId and a TestEvent payload.
-  /// </summary>
-  private Task _seedLegacyRowAsync(Guid streamId, long sequenceNumber, Guid rowEventId, string payload) {
-    var envelopeJson = $$$"""{"MessageId":{"Value":"{{{rowEventId}}}"},"Payload":{"StreamId":"{{{streamId}}}","Payload":"{{{payload}}}"}}""";
-    return _seedRawEnvelopeRowAsync(streamId, sequenceNumber, envelopeJson);
-  }
-
   private async Task _seedRawEnvelopeRowAsync(Guid streamId, long sequenceNumber, string envelopeJson) {
     // Insert through the same executor the store reads with, so stream_id is bound
     // identically (a raw SqliteCommand with streamId.ToString() stores a TEXT that
@@ -500,36 +324,6 @@ public sealed class DapperSqliteEventStoreDeepPathTests {
   }
 
   private sealed class TestFixture : DapperTestBase;
-
-  /// <summary>
-  /// Test-only resolver that registers MessageId with the legacy object-form converter,
-  /// taking precedence over the string-form (Uuid7) converter in the standard chain.
-  /// </summary>
-  private sealed class LegacyMessageIdResolver : IJsonTypeInfoResolver {
-    public JsonTypeInfo? GetTypeInfo(Type type, JsonSerializerOptions options) {
-      if (type != typeof(MessageId)) {
-        return null;
-      }
-      return JsonMetadataServices.CreateValueInfo<MessageId>(options, new LegacyObjectFormMessageIdConverter());
-    }
-  }
-
-  /// <summary>
-  /// Reads and writes MessageId in the legacy object form {"Value":"guid"} used by the
-  /// polymorphic reader's MessageId extraction.
-  /// </summary>
-  private sealed class LegacyObjectFormMessageIdConverter : JsonConverter<MessageId> {
-    public override MessageId Read(ref Utf8JsonReader reader, Type typeToConvert, JsonSerializerOptions options) {
-      using var doc = JsonDocument.ParseValue(ref reader);
-      return MessageId.From(doc.RootElement.GetProperty("Value").GetGuid());
-    }
-
-    public override void Write(Utf8JsonWriter writer, MessageId value, JsonSerializerOptions options) {
-      writer.WriteStartObject();
-      writer.WriteString("Value", value.Value);
-      writer.WriteEndObject();
-    }
-  }
 
   /// <summary>
   /// The SQLite store, failing its first <paramref name="timesToThrow"/> event-store INSERTs with a caller-supplied

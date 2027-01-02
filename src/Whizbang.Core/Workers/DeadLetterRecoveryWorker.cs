@@ -47,10 +47,12 @@ public partial class DeadLetterRecoveryWorker(
   DeadLetterMetrics? metrics = null,
   HousekeepingCoordinator? housekeeping = null,
   Whizbang.Core.Observability.HousekeepingMetrics? metricsRollup = null,
-  TimeProvider? timeProvider = null
+  TimeProvider? timeProvider = null,
+  Whizbang.Core.Health.WaitingForAVersionState? waitingForAVersion = null
 ) : BackgroundService {
 #pragma warning restore S107
   private readonly IServiceScopeFactory _scopeFactory = ArgumentGuard.NotNull(scopeFactory);
+  private readonly LearnedNameKeeper _learnedNames = new();   // #3375
   private readonly DeadLetterRecoveryOptions _options = options?.Value ?? throw new ArgumentNullException(nameof(options));
   // #684: the disabled-subsystem discard must run in THIS worker too — quarantine policies
   // like PoisonRedeliveryLoop (MaxAttempts=0) hold before any dispatch, so the inbox-gate
@@ -65,6 +67,8 @@ public partial class DeadLetterRecoveryWorker(
   private readonly HousekeepingCoordinator? _housekeeping = housekeeping;
   private readonly Whizbang.Core.Observability.HousekeepingMetrics? _metricsRollup = metricsRollup;
   private readonly DeadLetterMetrics? _metrics = metrics;
+  // #3375: for the health source. Null where no health is reported, and then nothing is counted.
+  private readonly Whizbang.Core.Health.WaitingForAVersionState? _waitingForAVersion = waitingForAVersion;
   private readonly Whizbang.Core.Notifications.IWorkNotificationListener _notificationListener = notificationListener;
   // The scan backstop delay runs on this provider so tests can drive idle cycles without waiting.
   private readonly TimeProvider _timeProvider = timeProvider ?? TimeProvider.System;
@@ -202,6 +206,9 @@ public partial class DeadLetterRecoveryWorker(
             scheduled += await svc.ReplayHeldForGenerationAsync(
               current, _replayedAfterDeploy, _options.GenerationReplayStaggerMinutes, stoppingToken).ConfigureAwait(false);
           }
+          // #3375: and what waited for a version this build has, whichever build it was that couldn't read it.
+          scheduled += await svc.ReleaseReadableAsync(
+            current, MessageContracts.Registered.GetLatestPastTheFirst(), _options.GenerationReplayStaggerMinutes, stoppingToken).ConfigureAwait(false);
           if (scheduled > 0) {
             Interlocked.Add(ref _totalGenerationReplays, scheduled);
             LogGenerationReplay(_logger, scheduled, current);
@@ -541,6 +548,9 @@ public partial class DeadLetterRecoveryWorker(
       // verdicts land (probes recovered = nothing due = empty batch).
       var probes = await _evaluateCampaignsAsync(svc, ct).ConfigureAwait(false);
       await _evaluateTricklesAsync(svc, ct).ConfigureAwait(false);
+      if (_waitingForAVersion is not null) {
+        _waitingForAVersion.Waiting = await svc.GetWaitingForAVersionAsync(ct).ConfigureAwait(false);
+      }
 
       // Stack backfill: the async half of the stack contract. Bounded per scan, and the
       // C# normalizer is the SAME implementation the inline metric uses, so both halves
@@ -765,15 +775,15 @@ public partial class DeadLetterRecoveryWorker(
   private static readonly IReadOnlyList<MessageFailureReason> _replayedAfterDeploy = [MessageFailureReason.SerializerRegistrationMissing];
 
   /// <summary>
-  /// Whether the entry is a row the replay after a deploy gives one attempt (#3220): one of its reasons, dead-lettered by
-  /// an earlier build. Its own build's rows are held by their rule, as a retry there fails the same way.
+  /// Whether the entry is a row a later build's start gives one attempt: one of the replay's reasons (#3220), or one that
+  /// waited for a version (#3375), dead-lettered by an earlier build. Its own build's rows are held by their rule, as a retry there fails the same way.
   /// </summary>
   /// <tests>tests/Whizbang.Core.Component.Tests/Workers/MissingRegistrationReplayWorkerTests.cs:AReplayedRowOfAnEarlierBuild_IsGivenItsOneAttempt_ThoughItsRuleAllowsNoneAsync</tests>
   /// <tests>tests/Whizbang.Core.Component.Tests/Workers/MissingRegistrationReplayWorkerTests.cs:ARowOfThisBuild_IsHeld_NotRetriedAsync</tests>
   /// <tests>tests/Whizbang.Core.Component.Tests/Workers/MissingRegistrationReplayWorkerTests.cs:WithTheSwitchOff_NothingIsReplayed_AndAnEarlierBuildsRowIsHeldAsync</tests>
   private bool _isReplayedAfterDeploy(DeadLetterEntry entry) =>
-    _options.ReplayMissingRegistrationsAfterDeploy
-    && _replayedAfterDeploy.Contains(entry.FailureReason)
+    (entry.FailureReason == MessageFailureReason.WrittenByALaterVersion
+      || (_options.ReplayMissingRegistrationsAfterDeploy && _replayedAfterDeploy.Contains(entry.FailureReason)))
     && !string.Equals(entry.Generation, _generationProvider.GetGeneration(), StringComparison.Ordinal);
 
   /// <summary>Whether the entry is an inbox or broker dead letter, which re-enters through the inbox's arrival path.</summary>
@@ -812,6 +822,7 @@ public partial class DeadLetterRecoveryWorker(
     // The partition count every arrival is stored with: ClaimWorkerOptions is its one source (see the consumers).
     var claimOptions = scope.GetService<IOptions<ClaimWorkerOptions>>();
     var partitionCount = claimOptions is null ? new ClaimWorkerOptions().PartitionCount : claimOptions.Value.PartitionCount;
+    await _learnedNames.KeepAsync([message], coordinator, _logger, ct).ConfigureAwait(false);   // #3375
     await coordinator.StoreInboxMessagesAsync([message], partitionCount, ct).ConfigureAwait(false);
     return true;
   }

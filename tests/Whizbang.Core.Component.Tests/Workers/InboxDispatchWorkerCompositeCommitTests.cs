@@ -101,6 +101,13 @@ public partial class InboxDispatchWorkerCompositeCommitTests {
     /// <summary>Completes with the <paramref name="ordinal"/>th successful commit (1-based); a signal the body emits, never a poll.</summary>
     public Task<HandlerCommitRequest> Commit(int ordinal) => _signal(ordinal).Task;
     public int CommittedCount => Volatile.Read(ref _committed);
+    public ConcurrentQueue<(LearnedMessageName Name, int CommittedBefore)> Kept { get; } = new();
+    public Task KeepLearnedMessageNamesAsync(IReadOnlyCollection<LearnedMessageName> names, CancellationToken cancellationToken = default) {
+      foreach (var name in names) {
+        Kept.Enqueue((name, CommittedCount));
+      }
+      return Task.CompletedTask;
+    }
     private TaskCompletionSource<HandlerCommitRequest> _signal(int ordinal) =>
       _commits.GetOrAdd(ordinal, static _ => new TaskCompletionSource<HandlerCommitRequest>(TaskCreationOptions.RunContinuationsAsynchronously));
 
@@ -296,6 +303,31 @@ public partial class InboxDispatchWorkerCompositeCommitTests {
     await Assert.That(h.Coordinator.CommittedCount).IsEqualTo(1).Because("once committed the composite row is gone and its in-flight entry goes with it; the release follows the commit");
     await Assert.That(h.Failures.All).IsEmpty();
 
+    await cts.CancelAsync();
+    await h.Worker.StopAsync(CancellationToken.None);
+  }
+
+  /// <summary>#3375: a repair brings an event under the name its origin gave it since. It is kept before the event is stored.</summary>
+  [Test]
+  [Timeout(30_000)]
+  public async Task ARedeliveredEventItsOriginRenamed_IsStored_AndItsNameIsKeptFirstAsync(CancellationToken cancellationToken) {
+    MessageContracts.Registered.RegisterKey(typeof(RowAdded), "rows/added");
+    var name = $"Shop.Rows.Renamed{Guid.CreateVersion7():N}, Shop.Contracts";
+    using var h = _harness(new RedeliveryComposite {
+      StreamId = Guid.CreateVersion7(),
+      InnerPayloads = [JsonElement.Parse("{}")],
+      InnerTypeNames = [name],
+      InnerEventIds = [Guid.CreateVersion7()],
+      InnerContracts = [new MessageContractStamp { Key = "rows/added", Version = 1 }],
+    }, integrityOptions: _autoRepair);
+    using var cts = new CancellationTokenSource();
+    await h.Worker.StartAsync(cts.Token);
+
+    await h.Inbox.WriteAsync(_compositeWork(), cts.Token);
+    var commit = await h.Coordinator.Commit(1).WaitAsync(cancellationToken);
+
+    await Assert.That(commit.NewInboxMessages!.Single().MessageType).IsEqualTo(name);
+    await Assert.That(h.Coordinator.Kept).IsEquivalentTo([(new LearnedMessageName(name, "rows/added", TypeNameFormatter.Format(typeof(RowAdded))), 0)]);
     await cts.CancelAsync();
     await h.Worker.StopAsync(CancellationToken.None);
   }

@@ -1,0 +1,49 @@
+{
+  "format": 1,
+  "message": "Whizbang.Core.Minting.AuditEventsComposite",
+  "version": 1,
+  "type": "Whizbang.Core.Minting.AuditEventsComposite",
+  "pinnedId": "d7a2b7c4-8e15-4f4a-9c3e-5b1a2f9e6d01",
+  "kind": "message",
+  "reasons": [],
+  "fields": [
+    { "name": "Atomicity", "type": "{Whizbang.Core.Minting.FanoutAtomicity}" },
+    { "name": "FanoutMode", "type": "{Whizbang.Core.Minting.FanoutMode}" },
+    { "name": "Inner", "type": "list<any message>", "default": "[]" },
+    { "name": "InnerContracts", "type": "list<{Whizbang.Core.Observability.MessageContractStamp}?>", "nullable": true },
+    { "name": "InnerEventIds", "type": "list<guid>", "default": "[]" },
+    { "name": "InnerPayloads", "type": "list<json>", "default": "[]" },
+    { "name": "InnerStreamIds", "type": "list<guid>", "default": "[]" },
+    { "name": "InnerTypeNames", "type": "list<string>", "default": "[]" },
+    { "name": "MaxInnerEventsAllowed", "type": "int", "default": "10000" },
+    { "name": "StreamId", "type": "guid", "streamId": true }
+  ],
+  "types": [
+    {
+      "name": "Whizbang.Core.Minting.FanoutAtomicity",
+      "kind": "enum",
+      "members": [
+        "Atomic=1",
+        "Independent=0"
+      ]
+    },
+    {
+      "name": "Whizbang.Core.Minting.FanoutMode",
+      "kind": "enum",
+      "members": [
+        "Auto=0",
+        "Manual=1"
+      ]
+    },
+    {
+      "name": "Whizbang.Core.Observability.MessageContractStamp",
+      "kind": "object",
+      "fields": [
+        { "name": "i", "type": "list<{Whizbang.Core.Observability.MessageContractStamp}?>", "nullable": true, "ignored": "WhenWritingNull", "member": "Inner" },
+        { "name": "k", "type": "string", "nullable": true, "ignored": "WhenWritingNull", "member": "Key" },
+        { "name": "v", "type": "int", "member": "Version" }
+      ]
+    }
+  ],
+  "hash": "2376f8a9f1f3fcd0ecb281fbec162ab251af1fe6c4daded73a3b1ab6b89133be"
+}

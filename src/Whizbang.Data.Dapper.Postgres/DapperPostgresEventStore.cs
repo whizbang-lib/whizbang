@@ -104,7 +104,8 @@ public partial class DapperPostgresEventStore(
       rows = await statement.QueryAsync(ReadEventRow, cancellationToken);
     }
 
-    foreach (var row in rows) {
+    // Another type's event in the same stream is not this read's.
+    foreach (var row in rows.Where(r => EventTypeMatchingHelper.IsReadAs<TMessage>(r.EventType, r.EventData, MessageContractStamp.InText(r.Metadata), JsonOptions, ProtectedPayloads))) {
       yield return _deserializeRow<TMessage>(row);
     }
   }
@@ -129,7 +130,8 @@ public partial class DapperPostgresEventStore(
       rows = await statement.QueryAsync(ReadEventRow, cancellationToken);
     }
 
-    foreach (var row in rows) {
+    // Another type's event in the same stream is not this read's.
+    foreach (var row in rows.Where(r => EventTypeMatchingHelper.IsReadAs<TMessage>(r.EventType, r.EventData, MessageContractStamp.InText(r.Metadata), JsonOptions, ProtectedPayloads))) {
       yield return _deserializeRow<TMessage>(row);
     }
   }
@@ -561,6 +563,7 @@ public partial class DapperPostgresEventStore(
   /// Decodes stored rows the way this store's polymorphic read does (#1738): the archive seam decodes archived rows with
   /// it, so an archived event comes back exactly as the hot read returns it. A row of a type the reader does not fold is
   /// skipped, as the drain skips it; a row that cannot be read is logged and skipped, so one bad row never fails the batch.
+  /// One every type that represents it refuses is thrown: skipped, it would look like one another local type reads (#3374).
   /// </summary>
   /// <param name="streamEvents">The stored rows.</param>
   /// <param name="eventTypes">The event types the reader folds.</param>
@@ -575,10 +578,10 @@ public partial class DapperPostgresEventStore(
     var typeMap = EventTypeMatchingHelper.BuildTypeLookup(eventTypes);
     var results = new List<MessageEnvelope<IEvent>>(streamEvents.Count);
     foreach (var raw in streamEvents) {
-      if (!EventTypeMatchingHelper.TryResolveType(typeMap, raw.EventType, out var concreteType)) {
-        continue;
-      }
       try {
+        if (!EventTypeMatchingHelper.TryResolveReadType(typeMap, raw.EventType, raw.EventData, MessageContractStamp.InText(raw.Metadata), JsonOptions, ProtectedPayloads, out var concreteType)) {
+          continue;
+        }
         // #2323: a row whose metadata left out its message id has it from its event id; a row with no metadata at all
         // still names none, and is skipped as unreadable, as before.
         var jsonb = new JsonbPersistenceModel {
@@ -588,14 +591,14 @@ public partial class DapperPostgresEventStore(
           EventId = raw.Metadata is null ? null : raw.EventId,
         };
         var eventData = _deserializeEventData(jsonb, concreteType);
-        var (messageId, hops) = _deserializeMetadataAndHops(jsonb);
+        var (messageId, hops, contract) = _deserializeMetadataAndHops(jsonb);
         StoredScope.RestoreInto(hops, StoredScope.Read(jsonb.ScopeJson, JsonOptions));
-        var envelope = _buildPolymorphicEnvelope(eventData, messageId, hops, jsonb);
+        var envelope = _buildPolymorphicEnvelope(eventData, messageId, hops, contract, jsonb);
         envelope.LocalCommitSequence = raw.CommitSequence;
         // 576 (#2551): the event's stream position, which the drain applies the stream in, never its id.
         envelope.LocalStreamVersion = raw.Version;
         results.Add(envelope);
-      } catch (Exception ex) when (ex is JsonException or InvalidOperationException or FormatException) {
+      } catch (Exception ex) when (ex is (JsonException or InvalidOperationException or FormatException) and not MessageRepresentationRefusedException) {
         LogStoredRowUnreadable(logger, ex, raw.EventId, raw.EventType);
       }
     }
@@ -613,14 +616,14 @@ public partial class DapperPostgresEventStore(
     Dictionary<string, Type> typeMap,
     Guid streamId) {
 
-    var concreteType = _resolveEventType(row.EventType, typeMap, streamId);
+    var concreteType = _resolveEventType(row, typeMap, streamId);
     var jsonb = _rowToJsonbModel(row);
     var eventData = _deserializeEventData(jsonb, concreteType);
 
-    var (messageId, hops) = _deserializeMetadataAndHops(jsonb);
+    var (messageId, hops, contract) = _deserializeMetadataAndHops(jsonb);
     StoredScope.RestoreInto(hops, StoredScope.Read(jsonb.ScopeJson, JsonOptions));
 
-    var envelope = _buildPolymorphicEnvelope(eventData, messageId, hops, jsonb);
+    var envelope = _buildPolymorphicEnvelope(eventData, messageId, hops, contract, jsonb);
     envelope.LocalStreamVersion = row.Version;
     envelope.IsFirstInLocalStream = row.IsFirstInStream;
     // #3193: the event's commit sequence, null while unstamped: a replay decides "committed after" by it alone (#3154).
@@ -633,17 +636,17 @@ public partial class DapperPostgresEventStore(
   /// Unlike the EFCore/base read paths (which skip unknown types), this store throws on an
   /// unrecognized type — preserving its historical fail-loud contract for direct stream reads.
   /// </summary>
-  private static Type _resolveEventType(
-    string eventType,
+  private Type _resolveEventType(
+    EventRow row,
     Dictionary<string, Type> typeMap,
     Guid streamId) {
 
-    if (EventTypeMatchingHelper.TryResolveType(typeMap, eventType, out var concreteType)) {
+    if (EventTypeMatchingHelper.TryResolveReadType(typeMap, row.EventType, row.EventData, MessageContractStamp.InText(row.Metadata), JsonOptions, ProtectedPayloads, out var concreteType)) {
       return concreteType;
     }
 
     throw new InvalidOperationException(
-      $"Event type '{eventType}' in stream {streamId} is not in the provided event types list. " +
+      $"Event type '{row.EventType}' in stream {streamId} is not in the provided event types list. " +
       $"Available types: {string.Join(", ", typeMap.Keys)}");
   }
 
@@ -681,6 +684,7 @@ public partial class DapperPostgresEventStore(
     object eventData,
     Guid messageId,
     List<MessageHop> hops,
+    MessageContractStamp? contract,
     JsonbPersistenceModel jsonb) {
 
     if (eventData is not IEvent eventPayload) {
@@ -691,6 +695,7 @@ public partial class DapperPostgresEventStore(
     return new MessageEnvelope<IEvent> {
       MessageId = MessageId.From(messageId),
       Payload = eventPayload,
+      Contract = contract,
       Hops = hops,
       DispatchContext = new MessageDispatchContext { Mode = DispatchModes.Outbox, Source = MessageSource.Local },
       // #2509: the event's origin, when the read selected it, as the EF Core store's replay read carries it.
@@ -700,7 +705,7 @@ public partial class DapperPostgresEventStore(
     };
   }
 
-  private (Guid messageId, List<MessageHop> hops) _deserializeMetadataAndHops(JsonbPersistenceModel jsonb) {
+  private (Guid messageId, List<MessageHop> hops, MessageContractStamp? contract) _deserializeMetadataAndHops(JsonbPersistenceModel jsonb) {
     var metadataDictTypeInfo = JsonOptions.GetTypeInfo(typeof(Dictionary<string, JsonElement>));
     var metadataDict = JsonSerializer.Deserialize(jsonb.MetadataJson, metadataDictTypeInfo) as Dictionary<string, JsonElement>
                        ?? throw new InvalidOperationException("Failed to deserialize metadata JSON");
@@ -716,6 +721,6 @@ public partial class DapperPostgresEventStore(
       hops = [];
     }
 
-    return (messageId, hops);
+    return (messageId, hops, MessageContractStamp.In(metadataDict));
   }
 }

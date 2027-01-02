@@ -5,6 +5,8 @@ using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
 using TUnit.Core;
 using Whizbang.Core.Messaging;
+using Whizbang.Core.Routing;
+using Whizbang.Core.Serialization;
 
 namespace Whizbang.Core.Tests.Messaging;
 
@@ -223,4 +225,59 @@ public class IntegrityDomainOwnershipTests {
     await Assert.That(contested.Fingerprint(["app.own"])).IsNotEqualTo(otherContested.Fingerprint(["app.own"]))
       .Because("which domain is contested is part of the fingerprint, not only that one is");
   }
+
+  // ── a rename that moved an event to another namespace: judged by the name it has now, then by the stored one ──
+
+  private const string FORMER = "Legacy.Sales.MovedEvent, Legacy.Sales";
+  private const string CURRENT_DOMAIN = "whizbang.core.tests.messaging";
+  private const string FORMER_DOMAIN = "legacy.sales";
+
+  private sealed record MovedEvent : IEvent;
+
+  [Before(Class)]
+  public static void RegisterTheFormerName() =>
+    JsonContextRegistry.RegisterTypeName(FORMER, typeof(MovedEvent), JsonContextRegistry.CreateCombinedOptions().TypeInfoResolver!);
+
+  [Test]
+  public async Task AMovedEvent_WhoseFormerNamespaceNoOneOwnsNow_IsTheCurrentNamespacesOwnersAsync() {
+    var ownership = new IntegrityDomainOwnership([_claim(CURRENT_DOMAIN, _orders, "orders-svc")]);
+
+    await Assert.That(ownership.FindOwner(FORMER)?.OwnerServiceId).IsEqualTo(_orders);
+    await Assert.That(ownership.HasNoOwner(FORMER, [])).IsFalse()
+      .Because("a repair still open under the former name has an owner to ask, so it is never forgotten as unowned");
+  }
+
+  [Test]
+  public async Task AMovedEvent_WhoseFormerNamespaceAnotherServiceOwnsNow_IsStillTheCurrentNamespacesOwnersAsync() {
+    var ownership = new IntegrityDomainOwnership([_claim(CURRENT_DOMAIN, _orders, "orders-svc"), _claim(FORMER_DOMAIN, _billing, "billing-svc")]);
+
+    await Assert.That(ownership.FindOwner(FORMER)?.OwnerServiceId).IsEqualTo(_orders);
+    await Assert.That(ownership.IsNotAuthoritative(FORMER, _orders, [])).IsFalse();
+    await Assert.That(ownership.IsNotAuthoritative(FORMER, _billing, [])).IsTrue();
+  }
+
+  [Test]
+  public async Task AMovedEvent_WhoseOwnerIsNotYetReleased_IsItsFormerNamespacesOwnersAsync() {
+    var ownership = new IntegrityDomainOwnership([_claim(FORMER_DOMAIN, _orders, "orders-svc")]);
+
+    await Assert.That(ownership.FindOwner(FORMER)?.OwnerServiceId).IsEqualTo(_orders)
+      .Because("the owner announces the former namespace until it is released");
+  }
+
+  [Test]
+  public async Task AMovedEvent_ThisServiceOwnsNow_IsNoOtherServices_ThoughOneClaimsTheFormerNamespaceAsync() {
+    var ownership = new IntegrityDomainOwnership([_claim(FORMER_DOMAIN, _billing, "billing-svc")]);
+
+    await Assert.That(ownership.IsNotAuthoritative(FORMER, _billing, [CURRENT_DOMAIN])).IsTrue();
+    await Assert.That(ownership.HasNoOwner(FORMER, [CURRENT_DOMAIN])).IsFalse();
+    await Assert.That(MisattributedOrigin.TrueOwner(FORMER, _orders, ownership, [CURRENT_DOMAIN])).IsNull()
+      .Because("this service's own record is not another service's to take");
+  }
+
+  [Test]
+  [Arguments(CURRENT_DOMAIN, true)]
+  [Arguments(FORMER_DOMAIN, true)]
+  [Arguments("elsewhere", false)]
+  public async Task AMovedEvent_IsReportedByTheServiceThatOwnsEitherNamespaceAsync(string owned, bool reported) =>
+    await Assert.That(OwnedNamespaceMatcher.IsLocalEventType(FORMER, [owned])).IsEqualTo(reported);
 }

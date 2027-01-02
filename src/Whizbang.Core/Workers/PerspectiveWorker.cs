@@ -2060,21 +2060,22 @@ public partial class PerspectiveWorker(
     // #2918: the keys every protected model the batch's perspectives load, apply, snapshot and save is sealed under, for
     // the subjects its events name, resolved in one call before anything is applied, so no model waits for the key store.
     await leases.PrefetchDocumentKeysAsync(typedEvents.Select(static e => (object?)e.Payload), cancellationToken).ConfigureAwait(false);
-    await _failUnreadableDrainRowsAsync(
-      rowsToParse, typedEvents, eventTypes, rowErrors,
+    var converted = _readAgainAsStored(scope.ServiceProvider.GetService<MessageUpcasterPipeline>(), eventStore, rowsToParse, typedEvents, eventTypes, rowErrors);
+    var nothingToApply = await _failUnreadableDrainRowsAsync(
+      rowsToParse, typedEvents, eventTypes, converted, rowErrors,
       ConsumedMessageTypes.HandledCollectiveEventTypes(scope.ServiceProvider), cancellationToken).ConfigureAwait(false);
 
     if (_perspectivesPerEventType is null) {
       // No perspective here: concluding the rows nothing applies was all there was to do.
+      _completeCollectiveSinkWorkRows([.. nothingToApply.Select(static row => row.EventWorkId)]);
       return null;
     }
     // #2601: a flagged cursor whose rows hold no event its perspective applies forms no pair below; it is rewound here.
-    await _rewindFlaggedPairsWithNothingToApplyAsync(workCoordinator, rowsToParse, typedEvents, _perspectivesPerEventType, cancellationToken)
-      .ConfigureAwait(false);
+    var settled = await _settleRowsWithNothingToApplyAsync(
+      workCoordinator, rowsToParse, typedEvents, nothingToApply, converted, _perspectivesPerEventType, cancellationToken).ConfigureAwait(false);
+    rawEvents = _withoutSettled(rawEvents, typedEvents, settled);
     if (typedEvents.Count == 0) {
-#pragma warning disable CA1848
-      _logger.LogWarning("Drain mode: DeserializeStreamEvents returned 0 typed events from {RawCount} raw events", rowsToParse.Count);
-#pragma warning restore CA1848
+      _warnNothingWasRead(rowsToParse.Count, settled.Count);
       return null;
     }
 
@@ -2086,6 +2087,26 @@ public partial class PerspectiveWorker(
     // #2933: each row's verdict against its perspective's cursor, carried to the runner on the event's envelope.
     FollowsCursorOrder.Carry(typedEvents, rawByEventId);
     return (typedEvents, rawByEventId);
+  }
+
+  // Rows that were settled explain themselves: a converter declined them, or what it made is another perspective's.
+  private void _warnNothingWasRead(int rows, int settled) {
+    if (settled == 0) {
+#pragma warning disable CA1848
+      _logger.LogWarning("Drain mode: DeserializeStreamEvents returned 0 typed events from {RawCount} raw events", rows);
+#pragma warning restore CA1848
+    }
+  }
+
+  // Settled rows are done, so no runner is given their events beside the ones it does apply.
+  private static List<StreamEventData> _withoutSettled(List<StreamEventData> rows, List<MessageEnvelope<IEvent>> typedEvents, HashSet<Guid> settled) {
+    if (settled.Count == 0) {
+      return rows;
+    }
+    List<StreamEventData> left = [.. rows.Where(row => !settled.Contains(row.EventWorkId))];
+    var events = left.Select(static row => row.EventId).ToHashSet();
+    typedEvents.RemoveAll(e => !events.Contains(e.MessageId.Value));
+    return left;
   }
 
   /// <summary>
@@ -2145,32 +2166,43 @@ public partial class PerspectiveWorker(
   /// that says why, when this worker has no dead-letter store or the move fails: the caller then fails the row for retry.
   /// </summary>
   private async Task<bool> _tryDeadLetterReapedRowAsync(StreamEventData row, string error, CancellationToken cancellationToken) {
-    Exception? failure = null;
-    if (_deadLetterStore.IsConfigured) {
-      try {
-        await _deadLetterStore.MoveAsync(
-          deadLetterId: (Guid)Whizbang.Core.ValueObjects.TrackedGuid.New(),
-          sourceTable: DeadLetterSourceTable.PERSPECTIVE_EVENTS,
-          sourceId: row.EventWorkId,
-          failureReason: MessageFailureReason.EventBodyMissing,
-          errorText: error,
-          instanceId: _instanceProvider.InstanceId,
-          generation: _generationProvider.GetGeneration(),
-          ct: cancellationToken).ConfigureAwait(false);
-        _deadLetterMetrics?.Added.Add(1,
-          new KeyValuePair<string, object?>("source_table", DeadLetterSourceTable.PERSPECTIVE_EVENTS),
-          new KeyValuePair<string, object?>(METRIC_TAG_REASON, nameof(MessageFailureReason.EventBodyMissing)));
-        DeadLetterLog.MessageDeadLettered(_logger, _deadLetterLevel, exception: null, row.EventWorkId, row.EventType,
-          nameof(MessageFailureReason.EventBodyMissing), error);
-        LogReapedRowDeadLettered(_logger, row.PerspectiveName, row.StreamId, row.EventId, row.Version, row.EventType);
-        return true;
-      } catch (Exception ex) {
-        // Not swallowed: logged below with the exception, and the row is failed for retry by the caller.
-        failure = ex;
-      }
+    var (isHeld, failure) = await _tryDeadLetterRowAsync(row, MessageFailureReason.EventBodyMissing, error, cancellationToken).ConfigureAwait(false);
+    if (isHeld) {
+      LogReapedRowDeadLettered(_logger, row.PerspectiveName, row.StreamId, row.EventId, row.Version, row.EventType);
+    } else {
+      LogReapedRowNotDeadLettered(_logger, failure, row.PerspectiveName, row.StreamId, row.EventId, row.Version, row.EventType);
     }
-    LogReapedRowNotDeadLettered(_logger, failure, row.PerspectiveName, row.StreamId, row.EventId, row.Version, row.EventType);
-    return false;
+    return isHeld;
+  }
+
+  /// <summary>
+  /// Dead-letters one leased row under <paramref name="reason"/>, with its one record and count. False when this worker has
+  /// no dead-letter store, or when the move failed, with what failed it: the caller logs that and fails the row for retry.
+  /// </summary>
+  private async Task<(bool IsHeld, Exception? Failure)> _tryDeadLetterRowAsync(
+      StreamEventData row, MessageFailureReason reason, string error, CancellationToken cancellationToken) {
+    if (!_deadLetterStore.IsConfigured) {
+      return (false, null);
+    }
+    try {
+      await _deadLetterStore.MoveAsync(
+        deadLetterId: (Guid)Whizbang.Core.ValueObjects.TrackedGuid.New(),
+        sourceTable: DeadLetterSourceTable.PERSPECTIVE_EVENTS,
+        sourceId: row.EventWorkId,
+        failureReason: reason,
+        errorText: error,
+        instanceId: _instanceProvider.InstanceId,
+        generation: _generationProvider.GetGeneration(),
+        ct: cancellationToken).ConfigureAwait(false);
+    } catch (Exception ex) {
+      // Not swallowed: the caller logs it, and fails the row for retry.
+      return (false, ex);
+    }
+    _deadLetterMetrics?.Added.Add(1,
+      new KeyValuePair<string, object?>("source_table", DeadLetterSourceTable.PERSPECTIVE_EVENTS),
+      new KeyValuePair<string, object?>(METRIC_TAG_REASON, reason.ToString()));
+    DeadLetterLog.MessageDeadLettered(_logger, _deadLetterLevel, exception: null, row.EventWorkId, row.EventType, reason.ToString(), error);
+    return (true, null);
   }
 
   [System.Diagnostics.CodeAnalysis.SuppressMessage("Major Code Smell", "S107:Methods should not have too many parameters",
@@ -2209,7 +2241,7 @@ public partial class PerspectiveWorker(
   /// <tests>tests/Whizbang.Core.Component.Tests/Workers/PerspectiveWorkerDeepPathDrainTests.UnreadableRows.cs:DrainMode_ReadThrowsForOneRow_AppliesTheRestAndFailsThatRowAsync</tests>
   /// <tests>tests/Whizbang.Core.Component.Tests/Workers/PerspectiveWorkerDeepPathDrainTests.UnreadableRows.cs:DrainMode_ReadThrowsForEveryRow_FailsEveryRowAsync</tests>
   private List<MessageEnvelope<IEvent>> _deserializeDrainRows(
-      IEventStore eventStore, List<StreamEventData> rows, IReadOnlyList<Type> eventTypes, Dictionary<Guid, Exception> rowErrors) {
+      IEventStore eventStore, IReadOnlyList<StreamEventData> rows, IReadOnlyList<Type> eventTypes, Dictionary<Guid, Exception> rowErrors) {
     try {
       return eventStore.DeserializeStreamEvents(rows, eventTypes);
     } catch (Exception batchFailure) {
@@ -2245,6 +2277,9 @@ public partial class PerspectiveWorker(
   /// <see cref="IConsumerRegistry.GetHandledCollectiveEventTypes"/>), the one the startup associations step gates the
   /// store on, so the two cannot disagree. A type the registry lists that this instance cannot resolve is left alone like
   /// any unknown type; a registry that cannot say leaves #2142's test: a type this service does not know.
+  /// A row of a message local types only represent (#3374) is known by the refusal the store throws when none can hold it:
+  /// that is this build's gap, so it is failed as one and a later build gets the event back. Skipped without one, another
+  /// local type is what reads it, and this row, which the database queued by the message's name, has nothing to apply.
   /// Before, an unreadable row recorded nothing: its lease lapsed, it was claimed again and failed to read again,
   /// forever, and a read that threw held back every other row fetched with it.
   /// </remarks>
@@ -2256,51 +2291,147 @@ public partial class PerspectiveWorker(
   /// <tests>tests/Whizbang.Core.Component.Tests/Workers/PerspectiveWorkerDeepPathDrainTests.CollectiveGate.cs:DrainMode_CollectiveRowOfAHandledType_ThatCannotBeRead_IsFailedAsync</tests>
   /// <tests>tests/Whizbang.Core.Component.Tests/Workers/PerspectiveWorkerDeepPathDrainTests.CollectiveGate.cs:DrainMode_CollectiveRowOfAHandledTypeThisInstanceCannotResolve_IsLeftAloneAsync</tests>
   /// <tests>tests/Whizbang.Core.Component.Tests/Workers/PerspectiveWorkerDeepPathDrainTests.CollectiveGate.cs:DrainMode_RegistryThatCannotAnswer_CompletesACollectiveRowOfATypeThisServiceDoesNotKnowAsync</tests>
-  private async Task _failUnreadableDrainRowsAsync(
+  /// <returns>The rows that were not read because there is nothing in them for their perspective.</returns>
+  private async Task<List<StreamEventData>> _failUnreadableDrainRowsAsync(
       List<StreamEventData> rows, List<MessageEnvelope<IEvent>> typedEvents, IReadOnlyList<Type> eventTypes,
-      Dictionary<Guid, Exception> rowErrors, IReadOnlyList<string>? handledCollectiveTypes, CancellationToken ct) {
+      ConvertedRows converted, Dictionary<Guid, Exception> rowErrors, IReadOnlyList<string>? handledCollectiveTypes, CancellationToken ct) {
     var read = new HashSet<Guid>(typedEvents.Count);
     foreach (var envelope in typedEvents) {
       read.Add(envelope.MessageId.Value);
     }
     if (read.Count >= rows.Count) {
-      return;
+      return [];
     }
-    Dictionary<string, Type>? typeMap = null;
-    var failed = 0;
-    StreamEventData? first = null;
-    List<StreamEventData>? unhandled = null;
+    var typeMap = EventTypeMatchingHelper.BuildTypeLookup([.. eventTypes, .. converted.Types]);
+    var failed = new List<StreamEventData>();
+    var unhandled = new List<StreamEventData>();
+    List<StreamEventData> nothingToApply = [.. rows.Where(row => converted.NothingToApply.Contains(row.EventId))];
     HashSet<string>? handledCollective = null;
-    foreach (var row in rows) {
-      if (read.Contains(row.EventId)) {
-        continue;
+    foreach (var row in rows.Where(row => !read.Contains(row.EventId) && !converted.NothingToApply.Contains(row.EventId))) {
+      switch (_fateOf(row, typeMap, rowErrors.GetValueOrDefault(row.EventId), handledCollectiveTypes, ref handledCollective)) {
+        case UnreadRowFate.UnhandledCollective:
+          unhandled.Add(row);
+          break;
+        case UnreadRowFate.ReadAsAnother:
+          nothingToApply.Add(row);
+          break;
+        case UnreadRowFate.Failed:
+          failed.Add(row);
+          await _failUnreadableRowAsync(row, typeMap, rowErrors.GetValueOrDefault(row.EventId), ct).ConfigureAwait(false);
+          break;
+        default:
+          break;   // LeftAlone: an instance that knows the type picks it up
       }
-      typeMap ??= EventTypeMatchingHelper.BuildTypeLookup(eventTypes);
-      var resolvable = EventTypeMatchingHelper.TryResolveType(typeMap, row.EventType, out _);
-      // #2620: a fan-out's row is this service's work, so an unreadable one is failed like any other row.
-      if (string.Equals(row.PerspectiveName, CollectiveRouting.SINK_PERSPECTIVE_NAME, StringComparison.Ordinal)
-          && !_fanOutEventTypeNames.Contains(EventTypeMatchingHelper.NormalizeTypeName(row.EventType))
-          && !_collectiveHandledHere(row.EventType, resolvable, handledCollectiveTypes, ref handledCollective)) {
-        (unhandled ??= []).Add(row);
-        continue;
-      }
-      if (!resolvable) {
-        continue;
-      }
-      first ??= row;
-      failed++;
-      var error = rowErrors.TryGetValue(row.EventId, out var rowError)
-        ? $"Stored event {row.EventId} of type {row.EventType} could not be read: {rowError.Message}"
-        : $"Stored event {row.EventId} of type {row.EventType} could not be read; the event store skipped it";
-      await _parkLeasedRowsAsync([row.EventWorkId], error, MessageFailureReason.SerializationError, ct).ConfigureAwait(false);
     }
-    if (first is not null) {
-      LogUnreadableDrainRowsFailed(_logger, rowErrors.GetValueOrDefault(first.EventId), failed, first.EventId, first.EventType);
+    if (failed.Count > 0) {
+      LogUnreadableDrainRowsFailed(_logger, rowErrors.GetValueOrDefault(failed[0].EventId), failed.Count, failed[0].EventId, failed[0].EventType);
     }
-    if (unhandled is not null) {
+    if (unhandled.Count > 0) {
       _completeUnhandledCollectiveRows(unhandled);
     }
+    return nothingToApply;
   }
+
+  /// <summary>The types converters read for this service's perspectives, and the events of them that are not for one.</summary>
+  /// <param name="Types">What the converters read.</param>
+  /// <param name="NothingToApply">The ids of the fetched events a converter declined, or made into something not read here.</param>
+  private sealed record ConvertedRows(IReadOnlyList<Type> Types, HashSet<Guid> NothingToApply) {
+    private readonly Dictionary<string, Type> _byName = EventTypeMatchingHelper.BuildTypeLookup(Types);
+
+    /// <summary>Whether a converter reads events stored under this name.</summary>
+    /// <param name="storedName">The stored type name.</param>
+    public bool Read(string storedName) =>
+      Types.Count > 0 && (EventTypeMatchingHelper.TryResolveType(_byName, storedName, out _) || RepresentedMessageReader.IsRepresentedAmong(_byName, storedName));
+  }
+
+  /// <summary>
+  /// Tells the events a converter declined, or made into something no perspective here applies, from the ones that could not
+  /// be read (#2837). Both come back as no event, and a store that skips an unreadable one only logs it; completed, such a
+  /// row's event would be lost. So they are read once more, this time asking for every type they can be.
+  /// </summary>
+  /// <docs>operations/workers/perspective-worker#unreadable-stored-events</docs>
+  /// <tests>tests/Whizbang.Core.Component.Tests/Workers/PerspectiveWorkerDeepPathDrainTests.UnreadableRows.cs:DrainMode_RowAConverterDeclined_IsCompleted_AndOneItsTypeCouldNotReadIsFailedAsync</tests>
+  private ConvertedRows _readAgainAsStored(
+      MessageUpcasterPipeline? upcasters, IEventStore eventStore, List<StreamEventData> rows, List<MessageEnvelope<IEvent>> typedEvents,
+      IReadOnlyList<Type> eventTypes, Dictionary<Guid, Exception> rowErrors) {
+    var converted = new ConvertedRows(upcasters?.ExtraInputTypesFor(eventTypes) ?? [], []);
+    if (converted.Types.Count == 0) {
+      return converted;
+    }
+    var read = typedEvents.Select(static e => e.MessageId.Value).ToHashSet();
+    List<StreamEventData> unread = [.. rows.Where(row => !read.Contains(row.EventId) && !rowErrors.ContainsKey(row.EventId) && converted.Read(row.EventType))];
+    if (unread.Count > 0) {
+      var stored = _deserializeDrainRows(eventStore, unread, [.. eventTypes.Concat(converted.Types).Concat(upcasters!.ChangedTypes).Distinct()], rowErrors);
+      converted.NothingToApply.UnionWith(stored.Select(static e => e.MessageId.Value));
+    }
+    return converted;
+  }
+
+  /// <summary>What becomes of a fetched row whose event was not read.</summary>
+  private enum UnreadRowFate {
+    /// <summary>Nothing here knows the type. An instance that does may be about to read it.</summary>
+    LeftAlone,
+    /// <summary>A collective event no handler here applies.</summary>
+    UnhandledCollective,
+    /// <summary>Another local type that represents the message reads it.</summary>
+    ReadAsAnother,
+    /// <summary>It is this service's to read, and it could not.</summary>
+    Failed,
+  }
+
+  private UnreadRowFate _fateOf(
+      StreamEventData row, Dictionary<string, Type> typeMap, Exception? error, IReadOnlyList<string>? handledCollectiveTypes,
+      ref HashSet<string>? handledCollective) {
+    // First: a refusal means a local type stands for the event, so no other answer about its name counts.
+    if (error is MessageRepresentationRefusedException) {
+      return UnreadRowFate.Failed;
+    }
+    var resolvable = EventTypeMatchingHelper.TryResolveType(typeMap, row.EventType, out _);
+    // #2620: a fan-out's row is this service's work, so an unreadable one is failed like any other row.
+    if (string.Equals(row.PerspectiveName, CollectiveRouting.SINK_PERSPECTIVE_NAME, StringComparison.Ordinal)
+        && !_fanOutEventTypeNames.Contains(EventTypeMatchingHelper.NormalizeTypeName(row.EventType))
+        && !_collectiveHandledHere(row.EventType, resolvable, handledCollectiveTypes, ref handledCollective)) {
+      return UnreadRowFate.UnhandledCollective;
+    }
+    if (resolvable) {
+      return UnreadRowFate.Failed;
+    }
+    return RepresentedMessageReader.IsRepresentedAmong(typeMap, row.EventType) ? UnreadRowFate.ReadAsAnother : UnreadRowFate.LeftAlone;
+  }
+
+  // A row that waits for a later build is held at its first failure: no retry of this one reads it, and its attempts would run
+  // out under a reason no build's start releases. The events after it go on, and it is applied in its place when it is.
+  private async Task _failUnreadableRowAsync(StreamEventData row, Dictionary<string, Type> typeMap, Exception? error, CancellationToken ct) {
+    var detail = error is null
+      ? $"Stored event {row.EventId} of type {row.EventType} could not be read; the event store skipped it"
+      : $"Stored event {row.EventId} of type {row.EventType} could not be read: {error.Message}";
+    var reason = _reasonOf(row, typeMap, error);
+    if (reason != MessageFailureReason.SerializationError) {
+      var (isHeld, failure) = await _tryDeadLetterRowAsync(row, reason, detail, ct).ConfigureAwait(false);
+      if (isHeld) {
+        return;
+      }
+      LogWaitingRowNotHeld(_logger, failure, row.PerspectiveName, row.StreamId, row.EventId, row.EventType, reason);
+    }
+    await _parkLeasedRowsAsync([row.EventWorkId], detail, reason, ct).ConfigureAwait(false);
+  }
+
+  private static MessageFailureReason _reasonOf(StreamEventData row, Dictionary<string, Type> typeMap, Exception? error) {
+    if (error is MessageRepresentationRefusedException) {
+      return MessageFailureReason.SerializerRegistrationMissing;   // no type here that stands for it can hold it
+    }
+    return EventTypeMatchingHelper.TryResolveType(typeMap, row.EventType, out var type)
+        && MessageContracts.Registered.IsLaterThanThisBuilds(type, MessageContractStamp.InText(row.Metadata))
+      ? MessageFailureReason.WrittenByALaterVersion
+      : MessageFailureReason.SerializationError;
+  }
+
+  [LoggerMessage(EventId = 106, Level = LogLevel.Warning,
+    Message = "Perspective {PerspectiveName} cannot read event {EventId} (type {EventType}) of stream {StreamId} until a later build "
+            + "starts ({Reason}), but the row could not be held for it (no dead-letter store is registered, or the move failed). "
+            + "It is failed for the bounded retry instead")]
+  static partial void LogWaitingRowNotHeld(ILogger logger, Exception? exception, string? perspectiveName, Guid streamId, Guid eventId,
+    string eventType, MessageFailureReason reason);
 
   /// <summary>
   /// Whether a handler on this service applies the collective event type of a sink row the drain could not read: the
@@ -3980,7 +4111,8 @@ public partial class PerspectiveWorker(
       if (collective.PredecessorId is { } predecessorId
           && !seenInRun.Contains(predecessorId)
           && collective.PredecessorType is { } predecessorType
-          && EventTypeMatchingHelper.TryResolveType(handledTypes, predecessorType, out _)
+          && (EventTypeMatchingHelper.TryResolveType(handledTypes, predecessorType, out _)
+              || RepresentedMessageReader.IsRepresentedAmong(handledTypes, predecessorType))
           && (queuedEventIds.Contains(predecessorId)
               || (await workCoordinator.FetchEventsByIdsAsync([predecessorId], cancellationToken).ConfigureAwait(false)).Count == 0)) {
         var holdFor = _collectivePredecessorHolds.HoldFor(eventId, wait);
@@ -4226,7 +4358,7 @@ public partial class PerspectiveWorker(
     }
 
     var raw = await workCoordinator.FetchEventsByIdsAsync([.. head.Select(e => e.EventId)], cancellationToken).ConfigureAwait(false);
-    var byId = _sinkEventsById(eventStore.DeserializeStreamEvents(raw, typeProvider.GetEventTypes()), streamId);
+    var byId = _sinkEventsById(_deserializeDrainRows(eventStore, raw, typeProvider.GetEventTypes(), []), streamId);
     var envelopes = new List<MessageEnvelope<IEvent>>(head.Count);
     var workIdByEventId = new Dictionary<Guid, Guid>(head.Count);
     foreach (var entry in head) {

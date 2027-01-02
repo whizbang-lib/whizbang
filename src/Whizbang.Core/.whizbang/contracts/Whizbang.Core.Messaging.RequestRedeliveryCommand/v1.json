@@ -1,0 +1,65 @@
+{
+  "format": 1,
+  "message": "Whizbang.Core.Messaging.RequestRedeliveryCommand",
+  "version": 1,
+  "type": "Whizbang.Core.Messaging.RequestRedeliveryCommand",
+  "pinnedId": "4f8e2b7a-9d31-4c6e-8b5f-2a1d0c9e7f43",
+  "kind": "command",
+  "reasons": [],
+  "attributes": [
+    "Whizbang.Core.Messaging.SystemControlTag(Tag = \"sys-control\", Properties = new string[] {  })"
+  ],
+  "fields": [
+    { "name": "AcceptsStreamSpanningBundles", "type": "bool" },
+    { "name": "BackfillId", "type": "guid", "nullable": true },
+    { "name": "BackfillWindow", "type": "long" },
+    { "name": "EventIds", "type": "list<guid>", "nullable": true },
+    { "name": "EventTypes", "type": "list<string>", "nullable": true },
+    { "name": "FromCommitSequence", "type": "long", "nullable": true },
+    { "name": "MaxEvents", "type": "int", "nullable": true },
+    { "name": "OperatorRequested", "type": "bool" },
+    { "name": "RequestId", "type": "guid", "nullable": true },
+    { "name": "RequesterService", "type": "string", "required": true },
+    { "name": "RuleFingerprint", "type": "{Whizbang.Core.Messaging.RuleFingerprint}", "nullable": true },
+    { "name": "StateOnly", "type": "bool" },
+    { "name": "StreamIds", "type": "list<guid>", "nullable": true },
+    { "name": "TenantScope", "type": "string", "nullable": true },
+    { "name": "ToCommitSequence", "type": "long", "nullable": true },
+    { "name": "Topic", "type": "string", "required": true },
+    { "name": "TraceParent", "type": "string", "nullable": true }
+  ],
+  "types": [
+    {
+      "name": "Whizbang.Core.Messaging.RuleFingerprint",
+      "kind": "object",
+      "fields": [
+        { "name": "EligibilitySqlVersion", "type": "int", "required": true },
+        { "name": "Fingerprint", "type": "string", "required": true },
+        { "name": "Forms", "type": "list<{Whizbang.Core.Messaging.RuleHashForm}>", "default": "[]" },
+        { "name": "MaxEligibilitySqlVersion", "type": "int", "nullable": true },
+        { "name": "MaxSemanticsVersion", "type": "int", "nullable": true },
+        { "name": "MinEligibilitySqlVersion", "type": "int", "nullable": true },
+        { "name": "MinSemanticsVersion", "type": "int", "nullable": true },
+        { "name": "SemanticsVersion", "type": "int", "required": true },
+        { "name": "Types", "type": "list<{Whizbang.Core.Messaging.TypeRuleHash}>", "default": "[]" }
+      ]
+    },
+    {
+      "name": "Whizbang.Core.Messaging.RuleHashForm",
+      "kind": "object",
+      "fields": [
+        { "name": "Hashes", "type": "list<string>", "default": "[]" },
+        { "name": "SemanticsVersion", "type": "int", "required": true }
+      ]
+    },
+    {
+      "name": "Whizbang.Core.Messaging.TypeRuleHash",
+      "kind": "object",
+      "fields": [
+        { "name": "Hash", "type": "string", "required": true },
+        { "name": "Type", "type": "string", "required": true }
+      ]
+    }
+  ],
+  "hash": "9aa82a5d28ffcc3e5140e3b86decd93744d2fac7b1559322e923c032802648eb"
+}

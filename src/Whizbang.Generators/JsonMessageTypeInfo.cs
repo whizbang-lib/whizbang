@@ -61,6 +61,12 @@ internal sealed record JsonMessageTypeInfo(
   /// <see langword="null"/> when it is not a command or event with a <c>[Protected]</c> member.
   /// </summary>
   public Utilities.ProtectedTypeInfo? Protection { get; init; }
+
+  /// <summary>The version of its message the type writes (#3372), 1 for a type that is no message.</summary>
+  public int ContractVersion { get; init; } = 1;
+
+  /// <summary>The key of its message, or <see langword="null"/> when that is the type's own name.</summary>
+  public string? ContractKey { get; init; }
 }
 
 /// <summary>
@@ -121,6 +127,9 @@ internal sealed record PropertyInfo(
     string? InitAccessorOwner = null,
     StoredVectorForm VectorForm = StoredVectorForm.None
 ) {
+  /// <summary>The other JSON names it is read under: those it had in earlier versions of its message (#3375).</summary>
+  public EquatableArray<string> FormerNames { get; init; } = [];
+
   /// <summary>The name the property is written and read under: its <c>[JsonPropertyName]</c> when present, its C# name otherwise.</summary>
   public string WireName => JsonName ?? Name;
 }

@@ -1,0 +1,18 @@
+{
+  "format": 1,
+  "message": "Whizbang.Core.Perspectives.Compacted",
+  "version": 1,
+  "type": "Whizbang.Core.Perspectives.Compacted",
+  "pinnedId": "d4e8c1a6-9b03-4f27-8a5e-1c7b2d9e6f04",
+  "kind": "event",
+  "reasons": [],
+  "fields": [
+    { "name": "Model", "type": "json", "required": true },
+    { "name": "PerspectiveName", "type": "string", "required": true },
+    { "name": "SchemaVersion", "type": "int" },
+    { "name": "StreamId", "type": "guid", "required": true, "streamId": true },
+    { "name": "ThroughVersion", "type": "long" }
+  ],
+  "types": [],
+  "hash": "991d214fc1d668e1db5693bcd01d3a9e7428769f144ef4dc0440e9edefa131af"
+}

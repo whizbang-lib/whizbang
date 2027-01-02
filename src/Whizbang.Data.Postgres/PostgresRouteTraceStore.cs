@@ -245,6 +245,7 @@ public sealed class PostgresRouteTraceStore : IRouteStore, ITraceStore {
     return new MessageEnvelope<JsonElement> {
       MessageId = MessageId.From(eventId),
       Payload = payload.RootElement.Clone(),
+      Contract = MessageContractStamp.In(root),
       Hops = hops,
       DispatchContext = new MessageDispatchContext { Mode = DispatchModes.Local, Source = MessageSource.Local },
     };

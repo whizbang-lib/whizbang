@@ -1,0 +1,20 @@
+{
+  "format": 1,
+  "message": "Whizbang.Core.Locks.LockLost",
+  "version": 1,
+  "type": "Whizbang.Core.Locks.LockLost",
+  "pinnedId": "9e4b7c21-5d8a-4f36-b0e2-7c1a6d3f9b05",
+  "kind": "event",
+  "reasons": [],
+  "fields": [
+    { "name": "Key", "type": "string", "required": true },
+    { "name": "LockName", "type": "string", "required": true },
+    { "name": "OperationId", "type": "guid", "nullable": true },
+    { "name": "Reason", "type": "string", "required": true },
+    { "name": "ScopeKey", "type": "string", "required": true },
+    { "name": "StreamId", "type": "guid", "required": true, "streamId": true },
+    { "name": "Token", "type": "long", "required": true }
+  ],
+  "types": [],
+  "hash": "430f18269fb674f5824fd2495c20a14d932d1518299a28e2b5a10568ef5f8521"
+}

@@ -10,6 +10,7 @@ using System.Reflection;
 using System.Text;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
+using Whizbang.Generators.Contracts;
 using Whizbang.Generators.Ledger;
 using Whizbang.Generators.Sagas;
 using Whizbang.Generators.Shared.Utilities;
@@ -57,33 +58,11 @@ public partial class MessageJsonContextGenerator : IIncrementalGenerator {
   private const string I_EVENT = "Whizbang.Core.IEvent";
   private const string I_COMPOSITE_EVENT = "Whizbang.Core.Minting.ICompositeEvent";
   private const string WHIZBANG_CORE_ASSEMBLY = "Whizbang.Core";
-  private const string JSON_IGNORE_ATTRIBUTE = "System.Text.Json.Serialization.JsonIgnoreAttribute";
-  private const string JSON_PROPERTY_NAME_ATTRIBUTE = "System.Text.Json.Serialization.JsonPropertyNameAttribute";
 
   // The two halves of the emitted RegisterTypeName call; the alias arguments between them
   // differ per call site, the surrounding call does not.
   private const string REGISTER_TYPE_NAME_OPEN = "  global::Whizbang.Core.Serialization.JsonContextRegistry.RegisterTypeName(\n";
   private const string REGISTER_TYPE_NAME_CLOSE = "    MessageJsonContext.Default);";
-
-  private const string IGNORE_ALWAYS = "Always";
-
-  /// <summary>
-  /// The condition of the property's <c>[JsonIgnore]</c> as a <c>JsonIgnoreCondition</c> member name:
-  /// <c>Always</c> for the attribute without a condition, <see langword="null"/> when the property has
-  /// no <c>[JsonIgnore]</c>. An <c>Always</c> property is excluded from the generated JsonTypeInfo; a
-  /// conditional one stays in it and is skipped only when writing, as System.Text.Json does.
-  /// </summary>
-  private static string? _jsonIgnoreCondition(IPropertySymbol property) {
-    var attribute = property.GetAttributes().FirstOrDefault(static a => $"{a.AttributeClass}" == JSON_IGNORE_ATTRIBUTE);
-    if (attribute is null) {
-      return null;
-    }
-    var condition = attribute.NamedArguments.FirstOrDefault(static n => n.Key == "Condition").Value;
-    // The enum's underlying value, named through the enum's own members rather than a copy of them.
-    return condition.Type?.GetMembers().OfType<IFieldSymbol>()
-        .FirstOrDefault(f => Equals(f.ConstantValue, condition.Value))?.Name
-      ?? IGNORE_ALWAYS;
-  }
 
   /// <summary>
   /// The statement that applies a conditional <c>[JsonIgnore]</c> to the property at
@@ -98,20 +77,6 @@ public partial class MessageJsonContextGenerator : IIncrementalGenerator {
     "WhenWriting" => $"  properties[{index}].ShouldSerialize = ShouldSerializeNever;",
     _ => null,
   };
-
-  /// <summary>
-  /// The name from the property's own <c>[JsonPropertyName]</c>, or <see langword="null"/> when it has
-  /// none. Read from the property symbol itself, as System.Text.Json reads it: an override without
-  /// the attribute does not inherit its base property's name.
-  /// </summary>
-  /// <remarks>
-  /// The attribute class is compared through its display string, which renders an unbound (null)
-  /// class as empty rather than needing a null check of its own.
-  /// </remarks>
-  private static string? _jsonPropertyName(IPropertySymbol property) =>
-      property.GetAttributes()
-          .FirstOrDefault(static a => $"{a.AttributeClass}" == JSON_PROPERTY_NAME_ATTRIBUTE)
-          ?.ConstructorArguments.FirstOrDefault().Value as string;
 
   /// <summary>
   /// <paramref name="value"/> escaped for use between the quotes of a generated C# string literal.
@@ -136,50 +101,17 @@ public partial class MessageJsonContextGenerator : IIncrementalGenerator {
       IsValueType: _isValueType(p.Type),
       IsInitOnly: p.SetMethod?.IsInitOnly ?? false,
       CanWrite: p.SetMethod != null,
-      JsonName: _jsonPropertyName(p),
-      IgnoreCondition: _jsonIgnoreCondition(p),
-      IsRequired: _isRequiredMember(p),
+      JsonName: JsonMemberRules.PropertyName(p),
+      IgnoreCondition: JsonMemberRules.IgnoreCondition(p),
+      IsRequired: JsonMemberRules.IsRequired(p),
       IsRequiredKeyword: p.IsRequired,
-      InitAccessorOwner: p.SetMethod is { IsInitOnly: true } && _initAccessorIsReachable(p.ContainingType)
+      InitAccessorOwner: p.SetMethod is { IsInitOnly: true } && JsonMemberRules.InitAccessorIsReachable(p.ContainingType)
         ? TypeNameUtilities.FullyQualified(p.ContainingType)
         : null,
-      VectorForm: _storedVectorForm(p));
+      VectorForm: _storedVectorForm(p)) {
+    FormerNames = JsonMemberRules.CanBeSetAfterConstruction(p) ? [.. MemberVersions.Read(p.ContainingType, p).FormerNames] : [],
+  };
 
-  /// <summary>
-  /// Whether generated code can call an init accessor <paramref name="owner"/> declares through
-  /// <c>[UnsafeAccessor]</c>: the accessor is looked up on the exact type the declaration names, which a generic type
-  /// or a type nested in one cannot be named as without its type parameters, and a struct would need a by-ref target.
-  /// </summary>
-  private static bool _initAccessorIsReachable(INamedTypeSymbol owner) {
-    for (var type = owner; type is not null; type = type.ContainingType) {
-      if (type.IsGenericType || type.TypeKind != TypeKind.Class) {
-        return false;
-      }
-    }
-    return true;
-  }
-
-  private const string JSON_REQUIRED_ATTRIBUTE = "System.Text.Json.Serialization.JsonRequiredAttribute";
-
-  /// <summary>
-  /// Whether a document missing the property is refused rather than read as the property's default: a
-  /// <see langword="required"/> member or one carrying <c>[JsonRequired]</c>, as System.Text.Json's own generator
-  /// marks them, unless the property's type admits null (#1874).
-  /// </summary>
-  /// <remarks>
-  /// The framework's options omit a null when writing (<c>JsonIgnoreCondition.WhenWritingNull</c>), so a member
-  /// that may hold null may legitimately be absent from a document the framework wrote; refusing its absence would
-  /// refuse a value read back from its own write. A value type that is not <see cref="Nullable{T}"/> and a reference
-  /// annotated as non-nullable are always written.
-  /// </remarks>
-  private static bool _isRequiredMember(IPropertySymbol property) =>
-    (property.IsRequired || property.GetAttributes().Any(static a => $"{a.AttributeClass}" == JSON_REQUIRED_ATTRIBUTE))
-    && !_admitsNull(property.Type);
-
-  private static bool _admitsNull(ITypeSymbol type) =>
-    type.IsValueType
-      ? type.OriginalDefinition.SpecialType == SpecialType.System_Nullable_T
-      : type.NullableAnnotation != NullableAnnotation.NotAnnotated;
   private const string GRAPHQL_NAME_ATTRIBUTE = "HotChocolate.GraphQLNameAttribute";
   private const string WHIZBANG_ID_ATTRIBUTE = "Whizbang.Core.WhizbangIdAttribute";
   private const string WHIZBANG_SERIALIZABLE = "Whizbang.WhizbangSerializableAttribute";
@@ -459,7 +391,7 @@ public partial class MessageJsonContextGenerator : IIncrementalGenerator {
   /// list, so a member typed as the event base or a saga contract interface would not resolve them.
   ///
   /// <para>Every saga names its event classes identically, so two sagas in one assembly collide on
-  /// the simple-name discriminator — see <see cref="_assignPolymorphicDiscriminators"/>, which is
+  /// the simple-name discriminator: see <see cref="PolymorphicDiscriminators.Assign"/>, which is
   /// what makes registering them here safe.</para>
   /// </summary>
   private static ImmutableArray<InheritanceInfo> _synthesizeSagaEventInheritance(
@@ -1042,6 +974,8 @@ public partial class MessageJsonContextGenerator : IIncrementalGenerator {
     var derivedTypeRegistrations = _generateDerivedTypeRegistrations(messages);
     initializerTemplate = TemplateUtilities.ReplaceRegion(initializerTemplate, "DERIVED_TYPE_REGISTRATIONS", derivedTypeRegistrations);
     initializerTemplate = TemplateUtilities.ReplaceRegion(initializerTemplate, "REQUIRED_MEMBER_DECLARATIONS", _generateRequiredMemberDeclarations(allTypes));
+    initializerTemplate = TemplateUtilities.ReplaceRegion(initializerTemplate, "FORMER_MEMBER_NAMES", _generateFormerMemberNames(allTypes));
+    initializerTemplate = TemplateUtilities.ReplaceRegion(initializerTemplate, "MESSAGE_CONTRACTS", _generateMessageContracts(allTypes));
     initializerTemplate = TemplateUtilities.ReplaceRegion(initializerTemplate, "STORED_VECTOR_PATHS", _generateStoredVectorPathRegistrations(assembly, vectorPaths));
     initializerTemplate = TemplateUtilities.ReplaceRegion(initializerTemplate, "PROTECTED_TYPES", _generateProtectedTypeRegistrations(messages));
 
@@ -1988,7 +1922,7 @@ public partial class MessageJsonContextGenerator : IIncrementalGenerator {
   /// The methods a type's metadata costs its class, an upper bound: its factory, property and constructor-parameter
   /// methods and its creator lambda, then per property a getter, a setter and an init accessor.
   /// </summary>
-  private static int _metadataMethodWeight(JsonMessageTypeInfo type) => 4 + (3 * type.Properties.Length);
+  private static int _metadataMethodWeight(JsonMessageTypeInfo type) => 4 + (3 * type.Properties.Length) + type.Properties.Sum(static p => p.FormerNames.Length);
 
   /// <summary>
   /// Splits the context's types, in order, into the nested classes their metadata factories are written in (#2840).
@@ -2141,14 +2075,16 @@ public partial class MessageJsonContextGenerator : IIncrementalGenerator {
       StringBuilder sb, JsonMessageTypeInfo message, PropertyInfo[] constructionMembers, string propertyCreationSnippet,
       string vectorConverterSnippet) {
     var construction = new HashSet<string>(constructionMembers.Select(static p => p.Name), StringComparer.Ordinal);
-    foreach (var prop in message.Properties.Where(p => p.IsInitOnly && !construction.Contains(p.Name))) {
+    var formerNames = _formerNamesReadBy(message);
+    foreach (var prop in message.Properties.Where(p => p.IsInitOnly
+        && (!construction.Contains(p.Name) || formerNames.Any(f => f.Member.Name == p.Name)))) {
       sb.AppendLine($"[global::System.Runtime.CompilerServices.UnsafeAccessor(global::System.Runtime.CompilerServices.UnsafeAccessorKind.Method, Name = \"set_{prop.Name}\")]");
       sb.AppendLine($"private static extern void {_initAccessorName(message, prop)}({prop.InitAccessorOwner} target, {prop.Type} value);");
       sb.AppendLine();
     }
 
     sb.AppendLine($"private static JsonPropertyInfo[] CreatePropertiesFor_{message.UniqueIdentifier}(MessageJsonContext context, JsonSerializerOptions options) {{");
-    sb.AppendLine($"  var properties = new JsonPropertyInfo[{message.Properties.Length}];");
+    sb.AppendLine($"  var properties = new JsonPropertyInfo[{message.Properties.Length + formerNames.Count}];");
     sb.AppendLine();
 
     for (int i = 0; i < message.Properties.Length; i++) {
@@ -2180,9 +2116,88 @@ public partial class MessageJsonContextGenerator : IIncrementalGenerator {
       }
       sb.AppendLine();
     }
+    for (int i = 0; i < formerNames.Count; i++) {
+      var (member, name) = formerNames[i];
+      _appendFormerName(sb, message, member, name, message.Properties.Length + i, construction.Contains(member.Name), vectorConverterSnippet);
+    }
     sb.AppendLine("  return properties;");
     sb.AppendLine("}");
     sb.AppendLine();
+  }
+
+  /// <summary>
+  /// The former names a message's members are read under (#3375). A name that is another member's now, or was two members',
+  /// is left out: nothing says which of them it means, and the build refuses it where it checks contracts (WHIZ228). A read model's own members have none:
+  /// its rows are rewritten by a rebuild, and a missing required member there is refused.
+  /// </summary>
+  private static List<(PropertyInfo Member, string Name)> _formerNamesReadBy(JsonMessageTypeInfo message) {
+    if (message.RequiredMembers == RequiredMemberReading.Refused) {
+      return [];
+    }
+    // Without regard to case, as the framework's options match names: a second one would refuse every message of the type.
+    var taken = new HashSet<string>(message.Properties.Select(static p => p.WireName), StringComparer.OrdinalIgnoreCase);
+    return [.. message.Properties.SelectMany(static p => p.FormerNames.Select(name => (Member: p, Name: name)))
+      .GroupBy(static f => f.Name, StringComparer.OrdinalIgnoreCase).Where(g => !taken.Contains(g.Key) && !g.Skip(1).Any()).Select(static g => g.First())];
+  }
+
+  /// <summary>The <c>MessageContracts.Register</c> calls, one per type that is not version 1 of a message named after it.</summary>
+  private static string _generateMessageContracts(ImmutableArray<JsonMessageTypeInfo> types) {
+    var sb = new StringBuilder();
+    foreach (var type in types.Where(static t => t.ContractVersion > 1 || t.ContractKey is not null)) {
+      var key = type.ContractKey is null ? "" : $", \"{_stringLiteralContent(type.ContractKey)}\"";
+      sb.AppendLine($"  global::Whizbang.Core.Messaging.MessageContracts.Registered.Register(typeof({type.FullyQualifiedName}), {type.ContractVersion.ToString(CultureInfo.InvariantCulture)}{key});");
+    }
+    return sb.ToString();
+  }
+
+  /// <summary>The <c>FormerMemberNames.Register</c> calls for the module initializer, one per renamed member.</summary>
+  private static string _generateFormerMemberNames(ImmutableArray<JsonMessageTypeInfo> types) {
+    var sb = new StringBuilder();
+    foreach (var type in types) {
+      foreach (var member in _formerNamesReadBy(type).GroupBy(static f => f.Member.WireName, StringComparer.Ordinal)) {
+        var names = string.Join(", ", member.Select(static f => $"\"{_stringLiteralContent(f.Name)}\""));
+        sb.AppendLine($"  global::Whizbang.Core.Serialization.FormerMemberNames.Register(typeof({type.FullyQualifiedName}), \"{_stringLiteralContent(member.Key)}\", {names});");
+      }
+    }
+    return sb.ToString();
+  }
+
+  /// <summary>
+  /// Appends a member once more under a name it had, for reading. It is written only with a message's payload, and while a
+  /// service may still read that name (<c>FormerNameWriting</c>): never into a document or an answer to a client. A member a
+  /// construction sets has its own name's value by then, or its type's default when the message lacks that name, and only
+  /// then takes this one's.
+  /// </summary>
+  private static void _appendFormerName(
+      StringBuilder sb, JsonMessageTypeInfo message, PropertyInfo member, string name, int index, bool isConstructionMember,
+      string vectorConverterSnippet) {
+    var at = index.ToString(CultureInfo.InvariantCulture);
+    var assign = member.IsInitOnly
+      ? $"{_initAccessorName(message, member)}(({member.InitAccessorOwner})obj, value!)"
+      : $"(({message.FullyQualifiedName})obj).{member.Name} = value!";
+    var setter = isConstructionMember
+      ? $"static (obj, value) => {{ if (global::System.Collections.Generic.EqualityComparer<{member.Type}>.Default.Equals((({message.FullyQualifiedName})obj).{member.Name}, default!)) {{ {assign}; }} }}"
+      : $"static (obj, value) => {assign}";
+    sb.AppendLine($"  // {member.Name}, under a name it had in an earlier version of the message.");
+    sb.AppendLine($"  properties[{at}] = CreateProperty<{member.Type}>(options, \"{member.Name} as {_stringLiteralContent(name)}\", \"{_stringLiteralContent(name)}\", static obj => (({message.FullyQualifiedName})obj).{member.Name}, {setter}, {METADATA_CLASS_CONTEXT}.GetOrCreateTypeInfo<{member.Type}>(options));");
+    sb.AppendLine($"  properties[{at}].ShouldSerialize = {_formerNameCondition(member)};");
+    if (_storedVectorConverterStatement(vectorConverterSnippet, member, index) is { } vectorConverter) {
+      sb.AppendLine(vectorConverter);
+    }
+    if (_protectedMemberConverterStatement(message, member, index) is { } protectedConverter) {
+      sb.AppendLine(protectedConverter);
+    }
+    sb.AppendLine();
+  }
+
+  // Left out wherever the member itself would be. Null always is, which the other conditions don't change.
+  private static string _formerNameCondition(PropertyInfo member) {
+    const string written = "global::Whizbang.Core.Serialization.FormerNameWriting.IsWritten";
+    return member.IgnoreCondition switch {
+      "WhenWritingDefault" => $"static (obj, value) => {written}(obj, value) && ShouldSerializeWhenNotDefault<{member.Type}>(obj, value)",
+      "WhenWriting" => "ShouldSerializeNever",
+      _ => written,
+    };
   }
 
   /// <summary>
@@ -2441,7 +2456,13 @@ public partial class MessageJsonContextGenerator : IIncrementalGenerator {
     // new on the wire.
     ("InnerSourceCommitSequences", "InnerSourceCommitSequences", "iseq", POSITION_LIST_TYPE, true),
     ("InnerSourceStreamVersions", "InnerSourceStreamVersions", "iver", POSITION_LIST_TYPE, true),
+    // #3372: which version of which message the payload was written as. Omitted when null, so a message that never changed
+    // puts nothing new on the wire.
+    ("Contract", "Contract", "cv", CONTRACT_STAMP_TYPE, true),
   ];
+
+  /// <summary>The type of an envelope's contract stamp (#3372), as generated code spells it.</summary>
+  private const string CONTRACT_STAMP_TYPE = "global::Whizbang.Core.Observability.MessageContractStamp?";
 
   /// <summary>The type of an envelope's list of child positions (#3216), as generated code spells it.</summary>
   private const string POSITION_LIST_TYPE = "global::System.Collections.Generic.List<long>?";
@@ -2479,7 +2500,7 @@ public partial class MessageJsonContextGenerator : IIncrementalGenerator {
       sb.AppendLine($"  ctorParams[{position}] = new JsonParameterInfoValues {{");
       sb.AppendLine($"    Name = \"{field.ParameterName}\",");
       // typeof() takes no nullable reference annotation: string? is typeof(string).
-      var parameterType = field.Type is "string?" or POSITION_LIST_TYPE ? field.Type.TrimEnd('?') : field.Type;
+      var parameterType = field.Type is "string?" or POSITION_LIST_TYPE or CONTRACT_STAMP_TYPE ? field.Type.TrimEnd('?') : field.Type;
       sb.AppendLine($"    ParameterType = typeof({parameterType}),");
       sb.AppendLine($"    Position = {position},");
       sb.AppendLine($"    HasDefaultValue = {(isVersion ? "true" : "false")},");
@@ -2627,11 +2648,11 @@ public partial class MessageJsonContextGenerator : IIncrementalGenerator {
       HashSet<string> processedTypes,
       Queue<JsonMessageTypeInfo> typesToProcess) {
 
-    if (!_hasJsonPolymorphicAttribute(typeSymbol)) {
+    if (!PolymorphicBases.IsDeclared(typeSymbol)) {
       return;
     }
 
-    var derivedTypes = _discoverDerivedTypesFromAttributes(typeSymbol);
+    var derivedTypes = PolymorphicBases.DeclaredDerivedTypes(typeSymbol);
     var derivedTypeNames = new List<string>();
 
     foreach (var derivedType in derivedTypes) {
@@ -3869,6 +3890,7 @@ public partial class MessageJsonContextGenerator : IIncrementalGenerator {
     var properties = _getAllPropertiesIncludingInherited(type)
         .Select(static p => _toPropertyInfo(p))
         .ToArray();
+    var (contractVersion, contractKey) = DeclaredContractReader.IsMessage(type) ? DeclaredContractReader.CurrentOf(type) : (1, null);
 
     return new JsonMessageTypeInfo(
         FullyQualifiedName: TypeNameUtilities.FullyQualified(type),
@@ -3882,6 +3904,8 @@ public partial class MessageJsonContextGenerator : IIncrementalGenerator {
         ConstructorArgumentCount: _constructorArgumentCount(type, properties)
     ) {
       IsPerspectiveModel = isPerspectiveModel,
+      ContractVersion = contractVersion,
+      ContractKey = contractKey,
       // #2850: a command's or event's protected members get the converter that seals them under their subject's key;
       // #2918: a perspective model's get the document converter, which stores each in its projection storage.
       Protection = isCommand || isEvent || isPerspectiveModel
@@ -3923,60 +3947,6 @@ public partial class MessageJsonContextGenerator : IIncrementalGenerator {
     }
 
     return null;
-  }
-
-  /// <summary>
-  /// Checks if a type has the [JsonPolymorphic] attribute.
-  /// Types with this attribute indicate they have derived types that should be discovered.
-  /// </summary>
-  /// <tests>tests/Whizbang.Generators.Tests/MessageJsonContextGeneratorTests.cs:Generator_WithJsonPolymorphicAbstractType_DiscoversDerivedTypesAsync</tests>
-  private static bool _hasJsonPolymorphicAttribute(INamedTypeSymbol typeSymbol) {
-    return typeSymbol.GetAttributes().Any(a =>
-        TypeNameUtilities.IsFullyQualifiedNamed(a.AttributeClass, "global::System.Text.Json.Serialization.JsonPolymorphicAttribute"));
-  }
-
-  /// <summary>
-  /// Discovers derived types from [JsonDerivedType] attributes on a polymorphic base type.
-  /// Returns public, non-abstract derived types that can be instantiated.
-  /// </summary>
-  /// <tests>tests/Whizbang.Generators.Tests/MessageJsonContextGeneratorTests.cs:Generator_WithJsonDerivedTypeAttributes_DiscoversDerivedTypesAsync</tests>
-  /// <tests>tests/Whizbang.Generators.Tests/MessageJsonContextGeneratorTests.cs:Generator_WithJsonDerivedTypeInDifferentNamespace_DiscoversAsync</tests>
-  private static List<INamedTypeSymbol> _discoverDerivedTypesFromAttributes(
-      INamedTypeSymbol polymorphicBaseType) {
-
-    var discoveredTypes = new List<INamedTypeSymbol>();
-
-    foreach (var attr in polymorphicBaseType.GetAttributes()) {
-      // Check for [JsonDerivedType(typeof(DerivedType), ...)]
-      if (attr.AttributeClass is not { } attributeClass || TypeNameUtilities.FullyQualified(attributeClass) !=
-          "global::System.Text.Json.Serialization.JsonDerivedTypeAttribute") {
-        continue;
-      }
-
-      // First constructor argument is the derived type
-      if (attr.ConstructorArguments.Length == 0) {
-        continue;
-      }
-
-      var typeArg = attr.ConstructorArguments[0];
-      if (typeArg.Value is not INamedTypeSymbol derivedType) {
-        continue;
-      }
-
-      // Skip abstract types (they need their own discovery)
-      if (derivedType.IsAbstract) {
-        continue;
-      }
-
-      // Skip non-public types
-      if (derivedType.DeclaredAccessibility != Accessibility.Public) {
-        continue;
-      }
-
-      discoveredTypes.Add(derivedType);
-    }
-
-    return discoveredTypes;
   }
 
   /// <summary>
@@ -4042,7 +4012,7 @@ public partial class MessageJsonContextGenerator : IIncrementalGenerator {
     // (e.g. CompositeEventBase.InnerEvents is a [JsonIgnore] computed view over Inner; serializing it
     // would both duplicate data and create an IEnumerable<IMessage> polymorphism cycle).
     var allProperties = typeSymbol.GetAllProperties().Reverse()
-        .Where(static p => _jsonIgnoreCondition(p) != IGNORE_ALWAYS)
+        .Where(static p => JsonMemberRules.IgnoreCondition(p) != JsonMemberRules.IGNORE_ALWAYS)
         .ToList();
 
     // For types with a primary constructor, order properties to match constructor parameters
@@ -4361,7 +4331,7 @@ public partial class MessageJsonContextGenerator : IIncrementalGenerator {
         continue;
       }
 
-      var simpleName = _extractSimpleName(baseTypeName);
+      var simpleName = PolymorphicDiscriminators.SimpleName(baseTypeName);
 
       // Get all derived type names, excluding abstract and non-public types
       var derivedTypes = _getConcretePublicDerivedTypes(group, compilation, synthesizedDerivedTypes);
@@ -4389,7 +4359,7 @@ public partial class MessageJsonContextGenerator : IIncrementalGenerator {
       return false;
     }
 
-    if (_hasJsonPolymorphicAttribute(baseSymbol)) {
+    if (PolymorphicBases.IsDeclared(baseSymbol)) {
       return true;
     }
 
@@ -4432,16 +4402,6 @@ public partial class MessageJsonContextGenerator : IIncrementalGenerator {
     // resolved when the inheritance was collected, so it resolves here too.
     var symbol = _tryGetTypeSymbolByName(typeName, compilation)!;
     return !symbol.IsAbstract && symbol.DeclaredAccessibility == Accessibility.Public;
-  }
-
-  /// <summary>
-  /// Extracts simple type name from fully qualified name.
-  /// E.g., "global::MyApp.Events.BaseEvent" → "BaseEvent"
-  /// </summary>
-  private static string _extractSimpleName(string fullyQualifiedName) {
-    var name = fullyQualifiedName.Replace(PLACEHOLDER_GLOBAL, "");
-    var lastDot = name.LastIndexOf('.');
-    return lastDot >= 0 ? name[(lastDot + 1)..] : name;
   }
 
   /// <summary>
@@ -4515,7 +4475,7 @@ public partial class MessageJsonContextGenerator : IIncrementalGenerator {
 
     foreach (var polyType in polymorphicTypes) {
       // Build derived type registrations
-      var discriminators = _assignPolymorphicDiscriminators(polyType.DerivedTypes);
+      var discriminators = PolymorphicDiscriminators.Assign(polyType.DerivedTypes);
       var registrations = new System.Text.StringBuilder();
       foreach (var derivedType in polyType.DerivedTypes) {
         var registration = derivedRegistrationSnippet
@@ -4534,41 +4494,6 @@ public partial class MessageJsonContextGenerator : IIncrementalGenerator {
     }
 
     return sb.ToString();
-  }
-
-  /// <summary>
-  /// Assigns each derived type its <c>$type</c> discriminator for one polymorphic base.
-  ///
-  /// <para>The simple name is the discriminator — it is the wire format already in stored payloads,
-  /// so it must not change for a base whose derived types have distinct simple names. But simple
-  /// names are NOT unique in general: two types with the same name in different namespaces (or two
-  /// sagas, whose generated event classes are named identically by construction) collide, and STJ
-  /// rejects a duplicate discriminator by throwing when it configures the base — taking down the
-  /// whole base typeinfo, not just the colliding pair. Where that happens, the colliding types
-  /// (and only those) fall back to their fully qualified name, which is unique by definition.</para>
-  ///
-  /// <para>This changes no discriminator that works today: a base whose simple names are already
-  /// distinct emits byte-identical output, and a base with a collision could not be configured at
-  /// all, so it had no working wire format to preserve.</para>
-  /// </summary>
-  /// <returns>Map of fully qualified derived type name to the discriminator to emit.</returns>
-  /// <docs>extending/source-generators/polymorphic-serialization</docs>
-  private static Dictionary<string, string> _assignPolymorphicDiscriminators(EquatableArray<string> derivedTypes) {
-    var collidingSimpleNames = derivedTypes
-        .GroupBy(_extractSimpleName, StringComparer.Ordinal)
-        .Where(g => g.Count() > 1)
-        .Select(g => g.Key)
-        .ToImmutableHashSet(StringComparer.Ordinal);
-
-    var assigned = new Dictionary<string, string>(StringComparer.Ordinal);
-    foreach (var derivedType in derivedTypes) {
-      var simpleName = _extractSimpleName(derivedType);
-      assigned[derivedType] = collidingSimpleNames.Contains(simpleName)
-          ? derivedType.Replace(PLACEHOLDER_GLOBAL, "")
-          : simpleName;
-    }
-
-    return assigned;
   }
 
   /// <summary>

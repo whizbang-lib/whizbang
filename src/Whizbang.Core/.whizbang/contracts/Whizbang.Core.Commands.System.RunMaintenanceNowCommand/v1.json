@@ -1,0 +1,19 @@
+{
+  "format": 1,
+  "message": "Whizbang.Core.Commands.System.RunMaintenanceNowCommand",
+  "version": 1,
+  "type": "Whizbang.Core.Commands.System.RunMaintenanceNowCommand",
+  "pinnedId": "2b7e0c94-61d3-4f8a-9c25-8a4e71d3b6f0",
+  "kind": "command",
+  "reasons": [],
+  "fields": [
+    { "name": "Reason", "type": "string", "nullable": true },
+    { "name": "ReportBack", "type": "bool" },
+    { "name": "RequestId", "type": "guid", "nullable": true },
+    { "name": "RequestedBy", "type": "string", "nullable": true },
+    { "name": "SkipIdleGate", "type": "bool" },
+    { "name": "Tasks", "type": "list<string>", "nullable": true }
+  ],
+  "types": [],
+  "hash": "4c387f5d7e2ab823b0d76e27e0ce10046673f67aee860e2c1dde092cca10db51"
+}

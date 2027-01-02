@@ -7,7 +7,7 @@ using Whizbang.Core.Observability;
 namespace Whizbang.Core.Messaging;
 
 /// <summary>
-/// Decorator for <see cref="IEventStore"/> that applies the <see cref="EventUpcasterPipeline"/>
+/// Decorator for <see cref="IEventStore"/> that applies the <see cref="MessageUpcasterPipeline"/>
 /// to every event materialized through a <b>polymorphic</b> read path — immediately after
 /// deserialization, before routing / perspective <c>Apply</c>. This is the single unified
 /// materialization seam: the drain path (<see cref="DeserializeStreamEvents"/>), the
@@ -35,7 +35,7 @@ namespace Whizbang.Core.Messaging;
 /// and re-key upcasts apply on the polymorphic paths, which are exactly the rebuild paths.
 /// </para>
 /// <para>
-/// Registered only when at least one upcaster exists (<see cref="EventUpcasterPipeline.HasAny"/>),
+/// Registered only when at least one upcaster exists (<see cref="MessageUpcasterPipeline.HasAny"/>),
 /// so non-upcasting consumers pay nothing. <see cref="MessageEnvelope{TMessage}.Payload"/> is
 /// settable, so a changed payload is written back in place — no envelope re-allocation.
 /// </para>
@@ -46,25 +46,26 @@ namespace Whizbang.Core.Messaging;
 /// <param name="inner">The underlying event store.</param>
 /// <param name="pipeline">The upcaster pipeline applied to polymorphic reads.</param>
 /// <param name="streamIds">Reads an event's <c>[StreamId]</c> before and after the pipeline; the generated registry's when null.</param>
-public sealed class UpcastingEventStoreDecorator(IEventStore inner, EventUpcasterPipeline pipeline, IStreamIdExtractor? streamIds) : ForwardingEventStoreDecorator(inner) {
+public sealed class UpcastingEventStoreDecorator(IEventStore inner, MessageUpcasterPipeline pipeline, IStreamIdExtractor? streamIds) : ForwardingEventStoreDecorator(inner) {
   /// <summary>Initializes the decorator with the generated stream-id registry.</summary>
   /// <param name="inner">The underlying event store.</param>
   /// <param name="pipeline">The upcaster pipeline applied to polymorphic reads.</param>
-  public UpcastingEventStoreDecorator(IEventStore inner, EventUpcasterPipeline pipeline)
+  public UpcastingEventStoreDecorator(IEventStore inner, MessageUpcasterPipeline pipeline)
     : this(inner, pipeline, streamIds: null) {
   }
 
   // Reads an event's [StreamId] before and after the pipeline, to tell a re-key from an event that names another stream (#1798).
   private readonly IStreamIdExtractor _streamIds = streamIds ?? Registry.StreamIdExtractorRegistry.GetComposite();
-  private readonly EventUpcasterPipeline _pipeline = ArgumentGuard.NotNull(pipeline);
+  private readonly MessageUpcasterPipeline _pipeline = ArgumentGuard.NotNull(pipeline);
 
   private MessageEnvelope<IEvent> _upcast(MessageEnvelope<IEvent> envelope) {
     var stored = envelope.Payload;
     // Read before the pipeline runs: a re-key upcaster may move the stream in place, on the same instance.
     var storedStream = _streamIds.ExtractStreamId(stored, stored.GetType());
-    var upcasted = _pipeline.Apply(stored);
+    var upcasted = _pipeline.Apply(stored, envelope.Contract);
     if (!ReferenceEquals(upcasted, stored)) {
       envelope.Payload = upcasted;
+      envelope.Contract = ConvertedOriginals.ContractOf(upcasted, envelope.Contract);
     }
     if (_streamIds.ExtractStreamId(upcasted, upcasted.GetType()) is { } moved && moved != Guid.Empty && moved != storedStream) {
       EventRekeys.Record(upcasted, moved);
@@ -104,9 +105,7 @@ public sealed class UpcastingEventStoreDecorator(IEventStore inner, EventUpcaste
     }
 
     var requested = new HashSet<Type>(eventTypes);
-    var readTypes = new List<Type>(eventTypes);
-    readTypes.AddRange(extra);
-    await foreach (var envelope in read(readTypes).WithCancellation(cancellationToken)) {
+    await foreach (var envelope in read(_widened(eventTypes, extra)).WithCancellation(cancellationToken)) {
       var upcasted = _upcast(envelope);
       if (requested.Contains(upcasted.Payload.GetType())) {
         yield return upcasted;
@@ -136,20 +135,32 @@ public sealed class UpcastingEventStoreDecorator(IEventStore inner, EventUpcaste
   public override async Task<List<MessageEnvelope<IEvent>>> GetEventsBetweenPolymorphicAsync(
       Guid streamId, Guid? afterEventId, Guid upToEventId, IReadOnlyList<Type> eventTypes,
       CancellationToken cancellationToken = default) {
-    var events = await Inner.GetEventsBetweenPolymorphicAsync(
-        streamId, afterEventId, upToEventId, eventTypes, cancellationToken);
-    for (var i = 0; i < events.Count; i++) {
-      events[i] = _upcast(events[i]);
-    }
-    return events;
+    var extra = _pipeline.ExtraInputTypesFor(eventTypes);
+    return _upcastRead(await Inner.GetEventsBetweenPolymorphicAsync(
+      streamId, afterEventId, upToEventId, _widened(eventTypes, extra), cancellationToken), eventTypes, extra);
   }
 
   /// <inheritdoc />
   public override List<MessageEnvelope<IEvent>> DeserializeStreamEvents(
       IReadOnlyList<StreamEventData> streamEvents, IReadOnlyList<Type> eventTypes) {
-    var events = Inner.DeserializeStreamEvents(streamEvents, eventTypes);
+    var extra = _pipeline.ExtraInputTypesFor(eventTypes);
+    return _upcastRead(Inner.DeserializeStreamEvents(streamEvents, _widened(eventTypes, extra)), eventTypes, extra);
+  }
+
+  private static IReadOnlyList<Type> _widened(IReadOnlyList<Type> eventTypes, IReadOnlyList<Type> extra) =>
+    extra.Count == 0 ? eventTypes : [.. eventTypes, .. extra];
+
+  /// <summary>
+  /// A list read, upcast in place, without what only a widened read brought in and no upcaster made into a requested type
+  /// (#2837): the live drain reads through here, and a read model applies an old event the day it arrives, as a rebuild does.
+  /// </summary>
+  private List<MessageEnvelope<IEvent>> _upcastRead(List<MessageEnvelope<IEvent>> events, IReadOnlyList<Type> eventTypes, IReadOnlyList<Type> extra) {
     for (var i = 0; i < events.Count; i++) {
       events[i] = _upcast(events[i]);
+    }
+    if (extra.Count > 0) {
+      var requested = new HashSet<Type>(eventTypes);
+      events.RemoveAll(e => !requested.Contains(e.Payload.GetType()));
     }
     return events;
   }

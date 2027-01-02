@@ -247,7 +247,7 @@ public interface IEventStore {
   /// Supports streaming and replay scenarios.
   /// This generic version provides type-safe deserialization for AOT compatibility.
   /// </summary>
-  /// <typeparam name="TMessage">The message type to deserialize (must match stored event types)</typeparam>
+  /// <typeparam name="TMessage">The event type to read, stored under its current name or a former one; the stream's events of other types are skipped</typeparam>
   /// <param name="streamId">The stream identifier (aggregate ID as UUID)</param>
   /// <param name="fromSequence">The sequence number to start reading from (inclusive)</param>
   /// <param name="cancellationToken">Cancellation token</param>
@@ -262,7 +262,7 @@ public interface IEventStore {
   /// Uses UUIDv7 (the framework's generator) for time-based ordering - events are ordered by event ID directly.
   /// Supports perspective checkpoint processing where last processed event ID is tracked.
   /// </summary>
-  /// <typeparam name="TMessage">The message type to deserialize (must match stored event types)</typeparam>
+  /// <typeparam name="TMessage">The event type to read, stored under its current name or a former one; the stream's events of other types are skipped</typeparam>
   /// <param name="streamId">The stream identifier (aggregate ID as UUID)</param>
   /// <param name="fromEventId">The event ID to start reading after (null = from beginning). Events after this ID are returned.</param>
   /// <param name="cancellationToken">Cancellation token</param>
@@ -286,7 +286,7 @@ public interface IEventStore {
   /// Used by lifecycle receptors to load events that were just processed by a perspective.
   /// Events are ordered by UUID v7 (time-ordered).
   /// </summary>
-  /// <typeparam name="TMessage">The message type to deserialize (must match stored event types)</typeparam>
+  /// <typeparam name="TMessage">The event type to read, stored under its current name or a former one; the stream's events of other types are skipped</typeparam>
   /// <param name="streamId">The stream identifier (aggregate ID as UUID)</param>
   /// <param name="afterEventId">The event ID to start reading after (exclusive). Null means start from beginning.</param>
   /// <param name="upToEventId">The event ID to read up to (inclusive).</param>

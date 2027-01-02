@@ -183,6 +183,29 @@ public class InboxDispatchWorkerUndeserializablePayloadTests {
   /// payload's own fault (JSON the serializer refuses). Only the gap is replayed by a later build; a malformed payload stays
   /// held for review, and a chain that carries both is the payload's.
   /// </summary>
+  /// <summary>
+  /// #3375: this build is older than the version the message was sent as, so what it can't read is most likely a change it
+  /// hasn't got yet. It waits for the next deploy, which replays it once. At this build's own version, or when the version
+  /// isn't known, a refused payload is a damaged one, as before.
+  /// </summary>
+  [Test]
+  [Arguments(2, MessageFailureReason.WrittenByALaterVersion, "a later version")]
+  [Arguments(1, MessageFailureReason.SerializationError, "a retry will not change")]
+  [Arguments(null, MessageFailureReason.SerializationError, "a retry will not change")]
+  public async Task Dispatch_PayloadOfALaterVersionRefused_WaitsForTheNextDeployAsync(int? version, MessageFailureReason expected, string says) {
+    var h = new Harness();
+    var work = _work("""{"Inner":5,"StreamId":"not-a-guid"}""", _compositeTypeName());
+    ((MessageEnvelope<JsonElement>)work.Envelope).Contract = version is { } number ? new MessageContractStamp { Version = number } : null;
+
+    await h.Worker.ProcessOneInnerAsync(work, CancellationToken.None);
+
+    var (_, sourceId, reason, errorText) = h.DeadLetters.Moves.Single();
+    await Assert.That(sourceId).IsEqualTo(work.MessageId);
+    await Assert.That(reason).IsEqualTo(expected);
+    await Assert.That(errorText).Contains(says);
+    await Assert.That(h.Commits.All).IsEmpty();
+  }
+
   [Test]
   public async Task ClassifyPayloadRefusal_SeparatesARegistrationGapFromAMalformedPayloadAsync() {
     await Assert.That(InboxDispatchWorker.ClassifyPayloadRefusal(new System.Text.Json.JsonException("bad")))
@@ -206,6 +229,19 @@ public class InboxDispatchWorkerUndeserializablePayloadTests {
     await Assert.That(InboxDispatchWorker.ClassifyPayloadRefusal(
       new NotSupportedException("outer", new System.Text.Json.JsonException("bad"))))
       .IsEqualTo(MessageFailureReason.SerializationError);
+  }
+
+  [Test]
+  public async Task AMessageNoLocalTypeCanHold_IsARefusal_ThatALaterBuildMayReadAsync() {
+    // #3373: never completed, which would delete it. The type that represents it is this service's own, so a build with a
+    // better one reads the message, even when what refused it was a value of another type.
+    var missing = new MessageRepresentationRefusedException("Sales.Cart", ["Mine requires Coupon"]);
+    var mismatched = new MessageRepresentationRefusedException("Sales.Cart", ["Mine can't hold it"], new System.Text.Json.JsonException("bad"));
+
+    foreach (var refusal in new Exception[] { missing, mismatched, new InvalidOperationException("outer", mismatched) }) {
+      await Assert.That(InboxDispatchWorker.IsPayloadRefusal(refusal)).IsTrue();
+      await Assert.That(InboxDispatchWorker.ClassifyPayloadRefusal(refusal)).IsEqualTo(MessageFailureReason.SerializerRegistrationMissing);
+    }
   }
 
   [Test]

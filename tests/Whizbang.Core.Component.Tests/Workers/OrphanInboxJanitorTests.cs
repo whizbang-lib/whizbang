@@ -293,6 +293,36 @@ public class OrphanInboxJanitorTests {
     await janitor.StopAsync(CancellationToken.None);
   }
 
+  /// <summary>
+  /// A message still waiting under the name its type had before a rename is this service's work. Purged as an orphan at
+  /// the first start after the rename, it would be lost with nothing to recover it from.
+  /// </summary>
+  [Test]
+  public async Task StartAsync_APendingTypeUnderItsFormerName_IsKeptAsync() {
+    const string former = "Legacy.Contracts.SnapshotMsgBeforeTheRename, Legacy.Contracts";
+    Whizbang.Core.Serialization.JsonContextRegistry.RegisterTypeName(former, typeof(SnapshotMsg),
+      Whizbang.Core.Serialization.JsonContextRegistry.CreateCombinedOptions().TypeInfoResolver!);
+    var coordinator = new RecordingCoordinator { PendingTypes = [former, "Other.Gone, Other"] };
+    await using var sp = _buildProviderWith(coordinator,
+      consumers: new WhizbangReceptorRegistryQueryAdapter(new RuntimeRegistryFake(TypeNameFormatter.Format(typeof(SnapshotMsg)))));
+    var janitor = new OrphanInboxJanitor(
+      sp, new HandledReceptorTypeSnapshot([typeof(SnapshotMsg)]), NullLogger<OrphanInboxJanitor>.Instance);
+
+    await _runToCompletionAsync(janitor);
+
+    await Assert.That(coordinator.LastHandledTypeNames).Contains(former);
+    await Assert.That(coordinator.LastHandledTypeNames).DoesNotContain("Other.Gone, Other");
+  }
+
+  private sealed class RuntimeRegistryFake(string knownName) : IReceptorRegistry {
+    public bool HasRuntimeConsumerFor(string clrTypeName) => clrTypeName == knownName;
+    public IReadOnlyList<ReceptorInfo> GetReceptorsFor(Type messageType, LifecycleStage stage) => [];
+    public void Register<TMessage>(IReceptor<TMessage> receptor, LifecycleStage stage) where TMessage : IMessage { }
+    public void Register<TMessage, TResponse>(IReceptor<TMessage, TResponse> receptor, LifecycleStage stage) where TMessage : IMessage { }
+    public bool Unregister<TMessage>(IReceptor<TMessage> receptor, LifecycleStage stage) where TMessage : IMessage => false;
+    public bool Unregister<TMessage, TResponse>(IReceptor<TMessage, TResponse> receptor, LifecycleStage stage) where TMessage : IMessage => false;
+  }
+
   /// <summary>Starts the janitor and awaits its background sweep to completion.</summary>
   private static async Task _runToCompletionAsync(OrphanInboxJanitor janitor) {
     await janitor.StartAsync(CancellationToken.None);

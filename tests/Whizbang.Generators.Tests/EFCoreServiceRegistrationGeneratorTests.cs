@@ -2660,8 +2660,10 @@ public partial class EFCoreServiceRegistrationGeneratorTests {
     var schemaExtensions = result.GeneratedSources.First(s => s.HintName.Contains("SchemaExtensions")).SourceText.ToString();
     var registration = string.Join("\n", result.GeneratedSources.Select(s => s.SourceText.ToString()));
 
-    await Assert.That(schemaExtensions).Contains("logger, cancellationToken, _collectiveEventTypes.Value, _fanOutEventTypes.Value);")
-      .Because("the step passes the handled set and the fan-out set (#2619) the pass resolved, the sets its hash was computed over");
+    await Assert.That(schemaExtensions).Contains("logger, cancellationToken, _collectiveEventTypes.Value, _fanOutEventTypes.Value, _renamedTypes.Value);")
+      .Because("the step passes the handled set, the fan-out set (#2619) and the renamed types the pass resolved, the sets its hash was computed over");
+    await Assert.That(schemaExtensions.Split("SchemaCollectiveHandlers.ResolveRenamedTypes(dbContext, serviceProvider)").Length - 1).IsEqualTo(3)
+      .Because("the pass, the currency check and the reported schema content must hash the same renamed types");
     await Assert.That(schemaExtensions).Contains("SchemaCollectiveHandlers.ResolveFanOutEventTypes(dbContext, serviceProvider)")
       .Because("the fan-out set is read from the host's fan-out registry for the pass and for the currency check");
     await Assert.That(registration).Contains("IsWhizbangSchemaCurrentAsync(ct, scope.ServiceProvider)")

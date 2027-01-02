@@ -1,0 +1,47 @@
+{
+  "format": 1,
+  "message": "Whizbang.Core.UpdateStreamScopeCommand",
+  "version": 1,
+  "type": "Whizbang.Core.UpdateStreamScopeCommand",
+  "pinnedId": "493b898f-08ce-4dfd-b04e-339831565bdd",
+  "kind": "command",
+  "reasons": [],
+  "fields": [
+    { "name": "Mode", "type": "{Whizbang.Core.ScopeMutationMode}" },
+    { "name": "NewScope", "type": "{Whizbang.Core.Lenses.PerspectiveScope}", "required": true },
+    { "name": "StreamId", "type": "guid", "required": true }
+  ],
+  "types": [
+    {
+      "name": "Whizbang.Core.Lenses.PerspectiveScope",
+      "kind": "object",
+      "fields": [
+        { "name": "ap", "type": "list<string>", "default": "[]", "member": "AllowedPrincipals" },
+        { "name": "c", "type": "string", "nullable": true, "ignored": "WhenWritingNull", "member": "CustomerId" },
+        { "name": "dec", "type": "bool", "ignored": "WhenWritingDefault", "member": "IsDeclaredUnscoped" },
+        { "name": "ex", "type": "list<{Whizbang.Core.Lenses.ScopeExtension}>", "default": "[]", "member": "Extensions" },
+        { "name": "o", "type": "string", "nullable": true, "ignored": "WhenWritingNull", "member": "OrganizationId" },
+        { "name": "sys", "type": "bool", "ignored": "WhenWritingDefault", "member": "IsSystem" },
+        { "name": "t", "type": "string", "nullable": true, "ignored": "WhenWritingNull", "member": "TenantId" },
+        { "name": "u", "type": "string", "nullable": true, "ignored": "WhenWritingNull", "member": "UserId" }
+      ]
+    },
+    {
+      "name": "Whizbang.Core.Lenses.ScopeExtension",
+      "kind": "object",
+      "fields": [
+        { "name": "k", "type": "string", "default": "\"\"", "member": "Key" },
+        { "name": "v", "type": "string", "nullable": true, "ignored": "WhenWritingNull", "member": "Value" }
+      ]
+    },
+    {
+      "name": "Whizbang.Core.ScopeMutationMode",
+      "kind": "enum",
+      "members": [
+        "Merge=1",
+        "Replace=0"
+      ]
+    }
+  ],
+  "hash": "dcbe78f80ff22249d151553f514db83434f39482bd1f90e5c9ba163010ec91bd"
+}

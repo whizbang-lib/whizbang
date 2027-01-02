@@ -27,6 +27,16 @@ public static class MessageJsonContextInitializer {
     // This region will be replaced with RegisterDerivedType calls for each message type
     #endregion
 
+    #region MESSAGE_CONTRACTS
+    // This region will be replaced with MessageContracts.Register calls for each message type above version 1 or with a
+    // key of its own (#3372)
+    #endregion
+
+    #region FORMER_MEMBER_NAMES
+    // This region will be replaced with FormerMemberNames.Register calls for each member a message had under another name
+    // in an earlier version (#3375)
+    #endregion
+
     #region STORED_VECTOR_PATHS
     // This region will be replaced with StoredVectorPaths.Register calls for each event type with a vector property
     // whose stored form may be packed binary32 (#2624)

@@ -51,7 +51,7 @@ public sealed partial class CollectiveReplayApplier {
   private List<Guid> _streamsToRead(
       Type modelType, List<Type> collectiveTypes, List<string> typeNames, List<CollectivePosition> positions, List<Guid> hotStreams,
       AskedAbout? asked) {
-    if (asked is null || collectiveTypes.Exists(t => _services.GetService<EventUpcasterPipeline>()?.ExtraInputTypesFor([t]).Count > 0)) {
+    if (asked is null || collectiveTypes.Exists(t => _services.GetService<MessageUpcasterPipeline>()?.ExtraInputTypesFor([t]).Count > 0)) {
       return hotStreams;
     }
     var keysOf = new Dictionary<string, List<string>>(StringComparer.Ordinal);

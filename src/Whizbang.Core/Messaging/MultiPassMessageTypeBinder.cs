@@ -3,7 +3,6 @@
 
 using System;
 using System.Collections.Concurrent;
-using Whizbang.Core.Serialization;
 
 namespace Whizbang.Core.Messaging;
 
@@ -75,14 +74,14 @@ public sealed class MultiPassMessageTypeBinder : IMessageTypeBinder {
     // Registered names are kept without Version/Culture/PublicKeyToken, so one lookup serves passes 1 and 2; which
     // pass it was is whether the sender's metadata, if any, is the loaded type's own.
     var normalized = EventTypeMatchingHelper.NormalizeTypeName(assemblyQualifiedName);
-    if (JsonContextRegistry.TryGetTypeByName(normalized, out var registered)) {
+    if (StoredTypeResolver.TryResolve(normalized, out var registered)) {
       var exact = string.Equals(normalized, assemblyQualifiedName, StringComparison.Ordinal)
         || string.Equals(TypeNameFormatter.AssemblyQualifiedName(registered), assemblyQualifiedName, StringComparison.Ordinal);
       return (registered, exact ? MessageTypeBinderPass.ExactStrongName : MessageTypeBinderPass.AssemblySimpleName);
     }
 
     // Pass 3: the full name alone across every registered name, ignoring the declared assembly (an assembly rename).
-    if (JsonContextRegistry.TryGetTypeByFullName(EventTypeMatchingHelper.ExtractTypeFullName(normalized), out var renamed)) {
+    if (StoredTypeResolver.TryResolveInAnyAssembly(EventTypeMatchingHelper.ExtractTypeFullName(normalized), out var renamed)) {
       return (renamed, MessageTypeBinderPass.TypeFullNameAcrossAssemblies);
     }
 

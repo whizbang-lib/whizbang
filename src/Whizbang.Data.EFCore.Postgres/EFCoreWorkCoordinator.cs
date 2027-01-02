@@ -60,6 +60,7 @@ public class EFCoreWorkCoordinator<TDbContext>(
   // #1734: each perspective's live cursor, else the one a whole-stream archive parked (migration 280).
   private const string RESUME_CURSORS_FUNCTION = "wh_perspective_resume_cursors";
   private const string OUTBOX_TABLE = "wh_outbox";
+  private const string EVENT_TYPE_PARAMETER = "p_type";
   private const string P_MAX_ATTEMPTS = "p_max_attempts";
   private const string PARAM_INSTANCE_ID = "p_instance_id";
 
@@ -2436,7 +2437,7 @@ public class EFCoreWorkCoordinator<TDbContext>(
 #pragma warning restore S2077
       cmd.Parameters.Add(new Npgsql.NpgsqlParameter(P_ORIGIN, originServiceId));
       cmd.Parameters.Add(new Npgsql.NpgsqlParameter(P_TENANT, NpgsqlTypes.NpgsqlDbType.Text) { Value = (object?)tenantScope ?? DBNull.Value });
-      cmd.Parameters.Add(new Npgsql.NpgsqlParameter("p_type", eventType));
+      cmd.Parameters.Add(new Npgsql.NpgsqlParameter(EVENT_TYPE_PARAMETER, eventType));
       cmd.Parameters.Add(new Npgsql.NpgsqlParameter(P_SINCE, sinceSequence));
       cmd.Parameters.Add(new Npgsql.NpgsqlParameter(P_UNTIL, untilSequence));
       cmd.Parameters.Add(new Npgsql.NpgsqlParameter("p_lo", differenceLo));
@@ -2553,7 +2554,7 @@ public class EFCoreWorkCoordinator<TDbContext>(
 #pragma warning restore S2077
       cmd.Parameters.Add(new Npgsql.NpgsqlParameter(P_ORIGIN, originServiceId));
       cmd.Parameters.Add(new Npgsql.NpgsqlParameter(P_TENANT, NpgsqlTypes.NpgsqlDbType.Text) { Value = (object?)tenantScope ?? DBNull.Value });
-      cmd.Parameters.Add(new Npgsql.NpgsqlParameter("p_type", eventType));
+      cmd.Parameters.Add(new Npgsql.NpgsqlParameter(EVENT_TYPE_PARAMETER, eventType));
       cmd.Parameters.Add(new Npgsql.NpgsqlParameter(P_SINCE, sinceSequence));
       cmd.Parameters.Add(new Npgsql.NpgsqlParameter(P_UNTIL, untilSequence));
       cmd.Parameters.Add(new Npgsql.NpgsqlParameter("p_lo", differenceLo));
@@ -5598,7 +5599,7 @@ public class EFCoreWorkCoordinator<TDbContext>(
 #pragma warning restore S2077
       cmd.Parameters.Add(new Npgsql.NpgsqlParameter(P_ORIGIN, originServiceId));
       cmd.Parameters.Add(new Npgsql.NpgsqlParameter(P_TENANT, NpgsqlTypes.NpgsqlDbType.Text) { Value = (object?)tenantScope ?? DBNull.Value });
-      cmd.Parameters.Add(new Npgsql.NpgsqlParameter("p_type", eventType));
+      cmd.Parameters.Add(new Npgsql.NpgsqlParameter(EVENT_TYPE_PARAMETER, eventType));
       cmd.Parameters.Add(new Npgsql.NpgsqlParameter("p_stream", streamId));
       cmd.Parameters.Add(new Npgsql.NpgsqlParameter("p_lo", slotLo));
       cmd.Parameters.Add(new Npgsql.NpgsqlParameter("p_hi", slotHi));
@@ -7269,14 +7270,17 @@ public class EFCoreWorkCoordinator<TDbContext>(
   public Task<IReadOnlyList<ConsumedTypeRegistration>> GetConsumedTypeRegistrationsAsync(
     CancellationToken cancellationToken = default) =>
     _withCoordinatorCommandAsync<IReadOnlyList<ConsumedTypeRegistration>>(async (cmd, schema) => {
-      cmd.CommandText = $"SELECT event_type, backfill_status FROM {schema}.wh_consumed_types ORDER BY event_type";
+      cmd.CommandText = $"SELECT event_type, backfill_status, first_seen_at, backfill_requested_at FROM {schema}.wh_consumed_types ORDER BY event_type";
 
       var results = new List<ConsumedTypeRegistration>();
       await using var reader = await cmd.ExecuteReaderAsync(cancellationToken);
       while (await reader.ReadAsync(cancellationToken)) {
         results.Add(new ConsumedTypeRegistration {
           EventType = reader.GetString(0),
-          Status = (ConsumedTypeBackfillStatus)reader.GetInt16(1)
+          Status = (ConsumedTypeBackfillStatus)reader.GetInt16(1),
+          FirstSeenAt = await reader.GetFieldValueAsync<DateTimeOffset>(2, cancellationToken),
+          BackfillRequestedAt = await reader.IsDBNullAsync(3, cancellationToken)
+            ? null : await reader.GetFieldValueAsync<DateTimeOffset>(3, cancellationToken)
         });
       }
       return results;
@@ -7309,6 +7313,36 @@ public class EFCoreWorkCoordinator<TDbContext>(
   }
 
   /// <inheritdoc />
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/ConsumedTypeRegistryTests.cs:ANewNameOfAConsumedType_WaitsUntilItIsAskedFor_AndNoOtherStatusChangesAsync</tests>
+  public async Task RegisterRenamedConsumedTypesAsync(
+    IReadOnlyList<string> eventTypes,
+    bool areAskedFor,
+    CancellationToken cancellationToken = default) {
+    ArgumentNullException.ThrowIfNull(eventTypes);
+    if (eventTypes.Count == 0) {
+      return;
+    }
+    await _withCoordinatorCommandAsync(async (cmd, schema) => {
+      // Ordered, so instances that learn several names at once take the rows alike.
+      cmd.CommandText =
+        $"INSERT INTO {schema}.wh_consumed_types AS c (event_type, backfill_status) " +
+        "SELECT t, @p_status FROM unnest(@p_types::text[]) AS t ORDER BY t " +
+        "ON CONFLICT (event_type) DO UPDATE SET backfill_status = EXCLUDED.backfill_status " +
+        "WHERE c.backfill_status = @p_rename_pending AND c.backfill_status <> EXCLUDED.backfill_status";
+      cmd.Parameters.Add(new Npgsql.NpgsqlParameter(P_TYPES, NpgsqlTypes.NpgsqlDbType.Array | NpgsqlTypes.NpgsqlDbType.Text) {
+        Value = eventTypes.ToArray()
+      });
+      cmd.Parameters.Add(new Npgsql.NpgsqlParameter("p_status", NpgsqlTypes.NpgsqlDbType.Smallint) {
+        Value = (short)(areAskedFor ? ConsumedTypeBackfillStatus.Baseline : ConsumedTypeBackfillStatus.RenamePending)
+      });
+      cmd.Parameters.Add(new Npgsql.NpgsqlParameter("p_rename_pending", NpgsqlTypes.NpgsqlDbType.Smallint) {
+        Value = (short)ConsumedTypeBackfillStatus.RenamePending
+      });
+      return await cmd.ExecuteNonQueryAsync(cancellationToken);
+    }, cancellationToken).ConfigureAwait(false);
+  }
+
+  /// <inheritdoc />
   public async Task MarkConsumedTypeBackfillRequestedAsync(
     IReadOnlyList<string> eventTypes,
     CancellationToken cancellationToken = default) {
@@ -7329,6 +7363,31 @@ public class EFCoreWorkCoordinator<TDbContext>(
       });
       cmd.Parameters.Add(new Npgsql.NpgsqlParameter("p_pending", NpgsqlTypes.NpgsqlDbType.Smallint) {
         Value = (short)ConsumedTypeBackfillStatus.Pending
+      });
+      return await cmd.ExecuteNonQueryAsync(cancellationToken);
+    }, cancellationToken).ConfigureAwait(false);
+  }
+
+  /// <inheritdoc />
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/ConsumedTypeRegistryTests.cs:Requeue_MakesATypePendingAgain_UnlessItWasRequestedSinceAsync</tests>
+  public async Task RequeueConsumedTypeBackfillAsync(
+    string eventType,
+    DateTimeOffset notRequestedSince,
+    CancellationToken cancellationToken = default) {
+    ArgumentException.ThrowIfNullOrWhiteSpace(eventType);
+    await _withCoordinatorCommandAsync(async (cmd, schema) => {
+      // The registry keeps the name without its assembly; a backfill keeps the wire form, assembly included.
+      cmd.CommandText =
+        $"WITH requeued AS (UPDATE {schema}.wh_consumed_types SET backfill_status = @p_pending, backfill_requested_at = NULL " +
+        "WHERE event_type = @p_type AND (backfill_requested_at IS NULL OR backfill_requested_at < @p_since) RETURNING event_type) " +
+        $"DELETE FROM {schema}.wh_subscription_backfills b USING requeued r " +
+        "WHERE split_part(b.event_type, ',', 1) = r.event_type AND b.completed_at IS NOT NULL";
+      cmd.Parameters.Add(new Npgsql.NpgsqlParameter("p_pending", NpgsqlTypes.NpgsqlDbType.Smallint) {
+        Value = (short)ConsumedTypeBackfillStatus.Pending
+      });
+      cmd.Parameters.Add(new Npgsql.NpgsqlParameter(EVENT_TYPE_PARAMETER, NpgsqlTypes.NpgsqlDbType.Text) { Value = eventType });
+      cmd.Parameters.Add(new Npgsql.NpgsqlParameter("p_since", NpgsqlTypes.NpgsqlDbType.TimestampTz) {
+        Value = notRequestedSince.ToUniversalTime()
       });
       return await cmd.ExecuteNonQueryAsync(cancellationToken);
     }, cancellationToken).ConfigureAwait(false);
@@ -8904,6 +8963,36 @@ public class EFCoreWorkCoordinator<TDbContext>(
         (Npgsql.NpgsqlConnection)_dbContext.Database.GetDbConnection(), cancellationToken);
     await using var cmd = __scope.Connection.CreateCoordinatorCommand();
     return await CoordinatorCatalogSql.SettleEmptyRewindAsync(cmd, PgIdentifier.QualifyPrefix(schema), rewind, cancellationToken).ConfigureAwait(false);
+  }
+
+  /// <inheritdoc />
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/LearnedMessageNamesSqlTests.cs</tests>
+  public async Task KeepLearnedMessageNamesAsync(IReadOnlyCollection<LearnedMessageName> names, CancellationToken cancellationToken = default) {
+    var schema = _resolveSchema(typeof(OutboxRecord));
+    await using var __scope = await Whizbang.Data.Postgres.CoordinatorConnectionScope.AcquireForEfCoreAsync(
+        (Npgsql.NpgsqlConnection)_dbContext.Database.GetDbConnection(), cancellationToken);
+    await using var cmd = __scope.Connection.CreateCoordinatorCommand();
+    await CoordinatorCatalogSql.KeepLearnedMessageNamesAsync(cmd, PgIdentifier.QualifyPrefix(schema), names, cancellationToken).ConfigureAwait(false);
+  }
+
+  /// <inheritdoc />
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/LearnedMessageNamesSqlTests.cs</tests>
+  public async Task<IReadOnlyList<LearnedMessageName>> GetLearnedMessageNamesAsync(CancellationToken cancellationToken = default) {
+    var schema = _resolveSchema(typeof(OutboxRecord));
+    await using var __scope = await Whizbang.Data.Postgres.CoordinatorConnectionScope.AcquireForEfCoreAsync(
+        (Npgsql.NpgsqlConnection)_dbContext.Database.GetDbConnection(), cancellationToken);
+    await using var cmd = __scope.Connection.CreateCoordinatorCommand();
+    return await CoordinatorCatalogSql.LearnedMessageNamesAsync(cmd, PgIdentifier.QualifyPrefix(schema), cancellationToken).ConfigureAwait(false);
+  }
+
+  /// <inheritdoc />
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/UpgradeStandDownE2ETests.cs</tests>
+  public async Task<bool> RecordMessageContractsAsync(Guid instanceId, string? fingerprint, CancellationToken cancellationToken = default) {
+    var schema = _resolveSchema(typeof(OutboxRecord));
+    await using var __scope = await Whizbang.Data.Postgres.CoordinatorConnectionScope.AcquireForEfCoreAsync(
+        (Npgsql.NpgsqlConnection)_dbContext.Database.GetDbConnection(), cancellationToken);
+    await using var cmd = __scope.Connection.CreateCoordinatorCommand();
+    return await CoordinatorCatalogSql.RecordMessageContractsAsync(cmd, PgIdentifier.QualifyPrefix(schema), instanceId, fingerprint, cancellationToken).ConfigureAwait(false);
   }
 
   /// <summary>

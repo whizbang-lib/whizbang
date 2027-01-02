@@ -1,0 +1,18 @@
+{
+  "format": 1,
+  "message": "Whizbang.Core.Commands.System.RequestAuditRebuildCommand",
+  "version": 1,
+  "type": "Whizbang.Core.Commands.System.RequestAuditRebuildCommand",
+  "pinnedId": "1cd01d44-ef74-4cd5-881e-08e958aada64",
+  "kind": "command",
+  "reasons": [],
+  "fields": [
+    { "name": "FromCommitSequence", "type": "long", "nullable": true },
+    { "name": "MaxEvents", "type": "int", "nullable": true },
+    { "name": "StreamIds", "type": "list<guid>", "nullable": true },
+    { "name": "TenantScope", "type": "string", "nullable": true },
+    { "name": "ToCommitSequence", "type": "long", "nullable": true }
+  ],
+  "types": [],
+  "hash": "8fc560f1fd4063c0c77189dab3b9d653018a731d629f6ce4972d8e7eb9816711"
+}

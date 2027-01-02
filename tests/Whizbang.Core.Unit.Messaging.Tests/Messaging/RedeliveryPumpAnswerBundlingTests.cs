@@ -234,6 +234,23 @@ public class RedeliveryPumpAnswerBundlingTests {
   }
 
   [Test]
+  public async Task PublishAnswer_EachChildCarriesTheVersionItsPayloadWasWrittenAsAsync() {
+    // #3372: a repaired event is read as a live one is, so the version its origin stored it with goes with it.
+    var origin = TrackedGuid.New().Value;
+    var stream = TrackedGuid.New().Value;
+    var serializer = new CaptureSerializer();
+    var pump = _pump(new CaptureTransport(), serializer);
+
+    _ = await pump.PublishAnswerAsync(
+      [_evt(stream, 1, 1) with { Metadata = """{ "Hops": [], "cv": { "k": "sales/order", "v": 3 } }""" }, _evt(stream, 2, 2)], _window, TOPIC, TARGET, origin);
+    _ = await pump.PublishAnswerAsync([_evt(stream, 3, 3) with { Metadata = "not json" }, _evt(stream, 4, 4)], _window, TOPIC, TARGET, origin);
+
+    await Assert.That(serializer.Composites[0].InnerContracts!.ToArray()).IsEquivalentTo([new MessageContractStamp { Key = "sales/order", Version = 3 }, null],
+      TUnit.Assertions.Enums.CollectionOrdering.Matching);
+    await Assert.That(serializer.Composites[1].InnerContracts).IsNull().Because("a bundle of events that say nothing carries nothing new");
+  }
+
+  [Test]
   public async Task PublishAnswer_EachChildCarriesTheStreamVersionItsOriginAppendedItAtAsync() {
     // #2932: a repaired event is placed as a live one is, by the version its origin appended it at (#2800).
     var origin = TrackedGuid.New().Value;

@@ -64,6 +64,7 @@ public sealed partial class InboxDispatchWorker : BackgroundService {
   internal DetachedLifecycleWork DetachedWork { get; } = new();
 
   private readonly IServiceScopeFactory _scopeFactory;
+  private readonly LearnedNameKeeper _learnedNames = new();   // #3375
   private readonly IServiceInstanceProvider _instanceProvider;
   private readonly IInboxChannelWriter _inboxChannelWriter;
   private readonly Whizbang.Core.Messaging.StreamIntegrityOptions _integrityOptions;
@@ -862,7 +863,7 @@ public sealed partial class InboxDispatchWorker : BackgroundService {
       return (work.Envelope.ReconstructWithPayload(cached, work.HandlerName, work.DerivationScheme), null);
     }
     try {
-      var message = _lifecycleMessageDeserializer.DeserializeFromJsonElement(work.Envelope.Payload, work.MessageType);
+      var message = _lifecycleMessageDeserializer.DeserializePayload(work.Envelope, work.MessageType);
       MessageParseDiagnostics.Record(work.MessageId, MessageParseSource.ReceptorDispatch, MessageParseKind.Payload);
       _deserializeCache?.Set(work.MessageId, message, InboxPayload.Bytes(work.Envelope.Payload));
       return (work.Envelope.ReconstructWithPayload(message, work.HandlerName, work.DerivationScheme), null);
@@ -882,7 +883,8 @@ public sealed partial class InboxDispatchWorker : BackgroundService {
   /// <see cref="System.Text.Json.JsonException"/> (malformed or mismatched JSON, a discriminator out
   /// of place), a <see cref="NotSupportedException"/> (metadata no registered context holds), or an
   /// <see cref="InvalidOperationException"/> reporting an unresolvable message type
-  /// (<c>"Failed to resolve message type..."</c>) anywhere in the chain. Any of these means this build
+  /// (<c>"Failed to resolve message type..."</c>), or a <see cref="MessageRepresentationRefusedException"/> (no local type
+  /// that represents the message can hold it, #3373), anywhere in the chain. Any of these means this build
   /// cannot handle the row safely: completing it would delete it and write deduplication (#938, #3207).
   /// </summary>
   /// <param name="ex">The exception the deserializer raised, possibly wrapped.</param>
@@ -890,7 +892,7 @@ public sealed partial class InboxDispatchWorker : BackgroundService {
   /// <tests>tests/Whizbang.Core.Unit.Workers.Tests/Workers/InboxDispatchWorkerUndeserializablePayloadTests.cs</tests>
   internal static bool IsPayloadRefusal(Exception ex) {
     for (Exception? current = ex; current is not null; current = current.InnerException) {
-      if (current is System.Text.Json.JsonException or NotSupportedException) {
+      if (current is System.Text.Json.JsonException or NotSupportedException or MessageRepresentationRefusedException) {
         return true;
       }
       if (current is InvalidOperationException ioe
@@ -919,6 +921,9 @@ public sealed partial class InboxDispatchWorker : BackgroundService {
 
   private static bool _carriesMalformedJson(Exception ex) {
     for (Exception? current = ex; current is not null; current = current.InnerException) {
+      if (current is MessageRepresentationRefusedException) {
+        return false; // The payload is the sender's and sound. The type it doesn't fit is this build's.
+      }
       if (current is System.Text.Json.JsonException) {
         return true;
       }
@@ -940,11 +945,16 @@ public sealed partial class InboxDispatchWorker : BackgroundService {
   /// <tests>tests/Whizbang.Core.Unit.Workers.Tests/Workers/InboxDispatchWorkerUndeserializablePayloadTests.cs</tests>
   private async Task _deadLetterUndeserializableAsync(InboxWork work, Exception refusal, CancellationToken ct) {
     // #3220: the build's gap (an unregistered type) is replayed by a later build; a malformed payload is held for review.
-    var reason = ClassifyPayloadRefusal(refusal);
+    var isLater = MessageContracts.Registered.IsLaterThanThisBuilds(work.MessageType, work.Envelope.Contract);
+    var reason = isLater ? MessageFailureReason.WrittenByALaterVersion : ClassifyPayloadRefusal(refusal);
     var cause = refusal.GetBaseException();
     var outlook = reason == MessageFailureReason.SerializerRegistrationMissing
       ? "this build has no serializer registration for its type, so it is held until a build that registers it replays it"
       : "which a retry will not change";
+    if (isLater) {
+      // #3375: nothing is wrong with it. It waits for the build that knows its version.
+      outlook = $"it was sent as version {work.Envelope.Contract!.Version}, a later version than this build has, so it is held until a build that has it starts";
+    }
     var detail = $"The payload of inbox message {work.MessageId} ({work.MessageType}) could not be deserialized, "
       + $"{outlook}: {TypeNameFormatter.ForLog(cause.GetType())}: {cause.Message}";
     LogUndeserializablePayload(_logger, work.MessageId, work.MessageType, refusal);
@@ -1248,6 +1258,10 @@ public sealed partial class InboxDispatchWorker : BackgroundService {
     var commitRequest = _buildCommitRequest(
       work, status: (int)MessageProcessingStatus.EventStored,
       newInboxMessages: children, newOutboxMessages: preFanoutOutbox);
+    // #3375: the name its origin gave an event since, before the event is stored under it.
+    if (scopeProvider.GetService<IWorkCoordinator>() is { } store) {
+      await _learnedNames.KeepAsync(children, store, _logger, ct).ConfigureAwait(false);
+    }
     var committed = await _commitCompositeAsync(commitRequest, children.Count, scopeProvider, ct).ConfigureAwait(false);
     if (committed && composite is RedeliveryComposite redelivery) {
       // #2116: a child stored under its type's true owner is not the bundle origin's to reconcile: a held copy of it
@@ -1336,10 +1350,13 @@ public sealed partial class InboxDispatchWorker : BackgroundService {
       return;
     }
 
-    // CapExceeded / Failed: the composite is an inbox row that failed → dead-letter it (Phase 3 free).
-    var reason = result.Outcome == CompositeInboxFanout.FanoutOutcome.CapExceeded
-      ? Whizbang.Core.Messaging.MessageFailureReason.CompositeInnerEventLimitExceeded
-      : Whizbang.Core.Messaging.MessageFailureReason.CompositeExpansionFailure;
+    // CapExceeded / Refused / Failed: the composite is an inbox row that failed → dead-letter it (Phase 3 free).
+    var reason = result.Outcome switch {
+      CompositeInboxFanout.FanoutOutcome.CapExceeded => Whizbang.Core.Messaging.MessageFailureReason.CompositeInnerEventLimitExceeded,
+      // #3374: the one a build that can read the child gets it back for.
+      CompositeInboxFanout.FanoutOutcome.Refused => Whizbang.Core.Messaging.MessageFailureReason.SerializerRegistrationMissing,
+      _ => Whizbang.Core.Messaging.MessageFailureReason.CompositeExpansionFailure,
+    };
     LogCompositeFanoutFailed(_logger, work.MessageId, reason.ToString(), result.Detail);
     await _deadLetterCompositeAsync(work, reason, result.Detail, ct).ConfigureAwait(false);
   }
@@ -1446,11 +1463,10 @@ public sealed partial class InboxDispatchWorker : BackgroundService {
     if (receptorInvoker is null) {
       return default;
     }
-    var runtimeType = typedEnvelope.Payload.GetType();
     var hasPre = _receptorRegistry.HasReceptors(LifecycleStage.PreInboxInline, work.MessageType)
-      || RuntimeHasReceptors(runtimeType, LifecycleStage.PreInboxInline);
+      || _runtimeHandles(typedEnvelope.Payload, LifecycleStage.PreInboxInline);
     var hasPost = _receptorRegistry.HasReceptors(LifecycleStage.PostInboxInline, work.MessageType)
-      || RuntimeHasReceptors(runtimeType, LifecycleStage.PostInboxInline);
+      || _runtimeHandles(typedEnvelope.Payload, LifecycleStage.PostInboxInline);
     if (!hasPre && !hasPost) {
       return default;
     }
@@ -1562,13 +1578,12 @@ public sealed partial class InboxDispatchWorker : BackgroundService {
     // authoritative "is anyone listening at this stage" check. Without the runtime branch
     // the gate would silently skip runtime-registered receptors (the integration-test
     // PreInboxDetached failure on a consumer's service was this exact bug).
-    var runtimeMessageType = typedEnvelope.Payload?.GetType();
     var hasDetached = !_isGatedStage(detachedStage)
       || _receptorRegistry.HasReceptors(detachedStage, work.MessageType)
-      || RuntimeHasReceptors(runtimeMessageType, detachedStage);
+      || _runtimeHandles(typedEnvelope.Payload, detachedStage);
     var hasInline = !_isGatedStage(inlineStage)
       || _receptorRegistry.HasReceptors(inlineStage, work.MessageType)
-      || RuntimeHasReceptors(runtimeMessageType, inlineStage);
+      || _runtimeHandles(typedEnvelope.Payload, inlineStage);
     if (!hasDetached && !hasInline) {
       return null;
     }
@@ -1739,6 +1754,10 @@ public sealed partial class InboxDispatchWorker : BackgroundService {
           or LifecycleStage.PreInboxInline
           or LifecycleStage.PostInboxDetached
           or LifecycleStage.PostInboxInline;
+
+  // The payload's own startup handlers, or those a converter kept of what it was (#2837).
+  private bool _runtimeHandles(object? payload, LifecycleStage stage) =>
+    RuntimeHasReceptors(payload?.GetType(), stage) || ConvertedOriginals.HasKept(payload, _runtimeReceptorRegistry, stage);
 
   /// <summary>
   /// Whether any receptor was registered at runtime for this message type at this stage. Internal

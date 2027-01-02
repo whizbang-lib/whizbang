@@ -1,0 +1,18 @@
+{
+  "format": 1,
+  "message": "Whizbang.Core.Commands.System.RunWorkerNowCommand",
+  "version": 1,
+  "type": "Whizbang.Core.Commands.System.RunWorkerNowCommand",
+  "pinnedId": "d4e86b20-93a7-4c51-b0f6-17c2e9a58d3b",
+  "kind": "command",
+  "reasons": [],
+  "fields": [
+    { "name": "Reason", "type": "string", "nullable": true },
+    { "name": "ReportBack", "type": "bool" },
+    { "name": "RequestId", "type": "guid", "nullable": true },
+    { "name": "RequestedBy", "type": "string", "nullable": true },
+    { "name": "Workers", "type": "list<string>" }
+  ],
+  "types": [],
+  "hash": "b78db6df97552a47ca2e78e4aaf22f92b2b6d57e31116b9d7a1b6871059a969a"
+}

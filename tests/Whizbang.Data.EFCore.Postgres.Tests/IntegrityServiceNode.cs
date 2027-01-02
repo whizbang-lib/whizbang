@@ -298,7 +298,7 @@ internal sealed class IntegrityServiceNode : IAsyncDisposable {
       new CoordinatorIntegrityRepairLedger(sp.GetRequiredService<IServiceScopeFactory>()));
     services.AddSingleton<IConsumerRegistry>(new Whizbang.Testing.Workers.PermissiveReceptorRegistryQuery());
     if (spec.ConsumedEventTypes is not null) {
-      services.AddSingleton<IConsumerRegistry>(new ConsumedTypes(spec.ConsumedEventTypes, spec.KeepsOnlyConsumed));
+      services.AddSingleton<IConsumerRegistry>(new ConsumedTypes(spec.ConsumedEventTypes, spec.KeepsOnlyConsumed, spec.Catalog));
     }
     if (spec.Clock is not null) {
       services.AddSingleton(spec.Clock);
@@ -401,9 +401,13 @@ internal sealed class IntegrityServiceNode : IAsyncDisposable {
 
   /// <summary>A consumer that consumes exactly the given event types, and keeps everything it receives, or (#3046) with
   /// <paramref name="keepsOnlyConsumed"/>, only those types, as a generated registry answers both from the same data.</summary>
-  private sealed class ConsumedTypes(IReadOnlyList<string> types, bool keepsOnlyConsumed) : IConsumerRegistry {
+  private sealed class ConsumedTypes(IReadOnlyList<string> types, bool keepsOnlyConsumed, IMessageTypeCatalog? catalog) : IConsumerRegistry {
     public bool HasAnyConsumer(string messageType) =>
-      !keepsOnlyConsumed || types.Any(t => string.Equals(RuleTypeName.Of(t), RuleTypeName.Of(messageType), StringComparison.Ordinal));
+      !keepsOnlyConsumed || types.Any(t => _names(t).Any(n => string.Equals(RuleTypeName.Of(n), RuleTypeName.Of(messageType), StringComparison.Ordinal)));
+
+    // The generated registry's adapter answers for a type's former names too.
+    private IEnumerable<string> _names(string type) =>
+      [type, .. Whizbang.Core.Perspectives.RenamedTypeAssociations.From(catalog).Where(r => r.CurrentName == type).SelectMany(r => r.FormerNames)];
 
     public IReadOnlyList<ConsumedMessageInfo> GetConsumedMessages() => [.. types.Select(t => new ConsumedMessageInfo(t, IsEvent: true))];
   }

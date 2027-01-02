@@ -1,0 +1,16 @@
+{
+  "format": 1,
+  "message": "Whizbang.IndependentDeploy.Contracts.CommandOptionalFieldAdded",
+  "version": 2,
+  "type": "Whizbang.IndependentDeploy.Contracts.CommandOptionalFieldAdded",
+  "kind": "command",
+  "reasons": [
+    "Orders can carry a note"
+  ],
+  "fields": [
+    { "name": "Note", "type": "string", "nullable": true },
+    { "name": "OrderId", "type": "guid", "streamId": true }
+  ],
+  "types": [],
+  "hash": "4101610a6e7c6ffc9727af78f13b3d5acb4a691c3bb53ad0874f006c9f438df1"
+}

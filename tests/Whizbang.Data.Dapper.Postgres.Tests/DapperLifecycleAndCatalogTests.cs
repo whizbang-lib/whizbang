@@ -198,6 +198,21 @@ public class DapperLifecycleAndCatalogTests : PostgresTestBase {
       .IsEqualTo(1L);
   }
 
+  /// <summary>#3375: on this driver too, an instance without a row has nowhere to record its contracts.</summary>
+  [Test]
+  public async Task AnInstancesMessageContracts_AreRecordedOnItsRowAsync() =>
+    await Assert.That(await _coordinator().RecordMessageContractsAsync(Guid.CreateVersion7(), "hash")).IsFalse();
+
+  /// <summary>#3375: on this driver too, a name another service gave a message is kept and read back.</summary>
+  [Test]
+  public async Task ALearnedName_IsKept_AndReadBackAsync() {
+    var name = new LearnedMessageName("Shop.ParcelDispatched, Shop", "Shop.ParcelSent", "Shop.ParcelSent, Shop");
+
+    await _coordinator().KeepLearnedMessageNamesAsync([name]);
+
+    await Assert.That(await _coordinator().GetLearnedMessageNamesAsync()).IsEquivalentTo([name]);
+  }
+
   [Test]
   public async Task AnEmptyRewind_WithNoGeneration_IsNotFencedAsync() {
     var rewind = await _queuedEmptyRewindAsync();

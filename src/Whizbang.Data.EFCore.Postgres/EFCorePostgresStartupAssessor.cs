@@ -4,6 +4,7 @@
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Npgsql;
+using Whizbang.Core;
 using Whizbang.Core.Messaging;
 using Whizbang.Core.Observability;
 using Whizbang.Core.Startup;
@@ -66,7 +67,9 @@ public sealed class EFCorePostgresStartupAssessor : IStartupAssessor, IOnlineVer
     _readAsync((connection, schema, dbContext, services) => PostgresStartupAssessment.AssessAsync(
       connection, schema,
       new StartupGateInput(
-        new VersionSighting(_versionProvider?.LibraryVersion, _applicationVersion?.ApplicationVersion.Recorded, _instance?.InstanceId),
+        new VersionSighting(_versionProvider?.LibraryVersion, _applicationVersion?.ApplicationVersion.Recorded, _instance?.InstanceId) {
+          MessageContracts = MessageContracts.Registered.FingerprintOf(services.GetService<IMessageTypeCatalog>()),
+        },
         // #2553: what this context's pass records, so a change it defines identically is current, whoever applied it.
         () => DbContextInitializationRegistry.SchemaContentOf(dbContext, services),
         _overrides),

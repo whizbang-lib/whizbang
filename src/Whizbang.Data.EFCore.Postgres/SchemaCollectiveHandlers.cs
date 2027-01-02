@@ -51,4 +51,22 @@ public static class SchemaCollectiveHandlers {
       ?? dbContext.GetService<IDbContextOptions>().FindExtension<CoreOptionsExtension>()!.ApplicationServiceProvider;
     return services is null ? [] : [.. services.GetPerspectiveFanOutEntries().Select(e => TypeNameFormatter.Format(e.EventType))];
   }
+
+  /// <summary>
+  /// The message types renamed through their ledger, from the catalog of the service provider passed to the
+  /// initialization, else of the host the context was built from. The associations step registers each under its former
+  /// names too, so work queued under one survives the start.
+  /// </summary>
+  /// <param name="dbContext">The context being initialized.</param>
+  /// <param name="serviceProvider">The service provider passed to the initialization, if any.</param>
+  /// <returns>The renamed types; empty when neither provider has a catalog.</returns>
+  /// <docs>fundamentals/identity/pinned-type-ledger</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/MessageAssociationsHashSyncTests.cs:RenamedType_KeepsItsFormerNamesAssociation_AndTheWorkQueuedUnderItAsync</tests>
+  public static IReadOnlyList<RenamedMessageType> ResolveRenamedTypes(DbContext dbContext, IServiceProvider? serviceProvider) {
+    ArgumentNullException.ThrowIfNull(dbContext);
+    var services = serviceProvider
+      ?? dbContext.GetService<IDbContextOptions>().FindExtension<CoreOptionsExtension>()!.ApplicationServiceProvider;
+    return RenamedTypeAssociations.From(
+      (IMessageTypeCatalog?)services?.GetService(typeof(IMessageTypeCatalog)), (MessageUpcasterPipeline?)services?.GetService(typeof(MessageUpcasterPipeline)));
+  }
 }

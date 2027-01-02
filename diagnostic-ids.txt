@@ -190,6 +190,33 @@ WHIZ203 | active | Whizbang.Generators | Keyed perspective routes a superseding 
 WHIZ204 | active | Whizbang.Generators | Many-row change reads every row of its stream
 WHIZ205 | active | Whizbang.Generators | Keyed perspective needs the EF Core PostgreSQL driver
 WHIZ206 | active | Whizbang.Generators | A collection in a perspective model has no setter a native AOT build can use
+WHIZ210 | active | Whizbang.Generators | Message Changed Without a New Message Contract Version
+WHIZ211 | active | Whizbang.Generators | Message Contract Version Not Locked
+WHIZ212 | active | Whizbang.Generators | Messages Have No Message Contract Locks
+WHIZ213 | active | Whizbang.Generators | Message Contract Version Out of Order
+WHIZ214 | active | Whizbang.Generators | Message Contract Version Needs a Reason
+WHIZ215 | active | Whizbang.Generators | Message Contract Lock Can't Be Used
+WHIZ216 | active | Whizbang.Generators | Message Contract Versions Point at Each Other
+WHIZ217 | active | Whizbang.Generators | Two Types Are the Same Message Contract Version
+WHIZ218 | active | Whizbang.Generators | Two Messages Share a Pinned Id
+WHIZ219 | active | Whizbang.Generators | Locked Message Was Given Another Name
+WHIZ220 | active | Whizbang.Generators | Type Has a Locked Message's Name but Not Its Pinned Id
+WHIZ221 | active | Whizbang.Generators | Locked Event Has No Type
+WHIZ222 | active | Whizbang.Generators | Lock Command Has No Mode
+WHIZ223 | active | Whizbang.Generators | Message Contract Lock To Write
+WHIZ224 | active | Whizbang.Generators | A released message contract version can't be updated
+WHIZ225 | active | Whizbang.Generators | The message contracts were not locked
+WHIZ226 | active | Whizbang.Generators | Member Missing From Some Versions Has No Default
+WHIZ227 | active | Whizbang.Generators | Member Versions Can't Be Right
+WHIZ228 | active | Whizbang.Generators | Two Members Have One Name
+WHIZ229 | active | Whizbang.Generators | InVersions Outside a Message
+WHIZ230 | active | Whizbang.Generators | Type Can't Represent a Message
+WHIZ231 | active | Whizbang.Generators | Two Types Represent One Message
+WHIZ232 | active | Whizbang.Generators | Represented Message Is Here Already
+WHIZ233 | active | Whizbang.Generators | Type Can't Read the Message It Represents
+WHIZ234 | active | Whizbang.Generators | A Member's Former Name Can't Be Read
+WHIZ235 | active | Whizbang.Generators | A Former Name Can't Be Right
+WHIZ236 | active | Whizbang.Generators | Removed Event Has a Type
 WHIZ300 | active | Whizbang.Generators | Perspective interfaces must use the same model type
 WHIZ301 | active | Whizbang.Generators | A perspective that never shows a stale order has a collective event applied to its model
 WHIZ302 | active | Whizbang.Generators | Filtered perspective field has no index
@@ -224,6 +251,7 @@ WHIZ613 | active | Whizbang.RepoAnalyzers | The answer of PeriodicTimer.WaitForN
 WHIZ614 | active | Whizbang.RepoAnalyzers | Dapper is handed an NpgsqlConnection, so its commands skip the framework's command
 WHIZ615 | active | Whizbang.TestAnalyzers | A Testcontainers resource is built outside ReaperFreeContainers
 WHIZ616 | active | Whizbang.TestAnalyzers | A test that waits on a container start has no ContainerStartTimeout
+WHIZ617 | active | Whizbang.RepoAnalyzers | A stored type name is resolved outside the shared resolver
 WHIZ701 | active | Whizbang.Data.EFCore.Postgres.Generators | EF Core Perspective Discovery
 WHIZ702 | active | Whizbang.Data.EFCore.Postgres.Generators | EF Core Migration Files Discovery
 WHIZ703 | active | Whizbang.Data.EFCore.Postgres.Generators | No DbContext Found

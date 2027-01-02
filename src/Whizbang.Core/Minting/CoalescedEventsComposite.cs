@@ -86,6 +86,14 @@ public sealed class CoalescedEventsComposite
   /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/CoalescedChildOriginVersionTests.cs:BuildDefaultComposite_CarriesEachSinglesDerivationFingerprintInFoldOrderAsync</tests>
   public List<int?>? InnerDerivationFingerprints { get; init; }
 
+  /// <summary>
+  /// #3372: which version of which message each child's payload was written as, parallel to the payloads, with a null entry
+  /// for one nobody said it of. Null when that is every child, so a bundle of messages that never changed carries nothing new,
+  /// and from an older build, whose children are of unknown versions.
+  /// </summary>
+  /// <docs>fundamentals/events/message-contract-versions</docs>
+  public List<Whizbang.Core.Observability.MessageContractStamp?>? InnerContracts { get; init; }
+
   IReadOnlyList<JsonElement> IRawInnerComposite.InnerPayloads => InnerPayloads;
 
   IReadOnlyList<string> IRawInnerComposite.InnerTypeNames => InnerTypeNames;
@@ -97,6 +105,8 @@ public sealed class CoalescedEventsComposite
   IReadOnlyList<long?>? IIdentityPreservingComposite.InnerStreamVersions => InnerStreamVersions;
 
   IReadOnlyList<int?>? IIdentityPreservingComposite.InnerDerivationFingerprints => InnerDerivationFingerprints;
+
+  IReadOnlyList<Whizbang.Core.Observability.MessageContractStamp?>? IIdentityPreservingComposite.InnerContracts => InnerContracts;
 
   IReadOnlyList<Guid>? IRawInnerComposite.InnerStreamIds => InnerStreamIds.Count > 0 ? InnerStreamIds : null;
 }

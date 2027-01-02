@@ -1,0 +1,21 @@
+{
+  "format": 1,
+  "message": "Whizbang.Core.Messaging.PerspectiveCoverageGapDetected",
+  "version": 1,
+  "type": "Whizbang.Core.Messaging.PerspectiveCoverageGapDetected",
+  "pinnedId": "b5e8d2a7-4f91-4c36-8a05-6d3c9e1b7f48",
+  "kind": "event",
+  "reasons": [],
+  "attributes": [
+    "Whizbang.Core.Messaging.SystemControlTag(Tag = \"sys-control\", Properties = new string[] {  })"
+  ],
+  "fields": [
+    { "name": "AutoRebuildRequested", "type": "bool" },
+    { "name": "EventCount", "type": "int", "required": true },
+    { "name": "GapStreamId", "type": "guid", "required": true },
+    { "name": "PerspectiveName", "type": "string", "required": true },
+    { "name": "ReportStreamId", "type": "guid", "required": true, "streamId": true }
+  ],
+  "types": [],
+  "hash": "bd019c360d667bb7b4eded0e570dcbc334179d3db458becb205951a817f77b67"
+}

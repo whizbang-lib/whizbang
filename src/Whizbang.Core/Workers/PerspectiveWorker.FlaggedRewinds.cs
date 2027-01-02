@@ -26,29 +26,42 @@ public partial class PerspectiveWorker {
   /// <remarks>
   /// The common case costs one lookup per row: rows whose perspective applies their event are skipped, and only the rest
   /// read their stored cursors (one batch read), so only a flagged cursor takes this path. An unflagged row of a type the
-  /// perspective does not read is left as before: a newer instance may read it during a rolling deploy.
+  /// perspective does not read is left as before: a newer instance may read it during a rolling deploy. One a converter
+  /// reads (#2837), or another local type does (#3374), is not such a row: what it is here is known, so it is completed,
+  /// unless its cursor is flagged, whose rewind is found by that row.
   /// </remarks>
+  /// <returns>The work rows completed here.</returns>
   /// <docs>fundamentals/perspectives/rewind#a-flagged-rewind-with-nothing-to-apply</docs>
   /// <tests>tests/Whizbang.Core.Component.Tests/Workers/PerspectiveWorkerDeepPathDrainTests.FlaggedWithNothingToApply.cs</tests>
   /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/ReapedBodyBatchIsolationTests.TriggerThePerspectiveDoesNotRead.cs:ARewindFromAnEventThePerspectiveDoesNotRead_Completes_AndTheCursorIsNoLongerFlaggedAsync</tests>
-  private async Task _rewindFlaggedPairsWithNothingToApplyAsync(
+  private async Task<HashSet<Guid>> _settleRowsWithNothingToApplyAsync(
       IWorkCoordinator workCoordinator, List<StreamEventData> rows, List<MessageEnvelope<IEvent>> typedEvents,
+      List<StreamEventData> nothingToApply, ConvertedRows converted,
       IReadOnlyDictionary<string, IReadOnlyList<string>> perspectivesPerEventType, CancellationToken ct) {
     var unapplied = RowsTheirPerspectiveDoesNotApply(rows, typedEvents, perspectivesPerEventType);
     if (unapplied.Count == 0) {
-      return;
+      return [];
     }
     Guid[] streams = [.. unapplied.Keys.Select(k => k.StreamId).Distinct()];
     var cursors = await workCoordinator.GetPerspectiveCursorsBatchAsync(streams, ct).ConfigureAwait(false);
+    var flagged = cursors.Where(static c => c.Status.HasFlag(PerspectiveProcessingStatus.RewindRequired)).Select(static c => (c.StreamId, c.PerspectiveName)).ToHashSet();
+    var read = typedEvents.Select(static e => e.MessageId.Value).ToHashSet();
+    HashSet<Guid> settled = [.. nothingToApply
+      .Concat(unapplied.Values.SelectMany(static pairRows => pairRows).Where(row => read.Contains(row.EventId) && converted.Read(row.EventType)))
+      .Where(row => row.PerspectiveName is not { } perspective || !flagged.Contains((row.StreamId, perspective)))
+      .Select(static row => row.EventWorkId)];
+    _completeCollectiveSinkWorkRows([.. settled]);
+    read.UnionWith(nothingToApply.Select(static row => row.EventId));
     foreach (var cursor in cursors) {
       // #2788: a cursor a rebuild holds is the rebuild's to rewrite; its rewind waits until the hold is released.
       if (cursor.Status.HasFlag(PerspectiveProcessingStatus.RewindRequired)
           && !cursor.HeldByRebuild
           && cursor.RewindTriggerEventId is Guid trigger
           && unapplied.TryGetValue((cursor.StreamId, cursor.PerspectiveName), out var pairRows)) {
-        await _rewindFlaggedPairAsync(cursor.StreamId, cursor.PerspectiveName, trigger, pairRows, (cursor.Generation, cursor.LastCommitSequence), ct).ConfigureAwait(false);
+        await _rewindFlaggedPairAsync(cursor.StreamId, cursor.PerspectiveName, trigger, pairRows, read, (cursor.Generation, cursor.LastCommitSequence), ct).ConfigureAwait(false);
       }
     }
+    return settled;
   }
 
   /// <summary>
@@ -87,7 +100,7 @@ public partial class PerspectiveWorker {
 
   /// <summary>One flagged pair's rewind, in its own scope and under its affinity gate, as a drain pair's rewind runs.</summary>
   private async Task _rewindFlaggedPairAsync(
-      Guid streamId, string perspectiveName, Guid trigger, List<StreamEventData> rows,
+      Guid streamId, string perspectiveName, Guid trigger, List<StreamEventData> rows, HashSet<Guid> read,
       (long? Generation, long? CommitSequence) cursor, CancellationToken ct) {
     await using var scope = _scopeFactory.CreateAsyncScope();
     // The registry is there: this path runs only once the worker has read its perspectives from it.
@@ -102,10 +115,12 @@ public partial class PerspectiveWorker {
       return;
     }
     var workCoordinator = scope.ServiceProvider.GetRequiredService<IWorkCoordinator>();
-    Guid[] workIds = [.. rows.Select(r => r.EventWorkId)];
-    LogFlaggedRewindWithNothingToApply(_logger, streamId, perspectiveName, trigger, workIds.Length);
+    var empty = new EmptyRewind(streamId, perspectiveName, trigger, [.. rows.Select(r => r.EventWorkId)], cursor.Generation) {
+      ReadAsAnother = _readAsAnother(scope.ServiceProvider, perspectiveName, rows, read),
+    };
+    LogFlaggedRewindWithNothingToApply(_logger, streamId, perspectiveName, trigger, rows.Count);
     try {
-      await _rewindFlaggedPairUnderGateAsync(scope, runner, workCoordinator, (streamId, perspectiveName, trigger, cursor.Generation, cursor.CommitSequence), workIds, ct)
+      await _rewindFlaggedPairUnderGateAsync(scope, runner, workCoordinator, empty, cursor.CommitSequence, ct)
         .ConfigureAwait(false);
     } finally {
       _releaseRepairRewindSlot();
@@ -113,16 +128,39 @@ public partial class PerspectiveWorker {
   }
 
   /// <summary>
+  /// The stored type names read here for the perspective as another of its types, as its associations were registered with
+  /// them: a converter can decline each event of one (#2837), and another local type can take it (#3374). None when a row of
+  /// such a type was not read: that is no judgment, and a row completed on the strength of it would be lost.
+  /// </summary>
+  /// <docs>fundamentals/perspectives/rewind#a-replay-with-nothing-to-apply</docs>
+  /// <tests>tests/Whizbang.Core.Component.Tests/Workers/PerspectiveWorkerDeepPathDrainTests.EmptyReplay.cs:DrainMode_AFlaggedRewindOverDeclinedEvents_TellsTheStoreWhatItJudgedAsync</tests>
+  private string[] _readAsAnother(IServiceProvider services, string perspectiveName, List<StreamEventData> rows, HashSet<Guid> read) {
+    var names = RenamedTypeAssociations.From(services.GetService<IMessageTypeCatalog>(), services.GetService<MessageUpcasterPipeline>())
+      .Where(type => PerspectivesFor(_perspectivesPerEventType!, type.CurrentName).Contains(perspectiveName))
+      .SelectMany(static type => type.FormerNames).ToHashSet(StringComparer.Ordinal);
+    return rows.Exists(row => !read.Contains(row.EventId) && names.Contains(EventTypeMatchingHelper.NormalizeTypeName(row.EventType))) ? [] : [.. names];
+  }
+
+  // Only a rewind that judges something has to say how far it read.
+  private static async Task<EmptyRewind> _readThroughNowAsync(EmptyRewind empty, IEventStore? eventStore, CancellationToken ct) =>
+    empty.ReadAsAnother.Count == 0 || eventStore is null
+      ? empty
+      : empty with { ReadThroughVersion = await eventStore.GetLastSequenceAsync(empty.StreamId, ct).ConfigureAwait(false) };
+
+  /// <summary>
   /// One flagged pair's rewind under its affinity gate, holding a repair rewind slot. A replay that found nothing to apply
   /// is finished by the store, which clears the flag and completes the rows together (<see cref="_settleEmptyRewindAsync"/>).
   /// </summary>
   private async Task _rewindFlaggedPairUnderGateAsync(AsyncServiceScope scope, IPerspectiveRunner runner, IWorkCoordinator workCoordinator,
-      (Guid StreamId, string PerspectiveName, Guid Trigger, long? Generation, long? CursorBefore) flag, Guid[] workIds, CancellationToken ct) {
-    var (streamId, perspectiveName, trigger, generation, cursorBefore) = flag;
+      EmptyRewind empty, long? cursorBefore, CancellationToken ct) {
+    var (streamId, perspectiveName, trigger, workIds, generation) = empty;
+    var eventStore = scope.ServiceProvider.GetService<IEventStore>();
     await WithStreamAffinityGateAsync(streamId, perspectiveName, async _ => {
       _cursorCache.Invalidate(streamId, perspectiveName);
       PerspectiveCursorCompletion result;
       try {
+        // Asked before the replay, which may not see an event stored after it.
+        empty = await _readThroughNowAsync(empty, eventStore, ct).ConfigureAwait(false);
         // #2788: a strict pair's rewind writes carry the generation the flag was read under.
         using var fence = PerspectiveCursorFences.Enter(
           PerspectiveOrderGuarantees.NeverShowsStaleOrder(perspectiveName, _options.OrderGuarantee)
@@ -131,7 +169,7 @@ public partial class PerspectiveWorker {
         result = await _rewindAndCountAsync(
           runner,
           new RewindRequest(streamId, perspectiveName, trigger, TriggerCommitSequence: null, EventsBehind: null,
-            scope.ServiceProvider.GetService<IEventStore>()) { RowsHoldNothingItApplies = true },
+            eventStore) { RowsHoldNothingItApplies = true },
           _tracingOptions.CurrentValue.IsEnabled(TraceComponents.Perspectives),
           ct).ConfigureAwait(false);
       } catch (PerspectiveCursorMovedException) {
@@ -144,7 +182,7 @@ public partial class PerspectiveWorker {
         return;
       }
       if (result.NothingToReplay) {
-        await _settleEmptyRewindAsync(workCoordinator, new EmptyRewind(streamId, perspectiveName, trigger, workIds, generation), ct).ConfigureAwait(false);
+        await _settleEmptyRewindAsync(workCoordinator, empty, ct).ConfigureAwait(false);
         return;
       }
       // #2788: the completion names the cursor generation this rewind was read under.

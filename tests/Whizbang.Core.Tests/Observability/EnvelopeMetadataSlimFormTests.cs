@@ -107,6 +107,18 @@ public class EnvelopeMetadataSlimFormTests {
   }
 
   [Test]
+  public async Task ToSlim_KeepsTheVersionThePayloadWasWrittenAs_WithHopsAndWithoutAsync() {
+    // #3372: it decides how the payload is read, years after the hops stopped mattering.
+    var stamp = new MessageContractStamp { Key = "sales/order", Version = 3 };
+
+    await Assert.That(new EnvelopeMetadata { MessageId = _id, Hops = _full().Hops, Contract = stamp }.ToSlim().Contract).IsEqualTo(stamp);
+    var slim = new EnvelopeMetadata { MessageId = _id, Hops = [], Contract = stamp }.ToSlim();
+    await Assert.That(slim.Contract).IsEqualTo(stamp);
+    await Assert.That(JsonSerializer.Deserialize(JsonSerializer.Serialize(slim, _metadataInfo), _metadataInfo)!.Contract).IsEqualTo(stamp);
+    await Assert.That(JsonSerializer.Serialize(_full().ToSlim(), _metadataInfo)).DoesNotContain("\"cv\"").Because("an event that never changed stores nothing new");
+  }
+
+  [Test]
   public async Task ToSlim_DropsEverythingElseAsync() {
     var slim = _full().ToSlim();
     var hop = slim.Hops.Single();

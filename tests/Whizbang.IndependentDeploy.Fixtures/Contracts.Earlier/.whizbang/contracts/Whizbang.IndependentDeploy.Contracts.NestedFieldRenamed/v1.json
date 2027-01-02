@@ -1,0 +1,23 @@
+{
+  "format": 1,
+  "message": "Whizbang.IndependentDeploy.Contracts.NestedFieldRenamed",
+  "version": 1,
+  "type": "Whizbang.IndependentDeploy.Contracts.NestedFieldRenamed",
+  "kind": "event",
+  "reasons": [],
+  "fields": [
+    { "name": "OrderId", "type": "guid", "streamId": true },
+    { "name": "ShipTo", "type": "{Whizbang.IndependentDeploy.Contracts.Address}", "nullable": true }
+  ],
+  "types": [
+    {
+      "name": "Whizbang.IndependentDeploy.Contracts.Address",
+      "kind": "object",
+      "fields": [
+        { "name": "Street", "type": "string", "required": true },
+        { "name": "Suite", "type": "string", "nullable": true }
+      ]
+    }
+  ],
+  "hash": "fddb5806002c6fd58a946a0daabdb571ec8184d5e43a4788cf57292ba14ee33d"
+}

@@ -1,0 +1,20 @@
+{
+  "format": 1,
+  "message": "Whizbang.Core.Locks.LockWaitStarted",
+  "version": 1,
+  "type": "Whizbang.Core.Locks.LockWaitStarted",
+  "pinnedId": "2a7d5f90-8e13-4c46-b1a8-5f3e9d7c2b19",
+  "kind": "event",
+  "reasons": [],
+  "fields": [
+    { "name": "Key", "type": "string", "required": true },
+    { "name": "LockName", "type": "string", "required": true },
+    { "name": "OperationId", "type": "guid", "nullable": true },
+    { "name": "Parked", "type": "bool", "required": true },
+    { "name": "RequestSeq", "type": "long", "required": true },
+    { "name": "ScopeKey", "type": "string", "required": true },
+    { "name": "StreamId", "type": "guid", "required": true, "streamId": true }
+  ],
+  "types": [],
+  "hash": "fd87340062ff58edbad4b2cfd2a4a57f4d18e7b8cc104607290d8f926c2a111c"
+}

@@ -47,13 +47,8 @@ public sealed class InMemoryConsumerDirectoryStore : IConsumerDirectoryStore {
         _own[serviceName] = own;
       }
       var live = _instances.Values.Where(i => i.ServiceName == serviceName && _isLive(i.InstanceId)).ToList();
-      foreach (var keepSet in live.Select(instance => instance.KeepSet)) {
-        foreach (var type in keepSet.Types) {
-          own.Members[(KeepSetMemberKinds.TYPE, type)] = now;
-        }
-        foreach (var ns in keepSet.Namespaces) {
-          own.Members[(KeepSetMemberKinds.NAMESPACE, ns)] = now;
-        }
+      foreach (var member in _keptBy(live)) {
+        own.Members[member] = now;
       }
       foreach (var stale in own.Members.Where(m => m.Value < now && now - m.Value >= shrinkDwell).Select(m => m.Key).ToList()) {
         own.Members.Remove(stale);
@@ -72,6 +67,14 @@ public sealed class InMemoryConsumerDirectoryStore : IConsumerDirectoryStore {
       var level = live.Count == 0 ? 0 : live.Min(i => i.ProtocolLevel);
       return Task.FromResult(new ServiceKeepSet(serviceName, own.Generation, changed, level, set, shrinkDueIn));
     }
+  }
+
+  // An instance that can't say its versions is on the first of each message another one names (#3375).
+  private static IEnumerable<(string Kind, string Name)> _keptBy(List<InstanceKeepSet> live) {
+    var types = live.SelectMany(static i => i.KeepSet.Types).ToList();
+    var assumed = live.Exists(static i => i.ProtocolLevel < AddressedDeliveryProtocol.SAYS_VERSIONS) ? types.Select(ReaderVersions.AsTheFirst).OfType<string>() : [];
+    return types.Concat(assumed).Select(static name => (KeepSetMemberKinds.TYPE, name))
+      .Concat(live.SelectMany(static i => i.KeepSet.Namespaces).Select(static name => (KeepSetMemberKinds.NAMESPACE, name)));
   }
 
   /// <inheritdoc />

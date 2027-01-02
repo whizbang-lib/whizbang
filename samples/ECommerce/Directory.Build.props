@@ -20,6 +20,11 @@
          Directory.Build.props, so the suppression cannot be inherited. -->
     <NoWarn>$(NoWarn);WHIZ500</NoWarn>
 
+    <!-- Message contract locking (#3372) is on by default for a service that is deployed: lock your messages once and commit
+         the files. Off here as in the other samples, whose messages nobody has stored. The parent file that turns it off
+         there is not imported. -->
+    <WhizbangContractLocks>false</WhizbangContractLocks>
+
     <!-- Enable source generator output to file system -->
     <EmitCompilerGeneratedFiles>true</EmitCompilerGeneratedFiles>
     <CompilerGeneratedFilesOutputPath>$(MSBuildProjectDirectory)/.whizbang/cache</CompilerGeneratedFilesOutputPath>
@@ -42,6 +47,12 @@
     <DefineConstants Condition="'$(TransportProvider)' == 'RabbitMQ'">RABBITMQ</DefineConstants>
     <DefineConstants Condition="'$(TransportProvider)' == 'AzureServiceBus'">AZURESERVICEBUS</DefineConstants>
   </PropertyGroup>
+
+  <!-- The generators' package shows its analyzers the property above. These samples reference the generators as a project, so
+       they show it themselves. -->
+  <ItemGroup>
+    <CompilerVisibleProperty Include="WhizbangContractLocks" />
+  </ItemGroup>
 
   <!-- Native AOT publish of the samples (#3117). CI's samples-aot workflow publishes every runnable sample with
        -p:WhizbangSamplesPublishAot=true, never -p:PublishAot=true: a global PublishAot reaches every project the

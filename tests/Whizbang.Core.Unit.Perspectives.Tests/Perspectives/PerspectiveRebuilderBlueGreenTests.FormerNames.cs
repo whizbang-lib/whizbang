@@ -4,6 +4,7 @@
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
 using TUnit.Core;
+using Whizbang.Core.Messaging;
 using Whizbang.Core.Perspectives;
 
 namespace Whizbang.Core.Tests.Perspectives;
@@ -67,6 +68,29 @@ public partial class PerspectiveRebuilderBlueGreenTests {
       .IsEquivalentTo([_d])
       .Because("the catch-up sees an event committed under the former name during the copy");
     await Assert.That(fixture.Runner.Runs.Select(r => r.Table).Distinct()).IsEquivalentTo([SHADOW]);
+  }
+
+  /// <summary>
+  /// #3374: a stream that only holds events a local type represents is one of the perspective's streams, with a catalog or
+  /// without, in the copy and in the catch-up.
+  /// </summary>
+  [Test]
+  public async Task ARebuild_ReplaysAStreamStoredOnlyUnderTheNameALocalTypeRepresentsAsync() {
+    const string sent = "Elsewhere.Rebuilt.Happened, Elsewhere.Contracts";
+    MessageRepresentations.Registered.Register(new(sent, 0, typeof(FormerNameRenamed), [], []));
+    var inPlace = _formerNameFixture(swapper: null);
+    inPlace.Add(_a, 1, sent);
+    inPlace.Add(_b, 2, _currentName);
+    inPlace.Add(_c, 3, "Unrelated.Event, Unrelated");
+    await inPlace.Rebuilder.RebuildInPlaceAsync(PERSPECTIVE);
+
+    var blueGreen = new Fixture(new FakeSwapper(), registeredEventType: _currentName);
+    blueGreen.Add(_a, 1, sent);
+    blueGreen.Runner.OnFirstRun = () => blueGreen.Add(_d, 11, sent);
+    await blueGreen.Rebuilder.RebuildBlueGreenAsync(PERSPECTIVE);
+
+    await Assert.That(inPlace.Runner.Runs.Select(r => r.StreamId)).IsEquivalentTo([_a, _b]);
+    await Assert.That(blueGreen.Runner.Runs.Select(r => (r.Phase, r.StreamId))).IsEquivalentTo([(RebuildPhase.Replaying, _a), (RebuildPhase.CatchingUp, _d)]);
   }
 
   private static Fixture _formerNameFixture(FakeSwapper? swapper) =>

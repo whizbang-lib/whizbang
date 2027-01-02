@@ -1,0 +1,25 @@
+{
+  "format": 1,
+  "message": "Whizbang.IndependentDeploy.Contracts.EnumMemberAdded",
+  "version": 2,
+  "type": "Whizbang.IndependentDeploy.Contracts.EnumMemberAdded",
+  "kind": "event",
+  "reasons": [
+    "An order can be held"
+  ],
+  "fields": [
+    { "name": "OrderId", "type": "guid", "streamId": true },
+    { "name": "Status", "type": "{Whizbang.IndependentDeploy.Contracts.OrderStatus}" }
+  ],
+  "types": [
+    {
+      "name": "Whizbang.IndependentDeploy.Contracts.OrderStatus",
+      "kind": "enum",
+      "members": [
+        "Held=1",
+        "Placed=0"
+      ]
+    }
+  ],
+  "hash": "80c1ff1ed4372f86d53d3a45e830032bf8375b584e52854a782da1fa9be93a45"
+}

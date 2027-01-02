@@ -52,6 +52,7 @@ public static class WhizbangMeters {
     LifecycleMetrics.METER_NAME,
     MaintenanceMetrics.METER_NAME,
     MessageDiscardPolicy.METER_NAME,
+    Whizbang.Core.Messaging.RepresentedMessageReader.METER_NAME,
     PerspectiveMetrics.METER_NAME,
     PinnedPoolMetrics.METER_NAME,
     PoisonMessageDetector.METER_NAME,

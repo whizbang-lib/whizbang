@@ -1,0 +1,28 @@
+{
+  "format": 1,
+  "message": "Whizbang.Core.Events.System.MigrationItemStarted",
+  "version": 1,
+  "type": "Whizbang.Core.Events.System.MigrationItemStarted",
+  "pinnedId": "a8809ecd-7804-43c2-b534-54156fe21b7a",
+  "kind": "event",
+  "reasons": [],
+  "fields": [
+    { "name": "MigrationKey", "type": "string" },
+    { "name": "NewHash", "type": "string" },
+    { "name": "OldHash", "type": "string", "nullable": true },
+    { "name": "Strategy", "type": "{Whizbang.Core.Events.System.MigrationStrategy}" },
+    { "name": "StreamId", "type": "guid", "streamId": true }
+  ],
+  "types": [
+    {
+      "name": "Whizbang.Core.Events.System.MigrationStrategy",
+      "kind": "enum",
+      "members": [
+        "ColumnCopy=1",
+        "DirectDdl=0",
+        "EventReplay=2"
+      ]
+    }
+  ],
+  "hash": "9c7e7f98e17267f1c773625188e901b9bf7db64b2b5721376549f2849607d8bd"
+}

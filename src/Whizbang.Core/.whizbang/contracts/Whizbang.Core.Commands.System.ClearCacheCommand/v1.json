@@ -1,0 +1,15 @@
+{
+  "format": 1,
+  "message": "Whizbang.Core.Commands.System.ClearCacheCommand",
+  "version": 1,
+  "type": "Whizbang.Core.Commands.System.ClearCacheCommand",
+  "pinnedId": "db190b57-50ca-4748-9929-0f090dba9e28",
+  "kind": "command",
+  "reasons": [],
+  "fields": [
+    { "name": "CacheKey", "type": "string", "nullable": true },
+    { "name": "CacheRegion", "type": "string", "nullable": true }
+  ],
+  "types": [],
+  "hash": "9b954cd47888f8f258cf97d6ca08ddefe2c0a2b57a943f4d0ec919f870698c17"
+}

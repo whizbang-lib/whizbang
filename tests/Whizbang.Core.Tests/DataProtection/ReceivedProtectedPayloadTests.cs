@@ -59,6 +59,32 @@ public class ReceivedProtectedPayloadTests {
     await Assert.That(stored).Contains("\"Country\":\"GB\"");
   }
 
+  /// <summary>
+  /// #3374: a type that represents another service's message holds part of it. Written back sealed, as a protected type of
+  /// this service's own is, the child would lose everything the local type doesn't have.
+  /// </summary>
+  [Test]
+  public async Task Fanout_AChildAProtectedTypeRepresents_IsStoredAsItWasSentAsync() {
+    const string sent = "Elsewhere.Protected.Registered, Elsewhere.Contracts";
+    MessageRepresentations.Registered.Register(new(sent, 0, typeof(GeneratedProtectionRegistered), [], []));
+    var options = JsonContextRegistry.CreateCombinedOptions();
+    var leases = new ProtectedPayloadLeases(
+      new SubjectKeyCache(new FakeSubjectKeyStore(), Options.Create(new SubjectKeyCacheOptions()), new FakeTimeProvider()), new AesGcmFieldCipher());
+    await using var services = new ServiceCollection()
+      .AddSingleton<IEnvelopeSerializer>(new EnvelopeSerializer(options, leases)).BuildServiceProvider();
+    var composite = new InnerPositionsWireProbeComposite { StreamId = _protected.CustomerId, Inner = [new UnresolvedMessage()] };
+    var source = _envelope(JsonElement.Parse(
+      $$"""{"Inner":[{"$type":"Elsewhere.Protected.Registered","CustomerId":"{{_protected.CustomerId}}","Country":"GB","OnlyTheSenderKnows":7}]}"""));
+
+    var result = CompositeInboxFanout.TryExpand(composite, source, services);
+
+    await Assert.That(result.Outcome).IsEqualTo(CompositeInboxFanout.FanoutOutcome.Expanded).Because(result.Detail ?? "it can be read");
+    var child = result.Children.Single();
+    await Assert.That(child.MessageType).IsEqualTo(sent);
+    await Assert.That(child.Envelope.Payload.GetRawText()).IsEqualTo(
+      $$"""{"CustomerId":"{{_protected.CustomerId}}","Country":"GB","OnlyTheSenderKnows":7}""");
+  }
+
   private static MessageEnvelope<T> _envelope<T>(T payload) => new() {
     MessageId = MessageId.New(),
     Payload = payload,

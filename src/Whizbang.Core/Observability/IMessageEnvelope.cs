@@ -149,6 +149,14 @@ public interface IMessageEnvelope : Whizbang.Core.Priority.IPrioritized {
   IReadOnlyList<long>? InnerSourceStreamVersions => null;
 
   /// <summary>
+  /// Which version of which message the payload was written as (#3372), or null when that is not known, which is not the
+  /// same as version 1. Null on an envelope made in this process: it is said when the payload is serialized.
+  /// </summary>
+  /// <docs>fundamentals/events/message-contract-versions</docs>
+  [JsonPropertyName("cv")]
+  MessageContractStamp? Contract => null;
+
+  /// <summary>
   /// Slice 26 — optional causality reference (forensic only, not enforced).
   /// </summary>
   /// <docs>fundamentals/work-coordinator/commit-sequence</docs>

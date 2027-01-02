@@ -1,0 +1,39 @@
+{
+  "format": 1,
+  "message": "Whizbang.IndependentDeploy.Contracts.DerivedTypeAdded",
+  "version": 2,
+  "type": "Whizbang.IndependentDeploy.Contracts.DerivedTypeAdded",
+  "kind": "event",
+  "reasons": [
+    "Orders can be paid by transfer"
+  ],
+  "fields": [
+    { "name": "OrderId", "type": "guid", "streamId": true },
+    { "name": "Payment", "type": "{Whizbang.IndependentDeploy.Contracts.Payment}", "nullable": true }
+  ],
+  "types": [
+    {
+      "name": "Whizbang.IndependentDeploy.Contracts.CardPayment",
+      "kind": "object",
+      "fields": [
+        { "name": "LastFour", "type": "string", "nullable": true }
+      ]
+    },
+    {
+      "name": "Whizbang.IndependentDeploy.Contracts.Payment",
+      "kind": "object",
+      "variants": [
+        { "$type": "CardPayment", "type": "{Whizbang.IndependentDeploy.Contracts.CardPayment}" },
+        { "$type": "TransferPayment", "type": "{Whizbang.IndependentDeploy.Contracts.TransferPayment}" }
+      ]
+    },
+    {
+      "name": "Whizbang.IndependentDeploy.Contracts.TransferPayment",
+      "kind": "object",
+      "fields": [
+        { "name": "Reference", "type": "string", "nullable": true }
+      ]
+    }
+  ],
+  "hash": "fc5322d14a987bcad5eb255bc5ec3b1cc0154f6d1be0b2933091754caf57eeb2"
+}

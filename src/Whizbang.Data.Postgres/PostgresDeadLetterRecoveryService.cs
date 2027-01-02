@@ -385,6 +385,46 @@ internal sealed class PostgresDeadLetterRecoveryService : IDeadLetterRecoverySer
     return (int)(await call.Command.ExecuteScalarAsync(ct).ConfigureAwait(false))!;
   }
 
+  /// <inheritdoc />
+  /// <remarks>Runs <c>wh_release_readable_dead_letters</c> (migration 2002, #3375).</remarks>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/LaterVersionReleaseSqlTests.cs</tests>
+  public async Task<int> ReleaseReadableAsync(
+      string currentGeneration, IReadOnlyCollection<MessageContract> reads, int staggerMinutes, CancellationToken ct = default) {
+    ArgumentException.ThrowIfNullOrEmpty(currentGeneration);
+    ArgumentNullException.ThrowIfNull(reads);
+    if (reads.Count == 0) {
+      return 0;
+    }
+    using var __ = await _acquireAsync(ct).ConfigureAwait(false);
+    await using var call = await _callAsync(
+      $"SELECT {_fn("wh_release_readable_dead_letters")}(@gen, @reason, @keys, @versions, @stagger)", ct).ConfigureAwait(false);
+    call.Command.Parameters.Add(new Npgsql.NpgsqlParameter("gen", NpgsqlTypes.NpgsqlDbType.Text) { Value = currentGeneration });
+    call.Command.Parameters.Add(new Npgsql.NpgsqlParameter("reason", NpgsqlTypes.NpgsqlDbType.Integer) { Value = (int)MessageFailureReason.WrittenByALaterVersion });
+    call.Command.Parameters.Add(new Npgsql.NpgsqlParameter("keys", NpgsqlTypes.NpgsqlDbType.Array | NpgsqlTypes.NpgsqlDbType.Text) {
+      Value = reads.Select(static read => read.Key).ToArray(),
+    });
+    call.Command.Parameters.Add(new Npgsql.NpgsqlParameter("versions", NpgsqlTypes.NpgsqlDbType.Array | NpgsqlTypes.NpgsqlDbType.Integer) {
+      Value = reads.Select(static read => read.Version).ToArray(),
+    });
+    call.Command.Parameters.Add(new Npgsql.NpgsqlParameter("stagger", NpgsqlTypes.NpgsqlDbType.Integer) { Value = staggerMinutes });
+    // The function returns its row count, never null.
+    return (int)(await call.Command.ExecuteScalarAsync(ct).ConfigureAwait(false))!;
+  }
+
+  /// <inheritdoc />
+  /// <remarks>Runs <c>wh_messages_waiting_for_a_version</c> (migration 2002, #3375).</remarks>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/LaterVersionReleaseSqlTests.cs</tests>
+  public async Task<MessagesWaitingForAVersion?> GetWaitingForAVersionAsync(CancellationToken ct = default) {
+    using var __ = await _acquireAsync(ct).ConfigureAwait(false);
+    await using var call = await _callAsync(
+      $"SELECT waiting, oldest, oldest_message FROM {_fn("wh_messages_waiting_for_a_version")}(@reason)", ct).ConfigureAwait(false);
+    call.Command.Parameters.Add(new Npgsql.NpgsqlParameter("reason", NpgsqlTypes.NpgsqlDbType.Integer) { Value = (int)MessageFailureReason.WrittenByALaterVersion });
+    await using var reader = await call.Command.ExecuteReaderAsync(ct).ConfigureAwait(false);
+    return await reader.ReadAsync(ct).ConfigureAwait(false)
+      ? new(reader.GetInt64(0), await reader.GetFieldValueAsync<DateTimeOffset>(1, ct).ConfigureAwait(false), reader.GetString(2))
+      : null;
+  }
+
   private async Task _execAsync(string sql, Guid id, CancellationToken ct, [CallerMemberName] string caller = "<unknown>") {
     using var __ = await _acquireAsync(ct, caller).ConfigureAwait(false);
     await using var call = await _callAsync(sql, ct).ConfigureAwait(false);

@@ -1,0 +1,66 @@
+{
+  "format": 1,
+  "message": "Whizbang.Core.Events.System.PerspectiveRebuildCompleted",
+  "version": 1,
+  "type": "Whizbang.Core.Events.System.PerspectiveRebuildCompleted",
+  "pinnedId": "5e3fb66f-286a-406f-9cf0-23e77bd96026",
+  "kind": "event",
+  "reasons": [],
+  "fields": [
+    { "name": "Duration", "type": "timespan" },
+    { "name": "EventsReplayed", "type": "int" },
+    { "name": "Mode", "type": "{Whizbang.Core.Perspectives.RebuildMode}" },
+    { "name": "Origin", "type": "{Whizbang.Core.Perspectives.RebuildOrigin}", "nullable": true },
+    { "name": "PerspectiveName", "type": "string" },
+    { "name": "RowDigestAfter", "type": "string", "nullable": true },
+    { "name": "RowDigestBefore", "type": "string", "nullable": true },
+    { "name": "RowDigestUnavailableReason", "type": "string", "nullable": true },
+    { "name": "StreamId", "type": "guid", "streamId": true },
+    { "name": "StreamsProcessed", "type": "int" }
+  ],
+  "types": [
+    {
+      "name": "Whizbang.Core.Perspectives.RebuildArchivedData",
+      "kind": "enum",
+      "members": [
+        "IncludeAll=2",
+        "IncludeWhileLive=1",
+        "Skip=0"
+      ]
+    },
+    {
+      "name": "Whizbang.Core.Perspectives.RebuildMode",
+      "kind": "enum",
+      "members": [
+        "BlueGreen=0",
+        "CoverageCatchUp=3",
+        "InPlace=1",
+        "SelectedStreams=2"
+      ]
+    },
+    {
+      "name": "Whizbang.Core.Perspectives.RebuildOrigin",
+      "kind": "object",
+      "fields": [
+        { "name": "ArchivedData", "type": "{Whizbang.Core.Perspectives.RebuildArchivedData}" },
+        { "name": "RequestId", "type": "guid", "nullable": true },
+        { "name": "RequestedBy", "type": "string", "nullable": true },
+        { "name": "Trigger", "type": "{Whizbang.Core.Perspectives.RebuildTrigger}" }
+      ]
+    },
+    {
+      "name": "Whizbang.Core.Perspectives.RebuildTrigger",
+      "kind": "enum",
+      "members": [
+        "Erasure=5",
+        "IndexRepair=6",
+        "Migration=2",
+        "Requested=1",
+        "StartupScan=3",
+        "TableRewrite=4",
+        "Unknown=0"
+      ]
+    }
+  ],
+  "hash": "80208f67a9af88f262df03eceeaff41b6c7c32c53e12d14d392faa47394cf348"
+}

@@ -348,6 +348,12 @@ public sealed record ConsumedTypeRegistration {
 
   /// <summary>The expansion's backfill lifecycle position.</summary>
   public required ConsumedTypeBackfillStatus Status { get; init; }
+
+  /// <summary>When the name was registered; null when the store does not say.</summary>
+  public DateTimeOffset? FirstSeenAt { get; init; }
+
+  /// <summary>When its backfill was last requested; null when it never was, or the store does not say.</summary>
+  public DateTimeOffset? BackfillRequestedAt { get; init; }
 }
 
 /// <summary>
@@ -363,6 +369,13 @@ public enum ConsumedTypeBackfillStatus {
 
   /// <summary>The broadcast re-delivery request was sent (completion graduates via the audit phases).</summary>
   Requested = 2,
+
+  /// <summary>
+  /// A new name of a type that was consumed all along (#3375), whose events weren't asked for yet: the audit surface when
+  /// backfill is disabled, as <see cref="Pending"/> is. It becomes <see cref="Baseline"/> once they are. Kept apart from
+  /// <see cref="Pending"/>, which a name that was taken for a new type has, and whose former name's history is asked for too.
+  /// </summary>
+  RenamePending = 3,
 }
 
 /// <summary>

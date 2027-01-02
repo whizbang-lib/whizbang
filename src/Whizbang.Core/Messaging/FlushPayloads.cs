@@ -45,7 +45,7 @@ internal sealed class FlushPayloads {
       if (entry.Payload is { } read) {
         return read;
       }
-      var payload = deserializer.DeserializeFromJsonElement(envelope.Payload, messageType);
+      var payload = deserializer.DeserializePayload(envelope, messageType);
       MessageParseDiagnostics.Record(messageId, MessageParseSource.LifecycleStage, MessageParseKind.Payload);
       entry.Payload = payload;
       return payload;

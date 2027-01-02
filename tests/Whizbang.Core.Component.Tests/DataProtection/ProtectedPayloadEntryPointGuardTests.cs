@@ -20,6 +20,7 @@ public partial class ProtectedPayloadEntryPointGuardTests {
     "src/Whizbang.Core/Dispatcher.cs",
     "src/Whizbang.Core/Messaging/EnvelopeSerializer.cs",
     "src/Whizbang.Core/Messaging/JsonLifecycleMessageDeserializer.cs",
+    "src/Whizbang.Core/Messaging/RepresentedMessageReader.cs",
     "src/Whizbang.Data.EFCore.Postgres/EFCoreEventStore.cs",
     "src/Whizbang.Data.Dapper.Postgres/DapperPostgresEventStore.cs",
     "src/Whizbang.Data.Dapper.Postgres/EventEnvelopeJsonbAdapter.cs",
@@ -31,6 +32,7 @@ public partial class ProtectedPayloadEntryPointGuardTests {
   // (never plaintext) and is a deferred capability.
   private static readonly Dictionary<string, string> _exempt = new(StringComparer.Ordinal) {
     ["src/Whizbang.Core/Serialization/JsonContextRegistry.cs"] = "defines the lookup; serializes nothing itself",
+    ["src/Whizbang.Core/Messaging/StoredTypeResolver.cs"] = "the shared lookup by stored name; serializes nothing itself",
     ["src/Whizbang.Generators/MessageJsonContextGenerator.cs"] = "the generator; emits the converters the entry points drive",
     ["src/Whizbang.Core/Offloads/BodyClaimRehydrator.cs"] = "reads an envelope whose payload stays JSON; no member converter runs",
     ["src/Whizbang.Core/Lifecycle/SupersedingEvents.cs"] = "reads the key of a received superseding payload; a protected superseding event fails loudly (deferred)",
@@ -38,7 +40,7 @@ public partial class ProtectedPayloadEntryPointGuardTests {
     ["src/Whizbang.Data.Postgres/PostgresFanoutChildRefiler.cs"] = "refiling a protected fan-out child fails loudly (deferred)",
   };
 
-  [GeneratedRegex(@"GetTypeInfoByName\(|GetTypeInfo\((concreteType|payloadType|eventType|messageType|registration\.EventType|type)\)",
+  [GeneratedRegex(@"GetTypeInfoByName\(|TypeInfoOf\(|GetTypeInfo\((concreteType|payloadType|eventType|messageType|registration\.EventType|type)\)",
     RegexOptions.None, matchTimeoutMilliseconds: 5000)]
   private static partial Regex _runtimeTypedPayload();
 
@@ -66,6 +68,7 @@ public partial class ProtectedPayloadEntryPointGuardTests {
     await Assert.That(unclassified).IsEmpty()
       .Because("a new site that writes or reads a payload by its runtime type must enter the payload's keys, or say why not");
     await Assert.That(unwired).IsEmpty().Because("an entry point resolves the keys of the payload it serializes or deserializes");
-    await Assert.That(sites.Count).IsGreaterThanOrEqualTo(_wired.Length).Because("the scan found the entry points it guards");
+    await Assert.That(_wired.Concat(_exempt.Keys).Except(sites)).IsEmpty()
+      .Because("a listed file the scan no longer finds is one it no longer guards: the lookup it uses was renamed or moved");
   }
 }

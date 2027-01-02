@@ -1,0 +1,23 @@
+{
+  "format": 1,
+  "message": "Whizbang.Sagas.SagaCanceledEvent",
+  "version": 1,
+  "type": "Whizbang.Sagas.SagaCanceledEvent",
+  "pinnedId": "157619bb-a579-40aa-9736-8cbb7d6340ed",
+  "kind": "event",
+  "reasons": [],
+  "fields": [
+    { "name": "CausationId", "type": "guid", "nullable": true },
+    { "name": "CorrelationId", "type": "guid", "nullable": true },
+    { "name": "EntityId", "type": "guid" },
+    { "name": "MessageId", "type": "guid", "default": "TrackedGuid . New ( )" },
+    { "name": "OccurredAt", "type": "datetimeoffset", "default": "DateTimeOffset . UtcNow" },
+    { "name": "OperationName", "type": "string", "nullable": true },
+    { "name": "Reason", "type": "string", "default": "\"\"" },
+    { "name": "RequestedAt", "type": "datetimeoffset" },
+    { "name": "SagaName", "type": "string", "default": "\"\"" },
+    { "name": "StreamId", "type": "guid", "streamId": true }
+  ],
+  "types": [],
+  "hash": "a0dfdefeafa18d809a02047ac8ccd98c38b2d49565fb4d1532b60533100cc41b"
+}

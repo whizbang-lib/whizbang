@@ -26,17 +26,8 @@ namespace Whizbang.Data.Tests;
 /// Targeted tests for <see cref="DapperSqliteEventStore"/> covering the paths the
 /// shared contract tests skip on SQLite: the message-overload AppendAsync (minimal
 /// envelope creation), the UNIQUE-constraint retry loop, the UUIDv7-based ReadAsync
-/// overload, ReadPolymorphicAsync row filtering/skipping, and the not-implemented
-/// GetEventsBetween SQL surface.
+/// overload, and the reads of several types it refuses.
 /// </summary>
-/// <remarks>
-/// NOTE on ReadPolymorphicAsync: the SQLite polymorphic reader looks for the legacy
-/// long-form envelope property names ("MessageId"/"Payload"/"Hops"), while the current
-/// envelope writer serializes short names ("id"/"p"/"h"). Rows written by AppendAsync
-/// are therefore always skipped at the MessageId-extraction step. These tests lock in
-/// that current behavior; legacy-format rows are seeded via raw SQL to exercise the
-/// deeper skip branches.
-/// </remarks>
 public sealed class DapperSqliteEventStorePolymorphicTests {
   private DapperTestBase _testBase = null!;
 
@@ -207,122 +198,6 @@ public sealed class DapperSqliteEventStorePolymorphicTests {
   }
 
   // ========================================
-  // READ POLYMORPHIC
-  // ========================================
-
-  [Test]
-  public async Task ReadPolymorphicAsync_StoreWrittenRows_ShortNameFormatIsSkippedAsync() {
-    // Arrange - append two events of distinct registered types to the same stream
-    var eventStore = _createEventStore();
-    var streamId = Guid.NewGuid();
-    await eventStore.AppendAsync(streamId, _createEnvelope(streamId, "typed-event"));
-    await eventStore.AppendAsync(streamId, new MessageEnvelope<TestResponse> {
-      MessageId = MessageId.New(),
-      Payload = new TestResponse("typed-response"),
-      Hops = [],
-      DispatchContext = new MessageDispatchContext { Mode = DispatchModes.Local, Source = MessageSource.Local }
-    });
-
-    // Both rows landed in the event store, at 1 and 2 (#1913)
-    var lastSequence = await eventStore.GetLastSequenceAsync(streamId);
-    await Assert.That(lastSequence).IsEqualTo(2);
-
-    // Act - polymorphic read with both types registered in JsonOptions
-    var events = await _readPolymorphicAsync(eventStore, streamId, null, [typeof(TestEvent), typeof(TestResponse)]);
-
-    // Assert - current behavior: the writer emits short envelope property names
-    // ("id"/"p"/"h") while the polymorphic reader extracts the legacy "MessageId"
-    // property, so every store-written row is skipped and the result is empty.
-    await Assert.That(events).Count().IsEqualTo(0);
-  }
-
-  [Test]
-  public async Task ReadPolymorphicAsync_RowMissingMessageId_IsSkippedAsync() {
-    // Arrange - seed a malformed row with no MessageId property at all
-    var eventStore = _createEventStore();
-    var streamId = Guid.NewGuid();
-    var envelopeJson = $$$"""{"Payload":{"StreamId":"{{{streamId}}}","Payload":"orphan-event"}}""";
-    await _seedRawEnvelopeRowAsync(streamId, 0, envelopeJson);
-
-    // Row really exists in the table
-    var rowCount = await _countRowsAsync(streamId);
-    await Assert.That(rowCount).IsEqualTo(1);
-
-    // Act
-    var events = await _readPolymorphicAsync(eventStore, streamId, null, [typeof(TestEvent)]);
-
-    // Assert - row is skipped, not returned and no exception thrown
-    await Assert.That(events).Count().IsEqualTo(0);
-  }
-
-  [Test]
-  public async Task ReadPolymorphicAsync_FromEventIdAtRowId_SkipsRowAsync() {
-    // Arrange - legacy-format row with an extractable MessageId
-    var eventStore = _createEventStore();
-    var streamId = Guid.NewGuid();
-    var rowEventId = Guid.NewGuid();
-    var envelopeJson = $$$"""{"MessageId":{"Value":"{{{rowEventId}}}"}}""";
-    await _seedRawEnvelopeRowAsync(streamId, 0, envelopeJson);
-
-    // Act - fromEventId equal to the row's id means "strictly after", so the row is filtered
-    var events = await _readPolymorphicAsync(eventStore, streamId, rowEventId, [typeof(TestEvent)]);
-
-    // Assert
-    await Assert.That(events).Count().IsEqualTo(0);
-  }
-
-  [Test]
-  public async Task ReadPolymorphicAsync_UnregisteredEventType_IsSkippedAsync() {
-    // Arrange - legacy-format row that passes MessageId extraction
-    var eventStore = _createEventStore();
-    var streamId = Guid.NewGuid();
-    var rowEventId = Guid.NewGuid();
-    var envelopeJson = $$$"""{"MessageId":{"Value":"{{{rowEventId}}}"}}""";
-    await _seedRawEnvelopeRowAsync(streamId, 0, envelopeJson);
-
-    // Act - GetTypeInfo returns null for types absent from the resolver chain,
-    // so the row is skipped via the typeInfo == null branch rather than throwing
-    var events = await _readPolymorphicAsync(eventStore, streamId, null, [typeof(UnregisteredEventType)]);
-
-    // Assert
-    await Assert.That(events).Count().IsEqualTo(0);
-  }
-
-  [Test]
-  public async Task ReadPolymorphicAsync_PayloadNotAnEvent_IsSkippedAsync() {
-    // Arrange - legacy-format row whose Payload deserializes as a registered
-    // NON-IEvent type (ServiceInstanceInfo), exercising the "not an IEvent" skip
-    var eventStore = _createEventStore();
-    var streamId = Guid.NewGuid();
-    var rowEventId = Guid.NewGuid();
-    var instanceId = Guid.NewGuid();
-    var envelopeJson = $$$"""{"MessageId":{"Value":"{{{rowEventId}}}"},"Payload":{"sn":"legacy-service","ii":"{{{instanceId}}}","hn":"legacy-host","pi":42}}""";
-    await _seedRawEnvelopeRowAsync(streamId, 0, envelopeJson);
-
-    // Act - ServiceInstanceInfo is registered in JsonOptions but is not an IEvent
-    var events = await _readPolymorphicAsync(eventStore, streamId, null, [typeof(ServiceInstanceInfo)]);
-
-    // Assert - payload deserialized successfully but was discarded as non-IEvent
-    await Assert.That(events).Count().IsEqualTo(0);
-  }
-
-  [Test]
-  public async Task ReadPolymorphicAsync_LegacyRowMissingPayload_IsSkippedAsync() {
-    // Arrange - MessageId extractable, but no Payload property to deserialize
-    var eventStore = _createEventStore();
-    var streamId = Guid.NewGuid();
-    var rowEventId = Guid.NewGuid();
-    var envelopeJson = $$$"""{"MessageId":{"Value":"{{{rowEventId}}}"}}""";
-    await _seedRawEnvelopeRowAsync(streamId, 0, envelopeJson);
-
-    // Act - TestEvent is registered, but the row has nothing to deserialize
-    var events = await _readPolymorphicAsync(eventStore, streamId, null, [typeof(TestEvent)]);
-
-    // Assert
-    await Assert.That(events).Count().IsEqualTo(0);
-  }
-
-  // ========================================
   // HOPS + METADATA ROUND-TRIP
   // ========================================
 
@@ -403,38 +278,35 @@ public sealed class DapperSqliteEventStorePolymorphicTests {
     await Assert.That(storedHop.Metadata!["attempt"].GetInt32()).IsEqualTo(3);
   }
 
-  // ========================================
-  // GET EVENTS BETWEEN (NOT IMPLEMENTED ON SQLITE)
-  // ========================================
-
   [Test]
-  public async Task GetEventsBetweenAsync_OnSqlite_ThrowsNotImplementedExceptionAsync() {
-    // Arrange
-    var eventStore = _createEventStore();
+  public async Task HasStreamEventsBefore_WithoutAnOverride_AnswersNoHistoryAsync() {
+    var store = _createEventStore();
     var streamId = Guid.NewGuid();
 
-    // Act & Assert - the public base-class method reaches the SQLite override of
-    // GetEventsBetweenSql, which is not implemented for the single-envelope-column model
-    await Assert.That(async () => await eventStore.GetEventsBetweenAsync<TestEvent>(
-      streamId,
-      afterEventId: null,
-      upToEventId: Guid.NewGuid()))
-      .ThrowsExactly<NotImplementedException>();
+    await Assert.That(await store.HasStreamEventsBeforeAsync(streamId, Guid.CreateVersion7())).IsFalse()
+      .Because("a driver that does not implement the history probe reports no history, so resurrection stays off rather than guessing");
+    await Assert.That(await store.HasStreamEventsBeforeAsync(streamId, Guid.CreateVersion7(), [typeof(object)])).IsFalse();
   }
 
+  // ========================================
+  // READS OF SEVERAL TYPES
+  // ========================================
+
+  /// <summary>
+  /// This store keeps no type name beside an event, so it can't say which of several types one is, and it used to answer a
+  /// stream it had written with no events. Every such read says so instead, before anything is enumerated.
+  /// </summary>
   [Test]
-  public async Task GetEventsBetweenPolymorphicAsync_OnSqlite_ThrowsNotImplementedExceptionAsync() {
-    // Arrange
+  public async Task AReadOfSeveralTypes_IsRefused_WithWhatToDoInsteadAsync() {
     var eventStore = _createEventStore();
     var streamId = Guid.NewGuid();
+    await eventStore.AppendAsync(streamId, _createEnvelope(streamId, "stored"));
+    Type[] types = [typeof(TestEvent), typeof(TestResponse)];
 
-    // Act & Assert - same unimplemented SQL surface via the polymorphic public method
-    await Assert.That(async () => await eventStore.GetEventsBetweenPolymorphicAsync(
-      streamId,
-      afterEventId: null,
-      upToEventId: Guid.NewGuid(),
-      eventTypes: [typeof(TestEvent)]))
-      .ThrowsExactly<NotImplementedException>();
+    await Assert.That(() => eventStore.ReadPolymorphicAsync(streamId, null, types)).ThrowsExactly<NotSupportedException>().WithMessageMatching("*ReadAsync*PostgreSQL*");
+    await Assert.That(() => eventStore.DeserializeStreamEvents([], types)).ThrowsExactly<NotSupportedException>().WithMessageMatching("*ReadAsync*PostgreSQL*");
+    await Assert.That(async () => await eventStore.GetEventsBetweenPolymorphicAsync(streamId, null, Guid.NewGuid(), types)).ThrowsExactly<NotSupportedException>();
+    await Assert.That(async () => await eventStore.GetEventsBetweenAsync<TestEvent>(streamId, null, Guid.NewGuid())).ThrowsExactly<NotSupportedException>();
   }
 
   // ========================================
@@ -485,41 +357,7 @@ public sealed class DapperSqliteEventStorePolymorphicTests {
     return events;
   }
 
-  private static async Task<List<MessageEnvelope<IEvent>>> _readPolymorphicAsync(
-    DapperSqliteEventStore eventStore, Guid streamId, Guid? fromEventId, IReadOnlyList<Type> eventTypes) {
-    var events = new List<MessageEnvelope<IEvent>>();
-    await foreach (var evt in eventStore.ReadPolymorphicAsync(streamId, fromEventId, eventTypes)) {
-      events.Add(evt);
-    }
-    return events;
-  }
-
-  private async Task _seedRawEnvelopeRowAsync(Guid streamId, long sequenceNumber, string envelopeJson) {
-    await using var command = _testBase.Connection.CreateCommand();
-    command.CommandText = @"
-      INSERT INTO wh_event_store (stream_id, sequence_number, envelope, created_at)
-      VALUES (@StreamId, @SequenceNumber, @Envelope, datetime('now'))";
-    command.Parameters.AddWithValue("@StreamId", streamId.ToString());
-    command.Parameters.AddWithValue("@SequenceNumber", sequenceNumber);
-    command.Parameters.AddWithValue("@Envelope", envelopeJson);
-    await command.ExecuteNonQueryAsync();
-  }
-
-  private async Task<long> _countRowsAsync(Guid streamId) {
-    await using var command = _testBase.Connection.CreateCommand();
-    command.CommandText = "SELECT COUNT(*) FROM wh_event_store WHERE stream_id = @StreamId";
-    command.Parameters.AddWithValue("@StreamId", streamId.ToString());
-    var result = await command.ExecuteScalarAsync();
-    return (long)result!;
-  }
-
   private sealed class TestFixture : DapperTestBase;
-
-  /// <summary>
-  /// A type deliberately absent from every JsonSerializerContext in the resolver chain.
-  /// Used to verify ReadPolymorphicAsync behavior for unregistered event types.
-  /// </summary>
-  private sealed class UnregisteredEventType;
 
   /// <summary>
   /// The SQLite store with a simulated concurrent writer: its event-store INSERT runs twice in one command, so the first

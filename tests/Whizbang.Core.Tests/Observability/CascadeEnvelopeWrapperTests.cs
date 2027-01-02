@@ -52,6 +52,17 @@ public class CascadeEnvelopeWrapperTests {
     await Assert.That(wrapper.DispatchContext.Source).IsEqualTo(MessageSource.Inbox);
   }
 
+  /// <summary>#3372: the version a payload was written as describes the payload, which the wrapper doesn't change.</summary>
+  [Test]
+  public async Task Contract_DelegatesToInnerAsync() {
+    var contract = new MessageContractStamp { Key = "orders/placed", Version = 3 };
+    var inner = _makeInner();
+    inner.Contract = contract;
+
+    await Assert.That(new CascadeEnvelopeWrapper(inner).Contract).IsSameReferenceAs(contract);
+    await Assert.That(new CascadeEnvelopeWrapper(_makeInner()).Contract).IsNull();
+  }
+
   [Test]
   public async Task Version_DelegatesToInnerAsync() {
     var inner = _makeInner();

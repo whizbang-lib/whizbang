@@ -42,8 +42,8 @@ static IEnumerable<object> _messages(Guid id) => [
   new RequiredFieldAdded { OrderId = id, Region = "north" },
   new RequiredFieldRemoved { OrderId = id },
   new FieldRenamed { OrderId = id, BuyerName = "Ada" },
-  new FieldTypeChanged { OrderId = id, Quantity = "12" },
-  new FieldWidened { OrderId = id, Amount = 1.5m },
+  new FieldTypeChanged { OrderId = id, Quantity = 12, QuantityText = "12" },
+  new FieldWidened { OrderId = id, Amount = 2, ExactAmount = 1.5m },
   new EnumMemberAdded { OrderId = id, Status = OrderStatus.Held },
   new NestedFieldRenamed { OrderId = id, ShipTo = new Address { Street = "Main", Unit = "4B" } },
   new DerivedTypeAdded { OrderId = id, Payment = new TransferPayment { Reference = "T1" } },
@@ -67,12 +67,13 @@ static IEnumerable<object> _messages(Guid id) => [
 
 static void _send(string dir, object message) {
   var options = JsonContextRegistry.CreateCombinedOptions();
-  var envelope = new MessageEnvelope<JsonElement> {
+  // Written by what every sender writes with, which says the version and the names a field had.
+  var envelope = new EnvelopeSerializer(options).SerializeEnvelope(new MessageEnvelope<object> {
     MessageId = new MessageId(TrackedGuid.New()),
-    Payload = JsonSerializer.SerializeToElement(message, options.GetTypeInfo(message.GetType())),
+    Payload = message,
     Hops = [new MessageHop { Type = HopType.Current, Timestamp = new DateTimeOffset(2026, 1, 1, 0, 0, 0, TimeSpan.Zero), ServiceInstance = ServiceInstanceInfo.Unknown }],
     DispatchContext = new MessageDispatchContext { Mode = Whizbang.Core.Dispatch.DispatchModes.Outbox, Source = MessageSource.Outbox },
-  };
+  }).JsonEnvelope;
   var name = message.GetType().Name;
   File.WriteAllBytes(Path.Combine(dir, name + ".json"), JsonSerializer.SerializeToUtf8Bytes(envelope, options.GetTypeInfo(envelope.GetType())));
 #pragma warning disable RS0030 // versioned on purpose: the envelope type name a sender puts on the wire, as EnvelopeSerializer writes it
@@ -130,6 +131,8 @@ static async Task<JsonObject> _receiveOneAsync(
     payload = receiver.Provider.GetRequiredService<ILifecycleMessageDeserializer>().DeserializeFromJsonElement(row.Envelope.Payload, row.MessageType);
   } catch (InvalidOperationException refusal) {
     result["refused"] = refusal.Message;
+    // Held until a build that has the version starts, rather than for an operator.
+    result["waits"] = MessageContracts.Registered.IsLaterThanThisBuilds(row.MessageType, row.Envelope.Contract);
     return result;
   }
   var typed = row.Envelope.ReconstructWithPayload(payload);

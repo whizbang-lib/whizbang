@@ -1,0 +1,25 @@
+{
+  "format": 1,
+  "message": "Whizbang.Core.Messaging.IntegrityDivergenceDetected",
+  "version": 1,
+  "type": "Whizbang.Core.Messaging.IntegrityDivergenceDetected",
+  "pinnedId": "f8a3c6e1-9d47-4b28-a5c1-3e7b0d9f2a64",
+  "kind": "event",
+  "reasons": [],
+  "attributes": [
+    "Whizbang.Core.Messaging.SystemControlTag(Tag = \"sys-control\", Properties = new string[] {  })"
+  ],
+  "fields": [
+    { "name": "AuditedStreamId", "type": "guid", "required": true },
+    { "name": "AutoRepairRequested", "type": "bool" },
+    { "name": "EventType", "type": "string", "required": true },
+    { "name": "LocalCount", "type": "int", "required": true },
+    { "name": "OriginCount", "type": "int", "required": true },
+    { "name": "OriginServiceId", "type": "guid", "required": true },
+    { "name": "OriginServiceName", "type": "string", "required": true },
+    { "name": "ReportStreamId", "type": "guid", "required": true, "streamId": true },
+    { "name": "TenantScope", "type": "string", "nullable": true }
+  ],
+  "types": [],
+  "hash": "1fc4f97125e2684d24a23a83944d2a2e0e867689335dd779ff46039b72597ee7"
+}

@@ -1,0 +1,32 @@
+{
+  "format": 1,
+  "message": "Whizbang.Core.OperatingMode.Fleet.EnvironmentRestoreDetected",
+  "version": 1,
+  "type": "Whizbang.Core.OperatingMode.Fleet.EnvironmentRestoreDetected",
+  "pinnedId": "c3e56b28-7a91-4f0d-9d4e-0b8a2f71c6e5",
+  "kind": "event",
+  "reasons": [],
+  "fields": [
+    { "name": "Current", "type": "string", "required": true },
+    { "name": "Instance", "type": "guid", "required": true },
+    { "name": "OccurredAt", "type": "datetimeoffset", "required": true },
+    { "name": "Outcome", "type": "{Whizbang.Core.OperatingMode.EnvironmentFenceVerdict}", "required": true },
+    { "name": "Recorded", "type": "string", "required": true },
+    { "name": "RecordedBindingId", "type": "guid", "required": true },
+    { "name": "Service", "type": "string", "required": true },
+    { "name": "StreamId", "type": "guid", "required": true, "streamId": true }
+  ],
+  "types": [
+    {
+      "name": "Whizbang.Core.OperatingMode.EnvironmentFenceVerdict",
+      "kind": "enum",
+      "members": [
+        "Bound=0",
+        "ForeignBroker=3",
+        "Match=1",
+        "RestoredCopy=2"
+      ]
+    }
+  ],
+  "hash": "2b45380790167aa634cfa8f817162cb72aa1113cf4231f50a41ce5d0aaaa19ef"
+}

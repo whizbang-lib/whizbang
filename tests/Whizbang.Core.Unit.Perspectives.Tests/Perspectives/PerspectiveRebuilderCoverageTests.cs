@@ -233,7 +233,7 @@ public class PerspectiveRebuilderCoverageTests {
     // The stream holds ONLY the legacy event type — absent widening, the scope query (which
     // filters on the perspective's own subscribed types) would never select this stream at all.
     var eventStoreQuery = new TypedFakeEventStoreQuery(streamId, legacyEventTypeName);
-    var pipeline = new EventUpcasterPipeline([new TypeChangeUpcaster()]);
+    var pipeline = new MessageUpcasterPipeline([new TypeChangeUpcaster()]);
 
     var services = new ServiceCollection();
     services.AddSingleton<IPerspectiveRunnerRegistry>(registry);

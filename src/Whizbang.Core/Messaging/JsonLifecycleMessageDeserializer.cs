@@ -20,8 +20,13 @@ namespace Whizbang.Core.Messaging;
 /// <param name="jsonOptions">The host's JSON serializer options. Every read uses them with every registered
 /// context behind their resolver (see <c>JsonContextRegistry.WithCompleteChain</c>), so a host whose
 /// options chain only some contexts still reads what the transport stored. If null, the registry alone.</param>
+/// <param name="protectedPayloads">The keys protected payloads are read under, or null.</param>
+/// <param name="upcasters">The registered converters, or null: every message read here goes through them (#2837).</param>
 public sealed class JsonLifecycleMessageDeserializer(
-    JsonSerializerOptions? jsonOptions = null, DataProtection.ProtectedPayloadLeases? protectedPayloads = null) : ILifecycleMessageDeserializer {
+    JsonSerializerOptions? jsonOptions = null, DataProtection.ProtectedPayloadLeases? protectedPayloads = null,
+    MessageUpcasterPipeline? upcasters = null) : ILifecycleMessageDeserializer {
+  // Null without one, so a service that converts nothing pays one check.
+  private readonly MessageUpcasterPipeline? _upcasters = upcasters is { HasAny: true } ? upcasters : null;
   private readonly DataProtection.ProtectedPayloadLeases _protectedPayloads = protectedPayloads ?? DataProtection.ProtectedPayloadLeases.None;
   private readonly JsonSerializerOptions? _hostOptions = jsonOptions;
 
@@ -46,7 +51,7 @@ public sealed class JsonLifecycleMessageDeserializer(
     var messageTypeName = _extractMessageTypeFromEnvelopeType(envelopeTypeName);
 
     // Deserialize the JsonElement payload to the message type
-    return DeserializeFromJsonElement(envelope.Payload, messageTypeName);
+    return _deserialize(envelope.Payload, messageTypeName, envelope.Contract);
   }
 
   /// <inheritdoc />
@@ -97,7 +102,21 @@ public sealed class JsonLifecycleMessageDeserializer(
   }
 
   /// <inheritdoc />
-  public object DeserializeFromJsonElement(JsonElement jsonElement, string messageTypeName) {
+  public object DeserializeFromJsonElement(JsonElement jsonElement, string messageTypeName) => _deserialize(jsonElement, messageTypeName, contract: null);
+
+  /// <inheritdoc />
+  public object DeserializePayload(IMessageEnvelope<JsonElement> envelope, string messageTypeName) {
+    ArgumentNullException.ThrowIfNull(envelope);
+    return _deserialize(envelope.Payload, messageTypeName, envelope.Contract);
+  }
+
+  // Every stage's handlers get what is read here, so a message is converted here and nowhere after.
+  private object _deserialize(JsonElement jsonElement, string messageTypeName, MessageContractStamp? contract) {
+    var stored = _read(jsonElement, messageTypeName, contract);
+    return _upcasters?.ApplyToReceived(stored, contract) ?? stored;
+  }
+
+  private object _read(JsonElement jsonElement, string messageTypeName, MessageContractStamp? contract) {
     if (string.IsNullOrWhiteSpace(messageTypeName)) {
       throw new ArgumentException("Message type name cannot be null or whitespace.", nameof(messageTypeName));
     }
@@ -112,11 +131,16 @@ public sealed class JsonLifecycleMessageDeserializer(
     // Use JsonContextRegistry for AOT-safe type resolution (zero reflection), against the complete chain:
     // a stored row reads the way the transport read it inline, whatever the host registered, and a
     // discriminator a jsonb column moved out of first position is accepted (#938).
-    var jsonTypeInfo = JsonContextRegistry.GetTypeInfoByName(messageTypeName, JsonContextRegistry.WithCompleteChain(_hostOptions))
-      ?? throw new InvalidOperationException(
-        $"Failed to resolve message type '{messageTypeName}'. " +
-        "Ensure the assembly containing this type is loaded and registered via [ModuleInitializer]."
-      );
+    var options = JsonContextRegistry.WithCompleteChain(_hostOptions);
+    var jsonTypeInfo = StoredTypeResolver.TypeInfoOf(messageTypeName, options);
+    if (jsonTypeInfo is null) {
+      // Another service's message: read as the local type that represents it, when there is one (#3373).
+      return RepresentedMessageReader.Read(messageTypeName, jsonElement, contract, options, _protectedPayloads)
+        ?? throw new InvalidOperationException(
+          $"Failed to resolve message type '{messageTypeName}'. " +
+          "Ensure the assembly containing this type is loaded and registered via [ModuleInitializer]."
+        );
+    }
 
     // Deserialize the JsonElement to the target type
     try {

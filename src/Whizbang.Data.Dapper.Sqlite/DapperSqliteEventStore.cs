@@ -59,7 +59,10 @@ public class DapperSqliteEventStore(
         // Serialize envelope (AOT-compatible via WhizbangJsonContext in resolver chain)
         var envelopeType = typeof(MessageEnvelope<TMessage>);
         var typeInfo = JsonOptions.GetTypeInfo(envelopeType);
-        var json = JsonSerializer.Serialize(envelope, typeInfo);
+        string json;
+        using (Whizbang.Core.Serialization.FormerNameWriting.ForPayload()) {
+          json = JsonSerializer.Serialize(envelope, typeInfo);
+        }
 
         // Try to insert with sequence number
         await using var statement = CreateStatement(connection, GetAppendSql())
@@ -157,60 +160,6 @@ public class DapperSqliteEventStore(
   }
 
   /// <summary>
-  /// Reads events from a stream polymorphically, deserializing each event to its concrete type.
-  /// NOTE: SQLite stores full envelope JSON, so we deserialize the JSON directly.
-  /// This implementation is not AOT-compatible and is intended for testing only.
-  /// </summary>
-  public override async IAsyncEnumerable<MessageEnvelope<IEvent>> ReadPolymorphicAsync(
-    Guid streamId,
-    Guid? fromEventId,
-    IReadOnlyList<Type> eventTypes,
-    [EnumeratorCancellation] CancellationToken cancellationToken = default) {
-
-    using var connection = await ConnectionFactory.CreateConnectionAsync(cancellationToken);
-    EnsureConnectionOpen(connection);
-
-    // NOTE: SQLite doesn't have built-in UUID comparison, so we filter in C# after deserialization
-    var rows = await _readStreamAsync(connection, streamId, cancellationToken);
-
-    // Deserialize all rows first to avoid yield in try-catch. #2801: the rows after the starting event's place in the
-    // stream, never after its id.
-    var results = new List<MessageEnvelope<IEvent>>();
-
-    foreach (var row in AfterInStream([.. rows], _idOf, fromEventId)) {
-      var envelope = _tryDeserializeRow(row.Envelope, eventTypes);
-      if (envelope != null) {
-        results.Add(envelope);
-      }
-    }
-
-    foreach (var result in results) {
-      yield return result;
-    }
-  }
-
-  /// <summary>
-  /// Attempts to deserialize a row's envelope JSON into a polymorphic MessageEnvelope&lt;IEvent&gt;.
-  /// Returns null if the row should be skipped (filtered by fromEventId or no matching type).
-  /// </summary>
-  private MessageEnvelope<IEvent>? _tryDeserializeRow(string envelopeJson, IReadOnlyList<Type> eventTypes) {
-    using var doc = JsonDocument.Parse(envelopeJson);
-    var root = doc.RootElement;
-
-    if (!_tryExtractMessageId(root, out var messageIdProp, out _)) {
-      return null;
-    }
-
-    return _tryMatchEventType(root, eventTypes, messageIdProp);
-  }
-
-  /// <summary>A row's event id, or <see cref="Guid.Empty"/> when its envelope names none.</summary>
-  private static Guid _idOf(EnvelopeRow row) {
-    using var doc = JsonDocument.Parse(row.Envelope);
-    return _tryExtractMessageId(doc.RootElement, out _, out var id) ? id : Guid.Empty;
-  }
-
-  /// <summary>
   /// The items after <paramref name="fromEventId"/>'s place among them, in the order given (the order the stream was
   /// written in), never after its id (#2801): an id is identity, and ids derived inside one cascade sort by a hash. An
   /// anchor they do not hold has no place among them, so for one the items after its id are kept, the order it always had.
@@ -230,113 +179,30 @@ public class DapperSqliteEventStore(
   }
 
   /// <summary>
-  /// Extracts the MessageId property and its Guid value from the root JSON element.
+  /// Refused: this store keeps an event's envelope and no type name, so it can't tell which of several types an event is, and
+  /// guessing by shape reads one type's events as another's.
   /// </summary>
-  private static bool _tryExtractMessageId(JsonElement root, out JsonElement messageIdProp, out Guid messageIdGuid) {
-    messageIdGuid = Guid.Empty;
-    if (!root.TryGetProperty("MessageId", out messageIdProp)) {
-      return false;
-    }
+  /// <param name="streamId">The stream.</param>
+  /// <param name="fromEventId">The event to read after, or null.</param>
+  /// <param name="eventTypes">The types asked for.</param>
+  /// <param name="cancellationToken">Not used.</param>
+  /// <exception cref="NotSupportedException">Always.</exception>
+  /// <tests>tests/Whizbang.Data.Tests/DapperSqliteEventStorePolymorphicTests.cs:AReadOfSeveralTypes_IsRefused_WithWhatToDoInsteadAsync</tests>
+  public override IAsyncEnumerable<MessageEnvelope<IEvent>> ReadPolymorphicAsync(
+      Guid streamId, Guid? fromEventId, IReadOnlyList<Type> eventTypes, CancellationToken cancellationToken = default) =>
+    throw _refused();
 
-    messageIdGuid = messageIdProp.GetProperty("Value").GetGuid();
-    return true;
-  }
+  /// <inheritdoc cref="ReadPolymorphicAsync"/>
+  public override List<MessageEnvelope<IEvent>> DeserializeStreamEvents(IReadOnlyList<StreamEventData> streamEvents, IReadOnlyList<Type> eventTypes) =>
+    throw _refused();
 
-  /// <summary>
-  /// Iterates event types and returns the first successful deserialization as a polymorphic envelope.
-  /// </summary>
-  private MessageEnvelope<IEvent>? _tryMatchEventType(JsonElement root, IReadOnlyList<Type> eventTypes, JsonElement messageIdProp) {
-    foreach (var eventType in eventTypes) {
-      // TryGetTypeInfo, not GetTypeInfo. GetTypeInfo THROWS NotSupportedException for a type the
-      // resolver chain does not know -- it never returns null -- so the null check this guard used
-      // to perform could not fire, and a caller listing one unregistered candidate type crashed
-      // the entire read instead of having that candidate skipped. Skipping is the whole contract
-      // of a polymorphic union: the caller offers several shapes and the store picks the one that
-      // fits, so one unknown shape must cost that shape, not the stream.
-      if (!JsonOptions.TryGetTypeInfo(eventType, out var typeInfo)) {
-        continue;
-      }
+  // Both reads between two events come through here.
+  /// <inheritdoc/>
+  protected override string GetEventsBetweenSql() => throw _refused();
 
-      var envelope = _tryDeserializeAsEventType(root, typeInfo, messageIdProp);
-      if (envelope != null) {
-        return envelope;
-      }
-    }
-
-    return null;
-  }
-
-  /// <summary>
-  /// Tries to deserialize the payload as the given event type and reconstruct the envelope.
-  /// Returns null if the payload doesn't match the event type.
-  /// </summary>
-  private MessageEnvelope<IEvent>? _tryDeserializeAsEventType(
-    JsonElement root,
-    System.Text.Json.Serialization.Metadata.JsonTypeInfo typeInfo,
-    JsonElement messageIdProp) {
-
-    var eventPayload = _tryDeserializePayload(root, typeInfo);
-    if (eventPayload == null) {
-      return null;
-    }
-
-    var messageId = _tryDeserializeMessageId(messageIdProp);
-    if (messageId == null) {
-      return null;
-    }
-
-    return new MessageEnvelope<IEvent> {
-      MessageId = messageId.Value,
-      Payload = eventPayload,
-      Hops = _deserializeHops(root),
-      DispatchContext = new MessageDispatchContext { Mode = DispatchModes.Outbox, Source = MessageSource.Local }
-    };
-  }
-
-  /// <summary>
-  /// Deserializes the Payload property as the given event type. Returns null if not an IEvent.
-  /// </summary>
-  private static IEvent? _tryDeserializePayload(
-    JsonElement root,
-    System.Text.Json.Serialization.Metadata.JsonTypeInfo typeInfo) {
-
-    if (!root.TryGetProperty("Payload", out var payloadProp)) {
-      return null;
-    }
-
-    return JsonSerializer.Deserialize(payloadProp.GetRawText(), typeInfo) as IEvent;
-  }
-
-  /// <summary>
-  /// Deserializes the MessageId from its JSON element. Returns null on failure.
-  /// </summary>
-  private MessageId? _tryDeserializeMessageId(JsonElement messageIdProp) {
-    // See _tryMatchEventType: GetTypeInfo throws rather than returning null, so this guard was
-    // unreachable and a resolver gap for MessageId surfaced as an exception out of the read.
-    if (!JsonOptions.TryGetTypeInfo(typeof(MessageId), out var messageIdTypeInfo)) {
-      return null;
-    }
-
-    return JsonSerializer.Deserialize(messageIdProp.GetRawText(), messageIdTypeInfo) as MessageId?;
-  }
-
-  /// <summary>
-  /// Deserializes the Hops array from the root element, returning an empty list if absent.
-  /// </summary>
-  private List<MessageHop> _deserializeHops(JsonElement root) {
-    if (!root.TryGetProperty("Hops", out var hopsProp)) {
-      return [];
-    }
-
-    // Hops are diagnostic trace metadata, not authoritative event data, so a resolver gap here
-    // must cost the trace and not the event. GetTypeInfo threw instead of returning null, which
-    // meant one unregistered hop shape took down delivery of the event carrying it.
-    if (!JsonOptions.TryGetTypeInfo(typeof(List<MessageHop>), out var hopsTypeInfo)) {
-      return [];
-    }
-
-    return JsonSerializer.Deserialize(hopsProp.GetRawText(), hopsTypeInfo) as List<MessageHop> ?? [];
-  }
+  private static NotSupportedException _refused() => new(
+    "The SQLite event store keeps no type name with an event, so it can't read a stream by several event types or between two events. "
+    + "Read one type with ReadAsync<T>, or use a PostgreSQL event store (Whizbang.Data.EFCore.Postgres or Whizbang.Data.Dapper.Postgres).");
 
   private static bool _isUniqueConstraintViolation(Exception ex) {
     // Check for SQLite UNIQUE constraint violation
@@ -379,10 +245,6 @@ public class DapperSqliteEventStore(
     SELECT COALESCE(MAX(sequence_number), -1)
     FROM wh_event_store
     WHERE stream_id = @StreamId";
-
-  protected override string GetEventsBetweenSql() {
-    throw new NotImplementedException();
-  }
 
   /// <summary>Every row of a stream, in the order it was written.</summary>
   private async Task<List<EnvelopeRow>> _readStreamAsync(IDbConnection connection, Guid streamId, CancellationToken cancellationToken) {

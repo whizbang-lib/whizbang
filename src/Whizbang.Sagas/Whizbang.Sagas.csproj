@@ -1,6 +1,8 @@
 <Project Sdk="Microsoft.NET.Sdk">
 
   <PropertyGroup>
+    <!-- These messages reach services on other versions of this package, so each change to one needs a new version (#3372). -->
+    <WhizbangContractLocks>true</WhizbangContractLocks>
     <IsPackable>true</IsPackable>
     <Description>Multi-stream saga coordination on Whizbang.Core: BaseSagaModel, SagaItemModel, per-item stream routing, completion reconciliation, and SagaCompletionGuard backed by IDispatcher.PublishOnceAsync. Pair with Whizbang.Sagas.Generators for the [Saga&lt;TBase&gt;("Name")] attribute and zero-boilerplate event generation.</Description>
     <!-- The README package table groups by these (scripts/Update-ReadmeStats.ps1). -->

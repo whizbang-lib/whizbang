@@ -31,9 +31,9 @@ namespace Whizbang.Core.Messaging;
 /// </para>
 /// </remarks>
 /// <docs>fundamentals/events/event-upcasting</docs>
-/// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/EventUpcasterPipelineTests.cs</tests>
-/// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/EventUpcasterPipelineTests.cs:Apply_WithMatchingUpcaster_TransformsEventAsync</tests>
-/// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/EventUpcasterPipelineTests.cs:Apply_ChainsUpcastersInRegistrationOrder_V1ToV3Async</tests>
+/// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/MessageUpcasterPipelineTests.cs</tests>
+/// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/MessageUpcasterPipelineTests.cs:Apply_WithMatchingUpcaster_TransformsEventAsync</tests>
+/// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/MessageUpcasterPipelineTests.cs:Apply_ChainsUpcastersInRegistrationOrder_V1ToV3Async</tests>
 /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/EventUpcasterRegistrationTests.cs:AddEventUpcaster_RegistersAsSingletonAsync</tests>
 public interface IEventUpcaster {
   /// <summary>
@@ -42,6 +42,26 @@ public interface IEventUpcaster {
   /// </summary>
   /// <param name="storedEvent">The freshly deserialized event (possibly already transformed by an earlier upcaster).</param>
   bool CanUpcast(IEvent storedEvent);
+
+  /// <summary>
+  /// <see cref="CanUpcast(IEvent)"/> for an upcaster that has to know which version of its message the event was written as
+  /// (#3372): one class can hold several. Override this one and ignore the other; the pipeline asks only this.
+  /// </summary>
+  /// <param name="storedEvent">The event, possibly already transformed by an earlier upcaster.</param>
+  /// <param name="contract">
+  /// The version it was written as, or the one an earlier upcaster made of it. <b>Null means not known, and never version 1</b>:
+  /// a message at version 1 says nothing, and neither does one a service with an older library stored. Without a version,
+  /// answer true only when the event's own members show what it is.
+  /// </param>
+  bool CanUpcast(IEvent storedEvent, Whizbang.Core.Observability.MessageContractStamp? contract) => CanUpcast(storedEvent);
+
+  /// <summary>
+  /// Whether a handler of the type this upcaster replaces still runs for an event it converted, given the event as it was
+  /// (#2837). Without an override none does: only what the upcaster made is handled. A perspective never sees both.
+  /// </summary>
+  /// <param name="receptorType">The handler's class.</param>
+  /// <returns><see langword="true"/> to run it, beside the handlers of the new type.</returns>
+  bool AlsoDeliverOriginalTo(Type receptorType) => false;
 
   /// <summary>
   /// The stored event types this upcaster consumes as <b>input</b> that are NOT otherwise part of a

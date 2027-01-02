@@ -204,6 +204,7 @@ public sealed partial class BodyOffloadPostSerializeHook(
       DispatchContext = original.DispatchContext,
       MessageId = original.MessageId,
       Payload = payload,
+      Contract = original.Contract,   // #3372: the claim stands in for a body written as this version
       Hops = original.Hops,
       ReceptorInvocations = original.ReceptorInvocations,
       SourceServiceId = original.SourceServiceId,

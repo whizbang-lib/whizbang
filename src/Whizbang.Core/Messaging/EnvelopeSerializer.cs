@@ -85,7 +85,7 @@ public sealed class EnvelopeSerializer(JsonSerializerOptions? jsonOptions = null
     }
 
     return new SerializedEnvelope(
-      JsonEnvelope: ToStorageForm(envelope, payloadJson),
+      JsonEnvelope: ToStorageForm(envelope, payloadJson, MessageContracts.Registered.StampOf(payload)),
       EnvelopeType: envelopeTypeName,
       MessageType: messageTypeName
     );
@@ -96,7 +96,15 @@ public sealed class EnvelopeSerializer(JsonSerializerOptions? jsonOptions = null
   /// payload just serialized, or the one its sender wrote (#3389). Everything else is copied, in this one place.
   /// </summary>
   internal static MessageEnvelope<JsonElement> ToStorageForm(IMessageEnvelope envelope, JsonElement payloadJson) =>
+    ToStorageForm(envelope, payloadJson, envelope.Contract);
+
+  /// <summary>
+  /// <see cref="ToStorageForm(IMessageEnvelope, JsonElement)"/>, with what <paramref name="payloadJson"/> was written as (#3372):
+  /// this service's version of a payload it serialized, and the sender's, which may be unknown, for one it kept.
+  /// </summary>
+  internal static MessageEnvelope<JsonElement> ToStorageForm(IMessageEnvelope envelope, JsonElement payloadJson, MessageContractStamp? contract) =>
     new() {
+      Contract = contract,
       MessageId = envelope.MessageId,
       Payload = payloadJson,
       Hops = envelope.CopyHops(),
@@ -143,12 +151,16 @@ public sealed class EnvelopeSerializer(JsonSerializerOptions? jsonOptions = null
 
     var jsonElement = jsonEnvelope.Payload;
 
-    // Use JsonContextRegistry for AOT-safe type resolution (zero reflection)
-    var jsonTypeInfo = Serialization.JsonContextRegistry.GetTypeInfoByName(messageTypeName, _jsonOptions())
-      ?? throw new InvalidOperationException(
-        $"Failed to resolve message type '{messageTypeName}'. " +
-        "Ensure the assembly containing this type is loaded and registered via [ModuleInitializer]."
-      );
+    // AOT-safe type resolution (zero reflection)
+    var jsonTypeInfo = StoredTypeResolver.TypeInfoOf(messageTypeName, _jsonOptions());
+    if (jsonTypeInfo is null) {
+      // Another service's message: read as the local type that represents it, when there is one (#3373).
+      return RepresentedMessageReader.Read(messageTypeName, jsonElement, jsonEnvelope.Contract, _jsonOptions(), _protectedPayloads)
+        ?? throw new InvalidOperationException(
+          $"Failed to resolve message type '{messageTypeName}'. " +
+          "Ensure the assembly containing this type is loaded and registered via [ModuleInitializer]."
+        );
+    }
 
     using var keys = _protectedPayloads.EnterForRead(jsonTypeInfo.Type, jsonElement);
     var message = jsonElement.Deserialize(jsonTypeInfo)

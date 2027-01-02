@@ -979,6 +979,414 @@ public static class DiagnosticDescriptors {
       customTags: WellKnownDiagnosticTags.CompilationEnd
   );
 
+  // ==========================================================================
+  // WHIZ210-229: Message contract locking
+  // ==========================================================================
+
+  /// <summary>
+  /// WHIZ210: Error: message changed without a new message contract version (#3372).
+  /// </summary>
+  /// <docs>operations/diagnostics/whiz210</docs>
+  /// <tests>tests/Whizbang.Generators.Tests/Analyzers/MessageContractAnalyzerTests.cs</tests>
+  public static readonly DiagnosticDescriptor MessageContractChanged = new(
+      id: "WHIZ210",
+      title: "Message Changed Without a New Message Contract Version",
+      messageFormat: "'{0}' changed since version {1} of message '{2}' was locked: {3}. Give the change a new version that says why, with [InVersions] on the member or [SchemaVersion] on the type, then run 'whizbang contracts lock --new' or 'dotnet build -p:WhizbangLockContracts=new'. If version {1} was never released, 'whizbang contracts lock --update' or 'dotnet build -p:WhizbangLockContracts=update' rewrites it instead.",
+      category: CATEGORY,
+      defaultSeverity: DiagnosticSeverity.Error,
+      isEnabledByDefault: true,
+      description: "Services on other versions and events already stored depend on the shape a version was locked with. A change under the same version number leaves them no way to tell the two shapes apart.",
+      customTags: WellKnownDiagnosticTags.CompilationEnd
+  );
+
+  /// <summary>
+  /// WHIZ211: Error: message contract version not locked (#3372).
+  /// </summary>
+  /// <docs>operations/diagnostics/whiz211</docs>
+  /// <tests>tests/Whizbang.Generators.Tests/Analyzers/MessageContractAnalyzerTests.cs</tests>
+  public static readonly DiagnosticDescriptor MessageContractVersionNotLocked = new(
+      id: "WHIZ211",
+      title: "Message Contract Version Not Locked",
+      messageFormat: "'{0}' is version {1} of message '{2}', which is not locked. Run 'whizbang contracts lock --new' or 'dotnet build -p:WhizbangLockContracts=new', and commit the file it writes.",
+      category: CATEGORY,
+      defaultSeverity: DiagnosticSeverity.Error,
+      isEnabledByDefault: true,
+      description: "The message contract lock is the record every later change is compared with, so a version isn't complete until its lock is committed.",
+      customTags: WellKnownDiagnosticTags.CompilationEnd
+  );
+
+  /// <summary>
+  /// WHIZ212: Error: messages have no message contract locks (#3372).
+  /// </summary>
+  /// <docs>operations/diagnostics/whiz212</docs>
+  /// <tests>tests/Whizbang.Generators.Tests/Analyzers/MessageContractAnalyzerTests.cs</tests>
+  public static readonly DiagnosticDescriptor MessageContractsNeverLocked = new(
+      id: "WHIZ212",
+      title: "Messages Have No Message Contract Locks",
+      messageFormat: "This project declares {0} message(s) and no message contract locks. Run 'whizbang contracts lock --new' or 'dotnet build -p:WhizbangLockContracts=new' once, and commit .whizbang/contracts. To leave the project out of message contract locking, set WhizbangContractLocks to false.",
+      category: CATEGORY,
+      defaultSeverity: DiagnosticSeverity.Error,
+      isEnabledByDefault: true,
+      description: "The first lock records every message as it is now. From then on a change to a message needs a new version.",
+      customTags: WellKnownDiagnosticTags.CompilationEnd
+  );
+
+  /// <summary>
+  /// WHIZ213: Error: message contract version out of order (#3372).
+  /// </summary>
+  /// <docs>operations/diagnostics/whiz213</docs>
+  /// <tests>tests/Whizbang.Generators.Tests/Analyzers/MessageContractAnalyzerTests.cs</tests>
+  public static readonly DiagnosticDescriptor MessageContractVersionSkipped = new(
+      id: "WHIZ213",
+      title: "Message Contract Version Out of Order",
+      messageFormat: "'{0}' is version {1} of message '{2}', but the next version is {3}. Versions go up by one, so a reader knows it has every step between two of them.",
+      category: CATEGORY,
+      defaultSeverity: DiagnosticSeverity.Error,
+      isEnabledByDefault: true,
+      description: "A version that was skipped, or that is lower than the latest one locked, leaves a gap no converter can cross.",
+      customTags: WellKnownDiagnosticTags.CompilationEnd
+  );
+
+  /// <summary>
+  /// WHIZ214: Error: message contract version needs a reason (#3372).
+  /// </summary>
+  /// <docs>operations/diagnostics/whiz214</docs>
+  /// <tests>tests/Whizbang.Generators.Tests/Analyzers/MessageContractAnalyzerTests.cs</tests>
+  public static readonly DiagnosticDescriptor MessageContractReasonMissing = new(
+      id: "WHIZ214",
+      title: "Message Contract Version Needs a Reason",
+      messageFormat: "'{0}' is version {1} of message '{2}' and does not say why. Add Reason = \"...\" to its [SchemaVersion]. Set WhizbangRequireContractReason to false to turn this rule off.",
+      category: CATEGORY,
+      defaultSeverity: DiagnosticSeverity.Error,
+      isEnabledByDefault: true,
+      description: "The reason is copied into the message contract lock, where it tells the teams that read the message what the change was for.",
+      customTags: WellKnownDiagnosticTags.CompilationEnd
+  );
+
+  /// <summary>
+  /// WHIZ215: Error: message contract lock can't be used (#3372).
+  /// </summary>
+  /// <docs>operations/diagnostics/whiz215</docs>
+  /// <tests>tests/Whizbang.Generators.Tests/Analyzers/MessageContractAnalyzerTests.cs</tests>
+  public static readonly DiagnosticDescriptor MessageContractLockUnusable = new(
+      id: "WHIZ215",
+      title: "Message Contract Lock Can't Be Used",
+      messageFormat: "The message contract lock '{0}' can't be used: {1}",
+      category: CATEGORY,
+      defaultSeverity: DiagnosticSeverity.Error,
+      isEnabledByDefault: true,
+      description: "A lock that can't be read is never treated as one that isn't there, because that would let a changed message through.",
+      customTags: WellKnownDiagnosticTags.CompilationEnd
+  );
+
+  /// <summary>
+  /// WHIZ216: Error: message contract versions point at each other (#3372).
+  /// </summary>
+  /// <docs>operations/diagnostics/whiz216</docs>
+  /// <tests>tests/Whizbang.Generators.Tests/Analyzers/MessageContractAnalyzerTests.cs</tests>
+  public static readonly DiagnosticDescriptor MessageContractVersionLoop = new(
+      id: "WHIZ216",
+      title: "Message Contract Versions Point at Each Other",
+      messageFormat: "'{0}' names a type in [SchemaVersion(typeof(...))] that leads back to '{0}', so no type says which message this is. Let one of them give the message's name.",
+      category: CATEGORY,
+      defaultSeverity: DiagnosticSeverity.Error,
+      isEnabledByDefault: true,
+      description: "A type may point at an earlier version of its message, which may point at an earlier one still, but the last of them has to be the message itself.",
+      customTags: WellKnownDiagnosticTags.CompilationEnd
+  );
+
+  /// <summary>
+  /// WHIZ217: Error: two types are the same message contract version (#3372).
+  /// </summary>
+  /// <docs>operations/diagnostics/whiz217</docs>
+  /// <tests>tests/Whizbang.Generators.Tests/Analyzers/MessageContractAnalyzerTests.cs</tests>
+  public static readonly DiagnosticDescriptor MessageContractVersionClaimedTwice = new(
+      id: "WHIZ217",
+      title: "Two Types Are the Same Message Contract Version",
+      messageFormat: "'{0}' and '{1}' are both version {2} of message '{3}'. Give one of them the next version.",
+      category: CATEGORY,
+      defaultSeverity: DiagnosticSeverity.Error,
+      isEnabledByDefault: true,
+      description: "A message and version stand for one shape. With two types for it, which of them a stored message becomes would be chance.",
+      customTags: WellKnownDiagnosticTags.CompilationEnd
+  );
+
+  /// <summary>
+  /// WHIZ218: Error: two messages share a pinned id (#3372).
+  /// </summary>
+  /// <docs>operations/diagnostics/whiz218</docs>
+  /// <tests>tests/Whizbang.Generators.Tests/Analyzers/MessageContractAnalyzerTests.cs</tests>
+  public static readonly DiagnosticDescriptor MessagePinnedIdShared = new(
+      id: "WHIZ218",
+      title: "Two Messages Share a Pinned Id",
+      messageFormat: "'{0}' and '{1}' have the same [PinnedId]. Give the newer one an id of its own.",
+      category: CATEGORY,
+      defaultSeverity: DiagnosticSeverity.Error,
+      isEnabledByDefault: true,
+      description: "A pinned id says which message a type is after it was renamed. Two types with one id leave no way to tell which of them has the history.",
+      customTags: WellKnownDiagnosticTags.CompilationEnd
+  );
+
+  /// <summary>
+  /// WHIZ219: Error: locked message was given another name (#3372).
+  /// </summary>
+  /// <docs>operations/diagnostics/whiz219</docs>
+  /// <tests>tests/Whizbang.Generators.Tests/Analyzers/MessageContractAnalyzerTests.cs</tests>
+  public static readonly DiagnosticDescriptor MessageContractKeyChanged = new(
+      id: "WHIZ219",
+      title: "Locked Message Was Given Another Name",
+      messageFormat: "'{0}' is locked as message '{1}' and now gives another name. A message keeps the name it was first locked with: use [SchemaVersion(\"{1}\", ...)], or leave the name out.",
+      category: CATEGORY,
+      defaultSeverity: DiagnosticSeverity.Error,
+      isEnabledByDefault: true,
+      description: "The name is what other services and stored events know the message by. Under a new name it would be a different message with no history.",
+      customTags: WellKnownDiagnosticTags.CompilationEnd
+  );
+
+  /// <summary>
+  /// WHIZ220: Error: type has a locked message's name but not its pinned id (#3372).
+  /// </summary>
+  /// <docs>operations/diagnostics/whiz220</docs>
+  /// <tests>tests/Whizbang.Generators.Tests/Analyzers/MessageContractAnalyzerTests.cs</tests>
+  public static readonly DiagnosticDescriptor MessagePinnedIdDiffersFromLock = new(
+      id: "WHIZ220",
+      title: "Type Has a Locked Message's Name but Not Its Pinned Id",
+      messageFormat: "'{0}' has the name of locked message '{1}' but not its pinned id. If it is that message, restore its [PinnedId]. If it is a new one, give it a name of its own with [SchemaVersion(\"...\", 1)].",
+      category: CATEGORY,
+      defaultSeverity: DiagnosticSeverity.Error,
+      isEnabledByDefault: true,
+      description: "Events stored under the name belong to the locked message. A new message that took the name would be handed its history.",
+      customTags: WellKnownDiagnosticTags.CompilationEnd
+  );
+
+  /// <summary>
+  /// WHIZ221: Error: locked event has no type (#3372).
+  /// </summary>
+  /// <docs>operations/diagnostics/whiz221</docs>
+  /// <tests>tests/Whizbang.Generators.Tests/Analyzers/MessageContractAnalyzerTests.cs</tests>
+  public static readonly DiagnosticDescriptor MessageContractVersionGone = new(
+      id: "WHIZ221",
+      title: "Locked Event Has No Type",
+      messageFormat: "Version {1} of event '{2}' is locked as '{0}', and no type in this project is that version or a later one. Its stored events can't be read without one: restore the type, or record that it was removed with 'whizbang contracts remove {2} --reason \"...\"'.",
+      category: CATEGORY,
+      defaultSeverity: DiagnosticSeverity.Error,
+      isEnabledByDefault: true,
+      description: "Events are never deleted with the class that described them. As long as one may be stored, a type that can read it has to exist.",
+      customTags: WellKnownDiagnosticTags.CompilationEnd
+  );
+
+  /// <summary>
+  /// WHIZ222: Error: lock command has no mode (#3372).
+  /// </summary>
+  /// <docs>operations/diagnostics/whiz222</docs>
+  /// <tests>tests/Whizbang.Generators.Tests/Analyzers/MessageContractAnalyzerTests.cs</tests>
+  public static readonly DiagnosticDescriptor MessageContractLockModeUnknown = new(
+      id: "WHIZ222",
+      title: "Lock Command Has No Mode",
+      messageFormat: "WhizbangLockContracts is '{0}'. Set it to 'new' to lock each changed message as a new version, or to 'update' to rewrite versions that were never released.",
+      category: CATEGORY,
+      defaultSeverity: DiagnosticSeverity.Error,
+      isEnabledByDefault: true,
+      description: "Locking a change as a new version and rewriting an unreleased one leave different histories, so neither is assumed.",
+      customTags: WellKnownDiagnosticTags.CompilationEnd
+  );
+
+  /// <summary>
+  /// WHIZ223: Info: message contract lock to write (#3372).
+  /// </summary>
+  /// <docs>operations/diagnostics/whiz223</docs>
+  /// <tests>tests/Whizbang.Generators.Tests/Analyzers/MessageContractAnalyzerTests.cs</tests>
+  public static readonly DiagnosticDescriptor MessageContractLockContent = new(
+      id: "WHIZ223",
+      title: "Message Contract Lock To Write",
+      messageFormat: "Version {1} of message '{0}' is ready to lock",
+      category: CATEGORY,
+      defaultSeverity: DiagnosticSeverity.Info,
+      isEnabledByDefault: true,
+      description: "Reported only by a lock command. The build writes the file it carries.",
+      customTags: WellKnownDiagnosticTags.CompilationEnd
+  );
+
+  /// <summary>
+  /// WHIZ226: Error: member missing from some versions has no default (#3372).
+  /// </summary>
+  /// <docs>operations/diagnostics/whiz226</docs>
+  /// <tests>tests/Whizbang.Generators.Tests/Analyzers/MessageContractFieldVersionTests.cs</tests>
+  public static readonly DiagnosticDescriptor MessageMemberNotInEveryVersionNeedsDefault = new(
+      id: "WHIZ226",
+      title: "Member Missing From Some Versions Has No Default",
+      messageFormat: "'{0}.{1}' isn't in every version of its message, so documents without it have to be readable. Make it nullable or give it a default, and don't mark it required.",
+      category: CATEGORY,
+      defaultSeverity: DiagnosticSeverity.Error,
+      isEnabledByDefault: true,
+      description: "A version without the member is read into the same class. A required member would refuse it, and a reference with no default would be null where the class says it can't be.",
+      customTags: WellKnownDiagnosticTags.CompilationEnd
+  );
+
+  /// <summary>
+  /// WHIZ227: Error: member versions can't be right (#3372).
+  /// </summary>
+  /// <docs>operations/diagnostics/whiz227</docs>
+  /// <tests>tests/Whizbang.Generators.Tests/Analyzers/MessageContractFieldVersionTests.cs</tests>
+  public static readonly DiagnosticDescriptor MessageMemberVersionsInvalid = new(
+      id: "WHIZ227",
+      title: "Member Versions Can't Be Right",
+      messageFormat: "The versions given for '{0}.{1}' can't be right: {2}",
+      category: CATEGORY,
+      defaultSeverity: DiagnosticSeverity.Error,
+      isEnabledByDefault: true,
+      description: "Each [InVersions] on a member names versions from 1 up, in order, that no other one on the member names.",
+      customTags: WellKnownDiagnosticTags.CompilationEnd
+  );
+
+  /// <summary>
+  /// WHIZ228: Error: two members have one name (#3372, #3375).
+  /// </summary>
+  /// <docs>operations/diagnostics/whiz228</docs>
+  /// <tests>tests/Whizbang.Generators.Tests/Analyzers/MessageContractFieldVersionTests.cs</tests>
+  public static readonly DiagnosticDescriptor MessageMemberNameUsedTwice = new(
+      id: "WHIZ228",
+      title: "Two Members Have One Name",
+      messageFormat: "'{0}.{1}' is called '{2}' in version {3}, and '{0}.{4}' in version {5}. Nothing tells whose value an older message holds under it: give one of them another name.",
+      category: CATEGORY,
+      defaultSeverity: DiagnosticSeverity.Error,
+      isEnabledByDefault: true,
+      description: "A name belongs to one member for as long as the message exists. A message at version 1 doesn't say its version, so a name that changed hands would put an old value in the wrong member.",
+      customTags: WellKnownDiagnosticTags.CompilationEnd
+  );
+
+  /// <summary>
+  /// WHIZ229: Error: inversions outside a message (#3372).
+  /// </summary>
+  /// <docs>operations/diagnostics/whiz229</docs>
+  /// <tests>tests/Whizbang.Generators.Tests/Analyzers/MessageContractFieldVersionTests.cs</tests>
+  public static readonly DiagnosticDescriptor InVersionsOutsideMessage = new(
+      id: "WHIZ229",
+      title: "InVersions Outside a Message",
+      messageFormat: "[InVersions] on '{0}.{1}' has no effect: '{0}' is not a message, and its members are part of whichever message uses it. Version the message instead, and mark a renamed member [FormerName].",
+      category: CATEGORY,
+      defaultSeverity: DiagnosticSeverity.Error,
+      isEnabledByDefault: true,
+      description: "Versions belong to a message. A type used inside several messages would need a different version for each of them.",
+      customTags: WellKnownDiagnosticTags.CompilationEnd
+  );
+
+  /// <summary>
+  /// WHIZ234: Error: a member's former name can't be read (#3375).
+  /// </summary>
+  /// <docs>operations/diagnostics/whiz234</docs>
+  /// <tests>tests/Whizbang.Generators.Tests/Analyzers/MessageContractFieldVersionTests.cs</tests>
+  public static readonly DiagnosticDescriptor FormerNameUnreadable = new(
+      id: "WHIZ234",
+      title: "A Member's Former Name Can't Be Read",
+      messageFormat: "'{0}.{1}' can't be read from messages that call it '{2}': generated code can't set it once '{0}' is constructed. Give it a set accessor, or an init accessor in a class that isn't generic.",
+      category: CATEGORY,
+      defaultSeverity: DiagnosticSeverity.Error,
+      isEnabledByDefault: true,
+      description: "A message written before a member was renamed is read into it after construction. A member without a setter, or in a struct, would lose the value.",
+      customTags: WellKnownDiagnosticTags.CompilationEnd
+  );
+
+  /// <summary>
+  /// WHIZ235: Error: former name can't be right (#3375).
+  /// </summary>
+  /// <docs>operations/diagnostics/whiz235</docs>
+  /// <tests>tests/Whizbang.Generators.Tests/Analyzers/MessageContractFieldVersionTests.cs</tests>
+  public static readonly DiagnosticDescriptor FormerNameInvalid = new(
+      id: "WHIZ235",
+      title: "A Former Name Can't Be Right",
+      messageFormat: "[FormerName] on '{0}.{1}' can't be right: {2}",
+      category: CATEGORY,
+      defaultSeverity: DiagnosticSeverity.Error,
+      isEnabledByDefault: true,
+      description: "[FormerName] gives a member of a type messages carry a name it had before it was renamed. The name has to have been that member's alone. A message's own members use [InVersions].",
+      customTags: WellKnownDiagnosticTags.CompilationEnd
+  );
+
+  /// <summary>
+  /// WHIZ236: Error: removed event has a type (#3375).
+  /// </summary>
+  /// <docs>operations/diagnostics/whiz236</docs>
+  /// <tests>tests/Whizbang.Generators.Tests/Analyzers/MessageContractAnalyzerTests.cs</tests>
+  public static readonly DiagnosticDescriptor MessageContractRemovedButThere = new(
+      id: "WHIZ236",
+      title: "Removed Event Has a Type",
+      messageFormat: "Event '{0}' is recorded as removed ({1}), and a type in this project still is it. Delete the type, or take the record back with 'whizbang contracts restore {0}'.",
+      category: CATEGORY,
+      defaultSeverity: DiagnosticSeverity.Error,
+      isEnabledByDefault: true,
+      description: "A record that says an event was removed while its class is there would hide the class's later deletion.",
+      customTags: WellKnownDiagnosticTags.CompilationEnd
+  );
+
+  // ==========================================================================
+  // WHIZ230-233: Reading another service's message as a local type
+  // ==========================================================================
+
+  /// <summary>
+  /// WHIZ230: Error: type can't represent a message (#3373).
+  /// </summary>
+  /// <docs>operations/diagnostics/whiz230</docs>
+  /// <tests>tests/Whizbang.Generators.Tests/Analyzers/RepresentsMessageAnalyzerTests.cs</tests>
+  public static readonly DiagnosticDescriptor RepresentsMessageInvalid = new(
+      id: "WHIZ230",
+      title: "Type Can't Represent a Message",
+      messageFormat: "'{0}' can't represent a message: {1}",
+      category: CATEGORY,
+      defaultSeverity: DiagnosticSeverity.Error,
+      isEnabledByDefault: true,
+      description: "A type that stands for another service's message is read in its place, so it has to be a message that can be created, and only that.",
+      customTags: WellKnownDiagnosticTags.CompilationEnd
+  );
+
+  /// <summary>
+  /// WHIZ231: Error: two types represent one message (#3373).
+  /// </summary>
+  /// <docs>operations/diagnostics/whiz231</docs>
+  /// <tests>tests/Whizbang.Generators.Tests/Analyzers/RepresentsMessageAnalyzerTests.cs</tests>
+  public static readonly DiagnosticDescriptor RepresentsMessageTwice = new(
+      id: "WHIZ231",
+      title: "Two Types Represent One Message",
+      messageFormat: "'{0}' and '{1}' both represent {2} of message '{3}'. Keep one of them, or give them different versions.",
+      category: CATEGORY,
+      defaultSeverity: DiagnosticSeverity.Error,
+      isEnabledByDefault: true,
+      description: "One message is read as one type. With two that claim it, which one would be chance.",
+      customTags: WellKnownDiagnosticTags.CompilationEnd
+  );
+
+  /// <summary>
+  /// WHIZ232: Warning: represented message is here already (#3373).
+  /// </summary>
+  /// <docs>operations/diagnostics/whiz232</docs>
+  /// <tests>tests/Whizbang.Generators.Tests/Analyzers/RepresentsMessageAnalyzerTests.cs</tests>
+  public static readonly DiagnosticDescriptor RepresentedMessageIsHere = new(
+      id: "WHIZ232",
+      title: "Represented Message Is Here Already",
+      messageFormat: "'{0}' represents message '{1}', and this project can use the real type '{2}'. The real type is always the one used, so '{0}' is never read.",
+      category: CATEGORY,
+      defaultSeverity: DiagnosticSeverity.Warning,
+      isEnabledByDefault: true,
+      description: "A type that stands for a message is for a service without the sender's code. Handle the real type, or drop the reference to it.",
+      customTags: WellKnownDiagnosticTags.CompilationEnd
+  );
+
+  /// <summary>
+  /// WHIZ233: Error: type can't read the message it represents (#3373).
+  /// </summary>
+  /// <docs>operations/diagnostics/whiz233</docs>
+  /// <tests>tests/Whizbang.Generators.Tests/Analyzers/RepresentsMessageAnalyzerTests.cs</tests>
+  public static readonly DiagnosticDescriptor RepresentationIncompatible = new(
+      id: "WHIZ233",
+      title: "Type Can't Read the Message It Represents",
+      messageFormat: "'{0}' can't read message '{1}': {2}",
+      category: CATEGORY,
+      defaultSeverity: DiagnosticSeverity.Error,
+      isEnabledByDefault: true,
+      description: "The sender's message contract lock says what the message holds. A member this type requires has to be in it, with a type this one can hold.",
+      customTags: WellKnownDiagnosticTags.CompilationEnd
+  );
+
   /// <summary>
   /// WHIZ118: Error: <c>DeriveFrom</c> is called on a strong id that has no pinned id (#2604).
   /// </summary>

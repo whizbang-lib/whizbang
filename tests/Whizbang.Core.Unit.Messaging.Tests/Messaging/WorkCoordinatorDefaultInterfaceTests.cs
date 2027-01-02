@@ -329,6 +329,34 @@ public class WorkCoordinatorDefaultInterfaceTests {
   }
 
   [Test]
+  public async Task RegisterRenamedConsumedTypesAsync_DefaultImplementation_RegistersNothingAsync() {
+    await _coordinator.RegisterRenamedConsumedTypesAsync(["New.Name"], areAskedFor: true);
+
+    await Assert.That(await _coordinator.GetConsumedTypeRegistrationsAsync()).IsEmpty();
+  }
+
+  /// <summary>A store that keeps no registry of consumed types has none to ask for again, and asking is no failure.</summary>
+  [Test]
+  public async Task RequeueConsumedTypeBackfillAsync_DefaultImplementation_RequeuesNothingAsync() {
+    var requeue = _coordinator.RequeueConsumedTypeBackfillAsync("Legacy.TypeA", DateTimeOffset.UnixEpoch);
+
+    await Assert.That(requeue.IsCompletedSuccessfully).IsTrue().Because("the default has nothing to wait for");
+    await requeue;
+    await Assert.That(await _coordinator.GetConsumedTypeRegistrationsAsync()).IsEmpty();
+  }
+
+  [Test]
+  public async Task RecordMessageContractsAsync_DefaultImplementation_RecordsNothingAsync() =>
+    await Assert.That(await _coordinator.RecordMessageContractsAsync(Guid.NewGuid(), "hash")).IsFalse();
+
+  [Test]
+  public async Task LearnedMessageNames_DefaultImplementation_KeepsNoneAsync() {
+    await _coordinator.KeepLearnedMessageNamesAsync([new LearnedMessageName("New.Name, App", "key", "Old.Name, App")]);
+
+    await Assert.That(await _coordinator.GetLearnedMessageNamesAsync()).IsEmpty();
+  }
+
+  [Test]
   public async Task SettleEmptyRewindAsync_DefaultImplementation_SettlesNothingAsync() {
     var settled = await _coordinator.SettleEmptyRewindAsync(new EmptyRewind(Guid.NewGuid(), "P", Guid.NewGuid(), [Guid.NewGuid()], Generation: 1));
 

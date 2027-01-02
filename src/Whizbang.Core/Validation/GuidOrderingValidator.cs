@@ -199,7 +199,7 @@ public partial class GuidOrderingValidator(WhizbangOptions options, ILogger logg
     if (streamId.Version == 7 || streamId == Guid.Empty) {
       return;
     }
-    var streamIdType = Serialization.JsonContextRegistry.TryGetTypeByName(messageType, out var type)
+    var streamIdType = Messaging.StoredTypeResolver.TryResolve(messageType, out var type)
       ? Registry.StreamIdExtractorRegistry.GetStreamIdType(type)
       : null;
     ReportStreamId(streamId, streamIdType, messageType, entryPoint);

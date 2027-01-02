@@ -120,11 +120,13 @@ internal sealed class ConvergencePair : IAsyncDisposable {
   /// clock (<c>NOW()</c>), which no injected clock can move: those are zero, which on a cycle a day long is what the default
   /// gives (every such wait is shorter than a day). <paramref name="configure"/> runs last. With
   /// <paramref name="objectArchives"/>, each side archives to an object store of its own.
+  /// <paramref name="catalog"/> is the message-type catalog both services register.
   /// </summary>
   public static async Task<ConvergencePair> CreateAsync(
       string name, string consumerConnectionString, DbContextOptions<WorkCoordinationDbContext> consumerOptions,
       IReadOnlyList<string> consumedTypes, Action<StreamIntegrityOptions>? configure = null, bool objectArchives = false,
-      IReadOnlyList<Type>? declaredEphemeral = null, bool consumerKeepsOnlyConsumed = false) {
+      IReadOnlyList<Type>? declaredEphemeral = null, bool consumerKeepsOnlyConsumed = false,
+      Whizbang.Core.IMessageTypeCatalog? catalog = null) {
     RequireOwnedByTheOrigin(consumedTypes, OriginOwnedDomains);
     var clock = new ConvergenceClock(Start);
     var originClock = new ConvergenceSkewedClock(clock);
@@ -138,7 +140,7 @@ internal sealed class ConvergencePair : IAsyncDisposable {
       },
       loggerFactory: logs, engine: Engine(clock, originClock) with {
         ObjectArchives = objectArchives,
-        Catalog = declaredEphemeral is { Count: > 0 } ephemeral ? new DeclaredCatalog(ephemeral) : null,
+        Catalog = declaredEphemeral is { Count: > 0 } ephemeral ? new DeclaredCatalog(ephemeral) : catalog,
         ConsumerKeepsOnlyConsumed = consumerKeepsOnlyConsumed,
       });
     return _watched(new ConvergencePair(name, harness, clock, originClock, consumedTypes, logs));

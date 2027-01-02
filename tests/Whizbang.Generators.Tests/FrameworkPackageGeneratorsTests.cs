@@ -66,7 +66,8 @@ public class FrameworkPackageGeneratorsTests {
       """;
 
   private static readonly string[] _expectedGenerators =
-    ["MessageJsonContextGenerator", "MessageTypeCatalogGenerator", "WhizbangIdGenerator"];
+    ["MessageJsonContextGenerator", "MessageTypeCatalogGenerator", "WhizbangIdGenerator", "MessageContractKeyGenerator",
+     "MessageContractFingerprintGenerator"];
 
   // The generators the framework-package build carries, as the generator set a package compiles with.
   private static IIncrementalGenerator[] _frameworkPackageGenerators() => [
@@ -75,7 +76,7 @@ public class FrameworkPackageGeneratorsTests {
     new framework_package::Whizbang.Generators.WhizbangIdGenerator(),
   ];
 
-  private static readonly string[] _expectedAnalyzers = ["PinnedTypeRenameAnalyzer"];
+  private static readonly string[] _expectedAnalyzers = ["PinnedTypeRenameAnalyzer", "MessageContractAnalyzer"];
 
   /// <summary>The framework-package build carries the message generators and nothing that composes a host.</summary>
   [Test]

@@ -50,6 +50,22 @@ public class InMemoryConsumerDirectoryStoreTests {
     await Assert.That(built.ShrinkDueIn).IsNull();
   }
 
+  /// <summary>As the database does (#3375): an instance that can't say its versions is on the first.</summary>
+  [Test]
+  public async Task Build_WithAnInstanceThatCanNotSayItsVersions_SaysTheFirstForItAsync() {
+    var (store, time, live) = _build();
+    await store.RegisterInstanceKeepSetAsync(_instance(_a, 1, "Shop.Cart, X"), CancellationToken.None);
+    await store.RegisterInstanceKeepSetAsync(_instance(_b, 2, "Shop.Cart, X", "Shop.Cart@3", "my@key@12"), CancellationToken.None);
+
+    var rolling = await store.BuildServiceKeepSetAsync("orders", _dwell, CancellationToken.None);
+    live.Remove(_a);
+    time.Advance(_dwell + TimeSpan.FromMinutes(1));
+    var deployedEverywhere = await store.BuildServiceKeepSetAsync("orders", _dwell, CancellationToken.None);
+
+    await Assert.That(rolling.KeepSet.Types).IsEquivalentTo(["Shop.Cart, X", "Shop.Cart@1", "Shop.Cart@3", "my@key@1", "my@key@12"]);
+    await Assert.That(deployedEverywhere.KeepSet.Types).IsEquivalentTo(["Shop.Cart, X", "Shop.Cart@3", "my@key@12"]);
+  }
+
   [Test]
   public async Task Build_OnlyTheRebuildThatMovedTheGeneration_ReportsTheChangeAsync() {
     var (store, _, _) = _build();

@@ -29,6 +29,31 @@ public class UpgradeOrderTests {
 
   private static VersionSighting _own(string? library = "1.0.0", string? application = "1.0.0") => new(library, application, _me);
 
+  /// <summary>#3375: two builds with the same message contracts read and write each other's messages, whatever they are numbered.</summary>
+  [Test]
+  [Arguments("same", "same", "1.0.0", true)]
+  [Arguments("same", "other", "1.0.0", false)]
+  [Arguments("same", null, "1.0.0", false)]
+  [Arguments(null, "same", "1.0.0", false)]
+  [Arguments(null, null, "1.0.0", false)]
+  [Arguments("", "", "1.0.0", false)]
+  [Arguments("same", "same", "1.1.0", false)]
+  [Arguments("same", "same", "0.9.0", false)]
+  public async Task ANewerApplicationWithTheSameMessageContracts_IsNoReasonToStandDownAsync(string? mine, string? theirs, string library, bool expected) {
+    var own = _own() with { MessageContracts = mine };
+    var newer = new VersionSighting(library, "2.0.0", _peer) { MessageContracts = theirs };
+
+    await Assert.That(UpgradeOrder.HaveTheSameMessageContracts(own, [newer])).IsEqualTo(expected);
+    await Assert.That(UpgradeOrder.HaveTheSameMessageContracts(own, [newer, new VersionSighting("1.0.0", "3.0.0", _otherPeer) { MessageContracts = "other" }])).IsFalse()
+      .Because("one newer instance with other contracts is enough");
+  }
+
+  [Test]
+  public async Task AnInstanceThatIsNotNewer_MayHaveOtherMessageContractsAsync() {
+    await Assert.That(UpgradeOrder.HaveTheSameMessageContracts(_own(), [new VersionSighting("1.0.0", "0.9.0", _peer) { MessageContracts = "other" }])).IsTrue();
+    await Assert.That(UpgradeOrder.HaveTheSameMessageContracts(_own(), [])).IsTrue();
+  }
+
   // ── the library version ─────────────────────────────────────────────
 
   [Test]

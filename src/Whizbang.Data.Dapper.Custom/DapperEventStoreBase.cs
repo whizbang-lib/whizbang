@@ -199,7 +199,8 @@ public abstract class DapperEventStoreBase : IEventStore {
 
     var eventTypeInfo = JsonOptions.GetTypeInfo(typeof(TMessage));
 
-    foreach (var row in rows) {
+    // Another type's event in the same stream is not this read's.
+    foreach (var row in rows.Where(r => EventTypeMatchingHelper.IsReadAs<TMessage>(r.EventType, r.EventData, MessageContractStamp.InText(r.Metadata), JsonOptions, ProtectedPayloads))) {
       object? read;
       // #2850: a protected payload is read under its keys.
       using (ProtectedPayloads.EnterForRead(typeof(TMessage), row.EventData)) {
@@ -334,7 +335,7 @@ public abstract class DapperEventStoreBase : IEventStore {
       EventRow row,
       Dictionary<string, Type> typeMap) {
     // Skip events that aren't in the perspective's list (canonical resolver).
-    if (!EventTypeMatchingHelper.TryResolveType(typeMap, row.EventType, out var concreteType)) {
+    if (!EventTypeMatchingHelper.TryResolveReadType(typeMap, row.EventType, row.EventData, MessageContractStamp.InText(row.Metadata), JsonOptions, ProtectedPayloads, out var concreteType)) {
       return null;
     }
 
@@ -353,12 +354,13 @@ public abstract class DapperEventStoreBase : IEventStore {
   /// Builds a MessageEnvelope from deserialized event data and the raw row metadata/scope.
   /// </summary>
   private MessageEnvelope<TMessage> _buildEnvelope<TMessage>(TMessage payload, EventRow row) {
-    var (messageId, hops, dispatchContext) = _deserializeMetadataAndHops(row.Metadata, row.EventType, row.EventId);
+    var (messageId, hops, dispatchContext, contract) = _deserializeMetadataAndHops(row.Metadata, row.EventType, row.EventId);
     StoredScope.RestoreInto(hops, StoredScope.Read(row.Scope, JsonOptions));
 
     return new MessageEnvelope<TMessage> {
       MessageId = MessageId.From(messageId),
       Payload = payload,
+      Contract = contract,
       Hops = hops,
       DispatchContext = dispatchContext ?? new MessageDispatchContext { Mode = DispatchModes.Outbox, Source = MessageSource.Local },
       // #1738: the stream version, when the read selects it, which is how the archive seam sees a gap at a stream's start.
@@ -374,7 +376,7 @@ public abstract class DapperEventStoreBase : IEventStore {
     };
   }
 
-  private (Guid messageId, List<MessageHop> hops, MessageDispatchContext? dispatchContext) _deserializeMetadataAndHops(string metadataJson, string eventType, Guid? eventId) {
+  private (Guid messageId, List<MessageHop> hops, MessageDispatchContext? dispatchContext, MessageContractStamp? contract) _deserializeMetadataAndHops(string metadataJson, string eventType, Guid? eventId) {
     var metadataDictTypeInfo = JsonOptions.GetTypeInfo(typeof(Dictionary<string, JsonElement>));
     var metadataDict = JsonSerializer.Deserialize(metadataJson, metadataDictTypeInfo) as Dictionary<string, JsonElement>
                        ?? throw new InvalidOperationException($"Failed to deserialize metadata for event type {eventType}");
@@ -396,7 +398,7 @@ public abstract class DapperEventStoreBase : IEventStore {
       dispatchContext = JsonSerializer.Deserialize(dcElem.GetRawText(), dcTypeInfo) as MessageDispatchContext;
     }
 
-    return (messageId, hops, dispatchContext);
+    return (messageId, hops, dispatchContext, MessageContractStamp.In(metadataDict));
   }
 
   /// <summary>

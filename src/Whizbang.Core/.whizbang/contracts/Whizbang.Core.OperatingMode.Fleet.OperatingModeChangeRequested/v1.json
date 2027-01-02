@@ -1,0 +1,23 @@
+{
+  "format": 1,
+  "message": "Whizbang.Core.OperatingMode.Fleet.OperatingModeChangeRequested",
+  "version": 1,
+  "type": "Whizbang.Core.OperatingMode.Fleet.OperatingModeChangeRequested",
+  "pinnedId": "2c7e9a14-5b36-4d80-9f1e-8a43c6d2b507",
+  "kind": "event",
+  "reasons": [],
+  "fields": [
+    { "name": "Actor", "type": "string", "required": true },
+    { "name": "FleetSequence", "type": "long", "required": true },
+    { "name": "Instance", "type": "guid", "required": true },
+    { "name": "OccurredAt", "type": "datetimeoffset", "required": true },
+    { "name": "Reason", "type": "string", "required": true },
+    { "name": "RequestId", "type": "guid", "required": true },
+    { "name": "Service", "type": "string", "required": true },
+    { "name": "Services", "type": "list<string>", "nullable": true },
+    { "name": "StreamId", "type": "guid", "required": true, "streamId": true },
+    { "name": "TargetMode", "type": "string", "required": true }
+  ],
+  "types": [],
+  "hash": "2e949515f0fb3a792e73ff37bc753792bdcb209d1b515fcbe83d04fb21a4e8d9"
+}

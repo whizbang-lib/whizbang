@@ -181,6 +181,11 @@ public class MessageEnvelope<TMessage> : IMessageEnvelope<TMessage> {
   [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
   public List<long>? InnerSourceStreamVersions { get; set; }
 
+  /// <inheritdoc />
+  [JsonPropertyName("cv")]
+  [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+  public MessageContractStamp? Contract { get; set; }
+
   IReadOnlyList<long>? IMessageEnvelope.InnerSourceCommitSequences => InnerSourceCommitSequences;
 
   IReadOnlyList<long>? IMessageEnvelope.InnerSourceStreamVersions => InnerSourceStreamVersions;
@@ -337,18 +342,42 @@ public class MessageEnvelope<TMessage> : IMessageEnvelope<TMessage> {
   /// call to the point where the envelope is serialized. Never serialized: the limit is the producer's.
   /// </summary>
   [JsonIgnore]
-  internal long? PayloadLimitOverride { get; set; }
+  internal long? PayloadLimitOverride {
+    get => _overrides?.PayloadLimit;
+    set {
+      if (value is not null || _overrides is not null) {
+        (_overrides ??= new()).PayloadLimit = value;
+      }
+    }
+  }
 
   /// <summary>
   /// The dispatch's own sequence integrity (<c>DispatchOptions.WithSequenceIntegrity</c>), carried from the dispatch
   /// call to the point where the outbox row is built. Never serialized: the setting is the origin's.
   /// </summary>
   [JsonIgnore]
-  internal Messaging.SequenceIntegrity? SequenceIntegrityOverride { get; set; }
+  internal Messaging.SequenceIntegrity? SequenceIntegrityOverride {
+    get => _overrides?.SequenceIntegrity;
+    set {
+      if (value is not null || _overrides is not null) {
+        (_overrides ??= new()).SequenceIntegrity = value;
+      }
+    }
+  }
 
   /// <summary>The dispatch's own bounded hold time, carried as <see cref="SequenceIntegrityOverride"/> is.</summary>
   [JsonIgnore]
-  internal TimeSpan? SequenceHoldTimeOverride { get; set; }
+  internal TimeSpan? SequenceHoldTimeOverride {
+    get => _overrides?.SequenceHoldTime;
+    set {
+      if (value is not null || _overrides is not null) {
+        (_overrides ??= new()).SequenceHoldTime = value;
+      }
+    }
+  }
+
+  // What one dispatch set for its own message. Hardly any does, so an envelope holds one reference for all of it.
+  private DispatchOverrides? _overrides;
 
   /// <summary>
   /// Parameterless constructor for object initializer syntax.
@@ -397,6 +426,7 @@ public class MessageEnvelope<TMessage> : IMessageEnvelope<TMessage> {
     PredecessorCommitSequence = source.PredecessorCommitSequence,
     PredecessorType = source.PredecessorType,
     SourceStreamVersion = source.SourceStreamVersion,
+    Contract = source.Contract,
     LocalCommitSequence = source.LocalCommitSequence,
     LocalStreamVersion = source.LocalStreamVersion,
     Flags = source.Flags,
@@ -709,4 +739,16 @@ public class MessageEnvelope<TMessage> : IMessageEnvelope<TMessage> {
 
     return [.. Hops.Where(h => h.Type == HopType.Current)];
   }
+}
+
+/// <summary>The limits one dispatch gave its own message, which its options carry and no other message has.</summary>
+internal sealed class DispatchOverrides {
+  /// <summary>The largest payload, in bytes.</summary>
+  public long? PayloadLimit { get; set; }
+
+  /// <summary>How strictly the event's order is kept.</summary>
+  public Messaging.SequenceIntegrity? SequenceIntegrity { get; set; }
+
+  /// <summary>How long a receiver holds the event for the one before it.</summary>
+  public TimeSpan? SequenceHoldTime { get; set; }
 }

@@ -35,4 +35,24 @@
     <InternalsVisibleTo Include="Whizbang.CLI.Component.Tests" />
   </ItemGroup>
 
+  <!-- The contracts command reads message contract locks with the generators' own reader (#3372), so the CI check and the
+       build check can't disagree on what a file says. Compiled in, because the generators' assembly brings the compiler.
+       That code is written for netstandard2.0, which has no SHA256.HashData (CA1850), in a namespace called Shared (CA1716). -->
+  <PropertyGroup>
+    <NoWarn>$(NoWarn);CA1850;CA1716</NoWarn>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="..\..\src\Whizbang.Generators\Contracts\MessageContractLock.cs" Link="Contracts\Generators\MessageContractLock.cs" />
+    <Compile Include="..\..\src\Whizbang.Generators\Contracts\MessageContractLockReader.cs" Link="Contracts\Generators\MessageContractLockReader.cs" />
+    <Compile Include="..\..\src\Whizbang.Generators\Contracts\MessageContractLockWriter.cs" Link="Contracts\Generators\MessageContractLockWriter.cs" />
+    <Compile Include="..\..\src\Whizbang.Generators\Contracts\MessageContractRemoval.cs" Link="Contracts\Generators\MessageContractRemoval.cs" />
+    <Compile Include="..\..\src\Whizbang.Generators\Contracts\MessageContractSource.cs" Link="Contracts\Generators\MessageContractSource.cs" />
+    <Compile Include="..\..\src\Whizbang.Generators\Contracts\ContractFieldType.cs" Link="Contracts\Generators\ContractFieldType.cs" />
+    <Compile Include="..\..\src\Whizbang.Generators\Contracts\MessageContractShape.cs" Link="Contracts\Generators\MessageContractShape.cs" />
+    <Compile Include="..\..\src\Whizbang.Generators\Contracts\MessageContractShapeText.cs" Link="Contracts\Generators\MessageContractShapeText.cs" />
+    <Compile Include="..\..\src\Whizbang.Generators\Contracts\MessageContractDifferences.cs" Link="Contracts\Generators\MessageContractDifferences.cs" />
+    <Compile Include="..\..\src\Whizbang.Generators\Contracts\MessageContractPaths.cs" Link="Contracts\Generators\MessageContractPaths.cs" />
+    <Compile Include="..\..\src\Whizbang.Generators.Shared\Utilities\EquatableArray.cs" Link="Contracts\Generators\EquatableArray.cs" />
+  </ItemGroup>
+
 </Project>

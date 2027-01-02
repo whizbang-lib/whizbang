@@ -1,0 +1,16 @@
+{
+  "format": 1,
+  "message": "Whizbang.Core.DataProtection.ScheduledSubjectErasure",
+  "version": 1,
+  "type": "Whizbang.Core.DataProtection.ScheduledSubjectErasure",
+  "pinnedId": "0d6f46b4-c57d-4107-b54a-3725d91b3295",
+  "kind": "command",
+  "reasons": [],
+  "fields": [
+    { "name": "DataClass", "type": "string", "nullable": true },
+    { "name": "Purpose", "type": "string", "nullable": true },
+    { "name": "Subject", "type": "guid" }
+  ],
+  "types": [],
+  "hash": "2449f533c9644948c5a75cdbe4967c9b20fdf6ec6ac49b4a0743a87020df67b9"
+}

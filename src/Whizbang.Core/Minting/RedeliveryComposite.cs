@@ -95,6 +95,14 @@ public interface IIdentityPreservingComposite : ICompositeEvent {
   IReadOnlyList<int?>? InnerDerivationFingerprints => null;
 
   /// <summary>
+  /// #3372: which version of which message each child's payload was written as, parallel to the payloads, with a null entry
+  /// for one nobody said it of. Null when that is every child, so a bundle of messages that never changed carries nothing new,
+  /// and from an older build, whose children are of unknown versions.
+  /// </summary>
+  /// <docs>fundamentals/events/message-contract-versions</docs>
+  IReadOnlyList<Whizbang.Core.Observability.MessageContractStamp?>? InnerContracts => null;
+
+  /// <summary>
   /// The window of origin commit sequences the bundle answers (#2143), echoed from the request; null when the origin did
   /// not say (an origin that predates the field), in which case a bundle that changed nothing marks its buckets as before.
   /// </summary>
@@ -171,6 +179,14 @@ public sealed class RedeliveryComposite
   /// <docs>fundamentals/dispatcher/message-cascade#a-collision-is-refused</docs>
   /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/RedeliveryPumpAnswerBundlingTests.cs:PublishAnswer_EachChildCarriesTheDerivationFingerprintItsOriginStoredAsync</tests>
   public List<int?>? InnerDerivationFingerprints { get; init; }
+
+  /// <summary>
+  /// #3372: which version of which message each child's payload was written as, parallel to the payloads, with a null entry
+  /// for one nobody said it of. Null when that is every child, so a bundle of messages that never changed carries nothing new,
+  /// and from an older build, whose children are of unknown versions.
+  /// </summary>
+  /// <docs>fundamentals/events/message-contract-versions</docs>
+  public List<Whizbang.Core.Observability.MessageContractStamp?>? InnerContracts { get; init; }
 
   /// <summary>
   /// The stream the origin stored each child on, parallel to <see cref="InnerPayloads"/> (#1798). Null on a bundle
@@ -288,6 +304,8 @@ public sealed class RedeliveryComposite
   IReadOnlyList<long?>? IIdentityPreservingComposite.InnerStreamVersions => InnerStreamVersions;
 
   IReadOnlyList<int?>? IIdentityPreservingComposite.InnerDerivationFingerprints => InnerDerivationFingerprints;
+
+  IReadOnlyList<Whizbang.Core.Observability.MessageContractStamp?>? IIdentityPreservingComposite.InnerContracts => InnerContracts;
 
   RedeliveryAnswerWindow? IIdentityPreservingComposite.AnsweredWindow =>
     AnswersWindow

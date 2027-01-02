@@ -3,6 +3,7 @@
 
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Options;
+using Whizbang.Core.Perspectives;
 using Whizbang.Core.Routing;
 using Whizbang.Core.Workers;
 
@@ -34,13 +35,35 @@ namespace Whizbang.Core.Messaging;
 public static class ConsumedMessageTypes {
   /// <summary>
   /// The event types this service consumes, in the assembly-qualified wire form, deduplicated and in ordinal order.
+  /// A renamed event is listed under its former names too: an event keeps the name it was stored under, so whoever asks
+  /// about its history must ask under each.
   /// Empty when nothing here consumes an event, and when no registry is registered.
   /// </summary>
   /// <param name="services">The service provider to resolve the registry from.</param>
   /// <returns>The consumed event type names.</returns>
   public static IReadOnlyList<string> EventTypeNames(IServiceProvider services) {
     ArgumentNullException.ThrowIfNull(services);
-    return services.GetService<IConsumerRegistry>()?.GetConsumedEventTypes() ?? [];
+    return EventTypeNames(services, RenamedTypeAssociations.From(services.GetService<IMessageTypeCatalog>()));
+  }
+
+  /// <summary>
+  /// <see cref="EventTypeNames(IServiceProvider)"/>, over renamed types the caller read already: one reading serves a caller
+  /// that uses them again, so a name learned in between is in all of what it does or in none.
+  /// </summary>
+  /// <param name="services">The service provider to resolve the registry from.</param>
+  /// <param name="renamed">The renamed types, as read once by the caller.</param>
+  /// <returns>The consumed event type names.</returns>
+  /// <tests>tests/Whizbang.Core.Component.Tests/Workers/SubscriptionExpansionWorkerTests.cs:ANameLearnedDuringAPass_IsAskedForByTheNextOne_NeverRegisteredUnaskedAsync</tests>
+  internal static IReadOnlyList<string> EventTypeNames(IServiceProvider services, IReadOnlyList<RenamedMessageType> renamed) {
+    var consumed = services.GetService<IConsumerRegistry>()?.GetConsumedEventTypes() ?? [];
+    if (renamed.Count == 0) {
+      return consumed;
+    }
+    var names = new SortedSet<string>(consumed, StringComparer.Ordinal);
+    foreach (var type in renamed.Where(type => names.Contains(type.CurrentName))) {
+      names.UnionWith(type.FormerNames);
+    }
+    return [.. names];
   }
 
   /// <summary>

@@ -1,0 +1,25 @@
+{
+  "format": 1,
+  "message": "Whizbang.IndependentDeploy.Contracts.NestedFieldRenamed",
+  "version": 2,
+  "type": "Whizbang.IndependentDeploy.Contracts.NestedFieldRenamed",
+  "kind": "event",
+  "reasons": [
+    "Addresses outside the US have units"
+  ],
+  "fields": [
+    { "name": "OrderId", "type": "guid", "streamId": true },
+    { "name": "ShipTo", "type": "{Whizbang.IndependentDeploy.Contracts.Address}", "nullable": true }
+  ],
+  "types": [
+    {
+      "name": "Whizbang.IndependentDeploy.Contracts.Address",
+      "kind": "object",
+      "fields": [
+        { "name": "Street", "type": "string", "required": true },
+        { "name": "Unit", "type": "string", "nullable": true, "formerly": "Suite" }
+      ]
+    }
+  ],
+  "hash": "46b9c1f97dd781525170404b44fadcd9bb305453817e7018c11e65c33a94e17c"
+}

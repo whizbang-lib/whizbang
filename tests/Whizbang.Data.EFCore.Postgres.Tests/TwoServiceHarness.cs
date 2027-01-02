@@ -642,6 +642,26 @@ internal sealed partial class TwoServiceHarness : IAsyncDisposable {
   }
 
   /// <summary>
+  /// The consumer's start as far as its consumed types go: the expansion worker's one pass, then the paced backfills it
+  /// queued, each window pumped until both sides are quiet, until none is running.
+  /// </summary>
+  public async Task RunConsumerSubscriptionBackfillsAsync() {
+    var scopes = _consumerProvider!.GetRequiredService<IServiceScopeFactory>();
+    var options = Microsoft.Extensions.Options.Options.Create(Options);
+    using var expansion = new SubscriptionExpansionWorker(scopes, options, _loggers.CreateLogger<SubscriptionExpansionWorker>());
+    await expansion.RunOnceAsync(CancellationToken.None);
+    using var backfill = new SubscriptionBackfillWorker(scopes, options, _loggers.CreateLogger<SubscriptionBackfillWorker>(),
+      _consumerProvider!.GetService<TimeProvider>());
+    var windows = 0;
+    while (await backfill.RunOnceAsync(CancellationToken.None)) {
+      if (++windows > 50) {
+        throw new InvalidOperationException("a paced backfill is still running after 50 windows");
+      }
+      await _pumpUntilQuietAsync();
+    }
+  }
+
+  /// <summary>
   /// #2544: one maintenance cycle of the consumer's origin-position fill, pumped until both sides are quiet: the consumer
   /// asks the origin for the positions of the events it holds without one, and the origin's answer fills them.
   /// </summary>

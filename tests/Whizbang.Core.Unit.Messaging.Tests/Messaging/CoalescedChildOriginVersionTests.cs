@@ -62,6 +62,24 @@ public class CoalescedChildOriginVersionTests {
   }
 
   [Test]
+  public async Task BuildDefaultComposite_CarriesTheVersionEachSinglesPayloadWasWrittenAsAsync() {
+    // #3372: a single's stored envelope says it; a fold of singles that say nothing carries no list.
+    var third = new MessageContractStamp { Version = 3 };
+    static OutboxMessage single(MessageContractStamp? contract) {
+      var plain = _single(4);
+      return plain with { Envelope = EnvelopeSerializer.ToStorageForm(plain.Envelope, plain.Envelope.Payload, contract) };
+    }
+    CoalescedEventsComposite fold(params MessageContractStamp?[] contracts) => (CoalescedEventsComposite)CoalesceShipWorker.BuildDefaultComposite(new CoalesceFoldBatch {
+      Group = "record-digest",
+      Singles = [.. contracts.Select(single)],
+      Atomicity = FanoutAtomicity.Independent,
+    });
+
+    await Assert.That(fold(null, third).InnerContracts!.ToArray()).IsEquivalentTo([null, third], TUnit.Assertions.Enums.CollectionOrdering.Matching);
+    await Assert.That(fold(null, null).InnerContracts).IsNull();
+  }
+
+  [Test]
   public async Task TryExpand_CoalescedComposite_EachChildCarriesItsOwnSinglesVersionAsync() {
     var composite = _fold(4, null, 6);
 

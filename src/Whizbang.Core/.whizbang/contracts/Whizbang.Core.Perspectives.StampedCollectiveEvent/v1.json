@@ -1,0 +1,20 @@
+{
+  "format": 1,
+  "message": "Whizbang.Core.Perspectives.StampedCollectiveEvent",
+  "version": 1,
+  "type": "Whizbang.Core.Perspectives.StampedCollectiveEvent",
+  "kind": "event",
+  "reasons": [],
+  "fields": [
+    { "name": "Collective", "type": "{Whizbang.Core.Messaging.ICollectiveEvent}" },
+    { "name": "EntryKey", "type": "string" },
+    { "name": "Seq", "type": "long" }
+  ],
+  "types": [
+    {
+      "name": "Whizbang.Core.Messaging.ICollectiveEvent",
+      "kind": "object"
+    }
+  ],
+  "hash": "53456e02df3f75014c9a9aee68fafcf9171d5679a23fa5dd8e76a1eb161e0c71"
+}

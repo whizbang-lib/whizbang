@@ -1,0 +1,17 @@
+{
+  "format": 1,
+  "message": "Whizbang.Core.CommandRefused",
+  "version": 1,
+  "type": "Whizbang.Core.CommandRefused",
+  "pinnedId": "3f1c9a52-6b0e-4d7a-9e83-5a2d71c4b6e9",
+  "kind": "event",
+  "reasons": [],
+  "fields": [
+    { "name": "Code", "type": "string", "required": true },
+    { "name": "CommandId", "type": "guid", "required": true, "streamId": true },
+    { "name": "CommandType", "type": "string", "required": true },
+    { "name": "Reason", "type": "string", "required": true }
+  ],
+  "types": [],
+  "hash": "8a9ba14e848208e8216e579233720bc2b6519978233aa6eb393c40058997f24a"
+}

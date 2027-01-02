@@ -6,6 +6,7 @@ using System.Collections.Immutable;
 using System.Linq;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.Diagnostics;
+using Whizbang.Generators.Contracts;
 using Whizbang.Generators.Shared.Utilities;
 using Whizbang.Generators.Utilities;
 
@@ -60,10 +61,11 @@ public class PinnedIdAnalyzer : DiagnosticAnalyzer {
       return;
     }
 
-    var isMessage =
-        TypeNameHelper.ImplementsInterface(typeSymbol, StandardInterfaceNames.I_EVENT) ||
+    // A type that stands for another service's message has that message's identity, and needs none of its own.
+    var isMessage = !Representation.Is(typeSymbol) &&
+        (TypeNameHelper.ImplementsInterface(typeSymbol, StandardInterfaceNames.I_EVENT) ||
         TypeNameHelper.ImplementsInterface(typeSymbol, StandardInterfaceNames.I_COMMAND) ||
-        TypeNameHelper.ImplementsInterface(typeSymbol, StandardInterfaceNames.I_MESSAGE);
+        TypeNameHelper.ImplementsInterface(typeSymbol, StandardInterfaceNames.I_MESSAGE));
 
     var isPerspective = TypeNameHelper.ImplementsGenericInterface(
         typeSymbol,

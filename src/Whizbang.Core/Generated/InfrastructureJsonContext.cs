@@ -34,6 +34,7 @@ namespace Whizbang.Core.Generated;
 [JsonSerializable(typeof(ReceptorInvocationRecord))]
 [JsonSerializable(typeof(List<ReceptorInvocationRecord>))]
 [JsonSerializable(typeof(EnvelopeMetadata))]
+[JsonSerializable(typeof(MessageContractStamp))]
 [JsonSerializable(typeof(ServiceInstanceInfo))]
 [JsonSerializable(typeof(ServiceInstanceMetadata))]
 [JsonSerializable(typeof(InboxMessageData))]

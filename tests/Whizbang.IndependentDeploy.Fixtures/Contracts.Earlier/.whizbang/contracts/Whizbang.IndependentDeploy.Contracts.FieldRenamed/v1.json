@@ -1,0 +1,14 @@
+{
+  "format": 1,
+  "message": "Whizbang.IndependentDeploy.Contracts.FieldRenamed",
+  "version": 1,
+  "type": "Whizbang.IndependentDeploy.Contracts.FieldRenamed",
+  "kind": "event",
+  "reasons": [],
+  "fields": [
+    { "name": "CustomerName", "type": "string", "nullable": true },
+    { "name": "OrderId", "type": "guid", "streamId": true }
+  ],
+  "types": [],
+  "hash": "353932fb191242a11af87f1d8798f5f67e854de975f62e3a780269b0c4cd7841"
+}

@@ -1,0 +1,19 @@
+{
+  "format": 1,
+  "message": "Whizbang.Core.Locks.LockDeadlockDetected",
+  "version": 1,
+  "type": "Whizbang.Core.Locks.LockDeadlockDetected",
+  "pinnedId": "3d8f1a6c-2b94-4e07-95c3-8f0e2a7b1d64",
+  "kind": "event",
+  "reasons": [],
+  "fields": [
+    { "name": "Cycle", "type": "list<guid>", "required": true },
+    { "name": "Key", "type": "string", "required": true },
+    { "name": "LockName", "type": "string", "required": true },
+    { "name": "ScopeKey", "type": "string", "required": true },
+    { "name": "StreamId", "type": "guid", "required": true, "streamId": true },
+    { "name": "Victim", "type": "guid", "required": true }
+  ],
+  "types": [],
+  "hash": "7110e22c127a9bda91eb143ee7844c8fbffb2259ccb31b01373f317433bd3617"
+}

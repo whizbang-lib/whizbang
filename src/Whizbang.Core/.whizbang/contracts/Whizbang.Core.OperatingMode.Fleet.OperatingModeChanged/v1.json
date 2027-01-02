@@ -1,0 +1,56 @@
+{
+  "format": 1,
+  "message": "Whizbang.Core.OperatingMode.Fleet.OperatingModeChanged",
+  "version": 1,
+  "type": "Whizbang.Core.OperatingMode.Fleet.OperatingModeChanged",
+  "pinnedId": "e4a81f37-9d20-4c6b-8b5a-1f6d3c9e7a02",
+  "kind": "event",
+  "reasons": [],
+  "fields": [
+    { "name": "Actor", "type": "string", "required": true },
+    { "name": "EffectiveCapabilities", "type": "list<{Whizbang.Core.OperatingMode.Fleet.EffectiveCapability}>", "required": true },
+    { "name": "FleetSequence", "type": "long" },
+    { "name": "From", "type": "string", "nullable": true },
+    { "name": "Instance", "type": "guid", "required": true },
+    { "name": "OccurredAt", "type": "datetimeoffset", "required": true },
+    { "name": "Reason", "type": "string", "required": true },
+    { "name": "RequestId", "type": "guid", "nullable": true },
+    { "name": "Service", "type": "string", "required": true },
+    { "name": "Source", "type": "{Whizbang.Core.OperatingMode.OperatingStateSource}", "required": true },
+    { "name": "StreamId", "type": "guid", "required": true, "streamId": true },
+    { "name": "To", "type": "string", "required": true }
+  ],
+  "types": [
+    {
+      "name": "Whizbang.Core.OperatingMode.CapabilityOutcome",
+      "kind": "enum",
+      "members": [
+        "Allow=0",
+        "Allowlist=1",
+        "Deny=5",
+        "Hold=3",
+        "Substitute=2",
+        "Suppress=4"
+      ]
+    },
+    {
+      "name": "Whizbang.Core.OperatingMode.Fleet.EffectiveCapability",
+      "kind": "object",
+      "fields": [
+        { "name": "Capability", "type": "string" },
+        { "name": "Outcome", "type": "{Whizbang.Core.OperatingMode.CapabilityOutcome}" }
+      ]
+    },
+    {
+      "name": "Whizbang.Core.OperatingMode.OperatingStateSource",
+      "kind": "enum",
+      "members": [
+        "Configuration=0",
+        "Fence=2",
+        "Fleet=3",
+        "Runtime=1"
+      ]
+    }
+  ],
+  "hash": "18ef9010e9645e1713924c3a6580515559f6a3b3e8de3378f841978b9e62ecc5"
+}

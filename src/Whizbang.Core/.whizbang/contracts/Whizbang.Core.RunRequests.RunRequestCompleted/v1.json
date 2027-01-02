@@ -1,0 +1,52 @@
+{
+  "format": 1,
+  "message": "Whizbang.Core.RunRequests.RunRequestCompleted",
+  "version": 1,
+  "type": "Whizbang.Core.RunRequests.RunRequestCompleted",
+  "pinnedId": "8c3d2a61-4f7e-4b9a-a1d5-2e60b9c4f713",
+  "kind": "event",
+  "reasons": [],
+  "fields": [
+    { "name": "CompletedAt", "type": "datetimeoffset" },
+    { "name": "Error", "type": "string", "nullable": true },
+    { "name": "Kind", "type": "string" },
+    { "name": "RequestId", "type": "guid", "streamId": true },
+    { "name": "Results", "type": "list<{Whizbang.Core.RunRequests.RunTaskResult}>" },
+    { "name": "ServiceName", "type": "string", "nullable": true },
+    { "name": "Status", "type": "{Whizbang.Core.RunRequests.RunRequestStatus}" }
+  ],
+  "types": [
+    {
+      "name": "Whizbang.Core.RunRequests.RunRequestStatus",
+      "kind": "enum",
+      "members": [
+        "Done=2",
+        "Failed=3",
+        "Pending=0",
+        "Refused=4",
+        "Running=1"
+      ]
+    },
+    {
+      "name": "Whizbang.Core.RunRequests.RunTaskOutcome",
+      "kind": "enum",
+      "members": [
+        "Failed=1",
+        "Ran=0",
+        "Refused=3",
+        "Skipped=2"
+      ]
+    },
+    {
+      "name": "Whizbang.Core.RunRequests.RunTaskResult",
+      "kind": "object",
+      "fields": [
+        { "name": "Detail", "type": "string", "nullable": true },
+        { "name": "DurationMs", "type": "long" },
+        { "name": "Name", "type": "string" },
+        { "name": "Outcome", "type": "{Whizbang.Core.RunRequests.RunTaskOutcome}" }
+      ]
+    }
+  ],
+  "hash": "d22afe75627e9e47643ae7a07c940713e7fac48cbea50d357c3ac7ad5114663f"
+}

@@ -133,7 +133,7 @@ public record PerspectiveRebuildFailed(
 /// <tests>tests/Whizbang.Core.Unit.Perspectives.Tests/Perspectives/PerspectiveSnapshotAndRewindTests.cs:PerspectiveRewindStarted_WithAllParams_PreservesValuesAsync</tests>
 /// <tests>tests/Whizbang.Core.Unit.Perspectives.Tests/Perspectives/PerspectiveSnapshotAndRewindTests.cs:PerspectiveRewindStarted_Properties_AreCorrectAsync</tests>
 /// <tests>tests/Whizbang.Core.Unit.Perspectives.Tests/Perspectives/PerspectiveSnapshotAndRewindTests.cs:PerspectiveRewindStarted_NullSnapshot_IndicatesFullReplayAsync</tests>
-[AuditEvent(Exclude = true, Reason = "Infrastructure event — no ambient security context during background rewind")]
+[AuditEvent(Exclude = true, Reason = "Infrastructure event, no ambient security context during background rewind")]
 [PinnedId("7291e4ab-917e-4955-a78c-e41da5ee1af3")]
 public record PerspectiveRewindStarted(
     [property: StreamId] Guid StreamId,
@@ -163,7 +163,7 @@ public record PerspectiveRewindStarted(
 /// <tests>tests/Whizbang.Core.Component.Tests/Perspectives/PerspectiveRewindCompletionGapTests.cs:FixedRewind_EventsAppendedDuringWindow_AreAppliedTooAsync</tests>
 /// <tests>tests/Whizbang.Core.Unit.Perspectives.Tests/Perspectives/PerspectiveSnapshotAndRewindTests.cs:PerspectiveRewindCompleted_Properties_AreCorrectAsync</tests>
 /// <tests>tests/Whizbang.Core.Unit.Perspectives.Tests/Perspectives/PerspectiveSnapshotAndRewindTests.cs:PerspectiveRewindCompleted_DurationCanBeCalculatedAsync</tests>
-[AuditEvent(Exclude = true, Reason = "Infrastructure event — no ambient security context during background rewind")]
+[AuditEvent(Exclude = true, Reason = "Infrastructure event, no ambient security context during background rewind")]
 [PinnedId("56514b57-149d-47aa-9a10-afcb4e38539c")]
 public record PerspectiveRewindCompleted(
     [property: StreamId] Guid StreamId,
@@ -188,7 +188,7 @@ public record PerspectiveRewindCompleted(
 /// <tests>tests/Whizbang.Core.Tests/Events/System/StreamRewindEventTests.cs</tests>
 /// <tests>tests/Whizbang.Core.Tests/Events/System/StreamRewindEventTests.cs:StreamRewindStarted_Properties_SetCorrectlyAsync</tests>
 /// <tests>tests/Whizbang.Core.Tests/Events/System/StreamRewindEventTests.cs:StreamRewindStarted_ImplementsIEventAsync</tests>
-[AuditEvent(Exclude = true, Reason = "Infrastructure event — no ambient security context during background rewind")]
+[AuditEvent(Exclude = true, Reason = "Infrastructure event, no ambient security context during background rewind")]
 [PinnedId("e3accb0d-aecb-4b54-9bb5-945d5adf844b")]
 public record StreamRewindStarted(
     [property: StreamId] Guid StreamId,
@@ -210,7 +210,7 @@ public record StreamRewindStarted(
 /// <tests>tests/Whizbang.Core.Tests/Events/System/StreamRewindEventTests.cs</tests>
 /// <tests>tests/Whizbang.Core.Tests/Events/System/StreamRewindEventTests.cs:StreamRewindCompleted_Properties_SetCorrectlyAsync</tests>
 /// <tests>tests/Whizbang.Core.Tests/Events/System/StreamRewindEventTests.cs:StreamRewindCompleted_ImplementsIEventAsync</tests>
-[AuditEvent(Exclude = true, Reason = "Infrastructure event — no ambient security context during background rewind")]
+[AuditEvent(Exclude = true, Reason = "Infrastructure event, no ambient security context during background rewind")]
 [PinnedId("2a4f496c-acee-4dcf-b336-1b0ba1858238")]
 public record StreamRewindCompleted(
     [property: StreamId] Guid StreamId,

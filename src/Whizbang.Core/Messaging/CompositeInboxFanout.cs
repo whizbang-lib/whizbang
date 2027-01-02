@@ -88,6 +88,11 @@ public static partial class CompositeInboxFanout {
     CapExceeded,
     /// <summary>Expansion or child serialization failed — caller routes to the DLQ.</summary>
     Failed,
+    /// <summary>
+    /// No local type that represents a child can hold it (#3374). It is this build's gap, so the caller routes the composite
+    /// to the DLQ with the reason a later build gets it back for.
+    /// </summary>
+    Refused,
   }
 
   /// <summary>Outcome of <see cref="TryExpand"/>.</summary>
@@ -193,7 +198,8 @@ public static partial class CompositeInboxFanout {
     var unsubscribed = 0;
     var unresolved = 0;
 
-    foreach (var inner in inners) {
+    foreach (var readInner in inners) {
+      var inner = readInner;
       count++;
       if (identityIds is not null && count > identityIds.Count) {
         return new FanoutResult(
@@ -237,7 +243,12 @@ public static partial class CompositeInboxFanout {
         droppedCount++;
         continue;
       }
-      if (inner is UnresolvedMessage) {
+      // An inner event named by the name its type had before a rename, or by one only a local type represents, reads as
+      // unresolved, because the composite's JSON is read by current names only. It is this service's event all the same.
+      string? sentTypeName = null;
+      if (inner is UnresolvedMessage && _otherStoredName(sentInners?[count - 1]) is { } storedName) {
+        sentTypeName = storedName;
+      } else if (inner is UnresolvedMessage) {
         // An inner event whose type this service could not resolve when it read the composite (#915).
         // A type this service cannot name is one no consumer here can handle, so it is an unsubscribed
         // child, not a failed one — under Atomic too, or every composite mixing in event types this
@@ -246,11 +257,14 @@ public static partial class CompositeInboxFanout {
         continue;
       }
       try {
+        if (sentTypeName is not null) {
+          inner = _readSent(sentInners![count - 1], sentTypeName, source, serializer);
+        }
         // The ordinal is the child's position in the composite as the producer packed it (count - 1), never
         // its position in the kept set, so two consumers of one composite derive the same id for one child
         // whatever each of them drops.
         var child = _buildChildInbox(
-          inner, sentInners?[count - 1], composite, source, childHops, identityIds?[count - 1], count - 1, originOverride,
+          inner, sentInners?[count - 1], sentTypeName, composite, source, childHops, identityIds?[count - 1], count - 1, originOverride,
           identitySequences?[count - 1] ?? _carried(carriedSequences, count - 1), _carried(carriedVersions, count - 1),
           serializer, eventTypeProvider, eventMarkerResolver, ephemeralModeResolver, streamIdExtractor);
         if (hasConsumer is not null && !hasConsumer(child.MessageType)) {
@@ -261,6 +275,11 @@ public static partial class CompositeInboxFanout {
         }
         children.Add(child);
       } catch (Exception ex) when (ex is not OperationCanceledException) {
+        if (ex is MessageRepresentationRefusedException) {
+          // Dropped, the child would be lost for good, so the composite is kept for a build that can read it, whatever its
+          // atomicity.
+          return new FanoutResult(FanoutOutcome.Refused, [], $"Composite '{compositeTypeName}': {ex.Message}", compositeTypeName);
+        }
         if (atomic) {
           return new FanoutResult(
             FanoutOutcome.Failed, [],
@@ -326,6 +345,8 @@ public static partial class CompositeInboxFanout {
     var identityVersions = identityComposite?.InnerStreamVersions;
     // #2832: and the fingerprint each child's id was derived with, so a carried id is compared like a direct delivery.
     var identityFingerprints = identityComposite?.InnerDerivationFingerprints;
+    // #3372: and the version each child's payload was written as.
+    var identityContracts = identityComposite?.InnerContracts;
     var originOverride = identityComposite?.OriginServiceId ?? Guid.Empty;
     // #3216: an ordinary composite's envelope carries each child's origin position by ordinal.
     var (carriedSequences, carriedVersions) = _carriedPositions(identityComposite, source);
@@ -363,6 +384,12 @@ public static partial class CompositeInboxFanout {
         $"Identity-preserving composite '{compositeTypeName}' carries {identityFingerprints.Count} InnerDerivationFingerprints for {payloads.Count} inner events.",
         compositeTypeName);
     }
+    if (identityContracts is not null && identityContracts.Count != payloads.Count) {
+      return new FanoutResult(
+        FanoutOutcome.Failed, [],
+        $"Identity-preserving composite '{compositeTypeName}' carries {identityContracts.Count} InnerContracts for {payloads.Count} inner events.",
+        compositeTypeName);
+    }
     if (payloads.Count > composite.MaxInnerEventsAllowed) {
       return new FanoutResult(
         FanoutOutcome.CapExceeded, [],
@@ -390,6 +417,13 @@ public static partial class CompositeInboxFanout {
           FanoutOutcome.Failed, [],
           $"Raw composite '{compositeTypeName}' carries an empty payload or type name at position {i} — the pairing cannot be preserved.",
           compositeTypeName);
+      }
+      // #3375: the service that answers can have renamed the event since. Learned before anything asks by name.
+      var contract = identityContracts?[i];
+      LearnedMessageNames.Registered.Learn(wireTypeName, contract);
+      if (LearnedMessageNames.IsAnothersName(wireTypeName, contract)) {
+        return new FanoutResult(
+          FanoutOutcome.Refused, [], $"Composite '{compositeTypeName}', event {i}: {LearnedMessageNames.RefusalOf(wireTypeName, contract!)}", compositeTypeName);
       }
       if (hasConsumer is not null && !hasConsumer(wireTypeName)) {
         unsubscribed++;   // dropped before any allocation; the ordinal (i) stays the producer's position
@@ -426,6 +460,7 @@ public static partial class CompositeInboxFanout {
         MessageId = new MessageId(childId),
         DerivationFingerprint = childFingerprint,
         Payload = payloads[i],
+        Contract = contract,   // #3372: its own or unknown, and never the composite's
         Hops = childHops,
         SourceServiceId = sourceServiceId,
         SourceCommitSequence = sourceCommitSequence,
@@ -471,6 +506,7 @@ public static partial class CompositeInboxFanout {
           SupersedingGroup = Lifecycle.SupersedingEvents.GroupOf(payloads[i], wireTypeName),
           // #2850: and the subjects of a protected child.
           SubjectIds = DataProtection.ProtectedTypes.SubjectIdsOf(payloads[i], wireTypeName),
+          Contract = childEnvelope.Contract,
         },
         MessageType = wireTypeName,
         SourceServiceId = sourceServiceId,
@@ -500,6 +536,35 @@ public static partial class CompositeInboxFanout {
         ? [.. inner.EnumerateArray()]
         : null;
 
+  /// <summary>
+  /// The former stored name the child's discriminator stands for, or the name of the message a local type represents, or
+  /// null. A child that names a type's current name and
+  /// still read as unresolved is one this build set aside (a type whose metadata cannot be built), and stays that way.
+  /// </summary>
+  private static string? _otherStoredName(JsonElement? sentInner) {
+    if (sentInner is not { ValueKind: JsonValueKind.Object } sent
+        || !sent.TryGetProperty("$type"u8, out var member)
+        || member.ValueKind != JsonValueKind.String) {
+      return null;
+    }
+    var discriminator = member.GetString()!;
+    if (StoredTypeResolver.TryGetStoredName(discriminator, out var storedName)) {
+      return StoredTypeResolver.TryGetCurrentName(storedName, out _) ? storedName : null;
+    }
+    // A discriminator names no assembly, and separates a nested type with a dot.
+    return MessageRepresentations.Registered.GetAll()
+      .FirstOrDefault(r => string.Equals(r.FullName.Replace('+', '.'), discriminator, StringComparison.Ordinal))?.Message;
+  }
+
+  /// <summary>The child its sender wrote, read as the type its name stands for.</summary>
+  private static IMessage _readSent(JsonElement sentInner, string storedName, IMessageEnvelope source, IEnvelopeSerializer serializer) =>
+    (IMessage)serializer.DeserializeMessage(new MessageEnvelope<JsonElement> {
+      MessageId = source.MessageId,
+      DispatchContext = source.DispatchContext,
+      Hops = [],
+      Payload = _withoutDiscriminator(sentInner),
+    }, storedName);
+
   /// <summary>A child as it is stored on its own: without the discriminator that named its type inside the composite.</summary>
   private static JsonElement _withoutDiscriminator(JsonElement inner) {
     var buffer = new System.Buffers.ArrayBufferWriter<byte>();
@@ -523,6 +588,8 @@ public static partial class CompositeInboxFanout {
   private static InboxMessage _buildChildInbox(
       IMessage inner,
       JsonElement? sentInner,
+      // The name its sender used, when that is not the type's current one; the child is stored under it.
+      string? sentTypeName,
       ICompositeEvent composite,
       IMessageEnvelope source,
       List<MessageHop> childHops,
@@ -548,10 +615,15 @@ public static partial class CompositeInboxFanout {
     if (originalId is { } oid) {
       childId = oid;
     } else {
-      childId = CompositeChildIdentity.ForChild(source.MessageId.Value, ordinal, innerType, out var derivedFingerprint);
+      // From the name its sender used, so a consumer released before the rename and one released after it agree.
+      childId = CompositeChildIdentity.ForChild(
+        source.MessageId.Value, ordinal, sentTypeName ?? CompositeChildIdentity.HashedTypeName(innerType), out var derivedFingerprint);
       childFingerprint = derivedFingerprint;
     }
-    var childEnvelope = new MessageEnvelope<IMessage> {
+    // #3372: what the composite's sender said this child is, for a payload kept as sent.
+    var sentContract = source.Contract?.Inner is { } contracts && ordinal < contracts.Count ? contracts[ordinal] : null;
+    MessageEnvelope<TPayload> envelopeOf<TPayload>(TPayload payload) => new() {
+      Contract = null,   // said when the child is serialized here
       Version = source.Version,
       DispatchContext = source.DispatchContext,
       // Identity-preserving composites (re-delivery) keep the child's ORIGINAL id — consumer
@@ -561,7 +633,7 @@ public static partial class CompositeInboxFanout {
       MessageId = new MessageId(childId),
       // #2832: a derived child carries the fingerprint of its derivation; a carried original id carries none.
       DerivationFingerprint = childFingerprint,
-      Payload = inner,
+      Payload = payload,
       // Composite-lineage hop chain (shared by reference across the batch): the creation hop traces
       // each child back to the parent composite; the composite's own journey follows for audit.
       Hops = childHops,
@@ -579,14 +651,20 @@ public static partial class CompositeInboxFanout {
       Flags = EventFlags.NoRebroadcast,
     };
 
-    var serialized = serializer.SerializeEnvelope(childEnvelope);
-    if (sentInner is { } sent && !DataProtection.ProtectedTypes.IsProtected(innerType)) {
-      // #3389: the child its sender wrote, with the fields this build does not know. A protected type keeps the payload
-      // just serialized, which is what seals a member an older sender sent unsealed.
-      serialized.JsonEnvelope.Payload = _withoutDiscriminator(sent);
+    SerializedEnvelope serialized;
+    if (sentInner is { } represented && sentTypeName is not null && StoredTypeResolver.StandInsOf(sentTypeName).Count > 0) {
+      // #3374: a stand-in holds only what this service needs of the message, so it is never what is stored.
+      serialized = new(EnvelopeSerializer.ToStorageForm(envelopeOf(inner), _withoutDiscriminator(represented), sentContract), EnvelopeTypeNameHelper.Format(sentTypeName), sentTypeName);
+    } else {
+      serialized = serializer.SerializeEnvelope(envelopeOf(inner));
+      if (sentInner is { } sent && !DataProtection.ProtectedTypes.IsProtected(innerType)) {
+        // #3389: the child its sender wrote, with the fields this build does not know. A protected type keeps the payload
+        // just serialized, which is what seals a member an older sender sent unsealed.
+        serialized = serialized with { JsonEnvelope = EnvelopeSerializer.ToStorageForm(serialized.JsonEnvelope, _withoutDiscriminator(sent), sentContract) };
+      }
     }
     serialized.JsonEnvelope.Priority = source.Priority;   // the storage form carries it whatever the serializer copied
-    var messageTypeName = serialized.MessageType;
+    var messageTypeName = sentTypeName ?? serialized.MessageType;
 
     // Positive classification (#736): the IEvent marker is authoritative and the catalog can only add to
     // it; a catalog miss never demotes an event to a command.
@@ -595,18 +673,18 @@ public static partial class CompositeInboxFanout {
 
     var streamId = StreamIdentity.OfFanoutChild(recorded: null, inner, composite, source, streamIdExtractor);
     if (isEvent) {
-      StreamIdGuard.ThrowIfEmpty(streamId, childEnvelope.MessageId.Value, "InboxDispatch.CompositeFanout", messageTypeName);
+      StreamIdGuard.ThrowIfEmpty(streamId, childId, "InboxDispatch.CompositeFanout", messageTypeName);
     }
 
     var simpleTypeName = TypeNameFormatter.GetSimpleName(messageTypeName);
     var handlerName = simpleTypeName + "Handler";
 
     return new InboxMessage {
-      MessageId = childEnvelope.MessageId.Value,
+      MessageId = childId,
       HandlerName = handlerName,
       Priority = source.Priority,
       Envelope = serialized.JsonEnvelope,
-      EnvelopeType = serialized.EnvelopeType,
+      EnvelopeType = sentTypeName is null ? serialized.EnvelopeType : EnvelopeTypeNameHelper.Format(sentTypeName),
       StreamId = streamId,
       IsEvent = isEvent,
       // Children are confined to the inbox → event-store → local-processing path; they never outbox
@@ -620,14 +698,15 @@ public static partial class CompositeInboxFanout {
             | EventFlags.NoRebroadcast,
       Scope = source.GetCurrentPerspectiveScope(),
       Metadata = new EnvelopeMetadata {
-        MessageId = childEnvelope.MessageId,
-        Hops = childEnvelope.Hops,
-        DispatchContext = childEnvelope.DispatchContext,
+        MessageId = serialized.JsonEnvelope.MessageId,
+        Hops = serialized.JsonEnvelope.Hops,
+        DispatchContext = serialized.JsonEnvelope.DispatchContext,
         // #2350: a superseding child keeps its key and group, as the dispatch path stamps them on a direct delivery.
         SupersedingKey = Lifecycle.SupersedingEvents.KeyOf(inner),
         SupersedingGroup = Lifecycle.SupersedingEvents.GroupOf(inner),
         // #2850: and the subjects of a protected child.
         SubjectIds = DataProtection.ProtectedTypes.SubjectIdsOf(inner),
+        Contract = serialized.JsonEnvelope.Contract,
       },
       MessageType = messageTypeName,
       SourceServiceId = sourceServiceId,

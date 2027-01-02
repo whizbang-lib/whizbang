@@ -137,6 +137,9 @@ public static class WorkerPipelineExtensions {
     // database, so this is what the process knows, not the state of the queue.
     services.TryAddSingleton<Whizbang.Core.Perspectives.StoredFormFailureRegistry>();
     services.AddWhizbangHealthSource<Health.StoredFormHealthSource>();
+    // #3375: what waits for a version this service doesn't have, as the recovery worker last found it.
+    services.TryAddSingleton<Health.WaitingForAVersionState>();
+    services.AddWhizbangHealthSource<Health.WaitingForAVersionHealthSource>();
 
     // Transport managed-resource health: a REAL probe when a transport is registered — the driver's
     // ITransport.CheckConnectivityAsync (RabbitMQ IConnection.IsOpen / Service Bus !IsClosed) detects a
@@ -244,6 +247,12 @@ public static class WorkerPipelineExtensions {
         sp.GetRequiredService<ILogger<Whizbang.Core.Startup.AssessStartupStep>>())));
     services.TryAddEnumerable(ServiceDescriptor.Singleton<Whizbang.Core.Startup.IStartupStep, Whizbang.Core.Startup.MigrateStartupStep>(sp =>
       new Whizbang.Core.Startup.MigrateStartupStep(sp.GetRequiredService<ISchemaReadyGate>())));
+    // #3375: before anything reads a message, the names other services gave this one's messages.
+    services.TryAddEnumerable(ServiceDescriptor.Singleton<Whizbang.Core.Startup.IStartupStep, Whizbang.Core.Startup.LearnedMessageNamesStartupStep>(sp =>
+      new Whizbang.Core.Startup.LearnedMessageNamesStartupStep(sp.GetRequiredService<IServiceScopeFactory>())));
+    // #3375: before it serves, which message contracts it has, for an older instance to compare with its own.
+    services.TryAddEnumerable(ServiceDescriptor.Singleton<Whizbang.Core.Startup.IStartupStep, Whizbang.Core.Startup.MessageContractsStartupStep>(sp =>
+      new Whizbang.Core.Startup.MessageContractsStartupStep(sp.GetRequiredService<IServiceScopeFactory>())));
     // The post-ready table-rewrite step (increment 8): fleet-exclusive under the maintainer duty,
     // non-blocking with respect to Ready, deliberately unbounded. The runtime maintenance cycle
     // now only detects and records; this is where recorded rewrites actually run.

@@ -17,7 +17,7 @@ namespace Whizbang.Core.Tests.Perspectives;
 /// E3-5 document-style per-record versioning. A <see cref="Compacted"/> origin carries a
 /// <see cref="Compacted.SchemaVersion"/> stamp (E3-1a) and there is no event log to rebuild it from, so its
 /// model evolves the state-based way: a developer <see cref="IEventUpcaster"/> upgrades a stale record
-/// <c>vN → vN+1</c>, applied through the existing <see cref="EventUpcasterPipeline"/> on read (lazy-on-access).
+/// <c>vN → vN+1</c>, applied through the existing <see cref="MessageUpcasterPipeline"/> on read (lazy-on-access).
 /// This locks that E3-5 REUSES the schema-evolution machinery — no new upgrade mechanism, just the version
 /// stamp + the upcaster seam. (A deploy-time batch runner over all Compacted records is an optional follow-up;
 /// lazy-on-read via the pipeline covers correctness.)
@@ -49,7 +49,7 @@ public class CompactedRecordUpgradeTests {
 
   [Test]
   public async Task Compacted_StaleRecord_UpgradesV1ToV2ViaPipelineAsync() {
-    var pipeline = new EventUpcasterPipeline([new CompactedV1ToV2Upcaster()]);
+    var pipeline = new MessageUpcasterPipeline([new CompactedV1ToV2Upcaster()]);
 
     var upgraded = pipeline.Apply(_v1(140)) as Compacted;
 
@@ -64,7 +64,7 @@ public class CompactedRecordUpgradeTests {
 
   [Test]
   public async Task Compacted_AlreadyCurrent_IsNotUpgradedAsync() {
-    var pipeline = new EventUpcasterPipeline([new CompactedV1ToV2Upcaster()]);
+    var pipeline = new MessageUpcasterPipeline([new CompactedV1ToV2Upcaster()]);
     using var model = JsonDocument.Parse("""{"balance":50,"currency":"USD"}""");
     var current = new Compacted {
       StreamId = Guid.NewGuid(),
@@ -85,7 +85,7 @@ public class CompactedRecordUpgradeTests {
     // The pipeline re-checks CanUpcast after each step, so vN -> vN+1 -> vN+2 chains without the developer
     // writing a direct v1->v3 transform — the document-style analogue of multi-step upcasting.
     var v2To3 = new V2ToV3Upcaster();
-    var pipeline = new EventUpcasterPipeline([new CompactedV1ToV2Upcaster(), v2To3]);
+    var pipeline = new MessageUpcasterPipeline([new CompactedV1ToV2Upcaster(), v2To3]);
 
     var upgraded = pipeline.Apply(_v1(200)) as Compacted;
 
