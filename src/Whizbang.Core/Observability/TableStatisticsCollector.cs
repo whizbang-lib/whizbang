@@ -12,7 +12,7 @@ namespace Whizbang.Core.Observability;
 /// <summary>
 /// Background service that periodically queries <see cref="ITableStatisticsProvider"/>
 /// and updates <see cref="TableStatisticsMetrics"/> caches.
-/// Runs every <see cref="TableStatisticsOptions.CollectionInterval"/> (thirty seconds unless configured). Waits for
+/// Runs every <see cref="TableStatisticsOptions.CollectionInterval"/> (five minutes unless configured). Waits for
 /// database readiness before starting. Registered by
 /// <see cref="TableStatisticsServiceCollectionExtensions.AddWhizbangTableStatistics"/>, which both
 /// PostgreSQL drivers call.
@@ -21,7 +21,7 @@ namespace Whizbang.Core.Observability;
 /// <param name="scopeFactory">Resolves the provider for each cycle.</param>
 /// <param name="metrics">The meter the readings are reported on.</param>
 /// <param name="logger">Optional logger.</param>
-/// <param name="options">The interval between cycles; an unset interval is thirty seconds.</param>
+/// <param name="options">The interval between cycles; an unset interval is five minutes.</param>
 /// <param name="timeProvider">The clock the interval is measured on; null is the system clock.</param>
 /// <tests>tests/Whizbang.Core.Component.Tests/Observability/TableStatisticsCollectorTests.cs</tests>
 /// <tests>tests/Whizbang.Core.Component.Tests/Observability/TableStatisticsCollectorIntervalTests.cs</tests>

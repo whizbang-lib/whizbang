@@ -383,7 +383,7 @@ public class ReceptorDiscoveryGenerator : IIncrementalGenerator {
   /// <summary>
   /// Extracts lifecycle stages from [FireAt] attributes on a receptor class.
   /// Returns an array of fully qualified lifecycle stage enum names (e.g., "Whizbang.Core.LifecycleStage.PostPerspectiveDetached").
-  /// Returns empty array if no [FireAt] attributes found (receptor will default to ImmediateDetached).
+  /// Returns empty array if no [FireAt] attributes found (the receptor is registered at the default stages, LocalImmediateInline and PostInboxDetached).
   /// Supports multiple [FireAt] attributes on a single receptor.
   /// </summary>
   private static string[] _extractLifecycleStages(INamedTypeSymbol classSymbol) {
