@@ -515,9 +515,13 @@ public abstract partial class Dispatcher(
     // #2659: the handling's reads span the receptor and the cascade of what it returns
     using var reads = StreamReads.Begin();
     TResult result;
+    var receptorStarted = Stopwatch.GetTimestamp();
     try {
       result = await invoker(message);
+      _recordReceptorTime(receptorStarted, messageType);
     } catch (ReceptorResultMismatchException mismatch) {
+      // The receptor returned; its result is not the requested type whole
+      _recordReceptorTime(receptorStarted, messageType);
       if (CascadeLogger.IsEnabled(LogLevel.Debug)) {
 #pragma warning disable CA1873 // guarded by the IsEnabled check above, which the rule does not see through
         Log.ExtractingResponse(CascadeLogger, TypeNameFormatter.ForLog(messageType), TypeNameFormatter.ForLog(mismatch.Result.GetType()), TypeNameFormatter.ForLog(typeof(TResult)));
@@ -1477,6 +1481,7 @@ public abstract partial class Dispatcher(
 
       // Note: No eventIdToAwait here because we're in the originating scope
       // The singleton tracker should have the events from this scope
+      var waitStarted = Stopwatch.GetTimestamp();
       var syncResult = await syncAwaiter.WaitForStreamAsync(
           syncAttr.PerspectiveType,
           streamId.Value,
@@ -1484,6 +1489,7 @@ public abstract partial class Dispatcher(
           timeout,
           eventIdToAwait: null,
           ct);
+      _recordPerspectiveSync(waitStarted, syncAttr.PerspectiveType, syncResult.Outcome);
 
       // The context the receptor reads through SyncContextAccessor, set by the caller
       syncContext = new SyncContext {
@@ -1505,6 +1511,67 @@ public abstract partial class Dispatcher(
       // FireBehavior.FireAlways continues regardless of timeout
     }
     return syncContext;
+  }
+
+  /// <summary>
+  /// Records the time in the receptor the dispatcher ran for a send or a local invoke (#3500), tagged by the handled
+  /// message's type. Called when the receptor returns, on every path that awaits it or calls it synchronously; the
+  /// allocation-free path of a void local invoke returns the receptor's task unawaited and records nothing. Two
+  /// timestamps and one histogram record: nothing is allocated.
+  /// </summary>
+  /// <docs>operations/observability/metrics#which-meter-times-a-receptor</docs>
+  /// <tests>tests/Whizbang.Core.Unit.Dispatcher.Tests/Dispatcher/DispatcherObservabilityTests.cs:ReceptorInvoked_ItsTimeIsRecordedOnce_TaggedByMessageTypeAsync</tests>
+  /// <tests>tests/Whizbang.Core.Unit.Dispatcher.Tests/Dispatcher/DispatcherObservabilityTests.cs:VoidLocalInvoke_OnTheAllocationFreePath_RecordsNoReceptorTimeAsync</tests>
+  private void _recordReceptorTime(long startedAt, Type messageType) =>
+    _dispatcherMetrics?.ReceptorDuration.Record(Stopwatch.GetElapsedTime(startedAt).TotalMilliseconds,
+      new KeyValuePair<string, object?>(METRIC_MESSAGE_TYPE, TypeNameFormatter.ForLog(messageType)));
+
+  /// <summary>
+  /// Records one <c>[AwaitPerspectiveSync]</c> wait (#3500): its time, tagged by the perspective and how the wait
+  /// ended, and a timeout when it ran out, whether the receptor then runs or the dispatch throws.
+  /// </summary>
+  /// <docs>operations/observability/metrics#every-instrument-is-recorded</docs>
+  /// <tests>tests/Whizbang.Core.Unit.Dispatcher.Tests/Dispatcher/DispatcherCoverageSweepSyncRpcTests.cs:LocalInvokeAsync_SyncAttributeSynced_RecordsTheWait_AndNoTimeoutAsync</tests>
+  /// <tests>tests/Whizbang.Core.Unit.Dispatcher.Tests/Dispatcher/DispatcherCoverageSweepSyncRpcTests.cs:LocalInvokeAsync_SyncAttributeTimedOut_CountsTheTimeoutAsync</tests>
+  private void _recordPerspectiveSync(long startedAt, Type perspectiveType, SyncOutcome outcome) {
+    if (_dispatcherMetrics is not { } metrics) {
+      return;
+    }
+    metrics.PerspectiveSyncDuration.Record(Stopwatch.GetElapsedTime(startedAt).TotalMilliseconds,
+      new KeyValuePair<string, object?>("perspective", TypeNameFormatter.ForLog(perspectiveType)),
+      new KeyValuePair<string, object?>("outcome", outcome.ToString()));
+    if (outcome == SyncOutcome.TimedOut) {
+      metrics.PerspectiveSyncTimeouts.Add(1, new KeyValuePair<string, object?>(DispatcherMetrics.WAIT_TAG, DispatcherMetrics.WAIT_BEFORE_RECEPTOR));
+    }
+  }
+
+  /// <summary>
+  /// Records one <c>WaitForPerspectives</c> wait after a dispatch (#3500): its time, and a timeout when it ran out.
+  /// </summary>
+  /// <docs>operations/observability/metrics#every-instrument-is-recorded</docs>
+  /// <tests>tests/Whizbang.Core.Unit.Dispatcher.Tests/Dispatcher/DispatcherOptionsAndRoutingTests.cs:LocalInvokeAsync_WithWaitForPerspectives_RecordsTheWait_AndCountsATimeoutAsync</tests>
+  private void _recordPerspectiveWait(long startedAt, bool caughtUp) {
+    if (_dispatcherMetrics is not { } metrics) {
+      return;
+    }
+    metrics.PerspectiveWaitDuration.Record(Stopwatch.GetElapsedTime(startedAt).TotalMilliseconds);
+    if (!caughtUp) {
+      metrics.PerspectiveSyncTimeouts.Add(1, new KeyValuePair<string, object?>(DispatcherMetrics.WAIT_TAG, DispatcherMetrics.WAIT_AFTER_DISPATCH));
+    }
+  }
+
+  /// <summary>
+  /// Records one envelope serialized for an outbox row (#3500): the time it took, and one message serialized. Neither
+  /// is tagged, so nothing is allocated on the path of every stored message.
+  /// </summary>
+  /// <docs>operations/observability/metrics#every-instrument-is-recorded</docs>
+  /// <tests>tests/Whizbang.Core.Unit.Dispatcher.Tests/Dispatcher/DispatcherCoverageSweepOutboxTests.cs:PublishAsync_ToTheOutbox_CountsTheSerializedMessage_AndTimesItsSerializationAsync</tests>
+  private void _recordSerialization(long startedAt) {
+    if (_dispatcherMetrics is not { } metrics) {
+      return;
+    }
+    metrics.SerializationDuration.Record(Stopwatch.GetElapsedTime(startedAt).TotalMilliseconds);
+    metrics.MessagesSerialized.Add(1);
   }
 
   /// <summary>
@@ -1549,10 +1616,12 @@ public abstract partial class Dispatcher(
     var eventIds = emittedEvents.Select(e => e.EventId).Distinct().ToList();
 
     // Wait for all perspectives to process these events
+    var waitStarted = Stopwatch.GetTimestamp();
     var success = await _eventCompletionAwaiter.WaitForEventsAsync(
         eventIds,
         options.PerspectiveWaitTimeout,
         options.CancellationToken);
+    _recordPerspectiveWait(waitStarted, success);
 
     if (!success) {
       throw new PerspectiveSyncTimeoutException(
@@ -1762,7 +1831,9 @@ public abstract partial class Dispatcher(
     // refusal drops them and reaches the caller as its exception (#2653). #2659: the handling's reads span the receptor
     // and the cascade of what it returns, so a returned event names the stream version the receptor read.
     using var reads = StreamReads.Begin();
+    var receptorStarted = Stopwatch.GetTimestamp();
     var result = await invoker(message);
+    _recordReceptorTime(receptorStarted, messageType);
 
     // Auto-cascade: Extract and publish any IEvent instances from result (tuples, arrays, etc.)
     await _cascadeEventsFromResultAsync(result, messageType, sourceEnvelope: envelope, cancellationToken: cancellationToken);
@@ -2207,7 +2278,9 @@ public abstract partial class Dispatcher(
         return _localInvokeVoidSyncWithSyncCheckAsync(syncInvoker, message, messageType);
       }
       // Invoke synchronously - returns pre-completed ValueTask
+      var receptorStarted = Stopwatch.GetTimestamp();
       syncInvoker(message);
+      _recordReceptorTime(receptorStarted, messageType);
       return ValueTask.CompletedTask;
     }
 
@@ -2334,7 +2407,9 @@ public abstract partial class Dispatcher(
       }
       // #2659: the handling's reads span the receptor and the cascade of what it returns
       using var reads = StreamReads.Begin();
+      var receptorStarted = Stopwatch.GetTimestamp();
       var result = await invoker(message);
+      _recordReceptorTime(receptorStarted, messageType);
       if (CascadeLogger.IsEnabled(LogLevel.Debug)) {
         var resultTypeName = result is null ? "null" : TypeNameFormatter.SimpleName(result.GetType());
         var isNull = result == null;
@@ -2527,7 +2602,9 @@ public abstract partial class Dispatcher(
         return _localInvokeVoidSyncWithSyncCheckAsync(syncInvoker, actualMessage, messageType);
       }
       // Invoke synchronously - returns pre-completed ValueTask
+      var receptorStarted = Stopwatch.GetTimestamp();
       syncInvoker(actualMessage);
+      _recordReceptorTime(receptorStarted, messageType);
       return ValueTask.CompletedTask;
     }
 
@@ -2657,7 +2734,9 @@ public abstract partial class Dispatcher(
         dispatchActivity?.SetTag(TAG_CORRELATION_ID, context.CorrelationId.ToString());
 
         // Invoke using delegate - zero reflection, strongly typed
+        var receptorStarted = Stopwatch.GetTimestamp();
         await invoker(message);
+        _recordReceptorTime(receptorStarted, messageType);
         await ProcessTagsIfEnabledAsync(message, messageType);
 
         // Invoke PostLifecycle receptors (local events don't go through perspectives)
@@ -2704,7 +2783,9 @@ public abstract partial class Dispatcher(
     // Invoke synchronously, with the message's envelope registered for a receptor that looks it up
     var registered = _registerLocalRunEnvelope(message, sourceEnvelope: null, stampMessage: true) is not null;
     try {
+      var receptorStarted = Stopwatch.GetTimestamp();
       invoker(message);
+      _recordReceptorTime(receptorStarted, messageType);
     } finally {
       if (registered) {
         _envelopeRegistry!.Unregister(message);
@@ -2758,7 +2839,9 @@ public abstract partial class Dispatcher(
         dispatchActivity?.SetTag(TAG_CORRELATION_ID, context.CorrelationId.ToString());
 
         // Invoke using delegate with unwrapped message - zero reflection, strongly typed
+        var receptorStarted = Stopwatch.GetTimestamp();
         await invoker(actualMessage);
+        _recordReceptorTime(receptorStarted, messageType);
         await ProcessTagsIfEnabledAsync(actualMessage, messageType);
 
         // Invoke PostLifecycle receptors (local events don't go through perspectives)
@@ -2936,7 +3019,9 @@ public abstract partial class Dispatcher(
       options.CancellationToken.ThrowIfCancellationRequested();
       // Await perspective sync if receptor has [AwaitPerspectiveSync] attributes
       SetSyncContext(await _awaitPerspectiveSyncIfNeededAsync(message, messageType, options.CancellationToken));
+      var receptorStarted = Stopwatch.GetTimestamp();
       await asyncInvoker(message);
+      _recordReceptorTime(receptorStarted, messageType);
       await ProcessTagsIfEnabledAsync(message, messageType, options.CancellationToken);
     }
   }
@@ -2963,7 +3048,9 @@ public abstract partial class Dispatcher(
     options.CancellationToken.ThrowIfCancellationRequested();
     // Await perspective sync if receptor has [AwaitPerspectiveSync] attributes
     SetSyncContext(await _awaitPerspectiveSyncIfNeededAsync(message, messageType, options.CancellationToken));
+    var receptorStarted = Stopwatch.GetTimestamp();
     syncInvoker(message);
+    _recordReceptorTime(receptorStarted, messageType);
     await ProcessTagsIfEnabledAsync(message, messageType, options.CancellationToken);
   }
 
@@ -3067,7 +3154,9 @@ public abstract partial class Dispatcher(
       dispatchActivity?.SetTag(TAG_CORRELATION_ID, context.CorrelationId.ToString());
 
       options.CancellationToken.ThrowIfCancellationRequested();
+      var receptorStarted = Stopwatch.GetTimestamp();
       await invoker(message);
+      _recordReceptorTime(receptorStarted, messageType);
       await ProcessTagsIfEnabledAsync(message, messageType, options.CancellationToken);
 
       // Invoke PostLifecycle receptors (local events don't go through perspectives)
@@ -3556,8 +3645,12 @@ public abstract partial class Dispatcher(
           "This may indicate the result does not implement IMessage or is not wrapped in a supported collection/tuple.",
           resultTypeName);
       }
-    } else if (CascadeLogger.IsEnabled(LogLevel.Debug)) {
-      CascadeLogger.LogDebug("[CASCADE] CascadeEventsFromResult: Extracted {Count} messages total", extractedCount);
+    } else {
+      // One cascade: the messages extracted from this result (#3500). A result that held none is not a cascade.
+      _dispatcherMetrics?.CascadeEventCount.Record(extractedCount);
+      if (CascadeLogger.IsEnabled(LogLevel.Debug)) {
+        CascadeLogger.LogDebug("[CASCADE] CascadeEventsFromResult: Extracted {Count} messages total", extractedCount);
+      }
     }
 #pragma warning restore CA1848
   }
@@ -6846,7 +6939,9 @@ public abstract partial class Dispatcher(
         "Ensure you call services.AddWhizbang() to register core services.");
     }
 
+    var serializationStarted = Stopwatch.GetTimestamp();
     var serialized = _envelopeSerializer.SerializeEnvelope(envelope);
+    _recordSerialization(serializationStarted);
     serialized.JsonEnvelope.Priority = declaredPriority;   // the storage form carries the declaration too
 
     // Measured on the serialized form, which is what is stored and sent; an oversized message stops here.

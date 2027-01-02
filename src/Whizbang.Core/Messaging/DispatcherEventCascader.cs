@@ -38,6 +38,8 @@ public sealed partial class DispatcherEventCascader : IEventCascader {
   private readonly IServiceProvider _serviceProvider;
   private readonly ILogger<DispatcherEventCascader> _logger;
   private IDispatcher? _dispatcher;
+  // The host's dispatcher metrics, resolved with the dispatcher on first use; null when none are registered.
+  private DispatcherMetrics? _metrics;
 
   /// <summary>
   /// Creates a new DispatcherEventCascader.
@@ -58,14 +60,23 @@ public sealed partial class DispatcherEventCascader : IEventCascader {
 
   private async Task _cascadeFromResultCoreAsync(object result, IMessageEnvelope? sourceEnvelope, DispatchModes? receptorDefault, CancellationToken cancellationToken) {
     // Lazily resolve dispatcher on first use (avoids circular dependency)
-    _dispatcher ??= _serviceProvider.GetRequiredService<IDispatcher>();
+    if (_dispatcher is null) {
+      _dispatcher = _serviceProvider.GetRequiredService<IDispatcher>();
+      _metrics = _serviceProvider.GetService<DispatcherMetrics>();
+    }
 
     // Extract all messages with their routing information
     // Handles tuples, arrays, Route wrappers, and [DefaultRouting] attributes
+    var cascaded = 0;
     foreach (var (message, mode) in MessageExtractor.ExtractMessagesWithRouting(result, receptorDefault, _onNonMessageValue)) {
       cancellationToken.ThrowIfCancellationRequested();
       // Pass sourceEnvelope so cascaded messages can inherit SecurityContext
       await _dispatcher.CascadeMessageAsync(message, sourceEnvelope, mode, cancellationToken).ConfigureAwait(false);
+      cascaded++;
+    }
+    // One cascade: the messages extracted from this result (#3500). A result that held none is not a cascade.
+    if (cascaded > 0) {
+      _metrics?.CascadeEventCount.Record(cascaded);
     }
   }
 

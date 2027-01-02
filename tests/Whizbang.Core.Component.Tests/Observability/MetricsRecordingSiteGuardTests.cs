@@ -34,7 +34,6 @@ namespace Whizbang.Core.Tests.Observability;
 [Category("Observability")]
 public partial class MetricsRecordingSiteGuardTests {
   private const string TRANSPORT_TRACKED = "tracked by #3465: the transport instruments";
-  private const string NOT_YET_RECORDED = "tracked by #3500: declared and documented, not yet recorded";
   private const string PUBLISH_WORKER_REMOVED = "tracked by #3429: removed with the channel-based outbox publish worker";
 
   /// <summary>
@@ -44,16 +43,6 @@ public partial class MetricsRecordingSiteGuardTests {
   private static readonly Dictionary<string, string> _knownUnrecorded = new(StringComparer.Ordinal) {
     ["WorkCoordinatorMetrics.PublisherLeaseRenewals"] = PUBLISH_WORKER_REMOVED,
     ["WorkCoordinatorMetrics.PublisherBufferedMessages"] = PUBLISH_WORKER_REMOVED,
-    ["DispatcherMetrics.CascadeEventCount"] = NOT_YET_RECORDED,
-    ["DispatcherMetrics.CascadeExtractionDuration"] = NOT_YET_RECORDED,
-    ["DispatcherMetrics.DuplicatesDetected"] = NOT_YET_RECORDED,
-    ["DispatcherMetrics.MessagesSerialized"] = NOT_YET_RECORDED,
-    ["DispatcherMetrics.PerspectiveSyncDuration"] = NOT_YET_RECORDED,
-    ["DispatcherMetrics.PerspectiveSyncTimeouts"] = NOT_YET_RECORDED,
-    ["DispatcherMetrics.PerspectiveWaitDuration"] = NOT_YET_RECORDED,
-    ["DispatcherMetrics.ReceptorDuration"] = NOT_YET_RECORDED,
-    ["DispatcherMetrics.SerializationDuration"] = NOT_YET_RECORDED,
-    ["DispatcherMetrics.TagProcessingDuration"] = NOT_YET_RECORDED,
     ["TransportMetrics.EventStoreAppendDuration"] = TRANSPORT_TRACKED,
     ["TransportMetrics.EventStoreQueryDuration"] = TRANSPORT_TRACKED,
     ["TransportMetrics.EventsQueried"] = TRANSPORT_TRACKED,

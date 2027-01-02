@@ -211,9 +211,13 @@ public class DispatcherCoverageSweepSyncRpcTests {
 
   private static ServiceProvider _buildProvider(
     IPerspectiveSyncAwaiter? syncAwaiter = null,
-    List<string>? logs = null) {
+    List<string>? logs = null,
+    DispatcherMetrics? metrics = null) {
     var services = new ServiceCollection();
     services.AddSingleton<IServiceScopeFactory>(sp => new TestScopeFactory(sp));
+    if (metrics is not null) {
+      services.AddSingleton(metrics);
+    }
     if (syncAwaiter is not null) {
       services.AddSingleton(syncAwaiter);
     }
@@ -271,6 +275,71 @@ public class DispatcherCoverageSweepSyncRpcTests {
     await Assert.That(awaiter.StreamWaits).Count().IsEqualTo(1);
     await Assert.That(awaiter.StreamWaits[0].PerspectiveType).IsEqualTo(typeof(SweepPerspective));
     await Assert.That(awaiter.StreamWaits[0].StreamId).IsEqualTo(streamId);
+  }
+
+  /// <summary>
+  /// The wait a receptor's <c>[AwaitPerspectiveSync]</c> asks for is timed once per perspective waited for, tagged by
+  /// the perspective and how the wait ended (#3500); a wait that caught up is not a timeout.
+  /// </summary>
+  [Test]
+  public async Task LocalInvokeAsync_SyncAttributeSynced_RecordsTheWait_AndNoTimeoutAsync() {
+    var streamId = Guid.CreateVersion7();
+    using var meters = new Whizbang.Core.Tests.Observability.TestMeterFactory();
+    var instruments = new DispatcherMetrics(new WhizbangMetrics(meters));
+    using var metrics = new Whizbang.Core.Tests.Observability.MetricAssertionHelper([.. meters.CreatedMeters]);
+    var dispatcher = new SweepDispatcher(
+      _buildProvider(syncAwaiter: new SweepSyncAwaiter(SyncOutcome.Synced), metrics: instruments),
+      streamIdExtractor: new SweepStreamIdExtractor { OnExtract = _ => streamId },
+      receptorRegistry: _registryWithSyncAttribute(typeof(SweepSyncEvent), SyncFireBehavior.FireOnSuccess),
+      voidInvoker: _ => ValueTask.CompletedTask,
+      handleMessageType: typeof(SweepSyncEvent));
+
+    await dispatcher.LocalInvokeAsync((object)new SweepSyncEvent(streamId), MessageContext.New());
+
+    var waits = metrics.GetByName("whizbang.dispatcher.perspective_sync.duration");
+    await Assert.That(waits.Count).IsEqualTo(1);
+    await Assert.That(waits[0].Value).IsGreaterThanOrEqualTo(0d);
+    await Assert.That(waits[0].Tags).IsEquivalentTo(new Dictionary<string, string> {
+      ["perspective"] = nameof(SweepPerspective),
+      ["outcome"] = nameof(SyncOutcome.Synced),
+    });
+    await Assert.That(instruments.PerspectiveSyncDuration.Unit).IsEqualTo("ms");
+    await Assert.That(metrics.GetByName("whizbang.dispatcher.perspective_sync_timeouts").Sum(static m => m.Value)).IsEqualTo(0d);
+  }
+
+  /// <summary>
+  /// A sync wait that times out is counted, tagged as the wait before a receptor, whether the receptor then runs
+  /// (<see cref="SyncFireBehavior.FireAlways"/>) or the dispatch throws (<see cref="SyncFireBehavior.FireOnSuccess"/>);
+  /// its time is recorded with the timed out outcome.
+  /// </summary>
+  [Test]
+  [Arguments(SyncFireBehavior.FireOnSuccess)]
+  [Arguments(SyncFireBehavior.FireAlways)]
+  public async Task LocalInvokeAsync_SyncAttributeTimedOut_CountsTheTimeoutAsync(SyncFireBehavior fireBehavior) {
+    var streamId = Guid.CreateVersion7();
+    using var meters = new Whizbang.Core.Tests.Observability.TestMeterFactory();
+    var instruments = new DispatcherMetrics(new WhizbangMetrics(meters));
+    using var metrics = new Whizbang.Core.Tests.Observability.MetricAssertionHelper([.. meters.CreatedMeters]);
+    var dispatcher = new SweepDispatcher(
+      _buildProvider(syncAwaiter: new SweepSyncAwaiter(SyncOutcome.TimedOut), metrics: instruments),
+      streamIdExtractor: new SweepStreamIdExtractor { OnExtract = _ => streamId },
+      receptorRegistry: _registryWithSyncAttribute(typeof(SweepSyncEvent), fireBehavior),
+      voidInvoker: _ => ValueTask.CompletedTask,
+      handleMessageType: typeof(SweepSyncEvent));
+
+    try {
+      await dispatcher.LocalInvokeAsync((object)new SweepSyncEvent(streamId), MessageContext.New());
+    } catch (PerspectiveSyncTimeoutException) when (fireBehavior == SyncFireBehavior.FireOnSuccess) {
+      // The dispatch of a receptor that fires only on success ends here; the timeout is counted either way.
+    }
+
+    var timeouts = metrics.GetByName("whizbang.dispatcher.perspective_sync_timeouts").Where(static m => m.Value != 0).ToList();
+    await Assert.That(timeouts.Count).IsEqualTo(1);
+    await Assert.That(timeouts[0].Value).IsEqualTo(1d);
+    await Assert.That(timeouts[0].Tags).IsEquivalentTo(new Dictionary<string, string> { ["wait"] = "before_receptor" });
+    var waits = metrics.GetByName("whizbang.dispatcher.perspective_sync.duration");
+    await Assert.That(waits.Count).IsEqualTo(1);
+    await Assert.That(waits[0].Tags["outcome"]).IsEqualTo(nameof(SyncOutcome.TimedOut));
   }
 
   [Test]
