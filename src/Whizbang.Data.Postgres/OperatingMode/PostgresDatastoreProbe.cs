@@ -85,7 +85,7 @@ internal sealed partial class PostgresDatastoreProbe : IDatastoreProbe, IAsyncDi
   /// <inheritdoc />
   public async ValueTask DisposeAsync() {
     _disposed = true;
-    if (_gate.Wait(0, CancellationToken.None)) {
+    if (await _gate.WaitAsync(0, CancellationToken.None).ConfigureAwait(false)) {
       try {
         await _dropAsync().ConfigureAwait(false);
       } finally {
