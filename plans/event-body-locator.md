@@ -279,10 +279,19 @@ changes each.
   selected and carries its value. The flag never travels.
 - **The marker context** is `MessageEnvelope<T>.BodyMarker` on a read and `ApplyContext.Current.BodyMarker` inside a
   perspective's `Apply`.
-- **Not done in S1:** an archive of a stream that holds markers does not carry the locator (a restored marker is passed
-  over); the emit chain's queue filters converted copies of a key instead of skipping them by an index (a key with very
-  many converted copies is read in full by each new copy); the subject-erasure and restored-subject reads do not yet
-  leave out a body with no content, which matters only for a type that is both protected and superseding.
+- **Archive and restore carry the locator (migration 2021).** `wh_event_archive` and each line of an archive object
+  carry `locator_kind`, `locator_target` and the superseding columns the archive never kept (`supersede_key`,
+  `supersede_group`, `supersede_slot_at`, `supersede_slot_type`); the flag was already in `flags`. A restore puts them
+  back, so a marker returns as a marker, read as the newest whole copy of its key, and a restored superseding copy is
+  superseded and counted as before the archive. An archive written earlier holds none of them and restores as before.
+  A read through the archive without a restore passes over an archived marker.
+- **Protected and superseding together.** The eager re-encryption read and the restored-subject fill leave a marker out:
+  it has no content to re-seal and no payload to read a subject from, and the newest whole copy of its key, in the same
+  stream, carries both. The history reconcile re-stamps a marker with the key it is stored with when its type joins a
+  group.
+- **Not done in S1:** the emit chain's queue filters converted copies of a key instead of skipping them by an index (a
+  key with very many converted copies is read in full by each new copy); an object archived by an instance of an earlier
+  release during a rolling deploy carries no locator.
 
 ### S2. Layered (option C) (#2436)
 
