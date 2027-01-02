@@ -115,7 +115,7 @@ public class LostDoorbellIntegrationTests : EFCoreTestBase {
   /// </summary>
   [Test]
   [Arguments("outbox")]
-  [Arguments("inbox")]
+  [Arguments("perspective")]
   public async Task WithoutOwnershipByMap_BehindAPeersDeepUnownedBacklog_TheRowWaitsForThePeerAsync(string kind) {
     await using var host = await _calmHostAsync();
     await _storeInFrontAsync(kind, "a peer's, unowned", count: 500);
@@ -133,6 +133,24 @@ public class LostDoorbellIntegrationTests : EFCoreTestBase {
 
     await Assert.That(whileThePeerIsBehind).IsEqualTo((3, false));
     await Assert.That(_streams(batch, kind)).IsEquivalentTo([stream]);
+    await Assert.That(waited).IsLessThanOrEqualTo(_second);
+  }
+
+  /// <summary>
+  /// The inbox is not stuck behind a peer's unowned rows: an instance with nothing of its own takes those too, oldest
+  /// first, and so works its way to its own row.
+  /// </summary>
+  [Test]
+  public async Task WithoutOwnershipByMap_BehindAPeersDeepUnownedInbox_TheCalmInstanceTakesThePeersRowsAsync() {
+    await using var host = await _calmHostAsync();
+    await _storeInFrontAsync("inbox", "a peer's, unowned", count: 500);
+    var stream = (Guid)TrackedGuid.New();
+    await _storeAsync("inbox", stream, senderRings: false);
+
+    var (batch, waited) = await host.NextBatchAsync();
+
+    await Assert.That(batch.InboxStreamIds).IsNotEmpty();
+    await Assert.That(batch.InboxStreamIds).DoesNotContain(stream).Because("older rows go first");
     await Assert.That(waited).IsLessThanOrEqualTo(_second);
   }
 
@@ -179,7 +197,7 @@ public class LostDoorbellIntegrationTests : EFCoreTestBase {
   private async Task _peerCatchesUpAsync(string kind) {
     await using var conn = await _openAsync();
     await conn.ExecuteAsync(
-      $"UPDATE {(kind == "outbox" ? "wh_outbox" : "wh_inbox_state")} SET processed_at = NOW() WHERE partition_number = @partition",
+      $"UPDATE {(kind == "outbox" ? "wh_outbox" : "wh_perspective_events")} SET processed_at = NOW() WHERE partition_number = @partition",
       new { partition = PEERS });
   }
 
