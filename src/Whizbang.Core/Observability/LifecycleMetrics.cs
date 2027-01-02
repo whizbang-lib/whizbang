@@ -23,7 +23,12 @@ public sealed class LifecycleMetrics {
   /// <summary>Time executing all receptors for a stage.</summary>
   public Histogram<double> StageDuration { get; }
 
-  /// <summary>Individual receptor invocation time.</summary>
+  /// <summary>
+  /// Time in the receptors a lifecycle stage fires for one message, tagged <c>stage</c>, <c>message_type</c>. The
+  /// receptor the dispatcher itself runs for a send or a local invoke is timed on
+  /// <see cref="DispatcherMetrics.ReceptorDuration"/> instead; the two paths do not overlap.
+  /// </summary>
+  /// <docs>operations/observability/metrics#which-meter-times-a-receptor</docs>
   public Histogram<double> ReceptorDuration { get; }
 
   // Stage counters
@@ -37,20 +42,31 @@ public sealed class LifecycleMetrics {
   /// <summary>Receptor failures per stage.</summary>
   public PassiveCounter<long> ReceptorErrors { get; }
 
-  // Tag hook timing
+  // Tag hook timing: recorded by the tag processor for every caller, the dispatcher's pass after a receptor included
 
-  /// <summary>Per-hook execution time.</summary>
+  /// <summary>Time in one tag hook, recorded whether it returned or threw. Tagged <c>hook_type</c>, <c>stage</c>.</summary>
+  /// <docs>operations/observability/metrics#every-instrument-is-recorded</docs>
+  /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Tags/MessageTagProcessorMetricsTests.cs:HookThatRuns_IsCountedAndTimed_TaggedByHookTypeAndStageAsync</tests>
   public Histogram<double> TagHookDuration { get; }
 
-  /// <summary>Total tag processing time (all hooks).</summary>
+  /// <summary>
+  /// One pass over a tagged message, every tag and every hook; a message with no tag records nothing. Tagged
+  /// <c>stage</c>, <c>message_type</c>. This is the one measurement of tag processing: the dispatcher has none of its own.
+  /// </summary>
+  /// <docs>operations/observability/metrics#which-meter-times-a-receptor</docs>
+  /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Tags/MessageTagProcessorMetricsTests.cs:TaggedMessage_ItsWholePassIsTimedOnce_TaggedByStageAndMessageTypeAsync</tests>
   public Histogram<double> TagProcessingDuration { get; }
 
   // Tag hook counters
 
-  /// <summary>Hook invocations.</summary>
+  /// <summary>Tag hooks invoked, including one that then threw. Tagged <c>hook_type</c>, <c>stage</c>.</summary>
+  /// <docs>operations/observability/metrics#every-instrument-is-recorded</docs>
+  /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Tags/MessageTagProcessorMetricsTests.cs:HookThatRuns_IsCountedAndTimed_TaggedByHookTypeAndStageAsync</tests>
   public PassiveCounter<long> TagHookInvocations { get; }
 
-  /// <summary>Hook failures.</summary>
+  /// <summary>Tag hooks that threw. Tagged <c>hook_type</c>, <c>stage</c>, <c>error_type</c>.</summary>
+  /// <docs>operations/observability/metrics#every-instrument-is-recorded</docs>
+  /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Tags/MessageTagProcessorMetricsTests.cs:HookThatThrows_IsCountedAsAnError_TimedAndRethrownAsync</tests>
   public PassiveCounter<long> TagHookErrors { get; }
 
   /// <summary>Initializes a new instance of the <see cref="LifecycleMetrics"/> class.</summary>

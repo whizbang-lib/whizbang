@@ -1,11 +1,13 @@
 // Copyright (c) whizbang-lib contributors.
 // SPDX-License-Identifier: MIT
 
+using System.Diagnostics;
 using System.Text.Json;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using Whizbang.Core.Attributes;
 using Whizbang.Core.Messaging;
+using Whizbang.Core.Observability;
 using Whizbang.Core.Security;
 
 namespace Whizbang.Core.Tags;
@@ -37,9 +39,12 @@ public sealed class MessageTagProcessor : IMessageTagProcessor {
     IScopeContext? Scope,
     MessageChanges Changes);
 
+  private const string METRIC_STAGE = "stage";
+
   private readonly TagOptions _options;
   private readonly Func<Type, object?>? _hookResolver;
   private readonly IServiceScopeFactory? _scopeFactory;
+  private readonly LifecycleMetrics? _metrics;
 
   // Lazy-resolved logger for diagnostic tracing (avoids constructor changes)
 #pragma warning disable S4487 // Backing field for Logger lazy property
@@ -76,6 +81,21 @@ public sealed class MessageTagProcessor : IMessageTagProcessor {
   }
 
   /// <summary>
+  /// Creates a processor that resolves scoped hooks and records the tag hook instruments on
+  /// <paramref name="metrics"/> (#3500). This is the processor the library registers, with the host's lifecycle
+  /// metrics when it has them, so the instruments are recorded without the host wiring anything.
+  /// </summary>
+  /// <param name="options">Tag options containing hook registrations.</param>
+  /// <param name="scopeFactory">Service scope factory for creating scopes to resolve hooks.</param>
+  /// <param name="metrics">Where hook invocations and tag processing are recorded, or null to record nothing.</param>
+  /// <docs>operations/observability/metrics#every-instrument-is-recorded</docs>
+  /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Tags/MessageTagProcessorMetricsTests.cs:RegisteredProcessor_RecordsOnTheHostsLifecycleMetricsAsync</tests>
+  public MessageTagProcessor(TagOptions options, IServiceScopeFactory scopeFactory, LifecycleMetrics? metrics)
+      : this(options, scopeFactory) {
+    _metrics = metrics;
+  }
+
+  /// <summary>
   /// Creates a processor with the diagnostic logger supplied directly.
   /// </summary>
   /// <remarks>
@@ -90,13 +110,15 @@ public sealed class MessageTagProcessor : IMessageTagProcessor {
       TagOptions options,
       ILogger logger,
       Func<Type, object?>? hookResolver,
-      IServiceScopeFactory? scopeFactory) {
+      IServiceScopeFactory? scopeFactory,
+      LifecycleMetrics? metrics = null) {
     ArgumentNullException.ThrowIfNull(options);
     _options = options;
     ArgumentNullException.ThrowIfNull(logger);
     _logger = logger;
     _hookResolver = hookResolver;
     _scopeFactory = scopeFactory;
+    _metrics = metrics;
   }
 
   /// <inheritdoc />
@@ -139,22 +161,31 @@ public sealed class MessageTagProcessor : IMessageTagProcessor {
       return;
     }
 
-    // If using scope factory, create a scope for this entire ProcessTagsAsync call
-    // All hooks resolved during this call will share the same scope
-    if (_scopeFactory is not null) {
-      if (Logger.IsEnabled(LogLevel.Debug)) {
-        Logger.LogDebug("[TAG PROCESSOR] Using scope factory to create scope");
+    // One pass over a tagged message is timed once, whether it ends or a hook ends it (#3500). A message with no tags
+    // returned above and records nothing.
+    var startedAt = Stopwatch.GetTimestamp();
+    try {
+      // If using scope factory, create a scope for this entire ProcessTagsAsync call
+      // All hooks resolved during this call will share the same scope
+      if (_scopeFactory is not null) {
+        if (Logger.IsEnabled(LogLevel.Debug)) {
+          Logger.LogDebug("[TAG PROCESSOR] Using scope factory to create scope");
+        }
+        await using var serviceScope = _scopeFactory.CreateAsyncScope();
+        object? scopedResolver(Type type) => serviceScope.ServiceProvider.GetService(type);
+        var tagCtx = new TagProcessingContext(message, messageType, stage, scope, changes ?? MessageChanges.For(message, messageType));
+        await _processAllTagsAsync(tagCtx, scopedResolver, ct);
+      } else {
+        if (Logger.IsEnabled(LogLevel.Debug)) {
+          Logger.LogDebug("[TAG PROCESSOR] Using direct hook resolver");
+        }
+        var tagCtx = new TagProcessingContext(message, messageType, stage, scope, changes ?? MessageChanges.For(message, messageType));
+        await _processAllTagsAsync(tagCtx, _hookResolver!, ct);
       }
-      await using var serviceScope = _scopeFactory.CreateAsyncScope();
-      object? scopedResolver(Type type) => serviceScope.ServiceProvider.GetService(type);
-      var tagCtx = new TagProcessingContext(message, messageType, stage, scope, changes ?? MessageChanges.For(message, messageType));
-      await _processAllTagsAsync(tagCtx, scopedResolver, ct);
-    } else {
-      if (Logger.IsEnabled(LogLevel.Debug)) {
-        Logger.LogDebug("[TAG PROCESSOR] Using direct hook resolver");
-      }
-      var tagCtx = new TagProcessingContext(message, messageType, stage, scope, changes ?? MessageChanges.For(message, messageType));
-      await _processAllTagsAsync(tagCtx, _hookResolver!, ct);
+    } finally {
+      _metrics?.TagProcessingDuration.Record(Stopwatch.GetElapsedTime(startedAt).TotalMilliseconds,
+        new KeyValuePair<string, object?>(METRIC_STAGE, stage.ToString()),
+        new KeyValuePair<string, object?>("message_type", TypeNameFormatter.ForLog(messageType)));
     }
 #pragma warning restore CA1848
   }
@@ -269,7 +300,7 @@ public sealed class MessageTagProcessor : IMessageTagProcessor {
       if (hookContext is ITagContextChanges withChanges) {
         withChanges.AssignChanges(ctx.Changes);
       }
-      currentPayload = await _invokeAndUpdatePayloadAsync(hookInstance, hookContext, registration.AttributeType, currentPayload, ct);
+      currentPayload = await _invokeAndUpdatePayloadAsync(hookInstance, hookContext, registration, ctx.Stage, currentPayload, ct);
     }
 #pragma warning restore CA1848
   }
@@ -319,7 +350,8 @@ public sealed class MessageTagProcessor : IMessageTagProcessor {
   private async ValueTask<JsonElement> _invokeAndUpdatePayloadAsync(
       object hookInstance,
       object hookContext,
-      Type attributeType,
+      TagHookRegistration registration,
+      LifecycleStage stage,
       JsonElement currentPayload,
       CancellationToken ct) {
 #pragma warning disable CA1848
@@ -327,7 +359,7 @@ public sealed class MessageTagProcessor : IMessageTagProcessor {
       Logger.LogDebug("[TAG PROCESSOR] Created hook context of type {ContextType}", TypeNameFormatter.ForLog(hookContext.GetType()));
       Logger.LogDebug("[TAG PROCESSOR] Invoking hook...");
     }
-    var result = await _invokeHookAsync(hookInstance, hookContext, attributeType, ct);
+    var result = await _invokeMeasuredAsync(hookInstance, hookContext, registration, stage, ct);
     if (Logger.IsEnabled(LogLevel.Debug)) {
       Logger.LogDebug("[TAG PROCESSOR] Hook invocation complete, result: {Result}", result.HasValue ? "modified payload" : "null");
     }
@@ -421,7 +453,7 @@ public sealed class MessageTagProcessor : IMessageTagProcessor {
       // Create context with current payload
       var hookContext = _createHookContext(context, currentPayload, registration.AttributeType);
       ((ITagContextChanges)hookContext).AssignChanges(context.Changes);
-      var result = await _invokeHookAsync(hookInstance, hookContext, registration.AttributeType, ct);
+      var result = await _invokeMeasuredAsync(hookInstance, hookContext, registration, context.Stage, ct);
 
       // Update payload if hook returned a modified one
       if (result.HasValue) {
@@ -456,6 +488,47 @@ public sealed class MessageTagProcessor : IMessageTagProcessor {
       Scope = originalContext.Scope,
       Stage = originalContext.Stage
     };
+  }
+
+  /// <summary>
+  /// Invokes one hook, counting the invocation, timing it whether it returns or throws, and counting a throw as an
+  /// error before it reaches the caller (#3500). Tagged by the hook's type and the stage it ran at. With no metrics
+  /// registered the hook is invoked directly.
+  /// </summary>
+  /// <docs>operations/observability/metrics#every-instrument-is-recorded</docs>
+  /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Tags/MessageTagProcessorMetricsTests.cs:HookThatRuns_IsCountedAndTimed_TaggedByHookTypeAndStageAsync</tests>
+  /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Tags/MessageTagProcessorMetricsTests.cs:HookThatThrows_IsCountedAsAnError_TimedAndRethrownAsync</tests>
+  /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Tags/MessageTagProcessorMetricsTests.cs:NoMetrics_TheHookStillRunsAsync</tests>
+  private ValueTask<JsonElement?> _invokeMeasuredAsync(
+      object hookInstance,
+      object context,
+      TagHookRegistration registration,
+      LifecycleStage stage,
+      CancellationToken ct) =>
+    _metrics is { } metrics
+      ? _invokeAndMeasureAsync(metrics, hookInstance, context, registration, stage, ct)
+      : _invokeHookAsync(hookInstance, context, registration.AttributeType, ct);
+
+  private async ValueTask<JsonElement?> _invokeAndMeasureAsync(
+      LifecycleMetrics metrics,
+      object hookInstance,
+      object context,
+      TagHookRegistration registration,
+      LifecycleStage stage,
+      CancellationToken ct) {
+    var hookTag = new KeyValuePair<string, object?>("hook_type", TypeNameFormatter.ForLog(registration.HookType));
+    var stageTag = new KeyValuePair<string, object?>(METRIC_STAGE, stage.ToString());
+    metrics.TagHookInvocations.Add(1, hookTag, stageTag);
+    var startedAt = Stopwatch.GetTimestamp();
+    try {
+      return await _invokeHookAsync(hookInstance, context, registration.AttributeType, ct);
+    } catch (Exception ex) {
+      metrics.TagHookErrors.Add(1, hookTag, stageTag,
+        new KeyValuePair<string, object?>("error_type", TypeNameFormatter.ForLog(ex.GetType())));
+      throw;
+    } finally {
+      metrics.TagHookDuration.Record(Stopwatch.GetElapsedTime(startedAt).TotalMilliseconds, hookTag, stageTag);
+    }
   }
 
   private async ValueTask<JsonElement?> _invokeHookAsync(
