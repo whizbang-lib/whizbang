@@ -20,9 +20,10 @@ namespace Whizbang.Core.Workers;
 /// markers existed is never backfilled, and those rows keep their cursor and snapshots, as before.
 /// </para>
 /// <para>
-/// Each cycle writes at most <see cref="BATCH_SIZE"/> markers. Once a cycle writes none, the backfill is done for this
-/// process: the step reports, once, how many missing rows it left unmarked (up to <see cref="COUNT_CAP"/>), and asks the
-/// store nothing more until the host restarts.
+/// A cycle reads pages of <see cref="BATCH_SIZE"/> cursors until nothing is left or it has run for 30 seconds (#3396). The
+/// store keeps its place, so the next cycle goes on from there, in this process or another. The cycle that finishes the
+/// backfill reports how many missing rows it left unmarked. The store then reads no cursor again until the purging types
+/// change.
 /// </para>
 /// </remarks>
 /// <param name="logger">The step's logger.</param>
@@ -30,11 +31,14 @@ namespace Whizbang.Core.Workers;
 /// <tests>tests/Whizbang.Core.Unit.Workers.Tests/Workers/PurgeMarkerBackfillStepTests.cs</tests>
 /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/PurgeMarkerBackfillSqlTests.cs</tests>
 public sealed partial class PurgeMarkerBackfillStep(ILogger<PurgeMarkerBackfillStep> logger) : IMaintenanceStep {
-  /// <summary>The most purge markers one cycle writes.</summary>
+  /// <summary>The most cursors one statement reads (#3396).</summary>
   public const int BATCH_SIZE = 5000;
 
-  /// <summary>The most missing rows left unmarked that the report counts.</summary>
+  /// <summary>The most missing rows a store that keeps no place counts for the report.</summary>
   public const int COUNT_CAP = 10000;
+
+  // How long a cycle goes on starting pages: it holds one of the cycle's slots for heavy work.
+  private static readonly TimeSpan _cycleBudget = TimeSpan.FromSeconds(30);
 
   private readonly ILogger<PurgeMarkerBackfillStep> _logger = ArgumentGuard.NotNull(logger);
   private volatile bool _done;
@@ -57,17 +61,24 @@ public sealed partial class PurgeMarkerBackfillStep(ILogger<PurgeMarkerBackfillS
     }
     (string PerspectiveName, string EventType)[] purging = [.. registry.GetRegisteredPerspectives()
       .SelectMany(p => p.UnconditionalPurgeEventTypes.Select(t => (p.ClrTypeName, t)))];
-    if (purging.Length > 0) {
-      var marked = await store.BackfillMarkersAsync(purging, BATCH_SIZE, cancellationToken).ConfigureAwait(false);
+    var clock = services.GetService<TimeProvider>() ?? TimeProvider.System;
+    var started = clock.GetTimestamp();
+    var marked = 0;
+    PurgeMarkerBackfillPage page;
+    try {
+      do {
+        page = await store.BackfillPageAsync(purging, BATCH_SIZE, cancellationToken).ConfigureAwait(false);
+        marked += page.Marked;
+      } while (!page.Finished && clock.GetElapsedTime(started) < _cycleBudget);
+    } finally {
+      // A page that fails loses nothing the pages before it wrote.
       if (marked > 0) {
         LogMarked(_logger, marked);
-        return;
       }
     }
-    _done = true;
-    var unmarked = await store.CountUnmarkedRowlessPairsAsync(purging, COUNT_CAP, cancellationToken).ConfigureAwait(false);
-    if (unmarked > 0) {
-      LogLeftUnmarked(_logger, unmarked, COUNT_CAP);
+    _done = page.Finished;
+    if (page.LeftUnmarked > 0) {
+      LogLeftUnmarked(_logger, page.LeftUnmarked);
     }
   }
 
@@ -76,6 +87,6 @@ public sealed partial class PurgeMarkerBackfillStep(ILogger<PurgeMarkerBackfillS
   static partial void LogMarked(ILogger logger, int marked);
 
   [LoggerMessage(EventId = 2, Level = LogLevel.Information,
-    Message = "Purge-marker backfill done: {Unmarked} missing row(s) (counted up to {Cap}) keep their cursor and snapshots, because their last event can leave a row in place (a conditional purge, or a row never created), so a marker could skip later events")]
-  static partial void LogLeftUnmarked(ILogger logger, long unmarked, int cap);
+    Message = "Purge-marker backfill done: {Unmarked} missing row(s) keep their cursor and snapshots, because their last event can leave a row in place (a conditional purge, or a row never created), so a marker could skip later events")]
+  static partial void LogLeftUnmarked(ILogger logger, long unmarked);
 }
