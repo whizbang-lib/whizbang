@@ -140,8 +140,7 @@ public class LostDoorbellIntegrationTests : EFCoreTestBase {
   [Test]
   public async Task AClaimThatFindsNothing_WritesNothing_AndLocksNoRowAsync() {
     await using var host = await _calmHostAsync(); // registers the instance, as a running service is
-    await using var conn = new NpgsqlConnection(ConnectionString);
-    await conn.OpenAsync();
+    await using var conn = await _openAsync();
     await using var transaction = await conn.BeginTransactionAsync();
 
     var claimed = await conn.ExecuteScalarAsync<long>("""
@@ -159,7 +158,7 @@ public class LostDoorbellIntegrationTests : EFCoreTestBase {
   /// </summary>
   [Test]
   public async Task TheDrainLinger_OutlastsTheLongestHoldBackAsync() {
-    await using var conn = new NpgsqlConnection(ConnectionString);
+    await using var conn = await _openAsync();
     var holdBackSeconds = await conn.ExecuteScalarAsync<int>(
       "SELECT COALESCE((SELECT setting_value::int FROM wh_settings WHERE setting_key = 'notify_debounce_seconds'), 7)");
 
@@ -168,11 +167,17 @@ public class LostDoorbellIntegrationTests : EFCoreTestBase {
 
   // ===== Helpers =====
 
+  private async Task<NpgsqlConnection> _openAsync() {
+    var conn = new NpgsqlConnection(ConnectionString);
+    await conn.OpenAsync();
+    return conn;
+  }
+
   private static List<Guid> _streams(WorkBatch batch, string kind) =>
     kind switch { "outbox" => batch.OutboxStreamIds, "inbox" => batch.InboxStreamIds, _ => batch.PerspectiveStreamIds };
 
   private async Task _peerCatchesUpAsync(string kind) {
-    await using var conn = new NpgsqlConnection(ConnectionString);
+    await using var conn = await _openAsync();
     await conn.ExecuteAsync(
       $"UPDATE {(kind == "outbox" ? "wh_outbox" : "wh_inbox_state")} SET processed_at = NOW() WHERE partition_number = @partition",
       new { partition = PEERS });
@@ -180,7 +185,7 @@ public class LostDoorbellIntegrationTests : EFCoreTestBase {
 
   /// <summary>Rows nothing can take now. The outbox has no idle band; what it withholds is a row waiting to be coalesced.</summary>
   private async Task _storeInFrontAsync(string kind, string front, int count) {
-    await using var conn = new NpgsqlConnection(ConnectionString);
+    await using var conn = await _openAsync();
     var peer = (Guid)TrackedGuid.New();
     await conn.ExecuteAsync("SELECT record_heartbeat(@peer, 'svc', 'other-host', 2, '{}'::jsonb, NULL, NULL, NULL, 'pooled')", new { peer });
     var (holder, lease, due, priority, group) = front switch {
@@ -219,7 +224,7 @@ public class LostDoorbellIntegrationTests : EFCoreTestBase {
   }
 
   private async Task _storeAsync(string kind, Guid stream, bool senderRings) {
-    await using var conn = new NpgsqlConnection(ConnectionString);
+    await using var conn = await _openAsync();
     var sql = kind switch {
       "outbox" => """
         INSERT INTO wh_outbox (message_id, destination, message_type, event_data, metadata, status, attempts, created_at, stream_id, partition_number)
@@ -247,8 +252,7 @@ public class LostDoorbellIntegrationTests : EFCoreTestBase {
 
   /// <summary>Builds the queues' indexes that a running service builds after its migrations.</summary>
   private async Task _buildIntakeIndexesAsync() {
-    await using var conn = new NpgsqlConnection(ConnectionString);
-    await conn.OpenAsync();
+    await using var conn = await _openAsync();
     foreach (var index in ConcurrentIndexBuild.FrameworkIndexes
         .Where(i => i.Table is "wh_outbox" or "wh_inbox_state" or "wh_perspective_events")) {
       _ = await ConcurrentIndexBuild.EnsureAsync(conn, "public", index, 300);
