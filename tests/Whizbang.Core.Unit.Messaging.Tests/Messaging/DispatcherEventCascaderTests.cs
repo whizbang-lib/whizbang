@@ -112,6 +112,28 @@ public class DispatcherEventCascaderTests {
       .Throws<OperationCanceledException>();
   }
 
+  /// <summary>
+  /// What a receptor a worker ran returns is one cascade, and the number of messages extracted from it is recorded on
+  /// the host's dispatcher metrics (#3500); a result that holds no message is not a cascade.
+  /// </summary>
+  [Test]
+  public async Task CascadeFromResultAsync_RecordsTheNumberOfMessagesItCascadedAsync() {
+    using var meters = new Whizbang.Core.Tests.Observability.TestMeterFactory();
+    var instruments = new DispatcherMetrics(new WhizbangMetrics(meters));
+    using var metrics = new Whizbang.Core.Tests.Observability.MetricAssertionHelper([.. meters.CreatedMeters]);
+    var services = new ServiceCollection();
+    services.AddSingleton<IDispatcher>(new TestDispatcher());
+    services.AddSingleton(instruments);
+    var cascader = new DispatcherEventCascader(services.BuildServiceProvider(), logger: NullLogger<DispatcherEventCascader>.Instance);
+
+    await cascader.CascadeFromResultAsync(new IMessage[] { new TestCascadeEvent { Id = "event-1" }, new TestCascadeEvent { Id = "event-2" } }, null);
+    await cascader.CascadeFromResultAsync(Array.Empty<IMessage>(), null);
+
+    var counts = metrics.GetByName("whizbang.dispatcher.cascade.event_count");
+    await Assert.That(counts.ConvertAll(static m => m.Value)).IsEquivalentTo([2d]);
+    await Assert.That(counts[0].Tags).IsEmpty();
+  }
+
   [Test]
   public async Task CascadeFromResultAsync_LazilyResolvesDispatcherAsync() {
     // Arrange - create cascader with dispatcher NOT yet in DI

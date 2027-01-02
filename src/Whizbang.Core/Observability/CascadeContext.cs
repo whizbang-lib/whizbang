@@ -180,7 +180,7 @@ public sealed record CascadeContext {
 
     // 2. Source envelope — a cascaded event carries its parent's correlation on the source hop.
     if (sourceEnvelope?.GetCorrelationId() is { } sourceCorrelation && sourceCorrelation.Value != Guid.Empty) {
-      return (sourceCorrelation, sourceEnvelope.GetCausationId());
+      return (sourceCorrelation, CausationFrom(sourceEnvelope));
     }
 
     // 3. New root — align to the ambient trace so Whizbang correlation == the OTel trace.
@@ -232,20 +232,39 @@ public sealed record CascadeContext {
   }
 
   /// <summary>
-  /// Resolves the (correlation, causation) to stamp on a child event's hop when PUBLISHING, HOP-FIRST: the source
-  /// hop captured at the calling site is authoritative — it survives detached/worker/collective boundaries where
-  /// AsyncLocal does not — falling back to the ambient initiating context and finally a trace-aligned fresh root
-  /// via <see cref="ResolveCascadeIdentity"/>. This is the single place the hop-first publish precedence lives, so
-  /// every hop builder (outbox typed/JSON, deferred, event-store decorator) resolves identically instead of
-  /// re-implementing the rule (which is how one site at a time drifted to ambient-first).
+  /// Resolves the (correlation, causation) to stamp on a child message's hop when PUBLISHING, HOP-FIRST: the source
+  /// envelope captured at the calling site is authoritative, because it survives detached, worker and collective
+  /// boundaries where AsyncLocal does not. The child takes the source hop's correlation id and the source message's
+  /// id as its causation id (<see cref="CausationFrom"/>). With no source correlation it falls back to the ambient
+  /// initiating context and finally a trace-aligned fresh root via <see cref="ResolveCascadeIdentity"/>. This is the
+  /// single place the hop-first publish precedence lives, so every hop builder (outbox typed/JSON, deferred,
+  /// event-store decorator) resolves identically instead of re-implementing the rule (which is how one site at a
+  /// time drifted to ambient-first).
   /// </summary>
+  /// <docs>fundamentals/messages/cascade-context#returned-message-lineage</docs>
   /// <tests>tests/Whizbang.Observability.Tests/CascadeContextTests.cs:ResolveHopFirstIdentity_HopPresent_WinsOverDifferentAmbientAsync</tests>
+  /// <tests>tests/Whizbang.Observability.Tests/CascadeContextTests.cs:ResolveHopFirstIdentity_EnvelopeCapturedFromAmbient_KeepsTheEstablishingMessageAsCausationAsync</tests>
   /// <tests>tests/Whizbang.Observability.Tests/CascadeContextTests.cs:ResolveHopFirstIdentity_NoHop_FallsBackToAmbientAsync</tests>
   public static (CorrelationId Correlation, MessageId? Causation) ResolveHopFirstIdentity(IMessageEnvelope? sourceEnvelope) {
     if (sourceEnvelope?.GetCorrelationId() is { } sourceCorrelation && sourceCorrelation.Value != Guid.Empty) {
-      return (sourceCorrelation, sourceEnvelope.GetCausationId());
+      return (sourceCorrelation, CausationFrom(sourceEnvelope));
     }
     return ResolveCascadeIdentity(sourceEnvelope);
+  }
+
+  /// <summary>
+  /// The causation id of a message emitted while <paramref name="sourceEnvelope"/>'s message is handled: the id
+  /// that message is known by (<see cref="IMessageEnvelope.EmissionCause"/>), so a causation id IS the parent
+  /// message's id. The source's own causation id names the source's parent, one level too far up; it is used
+  /// only for a source envelope that carries no id of its own, where it is the nearest known ancestor.
+  /// </summary>
+  /// <docs>fundamentals/messages/cascade-context#returned-message-lineage</docs>
+  /// <tests>tests/Whizbang.Observability.Tests/CascadeContextTests.cs:ResolveHopFirstIdentity_HopPresent_WinsOverDifferentAmbientAsync</tests>
+  /// <tests>tests/Whizbang.Observability.Tests/CascadeContextTests.cs:ResolveHopFirstIdentity_SourceWithNoIdOfItsOwn_FallsBackToItsCausationAsync</tests>
+  /// <tests>tests/Whizbang.Core.Unit.Dispatcher.Tests/Dispatcher/DispatcherCascadeCausationTests.cs</tests>
+  internal static MessageId? CausationFrom(IMessageEnvelope sourceEnvelope) {
+    var cause = sourceEnvelope.EmissionCause;
+    return cause.Value != Guid.Empty ? cause : sourceEnvelope.GetCausationId();
   }
 
   /// <summary>

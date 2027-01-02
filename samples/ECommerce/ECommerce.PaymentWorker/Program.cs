@@ -24,8 +24,7 @@ var builder = Host.CreateApplicationBuilder(args);
 builder.AddServiceDefaults();
 
 // Get connection strings from Aspire configuration
-var postgresConnection = builder.Configuration.GetConnectionString("paymentdb")
-    ?? throw new InvalidOperationException("PostgreSQL connection string 'paymentdb' not found");
+// Note: PostgreSQL connection string "db" is resolved by .WithEFCore<PaymentDbContext>().WithDriver.Postgres
 
 #if AZURESERVICEBUS
 var serviceBusConnection = builder.Configuration.GetConnectionString("servicebus")
@@ -54,10 +53,6 @@ builder.Services.AddSingleton<IServiceInstanceProvider, ServiceInstanceProvider>
 
 // Register OrderedStreamProcessor for message ordering in ServiceBusConsumerWorker
 builder.Services.AddSingleton<OrderedStreamProcessor>();
-
-// Register EF Core DbContext for Inbox/Outbox/EventStore
-builder.Services.AddDbContext<PaymentDbContext>(options =>
-  options.UseNpgsql(postgresConnection));
 
 // Register unified Whizbang API with EF Core Postgres driver
 // This automatically registers ALL infrastructure:

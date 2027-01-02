@@ -18,4 +18,9 @@
     <PackageReference Include="OpenTelemetry.Instrumentation.Runtime" />
   </ItemGroup>
 
+  <ItemGroup>
+    <!-- AddWhizbangInstrumentation(): subscribes every Whizbang meter and ActivitySource. -->
+    <ProjectReference Include="..\..\..\src\Whizbang.Observability\Whizbang.Observability.csproj" />
+  </ItemGroup>
+
 </Project>
