@@ -138,7 +138,7 @@ public class HeartbeatRequestStoredFormLevelTests {
       HeartbeatRequest.STRONG_ID_DOCUMENT_LEVEL_KEY, HeartbeatRequest.SHARED_VECTOR_FIELDS_OBSERVED_KEY,
       HeartbeatRequest.STRONG_ID_DOCUMENT_FORM_KEY, HeartbeatRequest.READ_CONTRACT_LEVEL_KEY, HeartbeatRequest.STREAM_ORDER_LEVEL_KEY,
       HeartbeatRequest.PERSPECTIVE_LIVES_LEVEL_KEY, HeartbeatRequest.COLLECTIVE_STAMPING_LEVEL_KEY,
-      HeartbeatRequest.INTEGRITY_LEVEL_KEY];
+      HeartbeatRequest.INTEGRITY_LEVEL_KEY, HeartbeatRequest.PERSPECTIVE_READS_KEY];
     var lookalikes = markers.Select(m => "x" + m[1..]).ToArray();
     var given = new System.Text.Json.Nodes.JsonObject();
     foreach (var marker in markers) {
@@ -159,7 +159,9 @@ public class HeartbeatRequestStoredFormLevelTests {
       .Because("the number the driver passes replaces the caller's");
     await Assert.That(json.RootElement.TryGetProperty(HeartbeatRequest.STRONG_ID_DOCUMENT_FORM_KEY, out _)).IsFalse()
       .Because("a caller cannot claim the form; this process does not write it");
-    await Assert.That(json.RootElement.EnumerateObject().Count()).IsEqualTo(markers.Length - 1 + lookalikes.Length)
+    await Assert.That(json.RootElement.TryGetProperty(HeartbeatRequest.PERSPECTIVE_READS_KEY, out _)).IsFalse()
+      .Because("a caller cannot say what this instance's perspectives read; the request names no set here");
+    await Assert.That(json.RootElement.EnumerateObject().Count()).IsEqualTo(markers.Length - 2 + lookalikes.Length)
       .Because("each marker this build writes appears once, and none of the caller's values for them survives");
     await Assert.That(json.RootElement.EnumerateObject().Where(p => markers.Contains(p.Name)).Select(p => p.Value.GetInt64()))
       .DoesNotContain(-1L);

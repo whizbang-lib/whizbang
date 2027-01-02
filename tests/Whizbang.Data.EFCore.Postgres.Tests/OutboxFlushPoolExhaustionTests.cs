@@ -53,11 +53,13 @@ public class OutboxFlushPoolExhaustionTests : EFCoreTestBase {
     await _slowLoginsAsync(cancellationToken);
 
     // A small pool: the failure a remote database's pool produces under a burst of concurrent flushes. Its Timeout is
-    // Npgsql's default, which every other test connects under: Npgsql applies the one Timeout both to waiting for a
-    // pooled connection and to establishing a physical one, so a shorter wait would also fail the connections this
-    // test holds whenever the server is slow to accept them.
+    // Npgsql's default, not the setup hang guard the shared connection string carries (#3463): the first tries have to
+    // wait it out inside this test's own limit. Npgsql applies the one Timeout both to waiting for a pooled connection
+    // and to establishing a physical one, so a shorter wait would also fail the connections this test holds whenever
+    // the server is slow to accept them.
     await using var dataSource = _dataSource(new NpgsqlConnectionStringBuilder(ConnectionString) {
       MaxPoolSize = POOL_SIZE,
+      Timeout = 15,
     }.ConnectionString);
     var contextOptions = _contextOptions(dataSource);
 

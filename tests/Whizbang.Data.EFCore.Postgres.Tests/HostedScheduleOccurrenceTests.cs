@@ -255,13 +255,14 @@ public class HostedScheduleOccurrenceTests {
           async () => !(await engine.ScalarAsync<string>(RUNS, cancellationToken)).Contains('0', StringComparison.Ordinal), cancellationToken);
         await Assert.That(await engine.ScalarAsync<string>(RUNS, cancellationToken)).IsEqualTo(string.Join(',', Enumerable.Repeat("4", sentinels)))
           .Because("each sentinel's schedule occurrence, on a stream of its own, was delivered and its run says so");
-        // Read as text, so a failure names the row that was left and not only how many there were.
+        // Read as text, so a failure names the row that was left and not only how many there were. Only the schedules'
+        // rows: the framework stores messages of its own while the test runs, such as an integrity checkpoint (#3486).
         await Assert.That(await engine.ScalarAsync<string>("""
           SELECT coalesce(string_agg(message_type || ' occurrence=' || (metadata->>'scheduleId' IS NOT NULL)::text
                    || ' destination=' || coalesce(destination, '') || ' stream=' || coalesce(stream_id::text, 'none')
                    || ' leased=' || (instance_id IS NOT NULL)::text || ' attempts=' || attempts::text, '; ' ORDER BY message_id), 'none')
           FROM wh_outbox
-          WHERE stream_id <> $1
+          WHERE stream_id <> $1 AND metadata->>'scheduleId' IS NOT NULL
           """, cancellationToken, stream)).IsEqualTo("none")
           .Because("the delivered occurrences are completed and gone; only the row that needs a transport is left");
       }, testToken);

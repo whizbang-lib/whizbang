@@ -28,7 +28,7 @@ public class OutboxArrivalIndexReadersTests : EFCoreTestBase {
   public async Task EveryStatementThatReadsPendingOutboxRows_IsMeasuredAgainstTheArrivalIndexAsync() {
     await using var conn = await OpenAsync(ConnectionString);
     _ = await MapModeAsync(conn);
-    await ExecAsync(conn, """
+    await SeedStoreAsync(conn, """
       INSERT INTO wh_outbox (message_id, destination, message_type, event_data, metadata, status, attempts, created_at,
                              stream_id, partition_number, scheduled_for, intake_owner)
       SELECT gen_random_uuid(), 'timers', 'TimerDue', '{}', '{}', 1, 0, NOW() - INTERVAL '1 hour' + g * INTERVAL '1 ms',
