@@ -1,6 +1,7 @@
 // Copyright (c) whizbang-lib contributors.
 // SPDX-License-Identifier: MIT
 
+using System.Threading.Channels;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
@@ -52,8 +53,12 @@ public sealed partial class SignalBusHostedService(
   private readonly TimeProvider _time = timeProvider ?? TimeProvider.System;
   private int[] _retryDelays = [];
 
-  /// <summary>Released when missed doorbells ask for a probe before the next one is due (#3495).</summary>
-  private readonly SemaphoreSlim _probeNow = new(0);
+  /// <summary>
+  /// Holds a request for a probe before the next one is due (#3495). One waiting request stands for any number, and a
+  /// request that arrives while the host stops is simply never read.
+  /// </summary>
+  private readonly Channel<bool> _probeNow =
+    Channel.CreateBounded<bool>(new BoundedChannelOptions(1) { FullMode = BoundedChannelFullMode.DropWrite });
 
   private readonly CancellationTokenSource _stopCts = new();
   private Task? _probeLoop;
@@ -80,13 +85,10 @@ public sealed partial class SignalBusHostedService(
   }
 
   /// <inheritdoc />
-  public void Dispose() {
-    _stopCts.Dispose();
-    _probeNow.Dispose();
-  }
+  public void Dispose() => _stopCts.Dispose();
 
   /// <summary>Makes the loop probe now instead of when the next probe is due.</summary>
-  private void _requestProbe() => _ = _probeNow.Release();
+  private void _requestProbe() => _ = _probeNow.Writer.TryWrite(true);
 
   private async Task _probeLoopAsync(CancellationToken stopping) {
     _retryDelays = _options.FailedProbeRetryDelaysMilliseconds ?? [.. SignalBusOptions.DefaultFailedProbeRetryDelaysMilliseconds];
@@ -120,7 +122,7 @@ public sealed partial class SignalBusHostedService(
       try {
         using var due = new CancellationTokenSource(TimeSpan.FromMilliseconds(_nextDelayMs(consecutiveFailures)), _time);
         using var dueOrStopping = CancellationTokenSource.CreateLinkedTokenSource(due.Token, stopping);
-        await _probeNow.WaitAsync(dueOrStopping.Token).ConfigureAwait(false);
+        _ = await _probeNow.Reader.ReadAsync(dueOrStopping.Token).ConfigureAwait(false);
       } catch (OperationCanceledException) when (!stopping.IsCancellationRequested) {
         // The next probe is due and nothing asked for one sooner.
       } catch (OperationCanceledException) {

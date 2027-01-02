@@ -1,6 +1,7 @@
 // Copyright (c) whizbang-lib contributors.
 // SPDX-License-Identifier: MIT
 
+using System.Threading.Channels;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
 using Microsoft.Extensions.Time.Testing;
@@ -131,7 +132,7 @@ public class SignalBusMissedDoorbellProbeTests {
 
   /// <summary>A fake clock that says when a timer of a given length has been armed.</summary>
   private sealed class ArmedClock : FakeTimeProvider {
-    private readonly System.Threading.Channels.Channel<TimeSpan> _armed = System.Threading.Channels.Channel.CreateUnbounded<TimeSpan>();
+    private readonly Channel<TimeSpan> _armed = Channel.CreateUnbounded<TimeSpan>();
 
     public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period) {
       var timer = base.CreateTimer(callback, state, dueTime, period);
