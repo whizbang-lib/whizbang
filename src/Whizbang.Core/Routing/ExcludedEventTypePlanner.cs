@@ -84,7 +84,7 @@ internal static partial class ExcludedEventTypePlanner {
     var violations = new List<string>();
     foreach (var typeName in options.ExcludedEventTypes.Order(StringComparer.Ordinal)) {
       var subject = EventSubject.For(typeName);
-      var topic = TypeNameFormatter.GetNamespace(typeName)?.ToLowerInvariant();
+      var topic = _topicOf(typeName);
 
       // A type carrying a tag this host hooks is consumed here wherever the tag was declared (#2835): the receive
       // boundary keeps it, so excluding it would drop an event this host acts on.
@@ -122,6 +122,12 @@ internal static partial class ExcludedEventTypePlanner {
       LogEffectiveExclusions(logger, topic, subjects.Count, subjects);
     }
   }
+
+  /// <summary>The topic a type is published on (its namespace, as a topic), or null for a name with no namespace.</summary>
+  private static string? _topicOf(string typeName) =>
+    TypeNameFormatter.GetNamespace(typeName) is { } contractNamespace
+      ? Whizbang.Contracts.TransportNames.TopicEntity(contractNamespace)
+      : null;
 
   [LoggerMessage(EventId = 1, Level = LogLevel.Warning,
     Message = "Excluded event type '{EventType}' is not a message type this application declares. It is still excluded, in case a peer publishes it, but check the name for a typo")]

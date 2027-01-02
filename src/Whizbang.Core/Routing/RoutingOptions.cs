@@ -119,7 +119,7 @@ public sealed class RoutingOptions {
     ArgumentNullException.ThrowIfNull(namespaces);
 
     _ownedDomains.UnionWith(
-        namespaces.Where(ns => !string.IsNullOrWhiteSpace(ns)).Select(ns => ns.ToLowerInvariant()));
+        namespaces.Where(ns => !string.IsNullOrWhiteSpace(ns)).Select(Whizbang.Contracts.TransportNames.TopicEntity));
 
     return this;
   }
@@ -189,7 +189,7 @@ public sealed class RoutingOptions {
     ArgumentNullException.ThrowIfNull(namespaces);
 
     _subscribedNamespaces.UnionWith(
-        namespaces.Where(ns => !string.IsNullOrWhiteSpace(ns)).Select(ns => ns.ToLowerInvariant()));
+        namespaces.Where(ns => !string.IsNullOrWhiteSpace(ns)).Select(Whizbang.Contracts.TransportNames.TopicEntity));
 
     return this;
   }
@@ -228,7 +228,7 @@ public sealed class RoutingOptions {
     ArgumentNullException.ThrowIfNull(namespaces);
 
     _absorbedNamespaces.UnionWith(
-        namespaces.Where(ns => !string.IsNullOrWhiteSpace(ns)).Select(ns => ns.ToLowerInvariant()));
+        namespaces.Where(ns => !string.IsNullOrWhiteSpace(ns)).Select(Whizbang.Contracts.TransportNames.TopicEntity));
 
     return this;
   }
@@ -359,7 +359,7 @@ public sealed class RoutingOptions {
   /// <tests>tests/Whizbang.Core.Unit.Workers.Tests/Routing/NamespaceOutboxStrategyTests.cs:RouteCommandNamespaceToInbox_IsRepeatableAndLowercasesAsync</tests>
   public RoutingOptions RouteCommandNamespaceToInbox(string contractNamespace) {
     ArgumentException.ThrowIfNullOrWhiteSpace(contractNamespace);
-    _commandNamespacesToInbox.Add(contractNamespace.ToLowerInvariant());
+    _commandNamespacesToInbox.Add(Whizbang.Contracts.TransportNames.TopicEntity(contractNamespace));
     // Naming ONE namespace is the migrate-one-at-a-time statement: the consumer is managing the
     // flip set by hand, so the all-namespaces DEFAULT steps aside. An explicit
     // RouteAllCommandNamespacesToInbox (before or after) still wins — only the default yields.
@@ -653,7 +653,7 @@ public sealed class InboxRoutingOptionsBuilder {
   /// <returns>The parent options for chaining.</returns>
   /// <tests>tests/Whizbang.Core.Unit.Workers.Tests/Routing/RoutingOptionsTests.cs:Inbox_UseSharedTopic_DefaultTopic_IsInboxMatchingStrategyDefaultAsync</tests>
   /// <tests>tests/Whizbang.Core.Unit.Workers.Tests/Routing/DefaultNamespaceTopologyTests.cs:ExplicitLegacyStrategies_AreByteIdenticalToTodaysSharedTopologyAsync</tests>
-  public RoutingOptions UseSharedTopic(string topic = "inbox") {
+  public RoutingOptions UseSharedTopic(string topic = Whizbang.Contracts.TransportNames.SHARED_INBOX_TOPIC) {
     _parent.SelectLegacyTopology();
     _parent.SetInboxStrategy(new SharedTopicInboxStrategy(topic));
     return _parent;
@@ -674,7 +674,7 @@ public sealed class InboxRoutingOptionsBuilder {
   /// <docs>fundamentals/dispatcher/routing#namespace-inbox</docs>
   /// <tests>tests/Whizbang.Core.Unit.Workers.Tests/Routing/NamespaceInboxStrategyTests.cs:Inbox_UseNamespaceInboxes_SetsNamespaceStrategyAsync</tests>
   /// <tests>tests/Whizbang.Core.Unit.Workers.Tests/Routing/NamespaceInboxStrategyTests.cs:Inbox_UseNamespaceInboxes_BindsParentOptionsSoRetirementIsConsultedLiveAsync</tests>
-  public RoutingOptions UseNamespaceInboxes(string sharedInboxTopic = "inbox") {
+  public RoutingOptions UseNamespaceInboxes(string sharedInboxTopic = Whizbang.Contracts.TransportNames.SHARED_INBOX_TOPIC) {
     _parent.SetInboxStrategy(new NamespaceInboxStrategy(_parent, sharedInboxTopic));
     return _parent;
   }
@@ -763,7 +763,7 @@ public sealed class OutboxRoutingOptionsBuilder {
   /// </para>
   /// </remarks>
   /// <tests>tests/Whizbang.Core.Unit.Workers.Tests/Routing/DefaultNamespaceTopologyTests.cs:ExplicitLegacyStrategies_AreByteIdenticalToTodaysSharedTopologyAsync</tests>
-  public RoutingOptions UseSharedTopic(string inboxTopic = "inbox") {
+  public RoutingOptions UseSharedTopic(string inboxTopic = Whizbang.Contracts.TransportNames.SHARED_INBOX_TOPIC) {
     _parent.SelectLegacyTopology();
     _parent.SetOutboxStrategy(new SharedTopicOutboxStrategy(inboxTopic));
     return _parent;
@@ -785,7 +785,7 @@ public sealed class OutboxRoutingOptionsBuilder {
   /// <returns>The parent options for chaining.</returns>
   /// <docs>fundamentals/dispatcher/routing#namespace-outbox</docs>
   /// <tests>tests/Whizbang.Core.Unit.Workers.Tests/Routing/NamespaceOutboxStrategyTests.cs:Outbox_UseNamespaceRouting_SetsNamespaceStrategyAsync</tests>
-  public RoutingOptions UseNamespaceRouting(string sharedInboxTopic = "inbox") {
+  public RoutingOptions UseNamespaceRouting(string sharedInboxTopic = Whizbang.Contracts.TransportNames.SHARED_INBOX_TOPIC) {
     _parent.SetOutboxStrategy(new NamespaceOutboxStrategy(_parent, sharedInboxTopic));
     return _parent;
   }

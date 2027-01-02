@@ -434,6 +434,7 @@ public sealed class MessageDiscardPolicy : IMessageDiscardPolicy {
 
   private static string _gateTag(MessageDiscardGate gate) => gate switch {
     MessageDiscardGate.Receive => "receive",
+    // not a transport name: the gate's metric label
     MessageDiscardGate.Inbox => "inbox",
     MessageDiscardGate.Outbox => "outbox",
     _ => gate.ToString(),
