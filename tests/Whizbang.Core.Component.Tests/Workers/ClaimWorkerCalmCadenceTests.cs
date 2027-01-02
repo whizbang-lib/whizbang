@@ -276,7 +276,7 @@ public class ClaimWorkerCalmCadenceTests {
     public Action? Warned { get; set; }
     public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
     public bool IsEnabled(LogLevel logLevel) => true;
-    public void Log<TState>(LogLevel logLevel, EventId eventId, TState state, Exception? exception, Func<TState, Exception?, string> formatter) {
+    public void Log<TState>(LogLevel logLevel, Microsoft.Extensions.Logging.EventId eventId, TState state, Exception? exception, Func<TState, Exception?, string> formatter) {
       if (eventId.Id is 92 or 94) {
         Warned?.Invoke();
       }
