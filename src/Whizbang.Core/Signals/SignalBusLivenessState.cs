@@ -65,6 +65,17 @@ public sealed class SignalBusLivenessState {
   /// </summary>
   public event Action<bool>? ProbeCompleted;
 
+  /// <summary>
+  /// Raised when as many missed doorbells as <see cref="MissedDoorbellThreshold"/> have followed one another: a reason to
+  /// test the wire route now rather than at the next re-probe. While something listens, the count alone does not report
+  /// the component degraded; the probe's verdict does.
+  /// </summary>
+  /// <docs>fundamentals/signal-bus/signal-bus#missed-doorbells-are-a-suspicion</docs>
+  /// <tests>tests/Whizbang.Core.Component.Tests/Signals/SignalBusMissedDoorbellProbeTests.cs</tests>
+#pragma warning disable CS0067, S3264
+  public event Action? ProbeRequested;
+#pragma warning restore CS0067, S3264
+
   /// <summary>Record a probe verdict (startup or periodic re-probe).</summary>
   public void MarkProbeResult(bool success, DateTimeOffset at, string? failedTransport = null) {
     Volatile.Write(ref _lastProbeTicks, at.UtcTicks);

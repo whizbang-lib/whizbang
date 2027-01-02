@@ -874,6 +874,7 @@ Whizbang:Workers:Claim:PartitionCount
 Whizbang:Workers:Claim:PerspectiveOnly
 Whizbang:Workers:Claim:PollingIntervalMilliseconds
 Whizbang:Workers:Claim:PollingMaxIntervalMilliseconds
+Whizbang:Workers:Claim:RepeatStallWarningSeconds
 Whizbang:Workers:CoalescingOutbox:FlushRetryBackoff
 Whizbang:Workers:CoalescingOutbox:FlushRetryMaxBackoff
 Whizbang:Workers:CoalescingOutbox:MaxFlushAttempts

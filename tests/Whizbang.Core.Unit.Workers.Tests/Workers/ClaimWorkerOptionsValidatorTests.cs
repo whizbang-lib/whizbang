@@ -68,6 +68,37 @@ public class ClaimWorkerOptionsValidatorTests {
   }
 
   [Test]
+  [Arguments(249)]
+  [Arguments(0)]
+  [Arguments(-1)]
+  public async Task Validate_AClaimIntervalBelowItsMinimum_FailsNamingTheKeyAsync(int milliseconds) {
+    var result = new ClaimWorkerOptionsValidator().Validate(
+      null, new ClaimWorkerOptions { NotifyHealthyPollingIntervalMilliseconds = milliseconds });
+
+    await Assert.That(result.Failed).IsTrue()
+      .Because("every instance claims this often for as long as it runs; zero or less is no interval (#3495)");
+    await Assert.That(result.FailureMessage).Contains("Whizbang:Workers:Claim:NotifyHealthyPollingIntervalMilliseconds").And.Contains("250");
+  }
+
+  [Test]
+  [Arguments(250)]
+  [Arguments(null)]
+  public async Task Validate_AClaimIntervalAtItsMinimum_OrNone_SucceedsAsync(int? milliseconds) {
+    var result = new ClaimWorkerOptionsValidator().Validate(
+      null, new ClaimWorkerOptions { NotifyHealthyPollingIntervalMilliseconds = milliseconds });
+
+    await Assert.That(result.Succeeded).IsTrue();
+  }
+
+  [Test]
+  public async Task Validate_AStallWarningBelowOneSecond_FailsNamingTheKeyAsync() {
+    var result = new ClaimWorkerOptionsValidator().Validate(null, new ClaimWorkerOptions { RepeatStallWarningSeconds = 0 });
+
+    await Assert.That(result.Failed).IsTrue();
+    await Assert.That(result.FailureMessage).Contains("Whizbang:Workers:Claim:RepeatStallWarningSeconds");
+  }
+
+  [Test]
   public async Task Validate_BothSettingsOutOfRange_NamesBothKeysAsync() {
     var result = new ClaimWorkerOptionsValidator().Validate(
       null, new ClaimWorkerOptions { MinimumWorkShare = 0.9, InFlightDrainMaxAgeSeconds = 0 });

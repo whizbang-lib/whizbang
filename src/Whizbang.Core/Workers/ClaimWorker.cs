@@ -1851,6 +1851,22 @@ public sealed class ClaimWorkerOptions {
   /// </para>
   /// </remarks>
   public int? NotifyHealthyPollingIntervalMilliseconds { get; set; } = 5_000;
+
+  /// <summary>The shortest <see cref="NotifyHealthyPollingIntervalMilliseconds"/> accepted.</summary>
+  public const int MINIMUM_NOTIFY_HEALTHY_POLLING_INTERVAL_MILLISECONDS = 250;
+
+  /// <summary>
+  /// How long, in seconds, the claim loop may keep offering the same work again before it warns that the work is not
+  /// completing. Default 75; at least 1.
+  /// </summary>
+  /// <remarks>
+  /// Measured in time, and after at least eight such claims: counted in claims alone, the warning would come sooner the
+  /// more often the loop claims, and ordinary work that takes a few seconds would be reported as stuck.
+  /// </remarks>
+  /// <docs>fundamentals/work-coordinator/claim-loop#what-is-measured-in-time</docs>
+  /// <tests>tests/Whizbang.Core.Component.Tests/Workers/ClaimWorkerCalmCadenceTests.cs:WorkOfferedAgainAndAgain_IsReportedByHowLong_NotByHowManyClaimsAsync</tests>
+  public int RepeatStallWarningSeconds { get; set; } = 75;
+
   /// <summary>Cap on rows returned per claim_work call. Default 1000.</summary>
   public int MaxStreamsPerBatch { get; set; } = 1000;
 
