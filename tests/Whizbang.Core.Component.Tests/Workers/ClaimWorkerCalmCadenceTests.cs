@@ -233,7 +233,7 @@ public class ClaimWorkerCalmCadenceTests {
     /// <summary>Runs the loop through <paramref name="claims"/> pauses and returns the milliseconds between its claims.</summary>
     public async Task<List<int>> GapsAsync(int claims) {
       await StartAsync();
-      while (!Script.Reached(claims + 1)) {
+      while (!Script.HasMade(claims + 1)) {
         var next = Clock.Pauses.Reader.ReadAsync().AsTask();
         _ = await Task.WhenAny(next, Script.ReachedAsync(claims + 1)).WaitAsync(_patience);
         if (next.IsCompleted) {
@@ -311,7 +311,7 @@ public class ClaimWorkerCalmCadenceTests {
     public Func<int, Outcome> Claim { get; set; } = static _ => Outcome.Nothing;
     public Action? AfterClaim { get; set; }
 
-    public bool Reached(int call) {
+    public bool HasMade(int call) {
       lock (_lock) {
         return _at.Count >= call;
       }

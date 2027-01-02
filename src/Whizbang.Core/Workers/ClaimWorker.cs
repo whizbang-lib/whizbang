@@ -29,7 +29,7 @@ namespace Whizbang.Core.Workers;
 /// <tests>tests/Whizbang.Core.Component.Tests/Workers/ClaimWorkerAttemptAccountingTests.cs</tests>
 /// <tests>tests/Whizbang.Core.Component.Tests/Workers/ClaimWorkerMetricsTests.cs:AClaim_RecordsItsDurationAsync</tests>
 /// <tests>tests/Whizbang.Core.Component.Tests/Workers/ClaimWorkerCalmCadenceTests.cs</tests>
-/// <tests>tests/Whizbang.Data.Dapper.Postgres.Tests/LostDoorbellIntegrationTests.cs</tests>
+/// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/LostDoorbellIntegrationTests.cs</tests>
 public sealed partial class ClaimWorker : BackgroundService, Whizbang.Core.RunControl.IObeysRunPermit, Whizbang.Core.RunControl.IReleasesHeldWork {
   private readonly IServiceScopeFactory _scopeFactory;
   private readonly IServiceInstanceProvider _instanceProvider;
@@ -679,8 +679,8 @@ public sealed partial class ClaimWorker : BackgroundService, Whizbang.Core.RunCo
       } catch (Exception ex) {
         // A deadlock, a canceled statement or a dropped connection inside one claim says something
         // about the database at that moment, not about this loop; the shared classifier names it so
-        // an operator can tell a passing failure from a defect. This loop already had a cadence of
-        // its own, so it reports and lets the empty-poll backoff below carry the waiting.
+        // an operator can tell a passing failure from a defect. This loop already has a cadence of
+        // its own, so it reports and lets the failure backoff below carry the waiting.
         WorkerLoopRecovery.Report(ex,
           (transient, cause) => {
             LogTransientFailure(_logger, transient.Reason, transient.SqlStateOrNone, cause);

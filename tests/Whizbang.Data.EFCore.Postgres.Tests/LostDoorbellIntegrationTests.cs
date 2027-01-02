@@ -1,11 +1,11 @@
 // Copyright (c) whizbang-lib contributors.
 // SPDX-License-Identifier: MIT
 
-using System.Text.Json;
+using System.Collections.Concurrent;
 using System.Threading.Channels;
 using Dapper;
 using Microsoft.Extensions.DependencyInjection;
-using Microsoft.Extensions.Logging.Abstractions;
+using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 using Microsoft.Extensions.Time.Testing;
 using Npgsql;
@@ -13,17 +13,17 @@ using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
 using TUnit.Core;
 using Whizbang.Core;
-using Whizbang.Core.Generated;
 using Whizbang.Core.Messaging;
 using Whizbang.Core.Notifications;
 using Whizbang.Core.Observability;
+using Whizbang.Core.Serialization;
 using Whizbang.Core.Signals;
 using Whizbang.Core.ValueObjects;
 using Whizbang.Core.Workers;
 using Whizbang.Data.Postgres;
 using Whizbang.Data.Postgres.Notifications;
 
-namespace Whizbang.Data.Dapper.Postgres.Tests;
+namespace Whizbang.Data.EFCore.Postgres.Tests;
 
 /// <summary>
 /// Work whose doorbell was lost is claimed within a second, however long the instance has been calm and while it is busy
@@ -37,7 +37,8 @@ namespace Whizbang.Data.Dapper.Postgres.Tests;
 /// </remarks>
 /// <docs>fundamentals/work-coordinator/claim-loop#one-second-between-claims</docs>
 /// <code-under-test>src/Whizbang.Core/Workers/ClaimWorker.cs</code-under-test>
-public class LostDoorbellIntegrationTests : PostgresTestBase {
+[Category("Shard3")]
+public class LostDoorbellIntegrationTests : EFCoreTestBase {
   private static readonly TimeSpan _second = TimeSpan.FromSeconds(1);
   private static readonly TimeSpan _patience = TimeSpan.FromSeconds(60);
 
@@ -258,7 +259,7 @@ public class LostDoorbellIntegrationTests : PostgresTestBase {
   /// <summary>A host whose claim loop has found nothing for a hundred claims, at the start of a pause.</summary>
   private async Task<Host> _calmHostAsync() {
     await _buildIntakeIndexesAsync();
-    var host = new Host(ConnectionString, (Guid)TrackedGuid.New());
+    var host = new Host(CreateDbContext, (Guid)TrackedGuid.New());
     await host.StartAsync();
     for (var i = 0; i < 100; i++) {
       await host.EndPauseAsync();
@@ -274,11 +275,12 @@ public class LostDoorbellIntegrationTests : PostgresTestBase {
     private readonly ClaimWorker _worker;
     private readonly Channel<(WorkBatch Batch, DateTimeOffset At)> _batches = Channel.CreateUnbounded<(WorkBatch, DateTimeOffset)>();
     private readonly CountingCoordinator _coordinator;
+    private readonly FailureLog _log = new();
     private int? _pause;
 
-    public Host(string connectionString, Guid instanceId) {
+    public Host(Func<WorkCoordinationDbContext> createContext, Guid instanceId) {
       InstanceId = instanceId;
-      _coordinator = new CountingCoordinator(connectionString);
+      _coordinator = new CountingCoordinator(createContext);
       var services = new ServiceCollection();
       services.TryAddWhizbangDefaults();
       services.AddSingleton<IWorkCoordinator>(_coordinator);
@@ -288,7 +290,7 @@ public class LostDoorbellIntegrationTests : PostgresTestBase {
         instanceProvider: new ServiceInstanceProvider(instanceId, "svc", "host", processId: 1),
         notificationListener: new NoOpWorkNotificationListener(),
         options: Options.Create(new ClaimWorkerOptions()),
-        logger: NullLogger<ClaimWorker>.Instance,
+        logger: _log,
         outboxChannel: new WorkChannelWriter(),
         inboxChannel: new InboxChannelWriter(),
         perspectiveChannel: new PerspectiveChannelWriter(),
@@ -324,13 +326,14 @@ public class LostDoorbellIntegrationTests : PostgresTestBase {
     /// <summary>Runs the loop until a claim finds work; returns it and how long that took on the loop's clock.</summary>
     public async Task<(WorkBatch Batch, TimeSpan Waited)> NextBatchAsync() {
       var from = _clock.GetUtcNow();
-      while (true) {
+      while (_clock.GetUtcNow() - from < _patience) {
         await EndPauseAsync();
         await AtTheStartOfAPauseAsync(); // the claim the pause led to has been made and judged
         if (_batches.Reader.TryRead(out var found)) {
           return (found.Batch, found.At - from);
         }
       }
+      throw new TimeoutException($"No claim found work in a minute of the loop's time. Failed claims: {_log}");
     }
 
     public async ValueTask DisposeAsync() {
@@ -340,6 +343,19 @@ public class LostDoorbellIntegrationTests : PostgresTestBase {
       await _services.DisposeAsync();
       _stop.Dispose();
     }
+  }
+
+  /// <summary>Keeps what went wrong inside the loop, which carries on after a failed claim.</summary>
+  private sealed class FailureLog : ILogger<ClaimWorker> {
+    private readonly ConcurrentQueue<string> _failures = new();
+    public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
+    public bool IsEnabled(LogLevel logLevel) => true;
+    public void Log<TState>(LogLevel logLevel, Microsoft.Extensions.Logging.EventId eventId, TState state, Exception? exception, Func<TState, Exception?, string> formatter) {
+      if (exception is not null) {
+        _failures.Enqueue(exception.ToString());
+      }
+    }
+    public override string ToString() => _failures.IsEmpty ? "none" : string.Join("; ", _failures.Distinct());
   }
 
   /// <summary>
@@ -364,20 +380,24 @@ public class LostDoorbellIntegrationTests : PostgresTestBase {
   }
 
   /// <summary>The store's own claim and registration, counted; nothing else is asked of it here.</summary>
-  private sealed class CountingCoordinator(string connectionString) : IWorkCoordinator {
-    private readonly DapperWorkCoordinator _store = new(connectionString,
-      new JsonSerializerOptions { TypeInfoResolver = InfrastructureJsonContext.Default });
+  private sealed class CountingCoordinator(Func<WorkCoordinationDbContext> createContext) : IWorkCoordinator {
     private int _claims;
 
     public int Claims => Volatile.Read(ref _claims);
 
     public async Task<WorkBatch> ClaimWorkAsync(ClaimWorkRequest request, CancellationToken cancellationToken = default) {
       _ = Interlocked.Increment(ref _claims);
-      return await _store.ClaimWorkAsync(request, cancellationToken);
+      await using var context = createContext();
+      return await _store(context).ClaimWorkAsync(request, cancellationToken);
     }
 
-    public Task<bool> RecordHeartbeatAsync(HeartbeatRequest request, CancellationToken cancellationToken = default) =>
-      _store.RecordHeartbeatAsync(request, cancellationToken);
+    public async Task<bool> RecordHeartbeatAsync(HeartbeatRequest request, CancellationToken cancellationToken = default) {
+      await using var context = createContext();
+      return await _store(context).RecordHeartbeatAsync(request, cancellationToken);
+    }
+
+    private static EFCoreWorkCoordinator<WorkCoordinationDbContext> _store(WorkCoordinationDbContext context) =>
+      new(context, JsonContextRegistry.CreateCombinedOptions());
 
     public Task DeregisterInstanceAsync(Guid instanceId, CancellationToken cancellationToken = default) => Task.CompletedTask;
     public Task<WorkCoordinatorStatistics> GatherStatisticsAsync(CancellationToken cancellationToken = default) => throw new NotSupportedException();
