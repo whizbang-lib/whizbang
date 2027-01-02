@@ -193,6 +193,27 @@ public class ClaimCycleReportTests {
   }
 
   [Test]
+  public async Task ARepeatStreakWithDetailsThatNameNothing_SaysSoInsteadOfLeavingBlanksAsync() {
+    var logger = new CapturingLogger();
+    var report = new ClaimCycleReport(repeatStreakThreshold: 2);
+    var details = new ClaimRepeatDetails(
+      OutboxStreams: [],
+      InboxStreams: [],
+      PerspectiveStreams: [],
+      OldestLeaseAge: null,
+      Perspectives: []);
+
+    report.Record(claimedAnything: true, wasRepeat: true, logger, details);
+    report.Record(claimedAnything: true, wasRepeat: true, logger, details);
+
+    var warning = logger.Entries.Single(e => e.Level == LogLevel.Warning).Message;
+    await Assert.That(warning).Contains("outbox=0, inbox=0, perspective=0, oldestRepeatAgeSeconds=0")
+      .Because("an age nobody measured reads as zero seconds");
+    await Assert.That(warning.Split("none").Length - 1).IsEqualTo(2)
+      .Because($"no sample stream and no perspective are each reported as none; the warning was: {warning}");
+  }
+
+  [Test]
   public async Task ARepeatStreakWithMoreThanFiveStreams_CapsLoggedStreamSamplesAsync() {
     var logger = new CapturingLogger();
     var report = new ClaimCycleReport(repeatStreakThreshold: 2);
