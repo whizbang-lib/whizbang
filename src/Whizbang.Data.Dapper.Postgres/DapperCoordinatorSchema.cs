@@ -57,6 +57,28 @@ internal static class DapperCoordinatorSchema {
   }
 
   /// <summary>
+  /// <paramref name="schema"/> as SQL writes it, by the server's own rule (<c>quote_ident</c>): bare when the name
+  /// needs no quoting, quoted when it is a reserved word or has upper-case letters or special characters (#3535).
+  /// The migrations are rendered with it, so a schema named <c>order</c> is <c>"order".wh_inbox</c> and not a syntax
+  /// error, while a name that was always safe bare renders exactly as before and no migration's recorded hash changes.
+  /// </summary>
+  /// <param name="connection">An open connection.</param>
+  /// <param name="schema">The schema's name, as the catalog holds it.</param>
+  /// <param name="cancellationToken">Cancellation token.</param>
+  /// <docs>operations/infrastructure/migrations#schema-names</docs>
+  /// <tests>tests/Whizbang.Data.Dapper.Postgres.Tests/DapperUnusualSchemaNameTests.cs:SchemaInitialization_CreatesTheSchemaUnderItsExactName_AndReRunsAsync</tests>
+  internal static async Task<string> AsIdentifierAsync(
+      System.Data.Common.DbConnection connection, string schema, CancellationToken cancellationToken) {
+    await using var command = connection.CreateWhizbangCommand();
+    command.CommandText = "SELECT pg_catalog.quote_ident(@schema)";
+    var parameter = command.CreateParameter();
+    parameter.ParameterName = "schema";
+    parameter.Value = schema;
+    command.Parameters.Add(parameter);
+    return (string)(await command.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false))!;
+  }
+
+  /// <summary>
   /// The schema the coordinator writes to, for a component that has only the connection string, such as a maintenance
   /// step: the first schema the string's <c>Search Path</c> names (<see cref="FromConnectionString"/>), else the
   /// server's answer (<see cref="CurrentAsync"/>) (#1894).

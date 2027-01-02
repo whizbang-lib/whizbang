@@ -68,8 +68,11 @@ public static class EFCorePerspectiveAssociationExtensions {
     // Call the schema-qualified register_message_associations function.
     // Passes serviceName as @p1 so the SQL function's orphan DELETE can scope itself to this
     // service's rows (defense-in-depth if a schema is ever shared between services).
+    // Quoted as an identifier: a schema named by a reserved word, or with upper-case letters or special characters, is
+    // a syntax error or another schema when written bare (#3535).
+    var quotedSchema = "\"" + schema.Replace("\"", "\"\"", global::System.StringComparison.Ordinal) + "\"";
     var sql = $@"
-      SELECT {schema}.register_message_associations(@p0::jsonb, @p1::varchar)
+      SELECT {quotedSchema}.register_message_associations(@p0::jsonb, @p1::varchar)
     ";
 
     try {

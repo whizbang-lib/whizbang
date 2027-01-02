@@ -134,13 +134,13 @@ internal static class PerspectiveCoverageGapSql {
       FROM (
         SELECT es.stream_id,
                CASE WHEN es.stream_id = @p_from_stream THEN @p_after_version ELSE {ANY_VERSION} END AS after_version
-        FROM {schema}.wh_event_store es
+        FROM {PgIdentifier.Quote(schema)}.wh_event_store es
         WHERE es.stream_id >= @p_from_stream AND EXISTS (SELECT 1 FROM slot)
         ORDER BY es.stream_id LIMIT 1
       ) n
       CROSS JOIN LATERAL (
         SELECT COUNT(*)::int AS events FROM (
-          SELECT 1 FROM {schema}.wh_event_store es
+          SELECT 1 FROM {PgIdentifier.Quote(schema)}.wh_event_store es
           WHERE es.stream_id = n.stream_id AND es.version > n.after_version
           -- ordered, so it stops after the entries it counts; unordered, it was planned as a read of the whole stream
           ORDER BY es.version LIMIT @p_max_events) fits
@@ -149,13 +149,13 @@ internal static class PerspectiveCoverageGapSql {
       SELECT n.stream_id, w.depth + 1, {ANY_VERSION}, c.events, w.events_through + c.events
       FROM walk w
       CROSS JOIN LATERAL (
-        SELECT es.stream_id FROM {schema}.wh_event_store es
+        SELECT es.stream_id FROM {PgIdentifier.Quote(schema)}.wh_event_store es
         WHERE es.stream_id > w.stream_id
         ORDER BY es.stream_id LIMIT 1
       ) n
       CROSS JOIN LATERAL (
         SELECT COUNT(*)::int AS events FROM (
-          SELECT 1 FROM {schema}.wh_event_store es
+          SELECT 1 FROM {PgIdentifier.Quote(schema)}.wh_event_store es
           WHERE es.stream_id = n.stream_id
           -- one step past the page: the stream the next page starts at, of which it reads nothing (#3087)
           ORDER BY es.version LIMIT CASE WHEN w.depth < @p_max_streams THEN @p_max_events - w.events_through ELSE 0 END) fits
@@ -174,7 +174,7 @@ internal static class PerspectiveCoverageGapSql {
       FROM walk w
       CROSS JOIN LATERAL (
         SELECT es.version, es.event_id, es.event_type, es.commit_sequence, es.created_at, es.flags
-        FROM {schema}.wh_event_store es
+        FROM {PgIdentifier.Quote(schema)}.wh_event_store es
         WHERE es.stream_id = w.stream_id AND es.version > w.after_version
         ORDER BY es.version LIMIT w.events
       ) e
@@ -197,10 +197,10 @@ internal static class PerspectiveCoverageGapSql {
     owed AS MATERIALIZED (
       SELECT t.stream_id, t.event_type FROM (SELECT DISTINCT d.stream_id, d.event_type FROM durable d) t
       WHERE EXISTS (
-        SELECT 1 FROM {schema}.wh_message_associations ma
+        SELECT 1 FROM {PgIdentifier.Quote(schema)}.wh_message_associations ma
         WHERE ma.normalized_message_type = t.event_type AND ma.association_type = 'perspective'
           AND NOT EXISTS (
-            SELECT 1 FROM {schema}.wh_perspective_cursors c
+            SELECT 1 FROM {PgIdentifier.Quote(schema)}.wh_perspective_cursors c
             WHERE c.stream_id = t.stream_id AND c.perspective_name = ma.target_name))
     ),
     held AS MATERIALIZED (
@@ -210,7 +210,7 @@ internal static class PerspectiveCoverageGapSql {
         FROM durable d
         JOIN owed o ON o.stream_id = d.stream_id AND o.event_type = d.event_type
         WHERE NOT EXISTS (
-          SELECT 1 FROM {schema}.wh_perspective_events pe
+          SELECT 1 FROM {PgIdentifier.Quote(schema)}.wh_perspective_events pe
           WHERE pe.stream_id = d.stream_id AND pe.event_id = d.event_id AND pe.processed_at IS NULL)
         UNION ALL
         -- what earlier pages found in the stream this one starts inside of (#3349)
@@ -224,7 +224,7 @@ internal static class PerspectiveCoverageGapSql {
     FROM (
       SELECT h.stream_id, ma.target_name, SUM(h.event_count)::bigint AS event_count
       FROM held h
-      JOIN {schema}.wh_message_associations ma
+      JOIN {PgIdentifier.Quote(schema)}.wh_message_associations ma
         ON ma.normalized_message_type = h.event_type AND ma.association_type = 'perspective'
       -- the collective sink is no perspective: a fan-out routes its type to it, and history stored before the fan-out
       -- was added was never routed there, which is no gap (#2623)
@@ -236,7 +236,7 @@ internal static class PerspectiveCoverageGapSql {
         -- a stream purged for the perspective owes it no row: the rebuild ends "purged, nothing to write" (#2719)
         AND NOT {PurgeMarkerSql.Covers(schema + ".", "h.stream_id", "ma.target_name")}
         AND NOT EXISTS (
-          SELECT 1 FROM {schema}.wh_perspective_cursors c
+          SELECT 1 FROM {PgIdentifier.Quote(schema)}.wh_perspective_cursors c
           WHERE c.stream_id = h.stream_id AND c.perspective_name = ma.target_name)
       GROUP BY h.stream_id, ma.target_name
       -- a row retention evicted after folding every one of these events owes the perspective nothing (#2726)

@@ -483,7 +483,7 @@ internal readonly record struct DocumentPath(IReadOnlyList<string> Segments) {
 internal static class SqlText {
   public static string Literal(string value) => "'" + value.Replace("'", "''", StringComparison.Ordinal) + "'";
 
-  public static string Identifier(string value) => "\"" + value.Replace("\"", "\"\"", StringComparison.Ordinal) + "\"";
+  public static string Identifier(string value) => PgIdentifier.Quote(value);
 
   // Property keys, member names and columns are compile-time model metadata, but they are embedded in SQL, so
   // anything that is not a plain identifier is refused rather than trusted.

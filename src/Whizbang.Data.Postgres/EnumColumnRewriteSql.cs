@@ -83,7 +83,7 @@ public static class EnumColumnRewriteSql {
       }
     }
 
-    var qualified = $"\"{schema}\".\"{table}\"";
+    var qualified = $"{PgIdentifier.Quote(schema)}.{PgIdentifier.Quote(table)}";
     // Quoted wherever it is SQL, so a column named by a reserved word converts (#2670); bare in the literals.
     var col = PgIdentifier.QuoteFolded(column);
     var (unreadable, conversion, expected) = flags

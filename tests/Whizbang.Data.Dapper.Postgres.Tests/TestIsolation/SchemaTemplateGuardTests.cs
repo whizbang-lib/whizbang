@@ -63,6 +63,9 @@ public partial class SchemaTemplateGuardTests {
     "DapperStartupAssessorTests.cs",
     // The reversal the pass records in its ledger for each library migration.
     "DapperStreamOrderSwitchTests.cs",
+    // The pass itself in a schema named by a reserved word or with special characters; the template is built for the
+    // default schema only.
+    "DapperUnusualSchemaNameTests.cs",
     // The work coordinator on a schema the host names; the template is built for the default schema only.
     "DapperWorkCoordinatorNamedSchemaTests.cs",
     // A shipped migration renumbered, applied by the pass under its old and new names.
