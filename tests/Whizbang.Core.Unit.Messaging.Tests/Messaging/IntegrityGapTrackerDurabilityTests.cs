@@ -137,4 +137,114 @@ public class IntegrityGapTrackerDurabilityTests {
     await Assert.That(tracker.TakePending(origin).Count).IsEqualTo(1_000)
       .Because("the kept set loads within the same bound the live tracker keeps");
   }
+
+  // ── #3497: the maintainer duty changes hands ──
+
+  [Test]
+  public async Task ANewTenure_ReloadsThePendingGaps_AndTakesTheNewerCheckpointTimesAsync() {
+    var (origin, known) = (TrackedGuid.New().Value, TrackedGuid.New().Value);
+    var coordinator = new StoreCoordinator {
+      State = new IntegrityGapTrackerState([new IntegrityKnownOrigin(origin, "origin-svc", "old.topic", _t0)], [_gap(origin, "Contracts.Settled")]),
+    };
+    var tracker = new IntegrityGapTracker();
+    tracker.NoteTenure(1);
+    await tracker.EnsureHydratedAsync(coordinator);
+    tracker.RecordCheckpoint(known, "known-svc", _t0.AddMinutes(9), "known.requests");
+    tracker.NoteTenure(1);
+    await tracker.EnsureHydratedAsync(coordinator);
+    var loadsWithinTheTenure = coordinator.Loads;
+
+    // Another instance held the duty: it settled the one gap, found another, and heard from the origins since.
+    coordinator.State = new IntegrityGapTrackerState(
+      [new IntegrityKnownOrigin(origin, "origin-svc", null, _t0.AddMinutes(30)), new IntegrityKnownOrigin(known, "known-svc", "older.requests", _t0)],
+      [_gap(origin, "Contracts.Found")]);
+    tracker.NoteTenure(2);
+    await tracker.EnsureHydratedAsync(coordinator);
+
+    await Assert.That(loadsWithinTheTenure).IsEqualTo(1);
+    await Assert.That(tracker.PeekPending(origin).Select(g => g.EventType)).IsEquivalentTo(["Contracts.Found"]);
+    var stale = tracker.GetStaleOrigins(TimeSpan.FromMinutes(1), _t0.AddHours(1)).ToDictionary(o => o.OriginServiceId, o => o.LastSeen);
+    await Assert.That(stale[origin]).IsEqualTo(_t0.AddMinutes(30)).Because("the other instance heard from it later than this one did");
+    await Assert.That(stale[known]).IsEqualTo(_t0.AddMinutes(9)).Because("what is known here from a later checkpoint stays");
+    await Assert.That(tracker.GetRequestTopic(origin)).IsEqualTo("old.topic").Because("a row with no address does not erase the known one");
+    await Assert.That(tracker.GetRequestTopic(known)).IsEqualTo("known.requests");
+  }
+
+  [Test]
+  public async Task TheFirstTenureOfAProcess_ForgetsNothingAsync() {
+    var origin = TrackedGuid.New().Value;
+    var tracker = new IntegrityGapTracker();
+    tracker.AddPending(_gap(origin));
+
+    tracker.NoteTenure(1);
+
+    await Assert.That(tracker.PeekPending(origin).Count).IsEqualTo(1);
+  }
+
+  [Test]
+  [Arguments(false)]
+  [Arguments(true)]   // asked for before the process knew any tenure
+  public async Task ALoadStartedInAnEarlierTenure_IsReadAgain_NotAppliedAsync(bool beforeAnyTenure) {
+    var origin = TrackedGuid.New().Value;
+    var coordinator = new HeldStoreCoordinator();
+    var tracker = new IntegrityGapTracker();
+    if (!beforeAnyTenure) {
+      tracker.NoteTenure(1);
+    }
+    var loading = tracker.EnsureHydratedAsync(coordinator);
+
+    tracker.NoteTenure(2);
+    coordinator.Answers[0].SetResult(new IntegrityGapTrackerState([], [_gap(origin, "Contracts.Settled")]));
+    await coordinator.SecondAsked.Task;
+    coordinator.Answers[1].SetResult(new IntegrityGapTrackerState([], [_gap(origin, "Contracts.Found")]));
+    await loading;
+
+    await Assert.That(tracker.PeekPending(origin).Select(g => g.EventType)).IsEquivalentTo(["Contracts.Found"])
+      .Because("an answer asked for before the duty changed hands may be from before the other instance's work");
+  }
+
+  /// <summary>A store whose first two loads are answered by the test.</summary>
+  private sealed class HeldStoreCoordinator : NoOpWorkCoordinator, IWorkCoordinator {
+    private int _asked;
+    public TaskCompletionSource<IntegrityGapTrackerState?>[] Answers { get; } = [
+      new(TaskCreationOptions.RunContinuationsAsynchronously), new(TaskCreationOptions.RunContinuationsAsynchronously)];
+    public TaskCompletionSource SecondAsked { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+    public Task<IntegrityGapTrackerState?> IntegrityLoadGapTrackerStateAsync(CancellationToken cancellationToken = default) {
+      var n = Interlocked.Increment(ref _asked);
+      if (n == 2) {
+        SecondAsked.SetResult();
+      }
+      return Answers[n - 1].Task;
+    }
+  }
+
+  [Test]
+  public async Task UnkeptChanges_AreWhatTheStoreDoesNotKnow_UntilMarkedKeptAsync() {
+    var (origin, other) = (TrackedGuid.New().Value, TrackedGuid.New().Value);
+    var tracker = new IntegrityGapTracker();
+    await tracker.EnsureHydratedAsync(new StoreCoordinator {
+      State = new IntegrityGapTrackerState([], [_gap(origin, "Contracts.Kept"), _gap(origin, "Contracts.Settled"), _gap(other)]),
+    });
+    await Assert.That(_unkept(tracker, origin)).IsEqualTo((0, 0)).Because("what was loaded is kept");
+    _ = tracker.TakePending(origin);
+    tracker.AddPending(_gap(origin, "Contracts.Kept"));
+    tracker.AddPending(_gap(origin, "Contracts.Found"));
+    tracker.AddPending(_gap(origin, "Contracts.Found"));   // a delivery handled twice sees the deficit twice
+
+    var (settled, found) = tracker.GetUnkeptChanges(origin);
+    var again = _unkept(tracker, origin);
+    tracker.MarkKept(settled, found);
+
+    await Assert.That(settled.Select(g => g.EventType)).IsEquivalentTo(["Contracts.Settled"]);
+    await Assert.That(found.Select(g => g.EventType)).IsEquivalentTo(["Contracts.Found"]);
+    await Assert.That(again).IsEqualTo((1, 1)).Because("a write that failed is made good by the next");
+    await Assert.That(_unkept(tracker, origin)).IsEqualTo((0, 0));
+    await Assert.That(_unkept(tracker, other)).IsEqualTo((0, 0));
+  }
+
+  private static (int Settled, int Found) _unkept(IntegrityGapTracker tracker, Guid origin) {
+    var (settled, found) = tracker.GetUnkeptChanges(origin);
+    return (settled.Count, found.Count);
+  }
 }

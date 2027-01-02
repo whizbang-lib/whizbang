@@ -18,7 +18,6 @@ src/Whizbang.Data.Dapper.Postgres/Collective/DapperCollectiveEventApplier.cs : w
 src/Whizbang.Data.Dapper.Postgres/DapperEventTypeRenameTool.cs : foreach loop awaits ExecuteAsync
 src/Whizbang.Data.Dapper.Sqlite/DapperSqliteEventStore.cs : for loop awaits ExecuteAsync
 src/Whizbang.Data.EFCore.Postgres/Collective/EFCoreCollectiveAdapter.cs : while loop awaits ExecuteAsync
-src/Whizbang.Data.EFCore.Postgres/IntegrityCheckpointReceptor.cs : foreach loop awaits PublishAsync
 src/Whizbang.Data.EFCore.Postgres/IntegrityManifestReceptors.cs : for loop awaits PublishAsync
 src/Whizbang.Data.EFCore.Postgres/IntegrityManifestReceptors.cs : foreach loop awaits PublishAsync
 src/Whizbang.Data.EFCore.Postgres/RedeliveryRequestReceptor.cs : while loop awaits PublishAsync

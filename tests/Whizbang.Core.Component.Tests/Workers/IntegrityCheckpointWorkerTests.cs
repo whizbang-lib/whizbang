@@ -265,9 +265,8 @@ public class IntegrityCheckpointWorkerTests {
 
   [Test]
   public async Task RunCheckpointOnce_StampsTheMintedTtlOnEveryDestinationAsync() {
-    // The checkpoint is THE supersedable control signal: the next cycle re-derives it from the
-    // same watermarks, so a copy that outlives its successor is pure backlog. The worker does not
-    // compute a lifetime — it asks mint.Checkpoints, whose derivation is TTL = 2 x cadence.
+    // The worker does not compute a lifetime: it asks mint.Checkpoints, naming the cadence it runs on and, as the least a
+    // checkpoint may live, how long it can be silent (#3497).
     var ordersType = typeof(CheckpointTopicProbes.Orders.OrdersProbeEvent);
     var coordinator = new CheckpointCoordinator {
       Window = new IntegrityCheckpointWindow { FromCommitSequence = 5, ToCommitSequence = 9 },
@@ -283,9 +282,8 @@ public class IntegrityCheckpointWorkerTests {
     await Assert.That(transport.Published).IsNotEmpty();
     foreach (var (_, Destination, _) in transport.Published) {
       await Assert.That(ControlMessageTtl.FromMetadata(Destination.Metadata))
-        .IsEqualTo(TimeSpan.FromSeconds(120))
-        .Because("60s cadence x the shipped 2x multiplier — derived from the worker's OWN "
-               + "interval, so retuning the cadence retunes the lifetime with it");
+        .IsEqualTo(TimeSpan.FromMinutes(17))
+        .Because("the heartbeat plus two intervals: what a consumer waits before it calls this origin stale");
     }
   }
 
@@ -306,7 +304,7 @@ public class IntegrityCheckpointWorkerTests {
     await worker.RunCheckpointOnceAsync(CancellationToken.None);
 
     await Assert.That(ControlMessageTtl.FromMetadata(transport.Published[0].Destination.Metadata))
-      .IsEqualTo(TimeSpan.FromMinutes(20));
+      .IsEqualTo(TimeSpan.FromMinutes(35)).Because("15 minutes of heartbeat plus two intervals of ten");
   }
 
   [Test]
@@ -347,7 +345,7 @@ public class IntegrityCheckpointWorkerTests {
     await Assert.That(transport.Published[0].Destination.Metadata!["StreamId"].GetString())
       .IsEqualTo(coordinator.LocalServiceId.ToString());
     await Assert.That(ControlMessageTtl.FromMetadata(transport.Published[0].Destination.Metadata))
-      .IsEqualTo(TimeSpan.FromSeconds(120));
+      .IsEqualTo(TimeSpan.FromMinutes(17));
   }
 
   [Test]
@@ -381,10 +379,11 @@ public class IntegrityCheckpointWorkerTests {
   }
 
   /// <summary>
-  /// #2348: a checkpoint goes out when the origin's settled position moved since the last one sent. A window that did not
-  /// move (from equals to) is not published until <see cref="StreamIntegrityOptions.CheckpointHeartbeatMinutes"/> has
+  /// #2348: a checkpoint goes out when this service wrote an event a checkpoint counts since the last window. A window that
+  /// holds none is not published until <see cref="StreamIntegrityOptions.CheckpointHeartbeatMinutes"/> has
   /// passed since the last one sent, so an idle origin sends a heartbeat every 15 minutes instead of a checkpoint every
   /// minute, and a consumer can still tell silence from loss. A moved window goes out on the next cycle, heartbeat or not.
+  /// #3497 covers the window whose watermark rose over nothing this service wrote.
   /// </summary>
   /// <docs>resilience/stream-integrity#checkpoints-go-out-on-change</docs>
   [Test]
@@ -409,14 +408,53 @@ public class IntegrityCheckpointWorkerTests {
     await worker.RunCheckpointOnceAsync(CancellationToken.None);   // 15 minutes since the last one sent
     var afterHeartbeat = dispatcher.Published.Count;
     clock.Advance(TimeSpan.FromMinutes(1));
-    coordinator.Window = new IntegrityCheckpointWindow { FromCommitSequence = 9, ToCommitSequence = 12 };
-    await worker.RunCheckpointOnceAsync(CancellationToken.None);   // the position moved
+    coordinator.Window = new IntegrityCheckpointWindow {
+      FromCommitSequence = 9,
+      ToCommitSequence = 12,
+      Buckets = [new CheckpointBucket { EventType = "Contracts.ThingCreated", Count = 1 }],
+    };
+    await worker.RunCheckpointOnceAsync(CancellationToken.None);   // an event this service wrote is in the window
 
     await Assert.That(afterFirst).IsEqualTo(1);
     await Assert.That(beforeHeartbeat).IsEqualTo(1).Because("an unmoved window is not sent before the heartbeat is due");
     await Assert.That(afterHeartbeat).IsEqualTo(2).Because("the heartbeat goes once 15 minutes passed since the last one sent");
     await Assert.That(dispatcher.Published.Count).IsEqualTo(3).Because("a moved window goes at once");
     await Assert.That(coordinator.AdvanceCalls).IsEqualTo(17).Because("every cycle still advances the watermark");
+  }
+
+  /// <summary>
+  /// #3497: the watermark also rises over what this service received (a checkpoint from another service among it). A window
+  /// that counts nothing this service wrote is not news: it waits for the heartbeat, and the watermark still advances.
+  /// </summary>
+  /// <docs>resilience/stream-integrity#checkpoints-go-out-on-change</docs>
+  [Test]
+  public async Task RunCheckpointOnce_AWatermarkThatRoseOverNothingCounted_WaitsForTheHeartbeatAsync() {
+    var clock = new FakeTimeProvider(new DateTimeOffset(2026, 11, 16, 12, 0, 0, TimeSpan.Zero));
+    var coordinator = new CheckpointCoordinator {
+      Window = new IntegrityCheckpointWindow { FromCommitSequence = 9, ToCommitSequence = 9 }
+    };
+    var dispatcher = new CaptureDispatcher();
+    var worker = _buildWorker(coordinator, dispatcher, serviceName: "origin-svc",
+      integrityOptions: new StreamIntegrityOptions { CheckpointIntervalSeconds = 60, CheckpointHeartbeatMinutes = 15 },
+      clock: clock);
+    await worker.RunCheckpointOnceAsync(CancellationToken.None);   // the first after a start always goes
+
+    for (var minute = 1; minute < 15; minute++) {
+      clock.Advance(TimeSpan.FromMinutes(1));
+      coordinator.Window = new IntegrityCheckpointWindow { FromCommitSequence = 8 + minute, ToCommitSequence = 9 + minute };
+      await worker.RunCheckpointOnceAsync(CancellationToken.None);
+    }
+    var beforeHeartbeat = dispatcher.Published.Count;
+    clock.Advance(TimeSpan.FromMinutes(1));
+    coordinator.Window = new IntegrityCheckpointWindow { FromCommitSequence = 23, ToCommitSequence = 24 };
+    await worker.RunCheckpointOnceAsync(CancellationToken.None);
+
+    await Assert.That(beforeHeartbeat).IsEqualTo(1)
+      .Because("a received checkpoint raises the watermark; answering it with one of our own keeps two idle services sending forever");
+    await Assert.That(dispatcher.Published.Count).IsEqualTo(2).Because("the heartbeat still goes once it is due");
+    await Assert.That(((IntegrityCheckpoint)dispatcher.Published[1]).ToCommitSequence).IsEqualTo(24L)
+      .Because("the heartbeat announces the watermark as it stands, over the windows that were not sent");
+    await Assert.That(coordinator.AdvanceCalls).IsEqualTo(16).Because("every cycle still advances the watermark");
   }
 
   /// <summary>
@@ -431,7 +469,7 @@ public class IntegrityCheckpointWorkerTests {
     var tracker = new IntegrityGapTracker();
     var quiet = TrackedGuid.New().Value;
     var gone = TrackedGuid.New().Value;
-    tracker.RecordCheckpoint(quiet, "quiet-svc", now.AddMinutes(-16), "quiet.requests");
+    tracker.RecordCheckpoint(quiet, "quiet-svc", now.AddMinutes(-14), "quiet.requests");
     tracker.RecordCheckpoint(gone, "gone-svc", now.AddMinutes(-18), "gone.requests");
     var logger = new FakeLogger<IntegrityCheckpointWorker>();
     var worker = _buildWorker(new CheckpointCoordinator {
@@ -441,11 +479,101 @@ public class IntegrityCheckpointWorkerTests {
       logger: logger, clock: clock, tracker: tracker);
 
     await worker.RunCheckpointOnceAsync(CancellationToken.None);
+    clock.Advance(TimeSpan.FromMinutes(1));
+    var justStarted = _staleWarnings(logger).Count;
+    clock.Advance(TimeSpan.FromMinutes(1.5));
+    await worker.RunCheckpointOnceAsync(CancellationToken.None);
 
     var stale = logger.Collector.GetSnapshot().Select(r => r.Message).Where(m => m.Contains("has not checkpointed", StringComparison.Ordinal)).ToList();
+    await Assert.That(justStarted).IsEqualTo(0)
+      .Because("#3497: a consumer that just started has not yet read the checkpoints that waited for it");
     await Assert.That(stale.Count).IsEqualTo(1).Because("only the origin silent past its heartbeat plus two intervals is stale");
     await Assert.That(stale[0]).Contains("gone-svc");
   }
+
+  /// <summary>
+  /// #3497: a consumer that is down when a heartbeat goes out finds it waiting at the broker, and never calls the live origin
+  /// stale, not in its first cycle either, before it read what waited.
+  /// </summary>
+  /// <docs>resilience/stream-integrity#a-checkpoint-outlives-a-consumers-absence</docs>
+  [Test]
+  public async Task AConsumerDownForMinutesAroundAHeartbeat_NeverCallsTheLiveOriginStaleAsync() {
+    var start = new DateTimeOffset(2026, 11, 16, 12, 0, 0, TimeSpan.Zero);
+    var clock = new FakeTimeProvider(start);
+    var ordersType = typeof(CheckpointTopicProbes.Orders.OrdersProbeEvent);
+    var originCoordinator = new CheckpointCoordinator {
+      Window = new IntegrityCheckpointWindow { FromCommitSequence = 9, ToCommitSequence = 9 },
+      OwnAuditedEventTypes = [TypeNameFormatter.Format(ordersType)],
+    };
+    var wire = new CaptureTransport();
+    var origin = _buildWorker(originCoordinator, new CaptureDispatcher(), serviceName: "live-svc",
+      transport: wire, catalog: new Catalog(ordersType), clock: clock);
+    var logger = new FakeLogger<IntegrityCheckpointWorker>();
+    var tracker = new IntegrityGapTracker();
+    var consumer = _consumer(tracker, logger, clock);
+    var waiting = new List<DateTimeOffset>();   // when each checkpoint at the broker expires
+    var sent = 0;
+
+    for (var minute = 0; minute <= 45; minute++) {
+      await origin.RunCheckpointOnceAsync(CancellationToken.None);
+      for (; sent < wire.Published.Count; sent++) {
+        waiting.Add(clock.GetUtcNow() + ControlMessageTtl.FromMetadata(wire.Published[sent].Destination.Metadata)!.Value);
+      }
+      if (minute == 19) {
+        // A new process: what it knows is what the store kept, the checkpoint of minute 0.
+        tracker = new IntegrityGapTracker();
+        tracker.RecordCheckpoint(originCoordinator.LocalServiceId, "live-svc", start, "live.requests");
+        consumer = _consumer(tracker, logger, clock);
+      }
+      if (minute is < 14 or >= 19) {
+        await consumer.RunCheckpointOnceAsync(CancellationToken.None);
+        if (waiting.Exists(expires => expires > clock.GetUtcNow())) {
+          tracker.RecordCheckpoint(originCoordinator.LocalServiceId, "live-svc", clock.GetUtcNow(), "live.requests");
+        }
+        waiting.Clear();
+      }
+      clock.Advance(TimeSpan.FromMinutes(1));
+    }
+
+    await Assert.That(sent).IsEqualTo(4).Because("precondition: the start and the heartbeats of minutes 15, 30 and 45");
+    await Assert.That(_staleWarnings(logger)).IsEmpty()
+      .Because("the heartbeat of minute 15 waited for the consumer, down from minute 14 to 19");
+  }
+
+  /// <summary>
+  /// #3497: an origin that is really gone is called stale at the time it was before: its heartbeat plus two intervals after
+  /// its last checkpoint. A consumer that started since waits two intervals first, and then says so.
+  /// </summary>
+  /// <docs>resilience/stream-integrity#a-checkpoint-outlives-a-consumers-absence</docs>
+  [Test]
+  [Arguments(0, 18)]    // running all along: the first cycle past 17 minutes
+  [Arguments(30, 33)]   // started at minute 30: the first cycle past two intervals
+  public async Task AnOriginThatIsGone_IsCalledStale_AtTheBoundAsync(int consumerStarts, int firstWarning) {
+    var start = new DateTimeOffset(2026, 11, 16, 12, 0, 0, TimeSpan.Zero);
+    var clock = new FakeTimeProvider(start.AddMinutes(consumerStarts));
+    var logger = new FakeLogger<IntegrityCheckpointWorker>();
+    var tracker = new IntegrityGapTracker();
+    tracker.RecordCheckpoint(TrackedGuid.New().Value, "gone-svc", start, "gone.requests");
+    var consumer = _consumer(tracker, logger, clock);
+
+    var minute = consumerStarts;
+    for (; minute < 60 && _staleWarnings(logger).Count == 0; minute++) {
+      await consumer.RunCheckpointOnceAsync(CancellationToken.None);
+      clock.Advance(TimeSpan.FromMinutes(1));
+    }
+
+    await Assert.That(minute - 1).IsEqualTo(firstWarning);
+    await Assert.That(_staleWarnings(logger)[0]).Contains("gone-svc");
+  }
+
+  private static List<string> _staleWarnings(FakeLogger<IntegrityCheckpointWorker> logger) =>
+    [.. logger.Collector.GetSnapshot().Select(r => r.Message).Where(m => m.Contains("has not checkpointed", StringComparison.Ordinal))];
+
+  /// <summary>A consumer's checkpoint worker, which watches its origins; it has nothing of its own to say.</summary>
+  private static IntegrityCheckpointWorker _consumer(IntegrityGapTracker tracker, ILogger<IntegrityCheckpointWorker> logger, TimeProvider clock) =>
+    _buildWorker(new CheckpointCoordinator {
+      Window = new IntegrityCheckpointWindow { FromCommitSequence = 9, ToCommitSequence = 9 }
+    }, new CaptureDispatcher(), serviceName: "consumer-svc", logger: logger, clock: clock, tracker: tracker);
 
   /// <summary>#2348: the heartbeat defaults to 15 minutes.</summary>
   [Test]

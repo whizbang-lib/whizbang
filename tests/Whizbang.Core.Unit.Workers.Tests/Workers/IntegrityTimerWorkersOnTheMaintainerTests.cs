@@ -295,6 +295,29 @@ public class IntegrityTimerWorkersOnTheMaintainerTests {
   }
 
   [Test]
+  public async Task TheLivenessCheck_StartsItsWaitOver_WhenTheDutyComesBackAsync() {
+    // #3497: while another instance held the duty, or none did, received checkpoints may have waited in the delivery queue.
+    var permit = new Whizbang.Core.RunControl.WhizbangRunPermit();
+    await using var host = await _hostAsync(maintainer: null, services => services.AddSingleton(permit));
+    host.Tracker.RecordCheckpoint(TrackedGuid.New().Value, "quiet-origin", _origin - TimeSpan.FromMinutes(14));
+    var logger = new StaleOriginLogger();
+    var worker = _checkpoint(host, logger);
+    await worker.RunCheckpointOnceAsync(CancellationToken.None);
+    await permit.ChangeAsync(Whizbang.Core.RunControl.RunState.Paused, CancellationToken.None);
+    host.Clock.Advance(TimeSpan.FromMinutes(5));
+    await worker.RunCheckpointOnceAsync(CancellationToken.None);
+    await permit.ChangeAsync(Whizbang.Core.RunControl.RunState.Running, CancellationToken.None);
+
+    await worker.RunCheckpointOnceAsync(CancellationToken.None);
+    var onReturn = logger.StaleOriginWarnings;
+    host.Clock.Advance(TimeSpan.FromMinutes(2.5));
+    await worker.RunCheckpointOnceAsync(CancellationToken.None);
+
+    await Assert.That(onReturn).IsEqualTo(0);
+    await Assert.That(logger.StaleOriginWarnings).IsEqualTo(1);
+  }
+
+  [Test]
   [Arguments(false)]
   [Arguments(true)]
   public async Task TheLivenessCheck_AllowsForTheTimeReceivedCheckpointsWaitedInTheQueueAsync(bool drainDeferred) {
@@ -321,7 +344,10 @@ public class IntegrityTimerWorkersOnTheMaintainerTests {
     }
     var logger = new StaleOriginLogger();
 
-    await _checkpoint(host, logger).RunCheckpointOnceAsync(CancellationToken.None);
+    var worker = _checkpoint(host, logger);
+    await worker.RunCheckpointOnceAsync(CancellationToken.None);
+    host.Clock.Advance(TimeSpan.FromMinutes(2.5));   // #3497: past the two intervals a worker that just started allows
+    await worker.RunCheckpointOnceAsync(CancellationToken.None);
 
     await Assert.That(logger.StaleOriginWarnings).IsEqualTo(drainDeferred ? 0 : 1)
       .Because(drainDeferred

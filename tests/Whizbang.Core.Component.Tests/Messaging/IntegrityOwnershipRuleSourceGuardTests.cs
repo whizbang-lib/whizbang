@@ -35,10 +35,14 @@ public partial class IntegrityOwnershipRuleSourceGuardTests {
 
   /// <summary>The integrity comparison paths: each judges an origin's count by the shared rule.</summary>
   private static readonly string[] _comparisonPaths = [
-    "src/Whizbang.Data.EFCore.Postgres/IntegrityCheckpointReceptor.cs",
+    "src/Whizbang.Data.EFCore.Postgres/IntegrityCheckpointReceptor.Confirmation.cs",
     "src/Whizbang.Data.EFCore.Postgres/IntegrityManifestReceptors.cs",
     "src/Whizbang.Core/Workers/IntegrityAuditWorker.cs",
   ];
+
+  /// <summary>The checkpoint receptor's other part: it asks its confirmation part whose count stands (#3497), so it holds no
+  /// ownership rule of its own.</summary>
+  private const string CHECKPOINT_RECEPTOR = "src/Whizbang.Data.EFCore.Postgres/IntegrityCheckpointReceptor.cs";
 
   /// <summary>
   /// The files that build the ownership map to answer an attribution question (who wrote an event, or whom to ask
@@ -83,7 +87,7 @@ public partial class IntegrityOwnershipRuleSourceGuardTests {
 
     await Assert.That(callers).IsEquivalentTo(_comparisonPaths)
       .Because("a new caller of IsNotAuthoritative is a comparison path; list it here so the checks below cover it");
-    foreach (var path in _comparisonPaths) {
+    foreach (var path in _comparisonPaths.Append(CHECKPOINT_RECEPTOR)) {
       var code = await _codeLinesAsync(path);
       await Assert.That(code.Any(l => _ownerRead().IsMatch(l))).IsFalse()
         .Because($"{path} compares against origins; reading the map's owner itself is a second ownership rule");

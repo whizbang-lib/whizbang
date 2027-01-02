@@ -1505,22 +1505,27 @@ public class EFCoreWorkCoordinator<TDbContext>(
     }, cancellationToken);
 
   /// <inheritdoc />
-  public Task IntegrityReplacePendingGapsAsync(
-      Guid originServiceId, IReadOnlyList<IntegrityGapTracker.PendingGap> pending, CancellationToken cancellationToken = default) {
-    ArgumentNullException.ThrowIfNull(pending);
+  public Task IntegrityUpdatePendingGapsAsync(
+      Guid originServiceId, IReadOnlyList<IntegrityGapTracker.PendingGap> settled,
+      IReadOnlyList<IntegrityGapTracker.PendingGap> found, CancellationToken cancellationToken = default) {
+    ArgumentNullException.ThrowIfNull(settled);
+    ArgumentNullException.ThrowIfNull(found);
     return _withCoordinatorCommandAsync<int>(async (cmd, schema) => {
-      // #2104: the origin's set replaced in one statement: rows no longer pending leave, new ones are added, rows still
-      // pending are left alone.
+      // #3497: one statement that touches only the rows named, so a row another instance kept for the origin stays. A gap
+      // counted again is in both lists under one key: it is updated, not deleted.
       cmd.CommandText = $"""
-        WITH kept AS (
+        WITH found AS (
           SELECT * FROM unnest(@p_names::text[], @p_tenants::text[], @p_types::text[], @p_from::bigint[], @p_to::bigint[],
                                @p_expected::int[])
             AS g(origin_service_name, tenant_scope, event_type, from_commit_sequence, to_commit_sequence, expected_count)
         ),
         gone AS (
           DELETE FROM {schema}.wh_integrity_pending_gaps p
-          WHERE p.origin_service_id = @p_origin
-            AND NOT EXISTS (SELECT 1 FROM kept g
+          USING unnest(@p_gone_tenants::text[], @p_gone_types::text[], @p_gone_from::bigint[], @p_gone_to::bigint[])
+            AS s(tenant_scope, event_type, from_commit_sequence, to_commit_sequence)
+          WHERE p.origin_service_id = @p_origin AND s.tenant_scope = p.tenant_scope AND s.event_type = p.event_type
+            AND s.from_commit_sequence = p.from_commit_sequence AND s.to_commit_sequence = p.to_commit_sequence
+            AND NOT EXISTS (SELECT 1 FROM found g
                             WHERE g.tenant_scope = p.tenant_scope AND g.event_type = p.event_type
                               AND g.from_commit_sequence = p.from_commit_sequence
                               AND g.to_commit_sequence = p.to_commit_sequence)
@@ -1530,34 +1535,34 @@ public class EFCoreWorkCoordinator<TDbContext>(
            expected_count)
         SELECT @p_origin, g.origin_service_name, g.tenant_scope, g.event_type, g.from_commit_sequence,
                g.to_commit_sequence, g.expected_count
-        FROM kept g
+        FROM found g
         ORDER BY 3, 4, 5, 6
         ON CONFLICT (origin_service_id, tenant_scope, event_type, from_commit_sequence, to_commit_sequence)
         DO UPDATE SET expected_count = EXCLUDED.expected_count
         WHERE kp.expected_count IS DISTINCT FROM EXCLUDED.expected_count
         """;
       cmd.Parameters.Add(new Npgsql.NpgsqlParameter(P_ORIGIN, NpgsqlTypes.NpgsqlDbType.Uuid) { Value = originServiceId });
-      cmd.Parameters.Add(new Npgsql.NpgsqlParameter("p_names", NpgsqlTypes.NpgsqlDbType.Array | NpgsqlTypes.NpgsqlDbType.Text) {
-        Value = pending.Select(g => g.OriginServiceName).ToArray()
-      });
-      cmd.Parameters.Add(new Npgsql.NpgsqlParameter(P_TENANTS, NpgsqlTypes.NpgsqlDbType.Array | NpgsqlTypes.NpgsqlDbType.Text) {
-        Value = pending.Select(g => g.TenantScope ?? string.Empty).ToArray()
-      });
-      cmd.Parameters.Add(new Npgsql.NpgsqlParameter(P_TYPES, NpgsqlTypes.NpgsqlDbType.Array | NpgsqlTypes.NpgsqlDbType.Text) {
-        Value = pending.Select(g => g.EventType).ToArray()
-      });
-      cmd.Parameters.Add(new Npgsql.NpgsqlParameter(P_FROM, NpgsqlTypes.NpgsqlDbType.Array | NpgsqlTypes.NpgsqlDbType.Bigint) {
-        Value = pending.Select(g => g.FromCommitSequence).ToArray()
-      });
-      cmd.Parameters.Add(new Npgsql.NpgsqlParameter(P_TO, NpgsqlTypes.NpgsqlDbType.Array | NpgsqlTypes.NpgsqlDbType.Bigint) {
-        Value = pending.Select(g => g.ToCommitSequence).ToArray()
-      });
+      _addTexts(cmd, "p_names", found.Select(g => g.OriginServiceName));
+      _addTexts(cmd, P_TENANTS, found.Select(g => g.TenantScope ?? string.Empty));
+      _addTexts(cmd, P_TYPES, found.Select(g => g.EventType));
+      _addPositions(cmd, P_FROM, found.Select(g => g.FromCommitSequence));
+      _addPositions(cmd, P_TO, found.Select(g => g.ToCommitSequence));
       cmd.Parameters.Add(new Npgsql.NpgsqlParameter("p_expected", NpgsqlTypes.NpgsqlDbType.Array | NpgsqlTypes.NpgsqlDbType.Integer) {
-        Value = pending.Select(g => g.ExpectedCount).ToArray()
+        Value = found.Select(g => g.ExpectedCount).ToArray()
       });
+      _addTexts(cmd, "p_gone_tenants", settled.Select(g => g.TenantScope ?? string.Empty));
+      _addTexts(cmd, "p_gone_types", settled.Select(g => g.EventType));
+      _addPositions(cmd, "p_gone_from", settled.Select(g => g.FromCommitSequence));
+      _addPositions(cmd, "p_gone_to", settled.Select(g => g.ToCommitSequence));
       return await cmd.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
     }, cancellationToken);
   }
+
+  private static void _addTexts(System.Data.Common.DbCommand cmd, string name, IEnumerable<string> values) =>
+    cmd.Parameters.Add(new Npgsql.NpgsqlParameter(name, NpgsqlTypes.NpgsqlDbType.Array | NpgsqlTypes.NpgsqlDbType.Text) { Value = values.ToArray() });
+
+  private static void _addPositions(System.Data.Common.DbCommand cmd, string name, IEnumerable<long> values) =>
+    cmd.Parameters.Add(new Npgsql.NpgsqlParameter(name, NpgsqlTypes.NpgsqlDbType.Array | NpgsqlTypes.NpgsqlDbType.Bigint) { Value = values.ToArray() });
 
   /// <inheritdoc />
   public Task IntegrityRecordMissingEventsAsync(
@@ -7145,44 +7150,56 @@ public class EFCoreWorkCoordinator<TDbContext>(
       }
     }
 
-    var buckets = new List<CheckpointBucket>();
-    if (current > prior.Value) {
-      // At-most-once events (EventFlags.AtMostOnce) are excluded (non-delivery is their declared
-      // behavior, not a gap); checkpoints never count themselves; audit records are left out as every
-      // digest leaves them out (#1554), since the origin need not store what a subscriber does. Ephemeral events stay INCLUDED,
-      // reaped or not: the consumer received them live and counts them too.
-      await using var count = conn.CreateCoordinatorCommand();
-      count.CommandText = $"""
-        SELECT COALESCE(es.scope->>'t', '') AS tenant, es.event_type, COUNT(*)::int
-        FROM {schema}.wh_event_store es
-        WHERE es.commit_sequence > @p_from AND es.commit_sequence <= @p_to
-          AND es.insert_order > @p_floor
-          AND {DigestRuleSql.CountedEs}
-          AND es.event_type <> @p_checkpoint_type
-        GROUP BY 1, 2
-        ORDER BY 1, 2
-        """;
-      count.Parameters.Add(new Npgsql.NpgsqlParameter(P_FROM, prior.Value));
-      count.Parameters.Add(new Npgsql.NpgsqlParameter(P_TO, current));
-      count.Parameters.Add(new Npgsql.NpgsqlParameter(P_FLOOR, floor.Value));
-      count.Parameters.Add(new Npgsql.NpgsqlParameter("p_checkpoint_type",
-        TypeNameFormatter.Format(typeof(IntegrityCheckpoint))));
-      await using var reader = await count.ExecuteReaderAsync(cancellationToken);
-      while (await reader.ReadAsync(cancellationToken)) {
-        var tenant = reader.GetString(0);
-        buckets.Add(new CheckpointBucket {
-          TenantScope = tenant.Length == 0 ? null : tenant,
-          EventType = reader.GetString(1),
-          Count = reader.GetInt32(2)
-        });
-      }
-    }
-
     return new IntegrityCheckpointWindow {
       FromCommitSequence = prior.Value,
       ToCommitSequence = current,
-      Buckets = buckets
+      Buckets = current > prior.Value
+        ? await _countWrittenHereAsync(conn, schema, prior.Value, current, floor.Value, cancellationToken)
+        : []
     };
+  }
+
+  /// <summary>
+  /// What a checkpoint window counts, per (tenant, type): the events this service wrote in (from, to] after the history
+  /// floor. #3497: a received event carries its origin, and a control-plane message, published straight to the transport
+  /// and so stored with none, is told apart by its type; neither is this service's emission, though both move the watermark.
+  /// At-most-once events (EventFlags.AtMostOnce) are excluded (non-delivery is their declared behavior, not a gap); audit
+  /// records are left out as every digest leaves them out (#1554), since the origin need not store what a subscriber does.
+  /// Ephemeral events stay INCLUDED, reaped or not: the consumer received them live and counts them too.
+  /// </summary>
+  /// <remarks>This decides what the publisher takes for news. Counting anything received brings back two idle services
+  /// keeping each other sending: ai-docs/quiet-when-idle.md, rule 4.</remarks>
+  private static async Task<List<CheckpointBucket>> _countWrittenHereAsync(
+      Npgsql.NpgsqlConnection conn, string schema, long from, long to, long floor, CancellationToken cancellationToken) {
+    await using var count = conn.CreateCoordinatorCommand();
+    count.CommandText = $"""
+      SELECT COALESCE(es.scope->>'t', '') AS tenant, es.event_type, COUNT(*)::int
+      FROM {schema}.wh_event_store es
+      WHERE es.commit_sequence > @p_from AND es.commit_sequence <= @p_to
+        AND es.insert_order > @p_floor
+        AND es.origin_service_id IS NULL
+        AND {DigestRuleSql.CountedEs}
+      GROUP BY 1, 2
+      ORDER BY 1, 2
+      """;
+    count.Parameters.Add(new Npgsql.NpgsqlParameter(P_FROM, from));
+    count.Parameters.Add(new Npgsql.NpgsqlParameter(P_TO, to));
+    count.Parameters.Add(new Npgsql.NpgsqlParameter(P_FLOOR, floor));
+    var buckets = new List<CheckpointBucket>();
+    await using var reader = await count.ExecuteReaderAsync(cancellationToken);
+    while (await reader.ReadAsync(cancellationToken)) {
+      var eventType = reader.GetString(1);
+      if (ControlPlaneTypeRegistry.IsControlPlane(eventType)) {
+        continue;
+      }
+      var tenant = reader.GetString(0);
+      buckets.Add(new CheckpointBucket {
+        TenantScope = tenant.Length == 0 ? null : tenant,
+        EventType = eventType,
+        Count = reader.GetInt32(2)
+      });
+    }
+    return buckets;
   }
 
   /// <summary>Reads a <c>wh_settings</c> value holding an integer, or null when the setting is absent.</summary>

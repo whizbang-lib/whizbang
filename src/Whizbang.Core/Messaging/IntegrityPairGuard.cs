@@ -265,6 +265,26 @@ public sealed partial class IntegrityPairGuard {
   }
 
   /// <summary>
+  /// #3497: whether the pair stands halted or paused, by its last verdict (or the halt the store kept across a restart).
+  /// For work no message of the peer starts, such as the recheck of pending gaps: it compares nothing and changes nothing.
+  /// A pair no verdict is known for is not halted.
+  /// </summary>
+  /// <param name="store">Where halts are kept.</param>
+  /// <param name="peer">The other service's name.</param>
+  /// <param name="side">Which end this service is.</param>
+  /// <param name="cancellationToken">Cancellation token.</param>
+  /// <returns>True while the pair is halted or paused.</returns>
+  /// <docs>resilience/stream-integrity#the-pair-guard</docs>
+  /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/IntegrityPairGuardTests.cs:IsHalted_IsTheLastVerdictOfThatSide_AndFalseForAnUnknownPairAsync</tests>
+  public async Task<bool> IsHaltedAsync(
+      IWorkCoordinator store, string peer, IntegrityPairSide side, CancellationToken cancellationToken = default) {
+    ArgumentNullException.ThrowIfNull(store);
+    ArgumentNullException.ThrowIfNull(peer);
+    await _ensureHydratedAsync(store, cancellationToken).ConfigureAwait(false);
+    return _pairs.TryGetValue((peer, side), out var pair) && pair.HaltedSince is not null;
+  }
+
+  /// <summary>
   /// The verdict, with the pair's state kept in memory only (<see cref="AdmitAsync"/> without a store).
   /// </summary>
   /// <param name="peer">The other service's name.</param>

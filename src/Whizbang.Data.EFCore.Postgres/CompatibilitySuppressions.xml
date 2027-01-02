@@ -3,7 +3,24 @@
 <!-- #3335 (2026-12-31, pre-1.0 break under the owner's standing rule): GetOrphanedLifecycleEventsAsync takes a window and a
      position and returns a page, in place of a look-back span and a limit, so a start can replay a day of unfinished
      events in batches. Upgrade note in changelog.d/3335.md. -->
+<!-- #3497 (2027-01-01, pre-1.0 break under the owner's standing rule): IntegrityUpdatePendingGapsAsync takes the pending gaps
+     removed and added, in place of IntegrityReplacePendingGapsAsync's whole set, so an instance never erases what another
+     kept. Upgrade note in changelog.d/3497.md. -->
 <Suppressions xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xmlns:xsd="http://www.w3.org/2001/XMLSchema">
+  <Suppression>
+    <DiagnosticId>CP0002</DiagnosticId>
+    <Target>M:Whizbang.Data.EFCore.Postgres.EFCoreWorkCoordinator`1.IntegrityReplacePendingGapsAsync(System.Guid,System.Collections.Generic.IReadOnlyList{Whizbang.Core.Messaging.IntegrityGapTracker.PendingGap},System.Threading.CancellationToken)</Target>
+    <Left>lib/net10.0/Whizbang.Data.EFCore.Postgres.dll</Left>
+    <Right>lib/net10.0/Whizbang.Data.EFCore.Postgres.dll</Right>
+    <IsBaselineSuppression>true</IsBaselineSuppression>
+  </Suppression>
+  <Suppression>
+    <DiagnosticId>CP0002</DiagnosticId>
+    <Target>M:Whizbang.Data.EFCore.Postgres.EFCoreWorkCoordinator`1.IntegrityReplacePendingGapsAsync(System.Guid,System.Collections.Generic.IReadOnlyList{Whizbang.Core.Messaging.IntegrityGapTracker.PendingGap},System.Threading.CancellationToken)</Target>
+    <Left>lib/net11.0/Whizbang.Data.EFCore.Postgres.dll</Left>
+    <Right>lib/net11.0/Whizbang.Data.EFCore.Postgres.dll</Right>
+    <IsBaselineSuppression>true</IsBaselineSuppression>
+  </Suppression>
   <Suppression>
     <DiagnosticId>CP0002</DiagnosticId>
     <Target>M:Whizbang.Data.EFCore.Postgres.EFCoreWorkCoordinator`1.GetOrphanedLifecycleEventsAsync(System.Collections.Generic.Dictionary{System.String,System.Collections.Generic.IReadOnlyList{System.String}},System.TimeSpan,System.Int32,System.Threading.CancellationToken)</Target>

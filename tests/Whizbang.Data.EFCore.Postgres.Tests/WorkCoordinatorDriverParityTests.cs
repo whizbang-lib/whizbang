@@ -86,7 +86,7 @@ public class WorkCoordinatorDriverParityTests {
     [nameof(IWorkCoordinator.IntegrityRecordPairResumedAsync)] = INTEGRITY,
     [nameof(IWorkCoordinator.IntegrityLoadGapTrackerStateAsync)] = INTEGRITY,
     [nameof(IWorkCoordinator.IntegrityRecordOriginCheckpointAsync)] = INTEGRITY,
-    [nameof(IWorkCoordinator.IntegrityReplacePendingGapsAsync)] = INTEGRITY,
+    [nameof(IWorkCoordinator.IntegrityUpdatePendingGapsAsync)] = INTEGRITY,
     [nameof(IWorkCoordinator.IntegritySaveDrillCursorAsync)] = INTEGRITY,
     [nameof(IWorkCoordinator.IntegrityTakeDrillCursorAsync)] = INTEGRITY,
     [nameof(IWorkCoordinator.CountReceivedFromOriginAsync)] = INTEGRITY,

@@ -11,6 +11,7 @@ using Microsoft.Extensions.Time.Testing;
 using TUnit.Core;
 using Whizbang.Core.Messaging;
 using Whizbang.Core.Observability;
+using Whizbang.Core.Tests.Workers;
 using Whizbang.Core.Workers;
 using Whizbang.Rules;
 
@@ -389,6 +390,26 @@ public partial class IntegrityPairGuardTests {
   }
 
   /// <summary>Without a catalog registered at all, the source knows no type and still stamps both versions.</summary>
+  [Test]
+  public async Task IsHalted_IsTheLastVerdictOfThatSide_AndFalseForAnUnknownPairAsync() {
+    // #3497: work no message of the peer starts (the recheck of pending gaps) asks how the pair stands.
+    var (guard, _, _, services) = _guard(new Rules((SHARED, "a")));
+    await using var owned = services;
+    var store = new NoOpWorkCoordinator();
+
+    var unknown = await guard.IsHaltedAsync(store, PEER, IntegrityPairSide.Consumer);
+    _ = guard.Admit(PEER, IntegrityPairSide.Consumer, _peer((SHARED, "b")));
+    var halted = await guard.IsHaltedAsync(store, PEER, IntegrityPairSide.Consumer);
+    var otherSide = await guard.IsHaltedAsync(store, PEER, IntegrityPairSide.Origin);
+    _ = guard.Admit(PEER, IntegrityPairSide.Consumer, _peer((SHARED, "a")));
+    var resumed = await guard.IsHaltedAsync(store, PEER, IntegrityPairSide.Consumer);
+
+    await Assert.That(unknown).IsFalse();
+    await Assert.That(halted).IsTrue();
+    await Assert.That(otherSide).IsFalse().Because("each side of the pair has its own verdict");
+    await Assert.That(resumed).IsFalse();
+  }
+
   [Test]
   public async Task TheWorkerRegistration_WithoutACatalog_StampsVersionsOnlyAsync() {
     var services = new ServiceCollection();

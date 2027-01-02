@@ -30,6 +30,7 @@ namespace Whizbang.Core.Tests.Messaging;
 public partial class IntegrityExclusionAdjustmentGuardTests {
   private const string MANIFEST = "src/Whizbang.Data.EFCore.Postgres/IntegrityManifestReceptors.cs";
   private const string CHECKPOINT = "src/Whizbang.Data.EFCore.Postgres/IntegrityCheckpointReceptor.cs";
+  private const string CONFIRMATION = "src/Whizbang.Data.EFCore.Postgres/IntegrityCheckpointReceptor.Confirmation.cs";
   private const string APPLY = "IntegrityExclusionAdjustment.ApplyAsync(";
   private const string CHECKPOINT_COUNTS = "IntegrityExclusionAdjustment.CheckpointCountsAsync(";
   private const string CORE_METHOD = "private async Task _handleCoreAsync(IntegrityManifest message";
@@ -61,18 +62,21 @@ public partial class IntegrityExclusionAdjustmentGuardTests {
 
   [Test]
   public async Task EveryCheckpointRecount_IsFollowedByTheExcludedCountsAsync() {
-    var source = await File.ReadAllTextAsync(Path.Combine(_repoRoot, CHECKPOINT));
-    var recounts = _recount().Count(source);
-    var adjusted = source.Split(CHECKPOINT_COUNTS).Length - 1;
+    // The window a checkpoint brings, and the confirmation of what an earlier one left pending (#3497).
+    foreach (var path in new[] { CHECKPOINT, CONFIRMATION }) {
+      var source = await File.ReadAllTextAsync(Path.Combine(_repoRoot, path));
+      var recounts = _recount().Count(source);
+      var adjusted = source.Split(CHECKPOINT_COUNTS).Length - 1;
 
-    await Assert.That(recounts).IsGreaterThan(1).Because("precondition: the scan reads the checkpoint comparison's recounts");
-    await Assert.That(adjusted).IsEqualTo(recounts)
-      .Because("each recount of what this side received is short by the events it excluded, unless they are added back");
+      await Assert.That(recounts).IsGreaterThan(0).Because($"precondition: the scan reads the recount in {path}");
+      await Assert.That(adjusted).IsEqualTo(recounts)
+        .Because("each recount of what this side received is short by the events it excluded, unless they are added back");
+    }
   }
 
   [Test]
   public async Task NoOtherSourceFile_ComparesAnOriginsAnswerAsync() {
-    var allowed = new[] { MANIFEST, CHECKPOINT, "src/Whizbang.Core/Messaging/IntegrityDigestMath.cs" };
+    var allowed = new[] { MANIFEST, CHECKPOINT, CONFIRMATION, "src/Whizbang.Core/Messaging/IntegrityDigestMath.cs" };
     var offenders = new List<string>();
     var scanned = 0;
     foreach (var file in SourceTree.Repository.Read("src", "*.cs")) {
