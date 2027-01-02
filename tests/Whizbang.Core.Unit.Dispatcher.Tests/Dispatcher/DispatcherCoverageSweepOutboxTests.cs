@@ -458,6 +458,33 @@ public class DispatcherCoverageSweepOutboxTests {
     await Assert.That(strategy.Queued).Count().IsEqualTo(1);
   }
 
+  /// <summary>
+  /// A message serialized for the outbox is counted, and the time its envelope took to serialize is recorded (#3500).
+  /// Neither carries a tag: the serialization of an outbox row is on the path of every stored message, and a tagged
+  /// count builds a lookup key per add.
+  /// </summary>
+  [Test]
+  public async Task PublishAsync_ToTheOutbox_CountsTheSerializedMessage_AndTimesItsSerializationAsync() {
+    using var meters = new Whizbang.Core.Tests.Observability.TestMeterFactory();
+    var instruments = new DispatcherMetrics(new WhizbangMetrics(meters));
+    using var metrics = new Whizbang.Core.Tests.Observability.MetricAssertionHelper([.. meters.CreatedMeters]);
+    var strategy = new SweepWorkStrategy();
+    var dispatcher = new SweepOutboxDispatcher(
+      _buildProvider(strategy: strategy, metrics: instruments), envelopeSerializer: new SweepEnvelopeSerializer());
+
+    await dispatcher.PublishAsync(new SweepPlainOutboxEvent(Guid.CreateVersion7()), new DispatchOptions());
+
+    await Assert.That(strategy.Queued).Count().IsEqualTo(1);
+    var serialized = metrics.GetByName("whizbang.dispatcher.messages_serialized");
+    await Assert.That(serialized.Sum(static m => m.Value)).IsEqualTo(1d);
+    await Assert.That(serialized.Where(static m => m.Value != 0).All(static m => m.Tags.Count == 0)).IsTrue();
+    var durations = metrics.GetByName("whizbang.dispatcher.serialization.duration");
+    await Assert.That(durations.Count).IsEqualTo(1);
+    await Assert.That(durations[0].Value).IsGreaterThanOrEqualTo(0d);
+    await Assert.That(durations[0].Tags).IsEmpty();
+    await Assert.That(instruments.SerializationDuration.Unit).IsEqualTo("ms");
+  }
+
   // ========================================
   // CascadeMessageAsync — lines 3229-3285, 3307-3367
   // ========================================

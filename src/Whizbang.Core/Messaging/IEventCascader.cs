@@ -39,7 +39,7 @@ public interface IEventCascader {
   /// 1. Message's [DefaultRouting] attribute
   /// 2. Route.Local()/Route.Outbox()/Route.Both() wrapper
   /// 3. Receptor's [DefaultRouting] attribute (receptorDefault parameter)
-  /// 4. System default: Outbox
+  /// 4. System default: Both (local receptors and the outbox)
   /// </para>
   /// <para>
   /// Security context inheritance: Each cascaded message gets its own new envelope.

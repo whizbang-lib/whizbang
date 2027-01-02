@@ -15,6 +15,15 @@ public sealed class DispatcherMetrics {
 #pragma warning disable CA1707
   /// <summary>The OpenTelemetry meter name for this metrics group.</summary>
   public const string METER_NAME = "Whizbang.Dispatcher";
+
+  /// <summary>The tag that says which perspective wait a timeout on <see cref="PerspectiveSyncTimeouts"/> belongs to.</summary>
+  internal const string WAIT_TAG = "wait";
+
+  /// <summary>An <c>[AwaitPerspectiveSync]</c> wait, before a receptor runs.</summary>
+  internal const string WAIT_BEFORE_RECEPTOR = "before_receptor";
+
+  /// <summary>A <c>WaitForPerspectives</c> wait, after a dispatch.</summary>
+  internal const string WAIT_AFTER_DISPATCH = "after_dispatch";
 #pragma warning restore CA1707
 
   // Dispatch timing (end-to-end per dispatch pattern)
@@ -39,23 +48,32 @@ public sealed class DispatcherMetrics {
 
   // Sub-operation timing
 
-  /// <summary>Time in receptor delegate invocation.</summary>
+  /// <summary>
+  /// Time in the receptor the dispatcher runs for a send or a local invoke, recorded when it returns and tagged
+  /// <c>message_type</c>. A receptor fired at a lifecycle stage is timed on <see cref="LifecycleMetrics.ReceptorDuration"/>
+  /// instead; the two paths do not overlap.
+  /// </summary>
+  /// <docs>operations/observability/metrics#which-meter-times-a-receptor</docs>
+  /// <tests>tests/Whizbang.Core.Unit.Dispatcher.Tests/Dispatcher/DispatcherObservabilityTests.cs:ReceptorInvoked_ItsTimeIsRecordedOnce_TaggedByMessageTypeAsync</tests>
   public Histogram<double> ReceptorDuration { get; }
 
-  /// <summary>MessageExtractor.ExtractMessagesWithRouting duration.</summary>
-  public Histogram<double> CascadeExtractionDuration { get; }
-
-  /// <summary>_awaitPerspectiveSyncIfNeededAsync wait time.</summary>
+  /// <summary>
+  /// The wait a receptor's <c>[AwaitPerspectiveSync]</c> asks for before it runs, once per perspective waited for,
+  /// tagged <c>perspective</c> and <c>outcome</c>.
+  /// </summary>
+  /// <docs>operations/observability/metrics#every-instrument-is-recorded</docs>
+  /// <tests>tests/Whizbang.Core.Unit.Dispatcher.Tests/Dispatcher/DispatcherCoverageSweepSyncRpcTests.cs:LocalInvokeAsync_SyncAttributeSynced_RecordsTheWait_AndNoTimeoutAsync</tests>
   public Histogram<double> PerspectiveSyncDuration { get; }
 
-  /// <summary>_waitForPerspectivesIfNeededAsync post-dispatch duration.</summary>
+  /// <summary>The wait for every perspective to process what a dispatch emitted (<c>WaitForPerspectives</c>); untagged.</summary>
+  /// <docs>operations/observability/metrics#every-instrument-is-recorded</docs>
+  /// <tests>tests/Whizbang.Core.Unit.Dispatcher.Tests/Dispatcher/DispatcherOptionsAndRoutingTests.cs:LocalInvokeAsync_WithWaitForPerspectives_RecordsTheWait_AndCountsATimeoutAsync</tests>
   public Histogram<double> PerspectiveWaitDuration { get; }
 
-  /// <summary>_serializeToNewOutboxMessage JSON serialization duration.</summary>
+  /// <summary>Time serializing one message's envelope for its outbox row; untagged.</summary>
+  /// <docs>operations/observability/metrics#every-instrument-is-recorded</docs>
+  /// <tests>tests/Whizbang.Core.Unit.Dispatcher.Tests/Dispatcher/DispatcherCoverageSweepOutboxTests.cs:PublishAsync_ToTheOutbox_CountsTheSerializedMessage_AndTimesItsSerializationAsync</tests>
   public Histogram<double> SerializationDuration { get; }
-
-  /// <summary>Dispatcher.ProcessTagsIfEnabledAsync execution duration.</summary>
-  public Histogram<double> TagProcessingDuration { get; }
 
   /// <summary>
   /// How long a receptor handling held its outbox writes before releasing them (#2782), tagged by receptor and handled
@@ -76,13 +94,18 @@ public sealed class DispatcherMetrics {
   /// <summary>Events cascaded from receptor results.</summary>
   public PassiveCounter<long> EventsCascaded { get; }
 
-  /// <summary>Messages serialized for outbox.</summary>
+  /// <summary>Messages serialized for the outbox, one per outbox row built; untagged.</summary>
+  /// <docs>operations/observability/metrics#every-instrument-is-recorded</docs>
+  /// <tests>tests/Whizbang.Core.Unit.Dispatcher.Tests/Dispatcher/DispatcherCoverageSweepOutboxTests.cs:PublishAsync_ToTheOutbox_CountsTheSerializedMessage_AndTimesItsSerializationAsync</tests>
   public PassiveCounter<long> MessagesSerialized { get; }
 
-  /// <summary>Inbox dedup rejections.</summary>
-  public PassiveCounter<long> DuplicatesDetected { get; }
-
-  /// <summary>Perspective sync wait timeouts.</summary>
+  /// <summary>
+  /// Perspective waits that ran out, tagged <c>wait</c>: <c>before_receptor</c> (an <c>[AwaitPerspectiveSync]</c> wait)
+  /// or <c>after_dispatch</c> (a <c>WaitForPerspectives</c> wait).
+  /// </summary>
+  /// <docs>operations/observability/metrics#every-instrument-is-recorded</docs>
+  /// <tests>tests/Whizbang.Core.Unit.Dispatcher.Tests/Dispatcher/DispatcherCoverageSweepSyncRpcTests.cs:LocalInvokeAsync_SyncAttributeTimedOut_CountsTheTimeoutAsync</tests>
+  /// <tests>tests/Whizbang.Core.Unit.Dispatcher.Tests/Dispatcher/DispatcherOptionsAndRoutingTests.cs:LocalInvokeAsync_WithWaitForPerspectives_RecordsTheWait_AndCountsATimeoutAsync</tests>
   public PassiveCounter<long> PerspectiveSyncTimeouts { get; }
 
   /// <summary>Dispatch-level errors.</summary>
@@ -121,7 +144,13 @@ public sealed class DispatcherMetrics {
 
   // Batch metrics
 
-  /// <summary>Events extracted per cascade.</summary>
+  /// <summary>
+  /// Messages extracted from one receptor result and cascaded, for a receptor the dispatcher ran and for one a worker
+  /// ran; a result that holds no message records nothing. Untagged.
+  /// </summary>
+  /// <docs>operations/observability/metrics#every-instrument-is-recorded</docs>
+  /// <tests>tests/Whizbang.Core.Unit.Dispatcher.Tests/Dispatcher/DispatcherObservabilityTests.cs:ResultWithTwoEvents_RecordsACascadeOfTwoAsync</tests>
+  /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/DispatcherEventCascaderTests.cs:CascadeFromResultAsync_RecordsTheNumberOfMessagesItCascadedAsync</tests>
   public Histogram<int> CascadeEventCount { get; }
 
   /// <summary>Messages per SendMany call.</summary>
@@ -139,18 +168,15 @@ public sealed class DispatcherMetrics {
     CascadeDuration = meter.CreateHistogram<double>("whizbang.dispatcher.cascade.duration", "ms", "CascadeMessageAsync: extraction → routing → outbox/local");
     SendManyDuration = meter.CreateHistogram<double>("whizbang.dispatcher.send_many.duration", "ms", "SendManyAsync: batch dispatch total");
 
-    ReceptorDuration = meter.CreateHistogram<double>("whizbang.dispatcher.receptor.duration", "ms", "Time in receptor delegate invocation");
-    CascadeExtractionDuration = meter.CreateHistogram<double>("whizbang.dispatcher.cascade_extraction.duration", "ms", "MessageExtractor.ExtractMessagesWithRouting");
-    PerspectiveSyncDuration = meter.CreateHistogram<double>("whizbang.dispatcher.perspective_sync.duration", "ms", "_awaitPerspectiveSyncIfNeededAsync wait time");
-    PerspectiveWaitDuration = meter.CreateHistogram<double>("whizbang.dispatcher.perspective_wait.duration", "ms", "_waitForPerspectivesIfNeededAsync (post-dispatch)");
-    SerializationDuration = meter.CreateHistogram<double>("whizbang.dispatcher.serialization.duration", "ms", "_serializeToNewOutboxMessage JSON serialization");
-    TagProcessingDuration = meter.CreateHistogram<double>("whizbang.dispatcher.tag_processing.duration", "ms", "_processTagsIfEnabledAsync execution");
+    ReceptorDuration = meter.CreateHistogram<double>("whizbang.dispatcher.receptor.duration", "ms", "Time in the receptor the dispatcher runs for a send or a local invoke");
+    PerspectiveSyncDuration = meter.CreateHistogram<double>("whizbang.dispatcher.perspective_sync.duration", "ms", "The wait an [AwaitPerspectiveSync] receptor asks for before it runs");
+    PerspectiveWaitDuration = meter.CreateHistogram<double>("whizbang.dispatcher.perspective_wait.duration", "ms", "The wait for every perspective after a dispatch (WaitForPerspectives)");
+    SerializationDuration = meter.CreateHistogram<double>("whizbang.dispatcher.serialization.duration", "ms", "Serializing one message's envelope for its outbox row");
     HeldWritesDuration = meter.CreateHistogram<double>("whizbang.dispatcher.held_writes.duration", "ms", "How long a receptor handling held its outbox writes before releasing them");
 
     MessagesDispatched = meter.CreatePassiveCounter<long>("whizbang.dispatcher.messages_dispatched", description: "Total messages dispatched");
     EventsCascaded = meter.CreatePassiveCounter<long>("whizbang.dispatcher.events_cascaded", description: "Events cascaded from receptor results");
     MessagesSerialized = meter.CreatePassiveCounter<long>("whizbang.dispatcher.messages_serialized", description: "Messages serialized for outbox");
-    DuplicatesDetected = meter.CreatePassiveCounter<long>("whizbang.dispatcher.duplicates_detected", description: "Inbox dedup rejections");
     PerspectiveSyncTimeouts = meter.CreatePassiveCounter<long>("whizbang.dispatcher.perspective_sync_timeouts", description: "Perspective sync wait timeouts");
     Errors = meter.CreatePassiveCounter<long>("whizbang.dispatcher.errors", description: "Dispatch-level errors");
     LongHeldWrites = meter.CreatePassiveCounter<long>("whizbang.dispatcher.held_writes.long_holds", description: "Receptor handlings that held their outbox writes past the warning threshold");
@@ -164,7 +190,10 @@ public sealed class DispatcherMetrics {
       "whizbang.dispatcher.writes_after_release",
       description: "Outbox writes made after the receptor handling that held them had released its writes; written through (#2944)");
 
-    CascadeEventCount = meter.CreateHistogram<int>("whizbang.dispatcher.cascade.event_count", description: "Events extracted per cascade");
+    CascadeEventCount = meter.CreateHistogram<int>("whizbang.dispatcher.cascade.event_count", description: "Messages extracted from one receptor result and cascaded");
     SendManyBatchSize = meter.CreateHistogram<int>("whizbang.dispatcher.send_many.batch_size", description: "Messages per SendMany call");
+
+    // Issue #711: a closed tag domain exists at zero from construction (see PassiveCounter).
+    PerspectiveSyncTimeouts.Touch(WAIT_TAG, [WAIT_BEFORE_RECEPTOR, WAIT_AFTER_DISPATCH]);
   }
 }
