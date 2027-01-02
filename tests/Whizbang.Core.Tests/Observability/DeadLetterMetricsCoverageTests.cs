@@ -12,8 +12,8 @@ namespace Whizbang.Core.Tests.Observability;
 
 /// <summary>
 /// Coverage-round test for <see cref="DeadLetterMetrics.RecordReleaseWave"/>, the one DLQ-canary
-/// method neither <see cref="DeadLetterMetricsTests"/> nor <see cref="DeadLetterMetricsEmissionTests"/>
-/// calls: both exercise promotion and cohort verdicts, but never the trickle-release step a Mixed
+/// method neither <see cref="DeadLetterMetricsTests"/> nor the workers' promotion tests
+/// call: they exercise promotion and cohort verdicts, but never the trickle-release step a Mixed
 /// verdict starts, so the private release-waves counter it feeds is never observed.
 /// </summary>
 /// <code-under-test>src/Whizbang.Core/Observability/DeadLetterMetrics.cs</code-under-test>

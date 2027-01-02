@@ -298,7 +298,7 @@ public class DispatcherCascadeSecurityPropagationTests {
 
     public Task<WorkBatch> FlushAndGetBatchAsync(WorkBatchOptions flags, CancellationToken ct = default) {
       // Return empty work batch - we just want to capture the messages
-      return Task.FromResult(new WorkBatch { OutboxWork = [], InboxWork = [], PerspectiveWork = [] });
+      return Task.FromResult(new WorkBatch { InboxWork = [], PerspectiveWork = [] });
     }
   }
 

@@ -278,7 +278,7 @@ public sealed partial class SharedIntegrationFixture : IAsyncDisposable {
     consumerOptions.Subscriptions.Add(new TopicSubscription("inventory", "inventory-worker"));
     builder.Services.AddSingleton(consumerOptions);
 
-    // Register IMessagePublishStrategy for OutboxDrainWorker and OutboxPublishWorker
+    // Register IMessagePublishStrategy for OutboxDrainWorker
     builder.Services.AddSingleton<IMessagePublishStrategy>(sp =>
       new TransportPublishStrategy(
         transport: sp.GetRequiredService<ITransport>(),
@@ -287,8 +287,8 @@ public sealed partial class SharedIntegrationFixture : IAsyncDisposable {
       )
     );
 
-    // Register IWorkChannelWriter for communication between strategy and worker
-    builder.Services.AddSingleton<IWorkChannelWriter, WorkChannelWriter>();
+    // Register INewWorkSignal: the strategies' new-work signal that wakes the claim loop
+    builder.Services.AddSingleton<INewWorkSignal, NewWorkSignal>();
 
     // Configure PerspectiveWorker with faster polling for integration tests
     builder.Services.Configure<PerspectiveWorkerOptions>(options => {
@@ -411,7 +411,7 @@ public sealed partial class SharedIntegrationFixture : IAsyncDisposable {
     builder.Services.AddScoped<IProductCatalogLens, ProductCatalogLens>();
     builder.Services.AddScoped<IInventoryLevelsLens, InventoryLevelsLens>();
 
-    // Register IMessagePublishStrategy for OutboxDrainWorker and OutboxPublishWorker
+    // Register IMessagePublishStrategy for OutboxDrainWorker
     builder.Services.AddSingleton<IMessagePublishStrategy>(sp =>
       new TransportPublishStrategy(
         transport: sp.GetRequiredService<ITransport>(),
@@ -420,8 +420,8 @@ public sealed partial class SharedIntegrationFixture : IAsyncDisposable {
       )
     );
 
-    // Register IWorkChannelWriter for communication between strategy and worker
-    builder.Services.AddSingleton<IWorkChannelWriter, WorkChannelWriter>();
+    // Register INewWorkSignal: the strategies' new-work signal that wakes the claim loop
+    builder.Services.AddSingleton<INewWorkSignal, NewWorkSignal>();
 
     // Configure PerspectiveWorker with faster polling for integration tests
     builder.Services.Configure<PerspectiveWorkerOptions>(options => {
@@ -583,15 +583,14 @@ public sealed partial class SharedIntegrationFixture : IAsyncDisposable {
 
   /// <summary>
   /// Waits for both InventoryWorker and BFF work processing to become idle.
-  /// Tracks OutboxPublishWorker, OutboxDrainWorker, InboxDrainWorker (outbox/inbox) + PerspectiveWorker (perspective materialization) for both services.
+  /// Tracks OutboxDrainWorker, InboxDrainWorker (outbox/inbox) + PerspectiveWorker (perspective materialization) for both services.
   /// Uses event callbacks to efficiently detect when all event processing is complete.
   /// Falls back to timeout if idle state is not reached within the specified time.
   /// </summary>
   public async Task WaitForEventProcessingAsync(int timeoutMilliseconds = 30000) {
-    // Phase H step 4b: the drain workers are the active outbox/inbox path; the legacy
-    // OutboxPublishWorker defaults to disabled and reports IsIdle=true instantly. Wait
-    // on every idle-capable worker registered per host so the fixture truly knows the
-    // pipeline has quiesced before truncating tables.
+    // The drain workers are the outbox/inbox path. Wait on every idle-capable worker
+    // registered per host so the fixture truly knows the pipeline has quiesced before
+    // truncating tables.
     var waits = new List<Task>();
     var unsubscribers = new List<Action>();
 
@@ -611,7 +610,6 @@ public sealed partial class SharedIntegrationFixture : IAsyncDisposable {
       if (idleGetter(w)) { tcs.TrySetResult(true); }
     }
 
-    void WireOutboxPublish(OutboxPublishWorker? w) => WireOnce(w, x => x.IsIdle, (x, h) => x.OnWorkProcessingIdle += h, (x, h) => x.OnWorkProcessingIdle -= h);
     void WireOutboxDrain(OutboxDrainWorker? w) => WireOnce(w, x => x.IsIdle, (x, h) => x.OnWorkProcessingIdle += h, (x, h) => x.OnWorkProcessingIdle -= h);
     void WireInboxDrain(InboxDrainWorker? w) => WireOnce(w, x => x.IsIdle, (x, h) => x.OnWorkProcessingIdle += h, (x, h) => x.OnWorkProcessingIdle -= h);
     void WirePerspective(PerspectiveWorker? w) => WireOnce(w, x => x.IsIdle, (x, h) => x.OnWorkProcessingIdle += h, (x, h) => x.OnWorkProcessingIdle -= h);
@@ -619,8 +617,6 @@ public sealed partial class SharedIntegrationFixture : IAsyncDisposable {
     var inventoryHostedServices = _inventoryHost!.Services.GetHostedWorkers().ToList();
     var bffHostedServices = _bffHost!.Services.GetHostedWorkers().ToList();
 
-    WireOutboxPublish(inventoryHostedServices.OfType<OutboxPublishWorker>().FirstOrDefault());
-    WireOutboxPublish(bffHostedServices.OfType<OutboxPublishWorker>().FirstOrDefault());
     WireOutboxDrain(inventoryHostedServices.OfType<OutboxDrainWorker>().FirstOrDefault());
     WireOutboxDrain(bffHostedServices.OfType<OutboxDrainWorker>().FirstOrDefault());
     WireInboxDrain(inventoryHostedServices.OfType<InboxDrainWorker>().FirstOrDefault());

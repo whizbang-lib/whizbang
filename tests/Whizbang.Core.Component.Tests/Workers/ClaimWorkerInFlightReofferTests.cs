@@ -262,7 +262,7 @@ public class ClaimWorkerInFlightReofferTests {
         NotifyDrainLingerSeconds = 0,
       }),
       logger: logger,
-      outboxChannel: new WorkChannelWriter(),
+      newWorkSignal: new NewWorkSignal(),
       inboxChannel: inboxChannel ?? new InboxChannelWriter(),
       perspectiveChannel: new PerspectiveChannelWriter(),
       perspectiveDrainChannel: perspectiveDrain ?? new PerspectiveDrainChannel(),
@@ -271,6 +271,7 @@ public class ClaimWorkerInFlightReofferTests {
       signalingGate: busLiveness is null ? NullNotifySignalingGate.Instance : new AvailableGate(),
       pinnedPool: NoOpPinnedConnectionPool.Instance,
       signalBus: NullSignalBus.Instance,
+      publishStrategy: TransportPresentPublishStrategy.Instance,
       busLiveness: busLiveness,
       timeProvider: timeProvider);
   }
@@ -314,7 +315,6 @@ public class ClaimWorkerInFlightReofferTests {
         FourthClaim.TrySetResult();
       }
       return Task.FromResult(new WorkBatch {
-        OutboxWork = [],
         InboxWork = [],
         PerspectiveWork = [],
         PerspectiveStreamIds = offered,
@@ -388,7 +388,6 @@ public class ClaimWorkerInFlightReofferTests {
         ];
       FirstClaimCompleted.TrySetResult();
       return Task.FromResult(new WorkBatch {
-        OutboxWork = [],
         InboxWork = [],
         PerspectiveWork = perspectiveWork,
         PerspectiveStreamIds = excluded || perspectiveStream == Guid.Empty ? [] : [perspectiveStream],
@@ -399,7 +398,6 @@ public class ClaimWorkerInFlightReofferTests {
   private sealed class AlwaysRepeatingPerspectiveCoordinator(Guid stalledStream) : NoOpWorkCoordinator, IWorkCoordinator {
     public new Task<WorkBatch> ClaimWorkAsync(ClaimWorkRequest request, CancellationToken cancellationToken = default) =>
       Task.FromResult(new WorkBatch {
-        OutboxWork = [],
         InboxWork = [],
         PerspectiveWork = [],
         PerspectiveStreamIds = [stalledStream],

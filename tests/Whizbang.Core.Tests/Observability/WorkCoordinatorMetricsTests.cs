@@ -72,8 +72,6 @@ public class WorkCoordinatorMetricsTests {
     await Assert.That(metrics.OutboxEmissionDeduplicated).IsNotNull();
     await Assert.That(metrics.FlushCalls).IsNotNull();
     await Assert.That(metrics.EmptyFlushCalls).IsNotNull();
-    await Assert.That(metrics.PublisherLeaseRenewals).IsNotNull();
-    await Assert.That(metrics.PublisherBufferedMessages).IsNotNull();
   }
 
   [Test]
@@ -187,38 +185,5 @@ public class WorkCoordinatorMetricsTests {
     // Assert
     var measurements = helper.GetByName("whizbang.work_coordinator.flush.empty_calls");
     await Assert.That(measurements).Count().IsEqualTo(1);
-  }
-
-  [Test]
-  public async Task WCMetrics_PublisherLeaseRenewals_IncrementedAsync() {
-    // Arrange
-    using var factory = new TestMeterFactory();
-    var whizbangMetrics = new WhizbangMetrics(factory);
-    var metrics = new WorkCoordinatorMetrics(whizbangMetrics);
-    using var helper = new MetricAssertionHelper(factory.CreatedMeters[0]);
-
-    // Act
-    metrics.PublisherLeaseRenewals.Add(1);
-
-    // Assert
-    var measurements = helper.GetByName("whizbang.publisher.lease_renewals");
-    await Assert.That(measurements).Count().IsEqualTo(1);
-  }
-
-  [Test]
-  public async Task WCMetrics_PublisherBufferedMessages_IncrementedAsync() {
-    // Arrange
-    using var factory = new TestMeterFactory();
-    var whizbangMetrics = new WhizbangMetrics(factory);
-    var metrics = new WorkCoordinatorMetrics(whizbangMetrics);
-    using var helper = new MetricAssertionHelper(factory.CreatedMeters[0]);
-
-    // Act
-    metrics.PublisherBufferedMessages.Add(10);
-
-    // Assert
-    var measurements = helper.GetByName("whizbang.publisher.buffered_messages");
-    await Assert.That(measurements).Count().IsEqualTo(1);
-    await Assert.That(measurements[0].Value).IsEqualTo(10);
   }
 }

@@ -103,7 +103,7 @@ public class WorkCoordinatorStrategyRegistrationTests {
 
   // ========================================
   // WORK CHANNEL WRITER INJECTION TESTS
-  // These prove that singleton strategies receive the IWorkChannelWriter
+  // These prove that singleton strategies receive the INewWorkSignal
   // so the flush path can signal the publisher (which then claims work from the DB).
   // ========================================
 
@@ -494,7 +494,7 @@ public class WorkCoordinatorStrategyRegistrationTests {
         scopeFactory: scopeFactory,
         lifecycleMessageDeserializer: new JsonLifecycleMessageDeserializer(),
         tracingOptions: new StaticOptionsMonitor<TracingOptions>(new TracingOptions()),
-        workChannelWriter: sp.GetRequiredService<IWorkChannelWriter>(),
+        newWorkSignal: sp.GetRequiredService<INewWorkSignal>(),
         inboxChannelWriter: new InboxChannelWriter(),
         detachedWork: new DetachedLifecycleWork(), deferredChannel: new global::Whizbang.Core.Messaging.DeferredOutboxChannel(),
         metrics: sp.GetService<WorkCoordinatorMetrics>(),
@@ -513,7 +513,7 @@ public class WorkCoordinatorStrategyRegistrationTests {
         scopeFactory: scopeFactory,
         lifecycleMessageDeserializer: new JsonLifecycleMessageDeserializer(),
         tracingOptions: new StaticOptionsMonitor<TracingOptions>(new TracingOptions()),
-        workChannelWriter: sp.GetRequiredService<IWorkChannelWriter>(),
+        newWorkSignal: sp.GetRequiredService<INewWorkSignal>(),
         detachedWork: new DetachedLifecycleWork(), deferredChannel: new global::Whizbang.Core.Messaging.DeferredOutboxChannel(),
         metrics: sp.GetService<WorkCoordinatorMetrics>(),
         lifecycleMetrics: sp.GetService<LifecycleMetrics>()

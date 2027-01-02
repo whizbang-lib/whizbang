@@ -67,7 +67,7 @@ public class StrategyFlushShutdownTests {
     scopeFactory: sp.GetRequiredService<IServiceScopeFactory>(),
     lifecycleMessageDeserializer: new PassThroughLifecycleDeserializer(),
     tracingOptions: sp.GetRequiredService<IOptionsMonitor<TracingOptions>>(),
-    workChannelWriter: new WorkChannelWriter(),
+    newWorkSignal: new NewWorkSignal(),
     inboxChannelWriter: new InboxChannelWriter(),
     detachedWork: sp.GetRequiredService<DetachedLifecycleWork>(), deferredChannel: new global::Whizbang.Core.Messaging.DeferredOutboxChannel());
 
@@ -79,7 +79,7 @@ public class StrategyFlushShutdownTests {
     scopeFactory: sp.GetRequiredService<IServiceScopeFactory>(),
     lifecycleMessageDeserializer: new PassThroughLifecycleDeserializer(),
     tracingOptions: sp.GetRequiredService<IOptionsMonitor<TracingOptions>>(),
-    workChannelWriter: new WorkChannelWriter(),
+    newWorkSignal: new NewWorkSignal(),
     detachedWork: sp.GetRequiredService<DetachedLifecycleWork>(), deferredChannel: new global::Whizbang.Core.Messaging.DeferredOutboxChannel());
 
   [Test]

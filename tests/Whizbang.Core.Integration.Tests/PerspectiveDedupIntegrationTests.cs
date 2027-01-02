@@ -742,7 +742,6 @@ public class PerspectiveDedupIntegrationTests {
       streamLockOptions: Options.Create(new PerspectiveStreamLockOptions()),
       streamAffinityOptions: Options.Create(new PerspectiveStreamAffinityOptions()),
       processedEventCacheObserver: observer ?? NullProcessedEventCacheObserver.Instance,
-      workChannelWriter: new WorkChannelWriter(),
       rewindOptions: Options.Create(new PerspectiveRewindOptions()),
       perspectiveChannelWriter: harness.ChannelWriter,
       perspectiveCompletionChannel: harness.CompletionCapture,
@@ -906,7 +905,6 @@ public class PerspectiveDedupIntegrationTests {
       }
 
       return new WorkBatch {
-        OutboxWork = [],
         InboxWork = [],
         PerspectiveWork = WorkToRedeliverOnEveryCycle is not null ? [WorkToRedeliverOnEveryCycle] : []
       };
@@ -952,7 +950,6 @@ public class PerspectiveDedupIntegrationTests {
       var work = current == 1 || RedeliverAfterInitial ? [.. InitialWork] : new List<PerspectiveWork>();
 
       return Task.FromResult(new WorkBatch {
-        OutboxWork = [],
         InboxWork = [],
         PerspectiveWork = work
       });
@@ -994,7 +991,6 @@ public class PerspectiveDedupIntegrationTests {
       Interlocked.Add(ref _itemsServed, work.Count);
 
       return Task.FromResult(new WorkBatch {
-        OutboxWork = [],
         InboxWork = [],
         PerspectiveWork = work
       });

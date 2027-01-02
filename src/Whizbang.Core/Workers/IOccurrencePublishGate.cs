@@ -21,7 +21,7 @@ public enum OccurrencePublishDecision {
 /// <summary>
 /// A gate consulted immediately before a message is published. It exists so the temporal engine can run a
 /// developer <c>IScheduleFireHook</c> <em>before a scheduled job actually runs</em> (check security,
-/// refresh the run-as authority, skip/cancel/defer), without <see cref="OutboxPublishWorker"/> knowing
+/// refresh the run-as authority, skip/cancel/defer), without <see cref="OutboxDrainWorker"/> knowing
 /// anything about schedules. The default implementation proceeds for everything; the temporal
 /// implementation claims only messages whose metadata marks them as schedule occurrences.
 /// </summary>

@@ -42,7 +42,7 @@ public partial class IntervalWorkCoordinatorStrategy : IWorkCoordinatorStrategy,
   private readonly IServiceScopeFactory _scopeFactory;
   private readonly ILifecycleMessageDeserializer _lifecycleMessageDeserializer;
   private readonly IOptionsMonitor<TracingOptions> _tracingOptions;
-  private readonly IWorkChannelWriter _workChannelWriter;
+  private readonly INewWorkSignal _newWorkSignal;
   private readonly IInboxChannelWriter _inboxChannelWriter;
   private readonly WorkCoordinatorMetrics? _metrics;
   private readonly LifecycleMetrics? _lifecycleMetrics;
@@ -89,7 +89,7 @@ public partial class IntervalWorkCoordinatorStrategy : IWorkCoordinatorStrategy,
     IServiceScopeFactory scopeFactory,
     ILifecycleMessageDeserializer lifecycleMessageDeserializer,
     IOptionsMonitor<TracingOptions> tracingOptions,
-    IWorkChannelWriter workChannelWriter,
+    INewWorkSignal newWorkSignal,
     IInboxChannelWriter inboxChannelWriter,
     DetachedLifecycleWork detachedWork,
     IDeferredOutboxChannel deferredChannel,
@@ -108,7 +108,7 @@ public partial class IntervalWorkCoordinatorStrategy : IWorkCoordinatorStrategy,
     _scopeFactory = scopeFactory;
     _lifecycleMessageDeserializer = lifecycleMessageDeserializer;
     _tracingOptions = tracingOptions;
-    _workChannelWriter = workChannelWriter;
+    _newWorkSignal = newWorkSignal;
     _inboxChannelWriter = inboxChannelWriter;
     ArgumentNullException.ThrowIfNull(detachedWork);
     _detachedWork = detachedWork;
@@ -279,7 +279,6 @@ public partial class IntervalWorkCoordinatorStrategy : IWorkCoordinatorStrategy,
     } else if (!await _flushGate.WaitAsync(0, CancellationToken.None).ConfigureAwait(false)) {
       LogFlushAlreadyInProgress(_logger);
       return new WorkBatch {
-        OutboxWork = [],
         InboxWork = [],
         PerspectiveWork = []
       };
@@ -287,7 +286,7 @@ public partial class IntervalWorkCoordinatorStrategy : IWorkCoordinatorStrategy,
 
     try {
       if (!_trySnapshotAndClearQueues(out var snapshot)) {
-        return new WorkBatch { OutboxWork = [], InboxWork = [], PerspectiveWork = [] };
+        return new WorkBatch { InboxWork = [], PerspectiveWork = [] };
       }
 
       LogIntervalFlush(_logger,
@@ -303,7 +302,7 @@ public partial class IntervalWorkCoordinatorStrategy : IWorkCoordinatorStrategy,
           snapshot.OutboxFailures, snapshot.InboxFailures,
           _lifecycleMessageDeserializer,
           _logger, _tracingOptions, _lifecycleMetrics,
-          WorkChannelWriter: _workChannelWriter, PendingAuditMessages: null,
+          NewWorkSignal: _newWorkSignal, PendingAuditMessages: null,
           SkipLifecycle: skipLifecycle,
           Metrics: _metrics, Strategy: STRATEGY_NAME, DetachedWork: _detachedWork,
           // #2313: this flush carries many callers' queued messages, so a pre-store refusal costs only its own message
@@ -311,7 +310,7 @@ public partial class IntervalWorkCoordinatorStrategy : IWorkCoordinatorStrategy,
         ct
       );
 
-      LogIntervalFlushCompleted(_logger, workBatch.OutboxWork.Count, workBatch.InboxWork.Count);
+      LogIntervalFlushCompleted(_logger, workBatch.InboxWork.Count);
 
       RouteClaimedInboxWorkToChannel(workBatch);
       return workBatch;
@@ -557,9 +556,9 @@ public partial class IntervalWorkCoordinatorStrategy : IWorkCoordinatorStrategy,
   [LoggerMessage(
     EventId = 11,
     Level = LogLevel.Information,
-    Message = "Interval flush completed: {OutboxWork} outbox work, {InboxWork} inbox work returned"
+    Message = "Interval flush completed: {InboxWork} inbox work returned"
   )]
-  static partial void LogIntervalFlushCompleted(ILogger logger, int outboxWork, int inboxWork);
+  static partial void LogIntervalFlushCompleted(ILogger logger, int inboxWork);
 
   [LoggerMessage(
     EventId = 12,

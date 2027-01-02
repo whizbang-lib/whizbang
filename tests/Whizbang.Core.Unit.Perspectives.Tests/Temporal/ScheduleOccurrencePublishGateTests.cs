@@ -193,7 +193,8 @@ public class ScheduleOccurrencePublishGateTests {
 
     await Assert.That(decision).IsEqualTo(OccurrencePublishDecision.Drop);
     await Assert.That(manager.Canceled).IsEqualTo(_schedule);
-    await Assert.That(store.Logged!.Value.Status).IsEqualTo((short)2);
+    await Assert.That(store.Logged!.Value.Status).IsEqualTo((short)ScheduleRunStatus.Canceled)
+      .Because("the occurrence the hook canceled the schedule on is recorded as canceled, as the ones the cancel cascades to are (#3410)");
   }
 
   [Test]

@@ -322,7 +322,6 @@ public partial class PerspectiveWorkerInjectedClockTests {
       streamLockOptions: Options.Create(streamLockOptions ?? new PerspectiveStreamLockOptions()),
       streamAffinityOptions: Options.Create(affinityOptions ?? new PerspectiveStreamAffinityOptions()),
       processedEventCacheObserver: NullProcessedEventCacheObserver.Instance,
-      workChannelWriter: new WorkChannelWriter(),
       rewindOptions: Options.Create(rewindOptions ?? new PerspectiveRewindOptions()),
       perspectiveChannelWriter: workChannel ?? new PerspectiveChannelWriter(),
       perspectiveCompletionChannel: new CapturingPerspectiveCompletionChannel(),
@@ -616,7 +615,7 @@ public partial class PerspectiveWorkerInjectedClockTests {
     }
 
     public Task<WorkBatch> ClaimWorkAsync(ClaimWorkRequest request, CancellationToken cancellationToken = default) =>
-      Task.FromResult(new WorkBatch { OutboxWork = [], InboxWork = [], PerspectiveWork = [] });
+      Task.FromResult(new WorkBatch { InboxWork = [], PerspectiveWork = [] });
     public Task StoreInboxMessagesAsync(InboxMessage[] messages, int partitionCount, CancellationToken cancellationToken = default) => Task.CompletedTask;
     public Task StoreOutboxMessagesAsync(OutboxMessage[] messages, int partitionCount, CancellationToken cancellationToken = default) => Task.CompletedTask;
     public Task ReportPerspectiveCompletionAsync(PerspectiveCursorCompletion completion, CancellationToken cancellationToken = default) => Task.CompletedTask;

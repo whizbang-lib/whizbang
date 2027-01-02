@@ -45,7 +45,6 @@ public class ClaimWorkerTests {
     /// <summary>Order index of the first RecordHeartbeatAsync call, or 0 if never called.</summary>
     public int FirstHeartbeatOrder { get; private set; }
     public WorkBatch BatchToReturn { get; set; } = new() {
-      OutboxWork = [],
       InboxWork = [],
       PerspectiveWork = []
     };
@@ -97,7 +96,7 @@ public class ClaimWorkerTests {
       notificationListener: new NoOpWorkNotificationListener(),
       options: Options.Create(new ClaimWorkerOptions { PollingIntervalMilliseconds = 50, PollingMaxIntervalMilliseconds = 200 }),
       logger: NullLogger<ClaimWorker>.Instance,
-      outboxChannel: new WorkChannelWriter(),
+      newWorkSignal: new NewWorkSignal(),
       inboxChannel: new InboxChannelWriter(),
       perspectiveChannel: new PerspectiveChannelWriter(),
       perspectiveDrainChannel: new PerspectiveDrainChannel(),
@@ -105,7 +104,8 @@ public class ClaimWorkerTests {
       inboxDrainChannel: new InboxDrainChannel(),
       signalingGate: NullNotifySignalingGate.Instance,
       pinnedPool: NoOpPinnedConnectionPool.Instance,
-      signalBus: NullSignalBus.Instance);
+      signalBus: NullSignalBus.Instance,
+      publishStrategy: TransportPresentPublishStrategy.Instance);
 
     using var cts = new CancellationTokenSource();
     await worker.StartAsync(cts.Token);
@@ -133,7 +133,7 @@ public class ClaimWorkerTests {
       notificationListener: new NoOpWorkNotificationListener(),
       options: Options.Create(new ClaimWorkerOptions { PollingIntervalMilliseconds = 50, PollingMaxIntervalMilliseconds = 200 }),
       logger: NullLogger<ClaimWorker>.Instance,
-      outboxChannel: new WorkChannelWriter(),
+      newWorkSignal: new NewWorkSignal(),
       inboxChannel: new InboxChannelWriter(),
       perspectiveChannel: new PerspectiveChannelWriter(),
       perspectiveDrainChannel: new PerspectiveDrainChannel(),
@@ -141,7 +141,8 @@ public class ClaimWorkerTests {
       inboxDrainChannel: new InboxDrainChannel(),
       signalingGate: NullNotifySignalingGate.Instance,
       pinnedPool: NoOpPinnedConnectionPool.Instance,
-      signalBus: NullSignalBus.Instance);
+      signalBus: NullSignalBus.Instance,
+      publishStrategy: TransportPresentPublishStrategy.Instance);
 
     using var cts = new CancellationTokenSource();
     await worker.StartAsync(cts.Token);
@@ -170,7 +171,7 @@ public class ClaimWorkerTests {
         PollingMaxIntervalMilliseconds = 60_000           // very long
       }),
       logger: NullLogger<ClaimWorker>.Instance,
-      outboxChannel: new WorkChannelWriter(),
+      newWorkSignal: new NewWorkSignal(),
       inboxChannel: new InboxChannelWriter(),
       perspectiveChannel: new PerspectiveChannelWriter(),
       perspectiveDrainChannel: new PerspectiveDrainChannel(),
@@ -178,7 +179,8 @@ public class ClaimWorkerTests {
       inboxDrainChannel: new InboxDrainChannel(),
       signalingGate: NullNotifySignalingGate.Instance,
       pinnedPool: NoOpPinnedConnectionPool.Instance,
-      signalBus: NullSignalBus.Instance);
+      signalBus: NullSignalBus.Instance,
+      publishStrategy: TransportPresentPublishStrategy.Instance);
 
     using var cts = new CancellationTokenSource();
     await worker.StartAsync(cts.Token);
@@ -220,7 +222,7 @@ public class ClaimWorkerTests {
         PollingMaxIntervalMilliseconds = 200
       }),
       logger: disabledLogged,
-      outboxChannel: new WorkChannelWriter(),
+      newWorkSignal: new NewWorkSignal(),
       inboxChannel: new InboxChannelWriter(),
       perspectiveChannel: new PerspectiveChannelWriter(),
       perspectiveDrainChannel: new PerspectiveDrainChannel(),
@@ -228,7 +230,8 @@ public class ClaimWorkerTests {
       inboxDrainChannel: new InboxDrainChannel(),
       signalingGate: NullNotifySignalingGate.Instance,
       pinnedPool: NoOpPinnedConnectionPool.Instance,
-      signalBus: NullSignalBus.Instance);
+      signalBus: NullSignalBus.Instance,
+      publishStrategy: TransportPresentPublishStrategy.Instance);
 
     using var cts = new CancellationTokenSource();
     await worker.StartAsync(cts.Token);
@@ -347,7 +350,6 @@ public class ClaimWorkerTests {
     var streamB = (Guid)TrackedGuid.New();
     var coord = new FakeCoordinator {
       BatchToReturn = new WorkBatch {
-        OutboxWork = [],
         InboxWork = [],
         PerspectiveWork = [],
         PerspectiveStreamIds = [streamA, streamB]
@@ -367,7 +369,7 @@ public class ClaimWorkerTests {
       notificationListener: new NoOpWorkNotificationListener(),
       options: Options.Create(new ClaimWorkerOptions { PollingIntervalMilliseconds = 50, PollingMaxIntervalMilliseconds = 200 }),
       logger: NullLogger<ClaimWorker>.Instance,
-      outboxChannel: new WorkChannelWriter(),
+      newWorkSignal: new NewWorkSignal(),
       inboxChannel: new InboxChannelWriter(),
       perspectiveChannel: new PerspectiveChannelWriter(),
       perspectiveDrainChannel: perspectiveDrain,
@@ -375,7 +377,8 @@ public class ClaimWorkerTests {
       inboxDrainChannel: new InboxDrainChannel(),
       signalingGate: NullNotifySignalingGate.Instance,
       pinnedPool: NoOpPinnedConnectionPool.Instance,
-      signalBus: NullSignalBus.Instance);
+      signalBus: NullSignalBus.Instance,
+      publishStrategy: TransportPresentPublishStrategy.Instance);
 
     // Count DISTRIBUTED batches, not claims: a claim is counted when it starts, so stopping on the
     // third claim could cut its distribution short and read as a filtered emit. OnBatchClaimed fires
@@ -409,7 +412,6 @@ public class ClaimWorkerTests {
     var streamB = (Guid)TrackedGuid.New();
     var coord = new FakeCoordinator {
       BatchToReturn = new WorkBatch {
-        OutboxWork = [],
         InboxWork = [],
         PerspectiveWork = [],
         OutboxStreamIds = [streamA, streamB]
@@ -429,7 +431,7 @@ public class ClaimWorkerTests {
       notificationListener: new NoOpWorkNotificationListener(),
       options: Options.Create(new ClaimWorkerOptions { PollingIntervalMilliseconds = 50, PollingMaxIntervalMilliseconds = 200 }),
       logger: NullLogger<ClaimWorker>.Instance,
-      outboxChannel: new WorkChannelWriter(),
+      newWorkSignal: new NewWorkSignal(),
       inboxChannel: new InboxChannelWriter(),
       perspectiveChannel: new PerspectiveChannelWriter(),
       perspectiveDrainChannel: new PerspectiveDrainChannel(),
@@ -437,7 +439,8 @@ public class ClaimWorkerTests {
       inboxDrainChannel: new InboxDrainChannel(),
       signalingGate: NullNotifySignalingGate.Instance,
       pinnedPool: NoOpPinnedConnectionPool.Instance,
-      signalBus: NullSignalBus.Instance);
+      signalBus: NullSignalBus.Instance,
+      publishStrategy: TransportPresentPublishStrategy.Instance);
 
     // Count DISTRIBUTED batches, not claims: a claim is counted when it starts, so stopping on the
     // third claim could cut its distribution short and read as a filtered emit. OnBatchClaimed fires
@@ -472,7 +475,6 @@ public class ClaimWorkerTests {
     var streamB = (Guid)TrackedGuid.New();
     var coord = new FakeCoordinator {
       BatchToReturn = new WorkBatch {
-        OutboxWork = [],
         InboxWork = [],
         PerspectiveWork = [],
         InboxStreamIds = [streamA, streamB]
@@ -492,7 +494,7 @@ public class ClaimWorkerTests {
       notificationListener: new NoOpWorkNotificationListener(),
       options: Options.Create(new ClaimWorkerOptions { PollingIntervalMilliseconds = 50, PollingMaxIntervalMilliseconds = 200 }),
       logger: NullLogger<ClaimWorker>.Instance,
-      outboxChannel: new WorkChannelWriter(),
+      newWorkSignal: new NewWorkSignal(),
       inboxChannel: new InboxChannelWriter(),
       perspectiveChannel: new PerspectiveChannelWriter(),
       perspectiveDrainChannel: new PerspectiveDrainChannel(),
@@ -500,7 +502,8 @@ public class ClaimWorkerTests {
       inboxDrainChannel: drain,
       signalingGate: NullNotifySignalingGate.Instance,
       pinnedPool: NoOpPinnedConnectionPool.Instance,
-      signalBus: NullSignalBus.Instance);
+      signalBus: NullSignalBus.Instance,
+      publishStrategy: TransportPresentPublishStrategy.Instance);
 
     // Count DISTRIBUTED batches, not claims: a claim is counted when it starts, so stopping on the
     // third claim could cut its distribution short and read as a filtered emit. OnBatchClaimed fires
@@ -533,7 +536,6 @@ public class ClaimWorkerTests {
     // these from claim_work output). ClaimWorker just forwards to the drain channel.
     var coord = new FakeCoordinator {
       BatchToReturn = new WorkBatch {
-        OutboxWork = [],
         InboxWork = [],
         PerspectiveWork = [],
         OutboxStreamIds = [streamA, streamB]
@@ -552,7 +554,7 @@ public class ClaimWorkerTests {
       notificationListener: new NoOpWorkNotificationListener(),
       options: Options.Create(new ClaimWorkerOptions { PollingIntervalMilliseconds = 50, PollingMaxIntervalMilliseconds = 200 }),
       logger: NullLogger<ClaimWorker>.Instance,
-      outboxChannel: new WorkChannelWriter(),
+      newWorkSignal: new NewWorkSignal(),
       inboxChannel: new InboxChannelWriter(),
       perspectiveChannel: new PerspectiveChannelWriter(),
       perspectiveDrainChannel: new PerspectiveDrainChannel(),
@@ -560,7 +562,8 @@ public class ClaimWorkerTests {
       inboxDrainChannel: new InboxDrainChannel(),
       signalingGate: NullNotifySignalingGate.Instance,
       pinnedPool: NoOpPinnedConnectionPool.Instance,
-      signalBus: NullSignalBus.Instance);
+      signalBus: NullSignalBus.Instance,
+      publishStrategy: TransportPresentPublishStrategy.Instance);
 
     using var cts = new CancellationTokenSource();
     await worker.StartAsync(cts.Token);

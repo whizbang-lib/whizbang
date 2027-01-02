@@ -12,10 +12,16 @@ namespace Whizbang.Core.Workers;
 /// dispatched, with one exception: an occurrence the temporal engine fired. The engine writes an occurrence straight
 /// into the outbox, so nothing dispatched it and no receptor has seen it; the outbox drain is where this service
 /// receives it, at <see cref="LifecycleStage.PreOutboxInline"/>, the stage the built-in schedule receptors (scheduled
-/// erasure, scheduled prefix truncate, the scheduled integrity checks) register at.
+/// erasure, scheduled prefix truncate, the scheduled integrity checks) register at. Because that hand-off is the
+/// occurrence's only delivery, it also reaches the receptors that hold the default registration, the one a receptor
+/// with no <c>[FireAt]</c> gets (#3398, <see cref="OccurrenceReceptors"/>); no other row reaches them here.
 /// </summary>
 /// <docs>fundamentals/temporal/temporal-engine#how-an-occurrence-reaches-its-receptor</docs>
 /// <tests>tests/Whizbang.Core.Component.Tests/Workers/OutboxDrainWorkerCoverageTests.Occurrence.cs</tests>
+/// <tests>tests/Whizbang.Core.Component.Tests/Workers/OutboxDrainWorkerCoverageTests.OccurrenceDefaultReceptors.cs</tests>
+/// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/HostedScheduleOccurrenceTests.cs:AConsumersScheduledMessage_ReachesItsReceptorThatHasNoFireAt_OnceAsync</tests>
+/// <tests>tests/Whizbang.Core.Component.Tests/Workers/OutboxDrainWorkerCoverageTests.NoTransport.cs</tests>
+/// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/HostedScheduleOccurrenceTests.cs:AHostWithNoTransport_DeliversItsScheduledMessageToItsReceptor_OnceAsync</tests>
 internal static class OutboxLifecycleReach {
   private const string SCHEDULE_ID_KEY = "\"scheduleId\"";
 
@@ -35,13 +41,31 @@ internal static class OutboxLifecycleReach {
   internal static bool IsLocalOccurrence(OutboxWork work) => string.IsNullOrEmpty(work.Destination) && IsOccurrence(work);
 
   /// <summary>
+  /// Whether the drain's hand-off of <paramref name="work"/> at <paramref name="inlineStage"/> has a receptor that holds
+  /// the default registration to run (#3398): only a destination-less occurrence's, and only at
+  /// <see cref="LifecycleStage.PreOutboxInline"/>. The drain's compiled stage lookup lists no outbox stage for a
+  /// receptor with no <c>[FireAt]</c>, so without this answer the hand-off would be skipped as having no receptor.
+  /// </summary>
+  /// <param name="work">The outbox row.</param>
+  /// <param name="inlineStage">The inline stage being handed over.</param>
+  /// <param name="registry">The service's receptor registry.</param>
+  /// <param name="messageType">The row's message type; null when its wire name resolved to no type.</param>
+  /// <returns>Whether a default-registration receptor is reached by this hand-off.</returns>
+  /// <tests>tests/Whizbang.Core.Component.Tests/Workers/OutboxDrainWorkerCoverageTests.OccurrenceDefaultReceptors.cs:AnAttributeFreeReceptor_ReceivesADestinationlessOccurrence_Once_OnBothPathsAsync</tests>
+  /// <tests>tests/Whizbang.Core.Component.Tests/Workers/OutboxDrainWorkerCoverageTests.OccurrenceDefaultReceptors.cs:ARowThatIsNotADestinationlessOccurrence_IsNeverHandedToADefaultStageReceptor_ByTheDrainAsync</tests>
+  internal static bool ReachesDefaultReceptors(OutboxWork work, LifecycleStage inlineStage, IReceptorRegistry registry, Type? messageType) =>
+    inlineStage == LifecycleStage.PreOutboxInline && IsLocalOccurrence(work) && DefaultReceptorRegistration.Any(registry, messageType);
+
+  /// <summary>
   /// Whether <paramref name="work"/> is a schedule occurrence, with a destination or without: what the pre-fire hook is
   /// asked about and the run-as principal is applied to before anything of it runs.
   /// </summary>
   /// <param name="work">The outbox row.</param>
   /// <returns>Whether the temporal engine fired it.</returns>
-  internal static bool IsOccurrence(OutboxWork work) =>
+  internal static bool IsOccurrence(OutboxWork work) => _isOccurrence(work.MetadataJson, work.MessageId, work.MessageType);
+
+  private static bool _isOccurrence(string? metadataJson, Guid messageId, string messageType) =>
     // The text check first: nearly every row is an ordinary message, and its metadata is not parsed.
-    work.MetadataJson is { } metadata && metadata.Contains(SCHEDULE_ID_KEY, StringComparison.Ordinal)
-    && ScheduleOccurrencePublishGate.TryReadOccurrence(metadata, work.MessageId, work.MessageType, out _);
+    metadataJson is { } metadata && metadata.Contains(SCHEDULE_ID_KEY, StringComparison.Ordinal)
+    && ScheduleOccurrencePublishGate.TryReadOccurrence(metadata, messageId, messageType, out _);
 }

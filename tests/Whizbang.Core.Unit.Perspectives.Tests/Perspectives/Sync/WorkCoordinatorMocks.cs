@@ -37,7 +37,6 @@ internal sealed class MockWorkCoordinator : IWorkCoordinator {
   /// </summary>
   public static MockWorkCoordinator WithSyncResults(int pendingCount) {
     return new MockWorkCoordinator((_, _) => Task.FromResult(new WorkBatch {
-      OutboxWork = [],
       InboxWork = [],
       PerspectiveWork = [],
       SyncInquiryResults = [

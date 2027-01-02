@@ -288,7 +288,7 @@ public class BatcherAmbientContextTests {
       scopeFactory: new ServiceCollection().BuildServiceProvider().GetRequiredService<IServiceScopeFactory>(),
       lifecycleMessageDeserializer: new JsonLifecycleMessageDeserializer(),
       tracingOptions: new StaticOptionsMonitor<TracingOptions>(new TracingOptions()),
-      workChannelWriter: new WorkChannelWriter(),
+      newWorkSignal: new NewWorkSignal(),
       detachedWork: new DetachedLifecycleWork(), deferredChannel: new global::Whizbang.Core.Messaging.DeferredOutboxChannel());
 
   /// <summary>A coordinator that records what the first outbox store could see of the context it ran in.</summary>

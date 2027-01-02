@@ -13,7 +13,7 @@ namespace Whizbang.Core.Workers;
 /// <summary>
 /// Strategy interface for publishing outbox messages to a transport.
 /// Implementations define how messages are published (e.g., to Azure Service Bus, AWS SQS, etc.).
-/// This abstraction allows pluggable publish logic in OutboxDrainWorker and OutboxPublishWorker.
+/// This abstraction allows pluggable publish logic in OutboxDrainWorker.
 /// </summary>
 /// <docs>extending/extensibility/custom-transports</docs>
 public interface IMessagePublishStrategy {
@@ -30,7 +30,7 @@ public interface IMessagePublishStrategy {
 
   /// <summary>
   /// Publishes a single outbox message to the configured transport.
-  /// Called by the publish paths of OutboxDrainWorker and OutboxPublishWorker.
+  /// Called by the publish path of OutboxDrainWorker.
   /// </summary>
   /// <tests>tests/Whizbang.Core.Unit.Workers.Tests/Workers/MessagePublishStrategyTests.cs:IMessagePublishStrategy_Interface_ShouldHavePublishAsyncMethodAsync</tests>
   /// <param name="work">The outbox work item containing the message to publish</param>
@@ -46,8 +46,10 @@ public interface IMessagePublishStrategy {
   /// <tests>tests/Whizbang.Core.Unit.Workers.Tests/Workers/TransportPublishStrategyTests.cs:SupportsBulkPublish_WithoutBulkCapableTransport_ReturnsFalseAsync</tests>
   bool SupportsBulkPublish => false;
 
-  /// <summary>False only for the framework fallback registered when no transport is present. Workers
-  /// consult it to go idle rather than retry a publish that can never succeed.</summary>
+  /// <summary>False only for the framework fallback registered when no transport is present. The outbox drain consults
+  /// it to leave the rows that need a transport where they are rather than retry a publish that can never succeed; it
+  /// still handles what needs none, the rows with no destination: a schedule occurrence is delivered and any other is
+  /// completed (#3408). The claim loop consults it too, so an instance with no transport leases only those rows (#3426).</summary>
   bool IsConfigured => true;
 
   /// <summary>
@@ -112,6 +114,11 @@ public record MessagePublishResult {
   /// <tests>tests/Whizbang.Core.Unit.Workers.Tests/Workers/MessagePublishStrategyTests.cs:MessagePublishResult_Failure_ShouldHaveErrorMessageAsync</tests>
   public string? Error { get; init; }
 
+  /// <summary>The stack trace of the exception behind a failed publish, when the strategy caught one (#3406).</summary>
+  /// <docs>fundamentals/temporal/temporal-engine#run-history</docs>
+  /// <tests>tests/Whizbang.Core.Unit.Workers.Tests/Workers/MessagePublishStrategyTests.cs:ToFailure_CarriesTheResultAsync</tests>
+  public string? StackTrace { get; init; }
+
   /// <summary>
   /// Classified reason for the failure.
   /// Enables typed filtering and handling of different failure scenarios.
@@ -139,12 +146,15 @@ public record MessagePublishResult {
     CompletedStatus = CompletedStatus,
     Error = ErrorText,
     Reason = Reason,
+    StackTrace = StackTrace,
   };
 }
 
 /// <summary>
-/// The strategy registered when no transport is present. It reports itself unconfigured so the
-/// outbox workers go idle after one log line, which is what they did on a null strategy; a
+/// The strategy registered when no transport is present. It reports itself unconfigured, so the
+/// outbox drain hands it nothing: after one log line the drain leaves every row that needs a transport
+/// where it is and handles only the rows with no destination, delivering a schedule occurrence and
+/// completing any other (#3408); and the claim loop leases only those rows (#3426). A
 /// publish that reaches it anyway fails with a message naming the cause rather than a
 /// NullReferenceException.
 /// </summary>

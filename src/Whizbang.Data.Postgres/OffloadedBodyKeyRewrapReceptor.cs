@@ -101,9 +101,12 @@ internal sealed class OffloadedBodyKeyRewrapReceptorRegistrar(
     }
     _ = scopeFactory;   // the registrar shape every built-in registrar shares; the receptor resolves keyed singletons
     var receptor = new OffloadedBodyKeyRewrapReceptor(services, receptorLogger);
-    registry.Register<RewrapOffloadedBodyKeysCommand>(receptor, LifecycleStage.LocalImmediateInline);
-    registry.Register<RewrapOffloadedBodyKeysCommand>(receptor, LifecycleStage.PreOutboxInline);
-    registry.Register<RewrapOffloadedBodyKeysCommand>(receptor, LifecycleStage.PostInboxInline);
+    // #3427: the run walks every body the store holds, so it states its own maximum in place of the default renewal cap
+    var longRunning = BuiltInReceptorOptions.Declare(
+      BuiltInReceptorOptions.From(services).OffloadedBodyKeyRewrapMaxDuration, nameof(BuiltInReceptorOptions.OffloadedBodyKeyRewrapMaxDuration));
+    registry.Register<RewrapOffloadedBodyKeysCommand>(receptor, LifecycleStage.LocalImmediateInline, longRunning);
+    registry.Register<RewrapOffloadedBodyKeysCommand>(receptor, LifecycleStage.PreOutboxInline, longRunning);
+    registry.Register<RewrapOffloadedBodyKeysCommand>(receptor, LifecycleStage.PostInboxInline, longRunning);
     return Task.CompletedTask;
   }
 

@@ -613,9 +613,6 @@ internal sealed class RecordingDiscardPolicy : IMessageDiscardPolicy {
   public MessageDiscardDecision EvaluateInbox(string payloadClrType) =>
     new(ShouldDiscard: false, Reason: MessageDiscardReason.None);
 
-  public MessageDiscardDecision EvaluateOutbox(string payloadClrType) =>
-    new(ShouldDiscard: false, Reason: MessageDiscardReason.None);
-
   public void RecordDiscard(
     MessageDiscardGate gate,
     MessageDiscardDecision decision,

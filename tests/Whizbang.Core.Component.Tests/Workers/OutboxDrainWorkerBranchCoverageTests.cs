@@ -132,6 +132,71 @@ public class OutboxDrainWorkerBranchCoverageTests {
       .Because("a dropped control-plane row is counted as a dead-letter disposal when the metrics are registered");
   }
 
+  /// <summary>
+  /// A row the attempt gate moves to dead letters is counted once on <c>whizbang.dead_letters.added</c>, tagged with
+  /// the table it left and the reason, which is what an operator's dashboard slices by. A counter that stayed flat, or
+  /// lost a tag, would hide every outbox row that stopped being retried.
+  /// </summary>
+  /// <docs>operations/dead-letter-queue/metrics</docs>
+  [Test]
+  [NotInParallel("Metrics")]
+  public async Task AttemptsOverLimit_WithDeadLetterMetrics_CountsThePromotionBySourceTableAndReasonAsync() {
+    using var factory = new TestMeterFactory();
+    var dlqMetrics = new DeadLetterMetrics(new WhizbangMetrics(factory));
+    using var helper = new MetricAssertionHelper(factory.CreatedMeters[0]);
+    var streamId = (Guid)TrackedGuid.New();
+    var msgId = (Guid)TrackedGuid.New();
+    var coord = new BranchWorkCoordinator();
+    coord.RowsByStream[streamId] = [_row(msgId, streamId, attempts: 11)];
+    await using var sp = _sp(coord);
+    var drain = new BranchDrainChannel();
+    var dlqStore = new CapturingDeadLetterStore();
+    var worker = _worker(sp, drain, new BranchCompletionChannel(), new BranchFailureChannel(),
+      new OutboxDrainWorkerOptions { Enabled = true, MaxOutboxAttempts = 10 }, new BranchPublishStrategy(),
+      deadLetterStore: dlqStore, dlqMetrics: dlqMetrics);
+
+    await _drainOnceAsync(worker, drain, streamId);
+
+    await Assert.That(dlqStore.Moved).IsEquivalentTo([msgId]);
+    // The constructor seeds every series with zero (#711); only a series that counted something is a promotion.
+    var added = helper.GetByName("whizbang.dead_letters.added").Where(m => m.Value > 0).ToList();
+    await Assert.That(added).Count().IsEqualTo(1)
+      .Because("one row moved to dead letters is one series counting, not one per tag or per attempt");
+    await Assert.That(added[0].Value).IsEqualTo(1d)
+      .Because("the counter moves by one per row promoted");
+    await Assert.That(added[0].Tags["source_table"]).IsEqualTo(DeadLetterSourceTable.OUTBOX)
+      .Because("a promotion from the outbox is tagged with the outbox table, not the inbox or perspective sources");
+    await Assert.That(added[0].Tags["reason"]).IsEqualTo("MaxAttemptsExceeded")
+      .Because("the attempt gate promotes only a row past its attempt limit");
+  }
+
+  [Test]
+  [NotInParallel("Metrics")]
+  public async Task AttemptsWithinLimit_WithDeadLetterMetrics_CountsNoPromotionAsync() {
+    using var factory = new TestMeterFactory();
+    var dlqMetrics = new DeadLetterMetrics(new WhizbangMetrics(factory));
+    using var helper = new MetricAssertionHelper(factory.CreatedMeters[0]);
+    var streamId = (Guid)TrackedGuid.New();
+    var msgId = (Guid)TrackedGuid.New();
+    var coord = new BranchWorkCoordinator();
+    coord.RowsByStream[streamId] = [_row(msgId, streamId, attempts: 10)];
+    await using var sp = _sp(coord);
+    var drain = new BranchDrainChannel();
+    var publish = new BranchPublishStrategy();
+    var dlqStore = new CapturingDeadLetterStore();
+    var worker = _worker(sp, drain, new BranchCompletionChannel(), new BranchFailureChannel(),
+      new OutboxDrainWorkerOptions { Enabled = true, MaxOutboxAttempts = 10 }, publish,
+      deadLetterStore: dlqStore, dlqMetrics: dlqMetrics);
+
+    await _drainOnceAsync(worker, drain, streamId);
+
+    await Assert.That(publish.Published.Select(w => w.MessageId)).IsEquivalentTo([msgId])
+      .Because("a row at its attempt limit, not past it, is still published");
+    await Assert.That(dlqStore.Moved).IsEmpty();
+    await Assert.That(helper.GetByName("whizbang.dead_letters.added").Where(m => m.Value > 0)).IsEmpty()
+      .Because("a row that was published was not dead-lettered, so nothing is counted");
+  }
+
   [Test]
   public async Task AttemptsOverLimit_NoDeadLetterStoreConfigured_PublishesTheRowAsync() {
     var streamId = (Guid)TrackedGuid.New();
@@ -524,7 +589,7 @@ public class OutboxDrainWorkerBranchCoverageTests {
     }
 
     public Task<WorkBatch> ClaimWorkAsync(ClaimWorkRequest request, CancellationToken cancellationToken = default) =>
-      Task.FromResult(new WorkBatch { OutboxWork = [], InboxWork = [], PerspectiveWork = [] });
+      Task.FromResult(new WorkBatch { InboxWork = [], PerspectiveWork = [] });
     public Task ReportPerspectiveCompletionAsync(PerspectiveCursorCompletion completion, CancellationToken cancellationToken = default) => Task.CompletedTask;
     public Task ReportPerspectiveFailureAsync(PerspectiveCursorFailure failure, CancellationToken cancellationToken = default) => Task.CompletedTask;
     public Task StoreInboxMessagesAsync(InboxMessage[] messages, int partitionCount, CancellationToken cancellationToken = default) => Task.CompletedTask;

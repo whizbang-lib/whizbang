@@ -67,6 +67,15 @@ internal static class ProcessWideOptionsBinding {
     // The re-delivery receptor resolves the plain instance; hand it the bound one.
     services.TryAddSingleton(sp => sp.GetRequiredService<IOptions<RedeliveryPumpOptions>>().Value);
 
+    // #3427: the maximums of the framework's own long-running receptors, read where each is registered
+    services.AddOptions<BuiltInReceptorOptions>();
+    services.AddSingleton<IConfigureOptions<BuiltInReceptorOptions>>(sp =>
+      new ConfigureOptions<BuiltInReceptorOptions>(options => {
+#pragma warning disable IL2026 // intercepted: the binder source generator compiles this call to typed assignments (BindingExtensions.g.cs); format's analyzer pass does not see the generator's suppressor
+        Section(sp, BuiltInReceptorOptions.SECTION).Bind(options);
+#pragma warning restore IL2026
+      }));
+
     services.AddOptions<ThrottleRetryOptions>();
     services.AddSingleton<IConfigureOptions<ThrottleRetryOptions>>(sp =>
       new ConfigureOptions<ThrottleRetryOptions>(options => {

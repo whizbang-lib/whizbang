@@ -17,7 +17,7 @@ namespace Whizbang.Core.Tests.Messaging;
 /// <summary>
 /// <para>
 /// Direct tests for <see cref="InboxChannelWriter"/> — the unbounded
-/// channel + in-flight tracker used by <c>WorkChannelWriter</c> to feed
+/// channel + in-flight tracker used by <c>NewWorkSignal</c> to feed
 /// the inbox dispatch worker.
 /// </para>
 /// <para>

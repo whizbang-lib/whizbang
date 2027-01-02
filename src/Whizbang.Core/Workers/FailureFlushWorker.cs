@@ -89,9 +89,38 @@ public sealed partial class FailureFlushWorker : BackgroundService, IFailureChan
     using var __ctx = PinnedConnectionContext.Push(pin.Connection);
     using var scope = _scopeFactory.CreateScope();
     var coordinator = scope.ServiceProvider.GetRequiredService<IWorkCoordinator>();
+    // 1833 (#3406): a failed schedule occurrence is reported with how long its attempt took, which the failure path
+    // records on its run row. With no occurrence in flight nothing is looked up per failure.
+    var ledger = scope.ServiceProvider.GetService<Whizbang.Core.Temporal.OccurrenceRunLedger>();
     foreach (var group in batch.GroupBy(b => b.Category)) {
       var failures = group.Select(g => g.Failure).ToArray();
+      // Only an outbox failure can be an occurrence's, and only while one is in flight.
+      var occurrences = group.Key == WorkCategory.Outbox && ledger is { IsEmpty: false } ? ledger : null;
+      _timeOccurrences(occurrences, failures);
       await coordinator.ReportFailuresAsync(group.Key, failures, ct);
+      // Forgotten only once the report landed: a flush that fails is retried with the same durations.
+      _forgetOccurrences(occurrences, failures);
+    }
+  }
+
+  // Gives each failure that is a schedule occurrence's the duration of its attempt, in place.
+  private static void _timeOccurrences(Whizbang.Core.Temporal.OccurrenceRunLedger? ledger, MessageFailure[] failures) {
+    if (ledger is null) {
+      return;
+    }
+    for (var i = 0; i < failures.Length; i++) {
+      if (ledger.TryRead(failures[i].MessageId, out var attempt)) {
+        failures[i] = failures[i] with { DurationMilliseconds = attempt.DurationMilliseconds };
+      }
+    }
+  }
+
+  private static void _forgetOccurrences(Whizbang.Core.Temporal.OccurrenceRunLedger? ledger, MessageFailure[] failures) {
+    if (ledger is null) {
+      return;
+    }
+    foreach (var failure in failures) {
+      ledger.Forget(failure.MessageId);
     }
   }
 

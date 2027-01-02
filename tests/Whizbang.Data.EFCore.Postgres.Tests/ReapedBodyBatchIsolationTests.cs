@@ -309,7 +309,7 @@ public partial class ReapedBodyBatchIsolationTests : EFCoreTestBase {
         MaxStreamsPerBatch = 100,
       }),
       logger: NullLogger<ClaimWorker>.Instance,
-      outboxChannel: new WorkChannelWriter(),
+      newWorkSignal: new NewWorkSignal(),
       inboxChannel: new InboxChannelWriter(),
       perspectiveChannel: harness.ChannelWriter,
       perspectiveDrainChannel: harness.DrainChannel,
@@ -317,7 +317,8 @@ public partial class ReapedBodyBatchIsolationTests : EFCoreTestBase {
       inboxDrainChannel: new InboxDrainChannel(),
       signalingGate: NullNotifySignalingGate.Instance,
       pinnedPool: NoOpPinnedConnectionPool.Instance,
-      signalBus: NullSignalBus.Instance);
+      signalBus: NullSignalBus.Instance,
+      publishStrategy: TransportPresentPublishStrategy.Instance);
     claimWorker.OnBatchClaimed += batch =>
       claims.Add([.. batch.PerspectiveStreamIds, .. batch.PerspectiveWork.Select(w => w.StreamId)]);
 
@@ -340,7 +341,6 @@ public partial class ReapedBodyBatchIsolationTests : EFCoreTestBase {
       streamLockOptions: Options.Create(new PerspectiveStreamLockOptions()),
       streamAffinityOptions: Options.Create(new PerspectiveStreamAffinityOptions()),
       processedEventCacheObserver: NullProcessedEventCacheObserver.Instance,
-      workChannelWriter: new WorkChannelWriter(),
       // A test whose stream is flagged when the worker starts runs in Background mode: the deployed worker was already
       // running when the flag was raised, so the startup barrier did not wait on it there either.
       rewindOptions: Options.Create(new PerspectiveRewindOptions { StartupRewindMode = startupMode }),

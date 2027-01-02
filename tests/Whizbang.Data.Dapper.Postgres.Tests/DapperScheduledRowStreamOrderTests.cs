@@ -27,8 +27,7 @@ public class DapperScheduledRowStreamOrderTests : PostgresTestBase {
 
   [Test]
   public async Task ClaimWork_DueRowsBehindARowNotYetDue_AreClaimedInTheirOrderAsync() {
-    // The Dapper coordinator claims perspective streams only; the outbox claim is the shared claim_work, run here on the
-    // Dapper engine's own schema.
+    // The outbox claim is the shared claim_work, run here on the Dapper engine's own schema.
     var instance = Guid.CreateVersion7();
     var stream = Guid.CreateVersion7();
     await using var conn = await _openAsync();

@@ -12,6 +12,7 @@ using Whizbang.Core.Notifications;
 using Whizbang.Core.Observability;
 using Whizbang.Core.RunControl;
 using Whizbang.Core.Signals;
+using Whizbang.Core.Tests.Workers;
 using Whizbang.Core.Workers;
 
 namespace Whizbang.Core.Component.Tests.Workers;
@@ -54,7 +55,7 @@ public class ClaimWorkerRunPermitTests {
       } else {
         _secondClaim.TrySetResult();
       }
-      return Task.FromResult(batch ?? new WorkBatch { OutboxWork = [], InboxWork = [], PerspectiveWork = [] });
+      return Task.FromResult(batch ?? new WorkBatch { InboxWork = [], PerspectiveWork = [] });
     }
 
     public Task<UnstartedLeaseRelease> ReleaseUnstartedLeasesAsync(
@@ -90,7 +91,7 @@ public class ClaimWorkerRunPermitTests {
       notificationListener: new NoOpWorkNotificationListener(),
       options: Options.Create(new ClaimWorkerOptions { PollingIntervalMilliseconds = 10, PollingMaxIntervalMilliseconds = 50 }),
       logger: NullLogger<ClaimWorker>.Instance,
-      outboxChannel: new WorkChannelWriter(),
+      newWorkSignal: new NewWorkSignal(),
       inboxChannel: new InboxChannelWriter(),
       perspectiveChannel: new PerspectiveChannelWriter(),
       perspectiveDrainChannel: perspectiveDrain ?? new PerspectiveDrainChannel(),
@@ -99,6 +100,7 @@ public class ClaimWorkerRunPermitTests {
       signalingGate: NullNotifySignalingGate.Instance,
       pinnedPool: NoOpPinnedConnectionPool.Instance,
       signalBus: NullSignalBus.Instance,
+      publishStrategy: TransportPresentPublishStrategy.Instance,
       runPermit: permit);
   }
 
@@ -132,7 +134,6 @@ public class ClaimWorkerRunPermitTests {
     var inboxDraining = Guid.CreateVersion7();
     var perspective = Guid.CreateVersion7();
     var batch = new WorkBatch {
-      OutboxWork = [],
       InboxWork = [],
       PerspectiveWork = [],
       InboxStreamIds = [inboxIdle, inboxDraining],

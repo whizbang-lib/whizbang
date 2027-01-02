@@ -165,7 +165,6 @@ public class PerspectiveWorkerPartlyCooledEventDrainTests {
         streamLockOptions: Options.Create(new PerspectiveStreamLockOptions()),
         streamAffinityOptions: Options.Create(new PerspectiveStreamAffinityOptions()),
         processedEventCacheObserver: NullProcessedEventCacheObserver.Instance,
-        workChannelWriter: new WorkChannelWriter(),
         rewindOptions: Options.Create(new PerspectiveRewindOptions()),
         perspectiveChannelWriter: harness.ChannelWriter,
         perspectiveCompletionChannel: harness.CompletionCapture,
@@ -259,7 +258,7 @@ public class PerspectiveWorkerPartlyCooledEventDrainTests {
     public List<StreamEventData> DrainRows { get; init; } = [];
 
     public Task<WorkBatch> ClaimWorkAsync(ClaimWorkRequest request, CancellationToken cancellationToken = default) =>
-      Task.FromResult(new WorkBatch { OutboxWork = [], InboxWork = [], PerspectiveWork = [] });
+      Task.FromResult(new WorkBatch { InboxWork = [], PerspectiveWork = [] });
 
     public Task<List<StreamEventData>> GetStreamEventsAsync(Guid instanceId, Guid[] streamIds, CancellationToken cancellationToken = default) =>
       Task.FromResult(DrainRows.Where(r => streamIds.Contains(r.StreamId)).ToList());

@@ -143,7 +143,6 @@ internal static class IntegrityEntryPoints {
     ["OrphanInboxJanitor"] = EntryPointClass.NotIntegrity(WORK),
     ["OutboxCompletionFlushWorker"] = EntryPointClass.NotIntegrity(WORK),
     ["OutboxDrainWorker"] = EntryPointClass.NotIntegrity(WORK),
-    ["OutboxPublishWorker"] = EntryPointClass.NotIntegrity(WORK),
     ["PartitionAssignerWorker"] = EntryPointClass.NotIntegrity(FLEET),
     ["PartitionHandoverWorker"] = EntryPointClass.NotIntegrity(FLEET),
     ["PerspectiveCompletionFlushWorker"] = EntryPointClass.NotIntegrity(PERSPECTIVES),

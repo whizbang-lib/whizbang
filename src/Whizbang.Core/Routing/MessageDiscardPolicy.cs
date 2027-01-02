@@ -18,8 +18,6 @@ public enum MessageDiscardGate {
   Receive,
   /// <summary>Inbox dispatch worker — row about to be handed to a receptor.</summary>
   Inbox,
-  /// <summary>Outbox publish worker — row about to be sent to the transport.</summary>
-  Outbox,
 }
 
 /// <summary>
@@ -32,9 +30,9 @@ public readonly record struct MessageDiscardDecision(
   string? Detail = null);
 
 /// <summary>
-/// Centralised "should this message be skipped?" decision, reused at the three gates
-/// where Whizbang considers dropping a message — transport receive, inbox dispatch,
-/// and outbox publish. Also owns the structured-log and OTel-counter side effects so
+/// Centralised "should this message be skipped?" decision, reused at the two gates
+/// where Whizbang considers dropping a message: transport receive and inbox dispatch.
+/// Nothing is discarded on the way out: the outbox drain publishes every row it holds. Also owns the structured-log and OTel-counter side effects so
 /// every gate emits consistent telemetry at consistent levels.
 /// </summary>
 /// <remarks>
@@ -58,13 +56,6 @@ public interface IMessageDiscardPolicy {
   /// before dispatching to a handler.
   /// </summary>
   MessageDiscardDecision EvaluateInbox(string payloadClrType);
-
-  /// <summary>
-  /// Decide whether an outbox row should be skipped before publishing to the transport.
-  /// The default implementation returns <c>ShouldDiscard = false</c> (publish proceeds)
-  /// unless an <c>IEventCatalog</c> override explicitly says no service consumes the type.
-  /// </summary>
-  MessageDiscardDecision EvaluateOutbox(string payloadClrType);
 
   /// <summary>
   /// Whether the payload type is retired (#2329): its events are discarded at receive whatever else would keep them,
@@ -92,8 +83,6 @@ public interface IMessageDiscardPolicy {
 /// <summary>
 /// Default policy: routes the "any consumer locally?" check through
 /// the consumer registry's <see cref="IConsumerRegistry.HasAnyConsumer"/> for the receive and inbox gates.
-/// Outbox gate is a safe-default no-op until a future <c>IEventCatalog</c> seam is
-/// supplied.
 /// </summary>
 public sealed class MessageDiscardPolicy : IMessageDiscardPolicy {
   private readonly IConsumerRegistry _registry;
@@ -314,14 +303,6 @@ public sealed class MessageDiscardPolicy : IMessageDiscardPolicy {
     return isWork;
   }
 
-  /// <inheritdoc />
-  public MessageDiscardDecision EvaluateOutbox(string payloadClrType) {
-    // Safe default — without explicit catalog evidence that no service consumes the type,
-    // never silently skip an outbound publish. A future IEventCatalog implementation can
-    // be plugged in to enable real outbox-side filtering.
-    return new MessageDiscardDecision(ShouldDiscard: false, MessageDiscardReason.None);
-  }
-
   /// <summary>
   /// True when the wire payload type is a body-offload (claim-check) envelope carrying the internal
   /// <see cref="Whizbang.Core.Offloads.BodyClaimEnvelopePayload"/>. No service registers a consumer
@@ -414,7 +395,6 @@ public sealed class MessageDiscardPolicy : IMessageDiscardPolicy {
   private static string _gateTag(MessageDiscardGate gate) => gate switch {
     MessageDiscardGate.Receive => "receive",
     MessageDiscardGate.Inbox => "inbox",
-    MessageDiscardGate.Outbox => "outbox",
     _ => gate.ToString(),
   };
 }

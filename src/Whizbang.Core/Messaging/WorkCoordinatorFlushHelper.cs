@@ -48,7 +48,7 @@ internal readonly record struct FlushContext(
   ILogger? Logger,
   IOptionsMonitor<TracingOptions>? TracingOptions,
   LifecycleMetrics? LifecycleMetrics,
-  IWorkChannelWriter? WorkChannelWriter,
+  INewWorkSignal? NewWorkSignal,
   OutboxMessage[]? PendingAuditMessages,
   bool SkipLifecycle = false,
   WorkCoordinatorMetrics? Metrics = null,
@@ -78,9 +78,9 @@ internal readonly record struct FlushContext(
 /// </para>
 /// <para>
 /// Lifecycle stages, tracing, and audit-message expansion that this helper used to drive
-/// during a flush are now driven by <c>OutboxPublishWorker</c> and <c>InboxDispatchWorker</c>
+/// during a flush are now driven by <c>OutboxDrainWorker</c> and <c>InboxDispatchWorker</c>
 /// when they pick up the inserted rows. The strategy flush path therefore only needs to
-/// persist the queued state and signal the publisher to wake.
+/// persist the queued state and signal the claim loop to wake.
 /// </para>
 /// </remarks>
 internal static partial class WorkCoordinatorFlushHelper {
@@ -232,7 +232,7 @@ internal static partial class WorkCoordinatorFlushHelper {
       // an immediate poll. Without this, dispatch-then-immediately-read flows see a
       // sub-second perspective lag that reads as "no activity" in the UI.
       if (outboxToStore.Length > 0) {
-        ctx.WorkChannelWriter?.SignalNewWorkAvailable();
+        ctx.NewWorkSignal?.SignalNewWorkAvailable();
       }
       if (inboxMessages.Length > 0) {
         var inboxChannelWriter = scopedProvider?.GetService<IInboxChannelWriter>();
@@ -289,7 +289,6 @@ internal static partial class WorkCoordinatorFlushHelper {
   private static partial void LogRefusedBeforeStore(ILogger logger, int count, string strategy, string messageIds);
 
   private static readonly WorkBatch _empty = new() {
-    OutboxWork = [],
     InboxWork = [],
     PerspectiveWork = []
   };

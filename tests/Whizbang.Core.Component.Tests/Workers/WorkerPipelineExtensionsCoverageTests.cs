@@ -82,6 +82,27 @@ public class WorkerPipelineExtensionsCoverageTests {
   }
 
   [Test]
+  public async Task WorkerPipeline_RegistersNeitherTheChannelBasedOutboxPublisherNorItsOptionsAsync() {
+    // #3397: the channel-based outbox publisher is removed and OutboxDrainWorker is the only outbox publish path. A
+    // registration that came back (the worker, or a configuration section bound to its options) would be a second
+    // publisher beside the drain, so nothing the pipeline registers may name either type.
+    var services = _composeWorkerPipeline();
+
+    var named = services
+      .SelectMany(descriptor => new[] { descriptor.ServiceType, descriptor.ImplementationType }.OfType<Type>())
+      .SelectMany(type => type.IsGenericType ? type.GetGenericArguments().Append(type) : [type])
+      .Select(type => type.Name)
+      .Where(name => name.StartsWith("OutboxPublishWorker", StringComparison.Ordinal))
+      .Distinct()
+      .ToList();
+
+    await Assert.That(named).IsEmpty()
+      .Because("the removed publisher and its options must not be registered or bound by the worker pipeline");
+    await Assert.That(services.Any(descriptor => descriptor.ServiceType == typeof(OutboxDrainWorker))).IsTrue()
+      .Because("the drain worker is the outbox publish path, and its presence shows the pipeline was composed");
+  }
+
+  [Test]
   public async Task OutboxCompletionChannel_ResolvesToTheSameSingletonAsOutboxCompletionFlushWorkerAsync() {
     // IOutboxCompletionChannel exists so OutboxPublishWorker can enqueue completed-publish ids
     // without depending on the concrete flush worker type. If the factory ever resolved a

@@ -34,15 +34,12 @@ namespace Whizbang.Core.Tests.Observability;
 [Category("Observability")]
 public partial class MetricsRecordingSiteGuardTests {
   private const string TRANSPORT_TRACKED = "tracked by #3465: the transport instruments";
-  private const string PUBLISH_WORKER_REMOVED = "tracked by #3429: removed with the channel-based outbox publish worker";
 
   /// <summary>
   /// The instruments known to have no recording site, each with the issue that tracks it. The list only
   /// shrinks: an entry whose instrument gains a use fails the second test until the entry is removed.
   /// </summary>
   private static readonly Dictionary<string, string> _knownUnrecorded = new(StringComparer.Ordinal) {
-    ["WorkCoordinatorMetrics.PublisherLeaseRenewals"] = PUBLISH_WORKER_REMOVED,
-    ["WorkCoordinatorMetrics.PublisherBufferedMessages"] = PUBLISH_WORKER_REMOVED,
     ["TransportMetrics.EventStoreAppendDuration"] = TRANSPORT_TRACKED,
     ["TransportMetrics.EventStoreQueryDuration"] = TRANSPORT_TRACKED,
     ["TransportMetrics.EventsQueried"] = TRANSPORT_TRACKED,

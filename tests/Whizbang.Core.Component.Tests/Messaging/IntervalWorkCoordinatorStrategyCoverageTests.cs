@@ -91,7 +91,7 @@ public class IntervalWorkCoordinatorStrategyCoverageTests {
       scopeFactory: new ServiceCollection().BuildServiceProvider().GetRequiredService<IServiceScopeFactory>(),
       lifecycleMessageDeserializer: new JsonLifecycleMessageDeserializer(),
       tracingOptions: new StaticOptionsMonitor<TracingOptions>(new TracingOptions()),
-      workChannelWriter: new WorkChannelWriter(),
+      newWorkSignal: new NewWorkSignal(),
       inboxChannelWriter: new InboxChannelWriter(), detachedWork: new DetachedLifecycleWork(), deferredChannel: new global::Whizbang.Core.Messaging.DeferredOutboxChannel());
     await sut.DisposeAsync();
 
@@ -119,7 +119,7 @@ public class IntervalWorkCoordinatorStrategyCoverageTests {
       scopeFactory: new ServiceCollection().BuildServiceProvider().GetRequiredService<IServiceScopeFactory>(),
       lifecycleMessageDeserializer: new JsonLifecycleMessageDeserializer(),
       tracingOptions: new StaticOptionsMonitor<TracingOptions>(new TracingOptions()),
-      workChannelWriter: new WorkChannelWriter(),
+      newWorkSignal: new NewWorkSignal(),
       inboxChannelWriter: new InboxChannelWriter(), detachedWork: new DetachedLifecycleWork(), deferredChannel: new global::Whizbang.Core.Messaging.DeferredOutboxChannel());
 
     var messageId = Guid.CreateVersion7();
@@ -155,7 +155,7 @@ public class IntervalWorkCoordinatorStrategyCoverageTests {
       scopeFactory: new ServiceCollection().BuildServiceProvider().GetRequiredService<IServiceScopeFactory>(),
       lifecycleMessageDeserializer: new JsonLifecycleMessageDeserializer(),
       tracingOptions: new StaticOptionsMonitor<TracingOptions>(new TracingOptions()),
-      workChannelWriter: new WorkChannelWriter(),
+      newWorkSignal: new NewWorkSignal(),
       inboxChannelWriter: new InboxChannelWriter(), detachedWork: new DetachedLifecycleWork(), deferredChannel: new global::Whizbang.Core.Messaging.DeferredOutboxChannel());
 
     var messageId = Guid.CreateVersion7();
@@ -191,7 +191,7 @@ public class IntervalWorkCoordinatorStrategyCoverageTests {
       scopeFactory: new ServiceCollection().BuildServiceProvider().GetRequiredService<IServiceScopeFactory>(),
       lifecycleMessageDeserializer: new JsonLifecycleMessageDeserializer(),
       tracingOptions: new StaticOptionsMonitor<TracingOptions>(new TracingOptions()),
-      workChannelWriter: new WorkChannelWriter(),
+      newWorkSignal: new NewWorkSignal(),
       inboxChannelWriter: new InboxChannelWriter(), detachedWork: new DetachedLifecycleWork(), deferredChannel: new global::Whizbang.Core.Messaging.DeferredOutboxChannel());
 
     var messageId = Guid.CreateVersion7();
@@ -227,7 +227,7 @@ public class IntervalWorkCoordinatorStrategyCoverageTests {
       scopeFactory: new ServiceCollection().BuildServiceProvider().GetRequiredService<IServiceScopeFactory>(),
       lifecycleMessageDeserializer: new JsonLifecycleMessageDeserializer(),
       tracingOptions: new StaticOptionsMonitor<TracingOptions>(new TracingOptions()),
-      workChannelWriter: new WorkChannelWriter(),
+      newWorkSignal: new NewWorkSignal(),
       inboxChannelWriter: new InboxChannelWriter(), detachedWork: new DetachedLifecycleWork(), deferredChannel: new global::Whizbang.Core.Messaging.DeferredOutboxChannel());
 
     var messageId = Guid.CreateVersion7();
@@ -263,7 +263,7 @@ public class IntervalWorkCoordinatorStrategyCoverageTests {
       scopeFactory: new ServiceCollection().BuildServiceProvider().GetRequiredService<IServiceScopeFactory>(),
       lifecycleMessageDeserializer: new JsonLifecycleMessageDeserializer(),
       tracingOptions: new StaticOptionsMonitor<TracingOptions>(new TracingOptions()),
-      workChannelWriter: new WorkChannelWriter(),
+      newWorkSignal: new NewWorkSignal(),
       inboxChannelWriter: new InboxChannelWriter(), detachedWork: new DetachedLifecycleWork(), deferredChannel: new global::Whizbang.Core.Messaging.DeferredOutboxChannel());
 
     var messageId = Guid.CreateVersion7();
@@ -299,7 +299,7 @@ public class IntervalWorkCoordinatorStrategyCoverageTests {
       scopeFactory: new ServiceCollection().BuildServiceProvider().GetRequiredService<IServiceScopeFactory>(),
       lifecycleMessageDeserializer: new JsonLifecycleMessageDeserializer(),
       tracingOptions: new StaticOptionsMonitor<TracingOptions>(new TracingOptions()),
-      workChannelWriter: new WorkChannelWriter(),
+      newWorkSignal: new NewWorkSignal(),
       inboxChannelWriter: new InboxChannelWriter(), detachedWork: new DetachedLifecycleWork(), deferredChannel: new global::Whizbang.Core.Messaging.DeferredOutboxChannel());
 
     var messageId = Guid.CreateVersion7();
@@ -338,7 +338,7 @@ public class IntervalWorkCoordinatorStrategyCoverageTests {
       scopeFactory: new ServiceCollection().BuildServiceProvider().GetRequiredService<IServiceScopeFactory>(),
       lifecycleMessageDeserializer: new JsonLifecycleMessageDeserializer(),
       tracingOptions: new StaticOptionsMonitor<TracingOptions>(new TracingOptions()),
-      workChannelWriter: new WorkChannelWriter(),
+      newWorkSignal: new NewWorkSignal(),
       inboxChannelWriter: new InboxChannelWriter(), detachedWork: new DetachedLifecycleWork(), deferredChannel: new global::Whizbang.Core.Messaging.DeferredOutboxChannel());
 
     // Queue something so first flush doesn't return immediately on empty
@@ -354,7 +354,7 @@ public class IntervalWorkCoordinatorStrategyCoverageTests {
       var secondResult = await sut.FlushAndGetBatchAsync(WorkBatchOptions.None);
 
       // Assert - second result is empty (concurrent flush returns empty)
-      await Assert.That(secondResult.OutboxWork.Count).IsEqualTo(0)
+      await Assert.That(secondResult.InboxWork.Count).IsEqualTo(0)
         .Because("Concurrent flush should return empty batch");
       await Assert.That(logger.Messages.Any(m => m.Contains("already in progress") || m.Contains("progress"))).IsTrue()
         .Because("LogFlushAlreadyInProgress should be called");
@@ -385,15 +385,15 @@ public class IntervalWorkCoordinatorStrategyCoverageTests {
       scopeFactory: new ServiceCollection().BuildServiceProvider().GetRequiredService<IServiceScopeFactory>(),
       lifecycleMessageDeserializer: new JsonLifecycleMessageDeserializer(),
       tracingOptions: new StaticOptionsMonitor<TracingOptions>(new TracingOptions()),
-      workChannelWriter: new WorkChannelWriter(),
+      newWorkSignal: new NewWorkSignal(),
       inboxChannelWriter: new InboxChannelWriter(), detachedWork: new DetachedLifecycleWork(), deferredChannel: new global::Whizbang.Core.Messaging.DeferredOutboxChannel());
 
     try {
       // Act - flush with nothing queued
       var result = await sut.FlushAndGetBatchAsync(WorkBatchOptions.None);
+      await Assert.That(result.InboxWork).IsEmpty();
 
       // Assert
-      await Assert.That(result.OutboxWork.Count).IsEqualTo(0);
       await Assert.That(logger.Messages.Any(m => m.Contains("No queued") || m.Contains("queued operations"))).IsTrue()
         .Because("LogNoQueuedOperations should be called when nothing is queued");
     } finally {
@@ -420,7 +420,7 @@ public class IntervalWorkCoordinatorStrategyCoverageTests {
       scopeFactory: new ServiceCollection().BuildServiceProvider().GetRequiredService<IServiceScopeFactory>(),
       lifecycleMessageDeserializer: new JsonLifecycleMessageDeserializer(),
       tracingOptions: new StaticOptionsMonitor<TracingOptions>(new TracingOptions()),
-      workChannelWriter: new WorkChannelWriter(),
+      newWorkSignal: new NewWorkSignal(),
       inboxChannelWriter: new InboxChannelWriter(), detachedWork: new DetachedLifecycleWork(), deferredChannel: new global::Whizbang.Core.Messaging.DeferredOutboxChannel());
 
     var messageId = Guid.CreateVersion7();
@@ -457,7 +457,7 @@ public class IntervalWorkCoordinatorStrategyCoverageTests {
       scopeFactory: new ServiceCollection().BuildServiceProvider().GetRequiredService<IServiceScopeFactory>(),
       lifecycleMessageDeserializer: new JsonLifecycleMessageDeserializer(),
       tracingOptions: new StaticOptionsMonitor<TracingOptions>(new TracingOptions()),
-      workChannelWriter: new WorkChannelWriter(),
+      newWorkSignal: new NewWorkSignal(),
       inboxChannelWriter: new InboxChannelWriter(), detachedWork: new DetachedLifecycleWork(), deferredChannel: new global::Whizbang.Core.Messaging.DeferredOutboxChannel());
 
     // Act
@@ -487,7 +487,7 @@ public class IntervalWorkCoordinatorStrategyCoverageTests {
       scopeFactory: new ServiceCollection().BuildServiceProvider().GetRequiredService<IServiceScopeFactory>(),
       lifecycleMessageDeserializer: new JsonLifecycleMessageDeserializer(),
       tracingOptions: new StaticOptionsMonitor<TracingOptions>(new TracingOptions()),
-      workChannelWriter: new WorkChannelWriter(),
+      newWorkSignal: new NewWorkSignal(),
       inboxChannelWriter: new InboxChannelWriter(), detachedWork: new DetachedLifecycleWork(), deferredChannel: new global::Whizbang.Core.Messaging.DeferredOutboxChannel());
 
     // Queue a message without flushing
@@ -521,7 +521,7 @@ public class IntervalWorkCoordinatorStrategyCoverageTests {
       scopeFactory: new ServiceCollection().BuildServiceProvider().GetRequiredService<IServiceScopeFactory>(),
       lifecycleMessageDeserializer: new JsonLifecycleMessageDeserializer(),
       tracingOptions: new StaticOptionsMonitor<TracingOptions>(new TracingOptions()),
-      workChannelWriter: new WorkChannelWriter(),
+      newWorkSignal: new NewWorkSignal(),
       inboxChannelWriter: new InboxChannelWriter(), detachedWork: new DetachedLifecycleWork(), deferredChannel: new global::Whizbang.Core.Messaging.DeferredOutboxChannel());
 
     // Act
@@ -551,7 +551,7 @@ public class IntervalWorkCoordinatorStrategyCoverageTests {
       scopeFactory: new ServiceCollection().BuildServiceProvider().GetRequiredService<IServiceScopeFactory>(),
       lifecycleMessageDeserializer: new JsonLifecycleMessageDeserializer(),
       tracingOptions: new StaticOptionsMonitor<TracingOptions>(new TracingOptions()),
-      workChannelWriter: new WorkChannelWriter(),
+      newWorkSignal: new NewWorkSignal(),
       inboxChannelWriter: new InboxChannelWriter(), detachedWork: new DetachedLifecycleWork(), deferredChannel: new global::Whizbang.Core.Messaging.DeferredOutboxChannel());
 
     // Queue something so flush is attempted
@@ -585,7 +585,7 @@ public class IntervalWorkCoordinatorStrategyCoverageTests {
       scopeFactory: new ServiceCollection().BuildServiceProvider().GetRequiredService<IServiceScopeFactory>(),
       lifecycleMessageDeserializer: new JsonLifecycleMessageDeserializer(),
       tracingOptions: new StaticOptionsMonitor<TracingOptions>(new TracingOptions()),
-      workChannelWriter: new WorkChannelWriter(),
+      newWorkSignal: new NewWorkSignal(),
       inboxChannelWriter: new InboxChannelWriter(), detachedWork: new DetachedLifecycleWork(), deferredChannel: new global::Whizbang.Core.Messaging.DeferredOutboxChannel());
 
     // Queue something so the timer flush attempt actually calls the work coordinator
@@ -624,7 +624,7 @@ public class IntervalWorkCoordinatorStrategyCoverageTests {
       scopeFactory: new ServiceCollection().BuildServiceProvider().GetRequiredService<IServiceScopeFactory>(),
       lifecycleMessageDeserializer: new JsonLifecycleMessageDeserializer(),
       tracingOptions: new StaticOptionsMonitor<TracingOptions>(new TracingOptions()),
-      workChannelWriter: new WorkChannelWriter(),
+      newWorkSignal: new NewWorkSignal(),
       inboxChannelWriter: new InboxChannelWriter(), detachedWork: new DetachedLifecycleWork(), deferredChannel: new global::Whizbang.Core.Messaging.DeferredOutboxChannel());
 
     var messageId1 = Guid.CreateVersion7();
@@ -833,12 +833,11 @@ public class IntervalWorkCoordinatorStrategyCoverageTests {
       scopeFactory: new ServiceCollection().BuildServiceProvider().GetRequiredService<IServiceScopeFactory>(),
       lifecycleMessageDeserializer: new JsonLifecycleMessageDeserializer(),
       tracingOptions: new StaticOptionsMonitor<TracingOptions>(new TracingOptions()),
-      workChannelWriter: new WorkChannelWriter(),
+      newWorkSignal: new NewWorkSignal(),
       inboxChannelWriter: writer, detachedWork: new DetachedLifecycleWork(), deferredChannel: new global::Whizbang.Core.Messaging.DeferredOutboxChannel());
 
     try {
       sut.RouteClaimedInboxWorkToChannel(new WorkBatch {
-        OutboxWork = [],
         InboxWork = [_claimedInboxWork(inFlight), _claimedInboxWork(fresh)],
         PerspectiveWork = []
       });
@@ -864,11 +863,11 @@ public class IntervalWorkCoordinatorStrategyCoverageTests {
       scopeFactory: new ServiceCollection().BuildServiceProvider().GetRequiredService<IServiceScopeFactory>(),
       lifecycleMessageDeserializer: new JsonLifecycleMessageDeserializer(),
       tracingOptions: new StaticOptionsMonitor<TracingOptions>(new TracingOptions()),
-      workChannelWriter: new WorkChannelWriter(),
+      newWorkSignal: new NewWorkSignal(),
       inboxChannelWriter: writer, detachedWork: new DetachedLifecycleWork(), deferredChannel: new global::Whizbang.Core.Messaging.DeferredOutboxChannel());
 
     try {
-      sut.RouteClaimedInboxWorkToChannel(new WorkBatch { OutboxWork = [], InboxWork = [], PerspectiveWork = [] });
+      sut.RouteClaimedInboxWorkToChannel(new WorkBatch { InboxWork = [], PerspectiveWork = [] });
 
       await Assert.That(writer.InFlightQuestions).IsEqualTo(0)
         .Because("an empty claim has nothing to dedup, so the in-flight set is not consulted at all");
@@ -898,7 +897,7 @@ public class IntervalWorkCoordinatorStrategyCoverageTests {
       scopeFactory: new ServiceCollection().BuildServiceProvider().GetRequiredService<IServiceScopeFactory>(),
       lifecycleMessageDeserializer: new JsonLifecycleMessageDeserializer(),
       tracingOptions: new StaticOptionsMonitor<TracingOptions>(new TracingOptions()),
-      workChannelWriter: new WorkChannelWriter(),
+      newWorkSignal: new NewWorkSignal(),
       inboxChannelWriter: new InboxChannelWriter(), detachedWork: new DetachedLifecycleWork(), deferredChannel: new global::Whizbang.Core.Messaging.DeferredOutboxChannel());
 
     sut.QueueOutboxMessage(_createOutboxMessage(Guid.CreateVersion7()));

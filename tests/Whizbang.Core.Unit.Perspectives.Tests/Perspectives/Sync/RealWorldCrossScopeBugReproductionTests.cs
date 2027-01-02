@@ -73,7 +73,6 @@ public class RealWorldCrossScopeBugReproductionTests {
       // Simulate: Event discovered, but NOT YET PROCESSED
       // This is the state AFTER Request 1 completes but BEFORE worker processes
       return Task.FromResult(new WorkBatch {
-        OutboxWork = [],
         InboxWork = [],
         PerspectiveWork = [],
         SyncInquiryResults = [
@@ -141,7 +140,6 @@ public class RealWorldCrossScopeBugReproductionTests {
 
       // Return NO sync results - this means no events exist in database for this criteria
       return Task.FromResult(new WorkBatch {
-        OutboxWork = [],
         InboxWork = [],
         PerspectiveWork = [],
         SyncInquiryResults = []  // EMPTY - no results
@@ -186,7 +184,6 @@ public class RealWorldCrossScopeBugReproductionTests {
       var inquiry = (request.Count > 0 ? request[0] : null);
 
       return Task.FromResult(new WorkBatch {
-        OutboxWork = [],
         InboxWork = [],
         PerspectiveWork = [],
         SyncInquiryResults = [
@@ -233,7 +230,6 @@ public class RealWorldCrossScopeBugReproductionTests {
     var mockCoordinator = new MockWorkCoordinator((request, _) => {
       queryCount++;
       return Task.FromResult(new WorkBatch {
-        OutboxWork = [],
         InboxWork = [],
         PerspectiveWork = [],
         SyncInquiryResults = [

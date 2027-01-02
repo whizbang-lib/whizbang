@@ -94,7 +94,6 @@ public class ClaimWorkerDoorbellLivenessTests {
         DuringFirstClaim?.Invoke();
       }
       return Task.FromResult(new WorkBatch {
-        OutboxWork = [],
         InboxWork = [],
         PerspectiveWork = [],
         OutboxStreamIds = call == 2 ? [_freshStream] : [],
@@ -126,7 +125,7 @@ public class ClaimWorkerDoorbellLivenessTests {
         NotifyHealthyPollingIntervalMilliseconds = null,
       }),
       logger: NullLogger<ClaimWorker>.Instance,
-      outboxChannel: new WorkChannelWriter(),
+      newWorkSignal: new NewWorkSignal(),
       inboxChannel: new InboxChannelWriter(),
       perspectiveChannel: new PerspectiveChannelWriter(),
       perspectiveDrainChannel: new PerspectiveDrainChannel(),
@@ -135,6 +134,7 @@ public class ClaimWorkerDoorbellLivenessTests {
       signalingGate: new AvailableGate(),
       pinnedPool: NoOpPinnedConnectionPool.Instance,
       signalBus: NullSignalBus.Instance,
+      publishStrategy: TransportPresentPublishStrategy.Instance,
       busLiveness: liveness);
   }
 

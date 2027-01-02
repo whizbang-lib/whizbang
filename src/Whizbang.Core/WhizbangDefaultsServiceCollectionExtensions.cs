@@ -33,7 +33,7 @@ public static class WhizbangDefaultsServiceCollectionExtensions {
     // implementation first still wins. Where no real default exists the fallback is a null object
     // that reports itself unavailable, which is the behavior a null dependency produced before,
     // now spelled out. WHIZ501 enforces the "required parameter" half of this contract.
-    services.TryAddSingleton<Messaging.IWorkChannelWriter, Messaging.WorkChannelWriter>();
+    services.TryAddSingleton<Messaging.INewWorkSignal, Messaging.NewWorkSignal>();
     services.TryAddSingleton<Messaging.IInboxChannelWriter, Messaging.InboxChannelWriter>();
     services.TryAddSingleton<Messaging.IDeferredOutboxChannel, Messaging.DeferredOutboxChannel>();
     services.TryAddSingleton<Observability.IEnvelopeRegistry, Observability.EnvelopeRegistry>();

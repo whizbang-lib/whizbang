@@ -34,7 +34,6 @@ public class EFCoreClaimWorkTests : EFCoreTestBase {
       HostName: "test-host",
       ProcessId: 1));
 
-    await Assert.That(batch.OutboxWork.Count).IsEqualTo(0);
     await Assert.That(batch.InboxWork.Count).IsEqualTo(0);
     await Assert.That(batch.PerspectiveWork.Count).IsEqualTo(0);
     await Assert.That(batch.PerspectiveStreamIds.Count).IsEqualTo(0);

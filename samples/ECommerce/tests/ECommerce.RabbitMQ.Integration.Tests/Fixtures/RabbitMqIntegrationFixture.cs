@@ -380,12 +380,6 @@ public sealed class RabbitMqIntegrationFixture : IAsyncDisposable {
       }
     }
 
-    // 4. Clear publisher in-flight state AFTER workers are idle.
-    // The new path tracks in-flight on IWorkChannelWriter (singleton across the publish pipeline);
-    // calling ClearInFlight directly avoids the per-worker wrapper the legacy publisher exposed.
-    _inventoryHost!.Services.GetService<Whizbang.Core.Messaging.IWorkChannelWriter>()?.ClearInFlight();
-    _bffHost!.Services.GetService<Whizbang.Core.Messaging.IWorkChannelWriter>()?.ClearInFlight();
-
     Console.WriteLine("[RabbitMqFixture] Database cleaned up between tests");
   }
 
@@ -475,7 +469,7 @@ public sealed class RabbitMqIntegrationFixture : IAsyncDisposable {
     builder.Services.AddScoped<IProductLens, ProductLens>();
     builder.Services.AddScoped<IInventoryLens, InventoryLens>();
 
-    // Register IMessagePublishStrategy for OutboxDrainWorker and OutboxPublishWorker
+    // Register IMessagePublishStrategy for OutboxDrainWorker
     builder.Services.AddSingleton<IMessagePublishStrategy>(sp =>
       new TransportPublishStrategy(
         transport: sp.GetRequiredService<ITransport>(),
@@ -484,8 +478,8 @@ public sealed class RabbitMqIntegrationFixture : IAsyncDisposable {
       )
     );
 
-    // Register IWorkChannelWriter for communication between strategy and worker
-    builder.Services.AddSingleton<IWorkChannelWriter, WorkChannelWriter>();
+    // Register INewWorkSignal: the strategies' new-work signal that wakes the claim loop
+    builder.Services.AddSingleton<INewWorkSignal, NewWorkSignal>();
 
     // Register InstantCompletionStrategy for immediate perspective completion reporting (test optimization)
     builder.Services.AddSingleton<IPerspectiveCompletionStrategy, InstantCompletionStrategy>();
@@ -537,7 +531,7 @@ public sealed class RabbitMqIntegrationFixture : IAsyncDisposable {
         logger: sp.GetRequiredService<ILogger<TransportConsumerWorker>>(),
         serviceInstanceProvider: new Whizbang.Core.Observability.ServiceInstanceProvider(configuration: new ConfigurationBuilder().Build()),
         routingOptions: Options.Create(new RoutingOptions()),
-        workChannelWriter: new WorkChannelWriter(),
+        newWorkSignal: new NewWorkSignal(),
         claimWorkerOptions: Options.Create(new ClaimWorkerOptions()),
         receptorRegistry: new PermissiveReceptorRegistryQuery(),
         runtimeReceptorRegistry: NullReceptorRegistry.Instance,
@@ -638,7 +632,7 @@ public sealed class RabbitMqIntegrationFixture : IAsyncDisposable {
     builder.Services.AddScoped<IProductCatalogLens, ProductCatalogLens>();
     builder.Services.AddScoped<IInventoryLevelsLens, InventoryLevelsLens>();
 
-    // Register IMessagePublishStrategy for OutboxDrainWorker and OutboxPublishWorker
+    // Register IMessagePublishStrategy for OutboxDrainWorker
     builder.Services.AddSingleton<IMessagePublishStrategy>(sp =>
       new TransportPublishStrategy(
         transport: sp.GetRequiredService<ITransport>(),
@@ -647,8 +641,8 @@ public sealed class RabbitMqIntegrationFixture : IAsyncDisposable {
       )
     );
 
-    // Register IWorkChannelWriter for communication between strategy and worker
-    builder.Services.AddSingleton<IWorkChannelWriter, WorkChannelWriter>();
+    // Register INewWorkSignal: the strategies' new-work signal that wakes the claim loop
+    builder.Services.AddSingleton<INewWorkSignal, NewWorkSignal>();
 
     // Register InstantCompletionStrategy for immediate perspective completion reporting (test optimization)
     builder.Services.AddSingleton<IPerspectiveCompletionStrategy, InstantCompletionStrategy>();
@@ -706,7 +700,7 @@ public sealed class RabbitMqIntegrationFixture : IAsyncDisposable {
         logger: sp.GetRequiredService<ILogger<TransportConsumerWorker>>(),
         serviceInstanceProvider: new Whizbang.Core.Observability.ServiceInstanceProvider(configuration: new ConfigurationBuilder().Build()),
         routingOptions: Options.Create(new RoutingOptions()),
-        workChannelWriter: new WorkChannelWriter(),
+        newWorkSignal: new NewWorkSignal(),
         claimWorkerOptions: Options.Create(new ClaimWorkerOptions()),
         receptorRegistry: new PermissiveReceptorRegistryQuery(),
         runtimeReceptorRegistry: NullReceptorRegistry.Instance,
@@ -829,15 +823,11 @@ public sealed class RabbitMqIntegrationFixture : IAsyncDisposable {
   private readonly record struct _WorkerIdleSnapshot(string Host, string Worker, Task Wait, Func<bool> IsIdleNow);
 
   private async Task _waitForWorkersReadyAsync(CancellationToken ct) {
-    // Phase H step 4b made the drain workers the active path; the legacy publisher
-    // defaults to disabled and reports IsIdle=true instantly. Polling only it (and
-    // PerspectiveWorker) made the fixture truncate tables while the real drain
-    // workers were still mid-flight. Wait on the actual active workers per host:
+    // Truncating tables while a drain worker is mid-flight loses its work, so wait on every
+    // worker that moves messages, per host:
     //   - OutboxDrainWorker  → outbox publish path
     //   - InboxDrainWorker   → inbox payload-fetch + dispatch handoff
     //   - PerspectiveWorker  → perspective projection
-    // Legacy OutboxPublishWorker is still polled for backwards-compat with hosts
-    // that have the rollback flag enabled; it instantly succeeds when disabled.
     var snapshots = new List<_WorkerIdleSnapshot>();
 
     void WireOnce<TWorker>(string host, string workerName, TWorker? w, Func<TWorker, bool> idleGetter, Action<TWorker, WorkProcessingIdleHandler> subscribe, Action<TWorker, WorkProcessingIdleHandler> unsubscribe)
@@ -852,7 +842,6 @@ public sealed class RabbitMqIntegrationFixture : IAsyncDisposable {
       if (idleGetter(w)) { tcs.TrySetResult(true); }
     }
 
-    void WireOutboxPublish(string host, OutboxPublishWorker? w) => WireOnce(host, "OutboxPublishWorker", w, x => x.IsIdle, (x, h) => x.OnWorkProcessingIdle += h, (x, h) => x.OnWorkProcessingIdle -= h);
     void WireOutboxDrain(string host, OutboxDrainWorker? w) => WireOnce(host, "OutboxDrainWorker", w, x => x.IsIdle, (x, h) => x.OnWorkProcessingIdle += h, (x, h) => x.OnWorkProcessingIdle -= h);
     void WireInboxDrain(string host, InboxDrainWorker? w) => WireOnce(host, "InboxDrainWorker", w, x => x.IsIdle, (x, h) => x.OnWorkProcessingIdle += h, (x, h) => x.OnWorkProcessingIdle -= h);
     void WirePerspective(string host, PerspectiveWorker? w) => WireOnce(host, "PerspectiveWorker", w, x => x.IsIdle, (x, h) => x.OnWorkProcessingIdle += h, (x, h) => x.OnWorkProcessingIdle -= h);
@@ -860,8 +849,6 @@ public sealed class RabbitMqIntegrationFixture : IAsyncDisposable {
     var inventoryHostedServices = _inventoryHost!.Services.GetHostedWorkers().ToList();
     var bffHostedServices = _bffHost!.Services.GetHostedWorkers().ToList();
 
-    WireOutboxPublish("Inventory", inventoryHostedServices.OfType<OutboxPublishWorker>().FirstOrDefault());
-    WireOutboxPublish("BFF", bffHostedServices.OfType<OutboxPublishWorker>().FirstOrDefault());
     WireOutboxDrain("Inventory", inventoryHostedServices.OfType<OutboxDrainWorker>().FirstOrDefault());
     WireOutboxDrain("BFF", bffHostedServices.OfType<OutboxDrainWorker>().FirstOrDefault());
     WireInboxDrain("Inventory", inventoryHostedServices.OfType<InboxDrainWorker>().FirstOrDefault());
@@ -1012,42 +999,27 @@ public sealed class RabbitMqIntegrationFixture : IAsyncDisposable {
 
   /// <summary>
   /// Waits for a message to be published via the outbox worker using the
-  /// <see cref="OutboxDrainWorker.OnOutboxMessagePublished"/> and
-  /// <see cref="OutboxPublishWorker.OnOutboxMessagePublished"/> hooks.
+  /// <see cref="OutboxDrainWorker.OnOutboxMessagePublished"/> hook.
   /// Deterministic — fires directly from the worker's processing loop.
   /// </summary>
   public async Task<Guid> WaitForOutboxPublishAsync(int timeoutMilliseconds = 30000) {
     var tcs = new TaskCompletionSource<Guid>(TaskCreationOptions.RunContinuationsAsynchronously);
-    // Post-Phase-H: OutboxDrainWorker is the active publish path. Subscribe to both if
-    // registered so the fixture works regardless of which worker is active.
+    // OutboxDrainWorker is the outbox publish path.
     var hostedServices = InventoryHost.Services.GetHostedWorkers().ToList();
-    var drainWorker = hostedServices.OfType<OutboxDrainWorker>().FirstOrDefault();
-    var publishWorker = hostedServices.OfType<OutboxPublishWorker>().FirstOrDefault();
-    if (drainWorker is null && publishWorker is null) {
-      throw new InvalidOperationException("Neither OutboxDrainWorker nor OutboxPublishWorker registered on InventoryHost");
-    }
+    var drainWorker = hostedServices.OfType<OutboxDrainWorker>().FirstOrDefault()
+      ?? throw new InvalidOperationException("OutboxDrainWorker is not registered on InventoryHost");
 
     void handler(OutboxMessagePublishedEvent e) {
       tcs.TrySetResult(e.MessageId);
     }
 
-    if (drainWorker is not null) {
-      drainWorker.OnOutboxMessagePublished += handler;
-    }
-    if (publishWorker is not null) {
-      publishWorker.OnOutboxMessagePublished += handler;
-    }
+    drainWorker.OnOutboxMessagePublished += handler;
 
     try {
       var effectiveTimeout = Whizbang.Testing.TestTimeouts.Scale(timeoutMilliseconds);
       return await tcs.Task.WaitAsync(TimeSpan.FromMilliseconds(effectiveTimeout));
     } finally {
-      if (drainWorker is not null) {
-        drainWorker.OnOutboxMessagePublished -= handler;
-      }
-      if (publishWorker is not null) {
-        publishWorker.OnOutboxMessagePublished -= handler;
-      }
+      drainWorker.OnOutboxMessagePublished -= handler;
     }
   }
 

@@ -166,7 +166,7 @@ public class RecoveredPerspectiveDeadLetterApplyTests : EFCoreTestBase {
         MaxStreamsPerBatch = 100,
       }),
       logger: NullLogger<ClaimWorker>.Instance,
-      outboxChannel: new WorkChannelWriter(),
+      newWorkSignal: new NewWorkSignal(),
       inboxChannel: new InboxChannelWriter(),
       perspectiveChannel: harness.ChannelWriter,
       perspectiveDrainChannel: harness.DrainChannel,
@@ -174,7 +174,8 @@ public class RecoveredPerspectiveDeadLetterApplyTests : EFCoreTestBase {
       inboxDrainChannel: new InboxDrainChannel(),
       signalingGate: NullNotifySignalingGate.Instance,
       pinnedPool: NoOpPinnedConnectionPool.Instance,
-      signalBus: NullSignalBus.Instance);
+      signalBus: NullSignalBus.Instance,
+      publishStrategy: TransportPresentPublishStrategy.Instance);
 
     var workerOptions = new PerspectiveWorkerOptions { MaxConcurrentDrainConsumers = 1 };
     var perspectiveWorker = new PerspectiveWorker(
@@ -192,7 +193,6 @@ public class RecoveredPerspectiveDeadLetterApplyTests : EFCoreTestBase {
       streamLockOptions: Options.Create(new PerspectiveStreamLockOptions()),
       streamAffinityOptions: Options.Create(new PerspectiveStreamAffinityOptions()),
       processedEventCacheObserver: NullProcessedEventCacheObserver.Instance,
-      workChannelWriter: new WorkChannelWriter(),
       rewindOptions: Options.Create(new PerspectiveRewindOptions()),
       perspectiveChannelWriter: harness.ChannelWriter,
       perspectiveCompletionChannel: completion,

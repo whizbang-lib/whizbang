@@ -196,8 +196,8 @@ public sealed class LifecycleIntegrationFixture(
         readinessCheck: new DefaultTransportReadinessCheck(),
         loggerFactory: NullLoggerFactory.Instance));
 
-    // Work channel
-    builder.Services.AddSingleton<IWorkChannelWriter, WorkChannelWriter>();
+    // New-work signal
+    builder.Services.AddSingleton<INewWorkSignal, NewWorkSignal>();
 
     // Instant completion for tests
     builder.Services.AddSingleton<IPerspectiveCompletionStrategy, InstantCompletionStrategy>();
@@ -245,7 +245,7 @@ public sealed class LifecycleIntegrationFixture(
         logger: sp.GetRequiredService<ILogger<TransportConsumerWorker>>(),
         serviceInstanceProvider: sp.GetRequiredService<IServiceInstanceProvider>(),
         routingOptions: Options.Create(new RoutingOptions()),
-        workChannelWriter: new WorkChannelWriter(),
+        newWorkSignal: new NewWorkSignal(),
         claimWorkerOptions: Options.Create(new ClaimWorkerOptions()),
         receptorRegistry: new PermissiveReceptorRegistryQuery(),
         runtimeReceptorRegistry: NullReceptorRegistry.Instance,

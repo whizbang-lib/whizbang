@@ -31,7 +31,11 @@ namespace Whizbang.Generators;
 /// <param name="Priority">The receptor's [ReceptorPriority], or the middle default (500) when it declares none. Orders the receptors that run for one message (#1412); lower runs first.</param>
 /// <param name="NotInjectableLocation">Where the parameter <paramref name="LikelyNotInjectableParameter"/> names is declared, set only when that parameter is set, so WHIZ014 is reported at it (#1429). Only the rare receptor that reports carries a location, so it costs incremental caching nothing on every other receptor.</param>
 /// <param name="RunsOnRepair">True if receptor class has [RunOnRepair]: it runs for a repaired event this service can prove it never handled (#2273). Without it a repaired event is state only for the receptor.</param>
+/// <param name="LongRunningTicks">The MaxDuration of the receptor's [LongRunning(LongRunningExecution.Inline, ...)] in ticks, or null when it declares none or its declaration is invalid (#3427). Carried as ticks so the record keeps value equality.</param>
+/// <param name="LongRunningProblem">What is wrong with the receptor's [LongRunning] declaration, or null when it is valid or absent. Drives WHIZ904.</param>
+/// <param name="LongRunningLocation">Where the invalid [LongRunning] is written, set only with <paramref name="LongRunningProblem"/>, so WHIZ904 is reported at it and no other receptor carries a location.</param>
 /// <tests>tests/Whizbang.Generators.Tests/ReceptorInfoTests.cs</tests>
+/// <tests>tests/Whizbang.Generators.Tests/ReceptorDiscoveryGeneratorLongRunningTests.cs</tests>
 public sealed record ReceptorInfo(
     string ClassName,
     string MessageType,
@@ -50,7 +54,10 @@ public sealed record ReceptorInfo(
     bool IsOnceAcrossServices = false,
     int Priority = ReceptorInfo.DEFAULT_PRIORITY,
     Microsoft.CodeAnalysis.Location? NotInjectableLocation = null,
-    bool RunsOnRepair = false
+    bool RunsOnRepair = false,
+    long? LongRunningTicks = null,
+    string? LongRunningProblem = null,
+    Microsoft.CodeAnalysis.Location? LongRunningLocation = null
 ) {
   /// <summary>The priority of a receptor that declares none: the middle of the range (ReceptorPriority.DEFAULT).</summary>
   public const int DEFAULT_PRIORITY = 500;

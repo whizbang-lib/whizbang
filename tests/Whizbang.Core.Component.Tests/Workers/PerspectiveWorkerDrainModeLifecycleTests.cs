@@ -95,7 +95,6 @@ public partial class PerspectiveWorkerDrainModeLifecycleTests {
       // Return stream IDs on first batch, empty on subsequent
       var streamIds = batch == 1 ? new List<Guid>(StreamIdsToReturn) : [];
       return Task.FromResult(new WorkBatch {
-        OutboxWork = [],
         InboxWork = [],
         PerspectiveWork = [],
         PerspectiveStreamIds = streamIds
@@ -293,7 +292,6 @@ public partial class PerspectiveWorkerDrainModeLifecycleTests {
       streamLockOptions: Options.Create(new PerspectiveStreamLockOptions()),
       streamAffinityOptions: Options.Create(new PerspectiveStreamAffinityOptions()),
       processedEventCacheObserver: NullProcessedEventCacheObserver.Instance,
-      workChannelWriter: new WorkChannelWriter(),
       rewindOptions: Options.Create(new PerspectiveRewindOptions()),
       perspectiveChannelWriter: harness.ChannelWriter,
       perspectiveCompletionChannel: harness.CompletionCapture,

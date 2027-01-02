@@ -173,7 +173,7 @@ public class ReceptorRegistryTypeNameTests {
   // IReceptorRegistry.Register<TMessage>(IReceptor<TMessage>, LifecycleStage), closed over the loaded message type.
   private static void _register(IReceptorRegistry registry, Type messageType, object receptor, LifecycleStage stage) {
     var register = typeof(IReceptorRegistry).GetMethods()
-      .Single(m => m.Name == nameof(IReceptorRegistry.Register) && m.GetGenericArguments().Length == 1);
+      .Single(m => m.Name == nameof(IReceptorRegistry.Register) && m.GetGenericArguments().Length == 1 && m.GetParameters().Length == 2);
     register.MakeGenericMethod(messageType).Invoke(registry, [receptor, stage]);
   }
 }

@@ -29,20 +29,21 @@ namespace Whizbang.Core.Tests.Workers;
 public class RetentionSettingsBridgeTests {
 
   private static readonly string[] _debugOnly = ["debug_mode"];
+  private static readonly int[] _whenDueThenWhenStored = [0, 1];
   private static readonly string[] _debugStuckInboxAndInterval =
     ["debug_mode", "stuck_inbox_retention_days", "ephemeral_pointer_prune_interval_days"];
   private static readonly string[] _everyKey = [
     "debug_mode",
     "dedup_retention_days", "stuck_inbox_retention_days", "dead_letter_retention_days", "abandoned_stream_hours",
     "instance_eviction_retention_hours", "orphan_perspective_grace_hours", "collective_ordering_head_retention_days",
-    "log_retention_days", "schedule_run_retention_days", "stream_purge_audit_retention_days", "integrity_ledger_max_entries",
+    "log_retention_days", "schedule_run_retention_days", "schedule_run_history", "stream_purge_audit_retention_days", "integrity_ledger_max_entries",
     "collective_apply_progress_retention_days",
     "trace_retention_days", "route_idle_days", "instance_exit_retention_days", "completed_inbox_purge_batch_size",
     "completed_outbox_purge_batch_size", "completed_perspective_event_purge_batch_size", "deduplication_purge_batch_size",
     "stuck_inbox_purge_batch_size",
     "ephemeral_rewind_grace_seconds", "ephemeral_deep_maintenance_enabled",
     "ephemeral_pointer_retention_days", "ephemeral_pointer_prune_interval_days", "ephemeral_pointer_prune_batch_size",
-    "ephemeral_reap_scan_batch_size", "partition_maintenance_enabled",
+    "ephemeral_reap_scan_batch_size", "ephemeral_ttl_starts_when_stored", "partition_maintenance_enabled",
   ];
 
   private static MaintenanceRetentionOptions _allRetentionSet() => new() {
@@ -55,6 +56,7 @@ public class RetentionSettingsBridgeTests {
     CollectiveOrderingHeadDays = 17,
     LogDays = 21,
     ScheduleRunDays = 22,
+    ScheduleRunHistory = Whizbang.Core.Temporal.ScheduleRunHistory.FailuresOnly,
     StreamPurgeAuditDays = 23,
     IntegrityLedgerMaxEntries = 24,
     CollectiveApplyProgressDays = 25,
@@ -71,6 +73,7 @@ public class RetentionSettingsBridgeTests {
   private static EphemeralOptions _allEphemeralSet() => new() {
     RewindGraceSeconds = 18,
     ReapScanBatchSize = 34,
+    ScheduledTimeToLiveStart = ScheduledTimeToLiveStart.WhenStored,
     PointerPrune = new EphemeralPointerPruneOptions {
       Enabled = true,
       RetentionDays = 19,
@@ -92,6 +95,7 @@ public class RetentionSettingsBridgeTests {
   [Arguments("collective_ordering_head_retention_days", "17", "Whizbang:Workers:Maintenance:Retention:CollectiveOrderingHeadDays")]
   [Arguments("log_retention_days", "21", "Whizbang:Workers:Maintenance:Retention:LogDays")]
   [Arguments("schedule_run_retention_days", "22", "Whizbang:Workers:Maintenance:Retention:ScheduleRunDays")]
+  [Arguments("schedule_run_history", "1", "Whizbang:Workers:Maintenance:Retention:ScheduleRunHistory")]
   [Arguments("stream_purge_audit_retention_days", "23", "Whizbang:Workers:Maintenance:Retention:StreamPurgeAuditDays")]
   [Arguments("integrity_ledger_max_entries", "24", "Whizbang:Workers:Maintenance:Retention:IntegrityLedgerMaxEntries")]
   [Arguments("collective_apply_progress_retention_days", "25", "Whizbang:Workers:Maintenance:Retention:CollectiveApplyProgressDays")]
@@ -132,6 +136,44 @@ public class RetentionSettingsBridgeTests {
     await Assert.That(settings["ephemeral_deep_maintenance_enabled"].ValueType).IsEqualTo("boolean");
     await Assert.That(settings["ephemeral_deep_maintenance_enabled"].Source)
       .IsEqualTo("Whizbang:Ephemeral:PointerPrune:Enabled");
+  }
+
+  [Test]
+  [Arguments(ScheduledTimeToLiveStart.WhenDue, "false")]
+  [Arguments(ScheduledTimeToLiveStart.WhenStored, "true")]
+  public async Task ScheduledTimeToLiveStart_PublishesWhetherTheClockStartsWhenStoredAsync(ScheduledTimeToLiveStart start, string literal) {
+    var ephemeral = new EphemeralOptions { ScheduledTimeToLiveStart = start };
+    var settings = _byKey(RetentionSettingsBridge.SettingsFor(false, new MaintenanceRetentionOptions(), ephemeral));
+
+    await Assert.That(settings["ephemeral_ttl_starts_when_stored"].Value).IsEqualTo(literal)
+      .Because("the emit chain casts the text with ::BOOLEAN, and the default must propagate as surely as the other choice (#3407)");
+    await Assert.That(settings["ephemeral_ttl_starts_when_stored"].ValueType).IsEqualTo("boolean");
+    await Assert.That(settings["ephemeral_ttl_starts_when_stored"].Source)
+      .IsEqualTo("Whizbang:Ephemeral:ScheduledTimeToLiveStart");
+  }
+
+  [Test]
+  public async Task ScheduledTimeToLiveStart_DefaultsToWhenDue_AndIsUnsetUntilConfiguredAsync() {
+    await Assert.That(new EphemeralOptions().ScheduledTimeToLiveStart).IsNull()
+      .Because("unset leaves the stored value alone, and the database reads an absent row as the due time");
+    await Assert.That(Enum.GetValues<ScheduledTimeToLiveStart>().Select(v => (int)v).ToArray()).IsEquivalentTo(_whenDueThenWhenStored)
+      .Because("the due time is the zero value, so an option bound from nothing that is then set to its default says the due time");
+    await Assert.That(Enum.GetValues<ScheduledTimeToLiveStart>()[0]).IsEqualTo(ScheduledTimeToLiveStart.WhenDue);
+  }
+
+  [Test]
+  [Arguments(Whizbang.Core.Temporal.ScheduleRunHistory.All, "0")]
+  [Arguments(Whizbang.Core.Temporal.ScheduleRunHistory.FailuresOnly, "1")]
+  [Arguments(Whizbang.Core.Temporal.ScheduleRunHistory.None, "2")]
+  public async Task ScheduleRunHistory_PublishesItsNumberAsync(Whizbang.Core.Temporal.ScheduleRunHistory history, string literal) {
+    var retention = new MaintenanceRetentionOptions { ScheduleRunHistory = history };
+    var settings = _byKey(RetentionSettingsBridge.SettingsFor(false, retention, new EphemeralOptions()));
+
+    await Assert.That(settings["schedule_run_history"].Value).IsEqualTo(literal)
+      .Because("_wh_schedule_run_kept casts the text with ::INTEGER: 0 every run, 1 failures only, 2 none (#3406)");
+    await Assert.That(settings["schedule_run_history"].ValueType).IsEqualTo("integer");
+    await Assert.That(new MaintenanceRetentionOptions().ScheduleRunHistory).IsNull()
+      .Because("unset leaves the stored value alone, and the database reads an absent row as every run");
   }
 
   [Test]

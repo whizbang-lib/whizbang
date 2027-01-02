@@ -20,6 +20,11 @@ namespace Whizbang.Core.Messaging;
 /// <item><description>Receptors WITHOUT [FireAt] are registered at LocalImmediateInline and PostInboxDetached, never at an outbox stage</description></item>
 /// </list>
 /// <para>
+/// A schedule occurrence with no destination is the one message a receptor WITHOUT [FireAt] receives from the outbox
+/// drain: the drain's hand-off is that occurrence's only delivery, so it runs the receptors registered at both default
+/// stages as well as those at PreOutboxInline, each once (#3398).
+/// </para>
+/// <para>
 /// Runtime registration via <see cref="Register{TMessage}(IReceptor{TMessage}, LifecycleStage)"/> wires the
 /// framework's own receptors for its own message types, which the generator cannot see, and lets
 /// integration tests register receptors after hosts start. A runtime registration at
@@ -85,6 +90,40 @@ public interface IReceptorRegistry {
   /// <param name="stage">The lifecycle stage at which to invoke the receptor.</param>
   /// <docs>operations/testing/lifecycle-synchronization</docs>
   void Register<TMessage, TResponse>(IReceptor<TMessage, TResponse> receptor, LifecycleStage stage) where TMessage : IMessage;
+
+  /// <summary>
+  /// Registers a void receptor at a lifecycle stage and states its long-running declaration (#3427): what
+  /// <see cref="LongRunningAttribute"/> says on a compiled receptor, for a receptor the generator cannot see (the
+  /// framework's own, registered at startup). The declaration is carried on the entry's
+  /// <see cref="ReceptorInfo.LongRunning"/>.
+  /// </summary>
+  /// <remarks>
+  /// The default registers the receptor without the declaration, for a registry written before it existed: the
+  /// receptor then runs under the default renewal cap. The source-generated registry and
+  /// <see cref="CompositeReceptorRegistry"/> carry it.
+  /// </remarks>
+  /// <typeparam name="TMessage">The message type to register for.</typeparam>
+  /// <param name="receptor">The receptor instance to invoke.</param>
+  /// <param name="stage">The lifecycle stage at which to invoke the receptor.</param>
+  /// <param name="longRunning">The receptor's declaration.</param>
+  /// <docs>fundamentals/receptors/long-running-receptors</docs>
+  /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/ReceptorRegistryLongRunningRegistrationTests.cs</tests>
+  void Register<TMessage>(IReceptor<TMessage> receptor, LifecycleStage stage, LongRunningDeclaration longRunning) where TMessage : IMessage =>
+    Register(receptor, stage);
+
+  /// <summary>
+  /// Registers a response receptor at a lifecycle stage and states its long-running declaration (#3427), as
+  /// <see cref="Register{TMessage}(IReceptor{TMessage}, LifecycleStage, LongRunningDeclaration)"/> does for a void one.
+  /// </summary>
+  /// <typeparam name="TMessage">The message type to register for.</typeparam>
+  /// <typeparam name="TResponse">The response type the receptor returns.</typeparam>
+  /// <param name="receptor">The receptor instance to invoke.</param>
+  /// <param name="stage">The lifecycle stage at which to invoke the receptor.</param>
+  /// <param name="longRunning">The receptor's declaration.</param>
+  /// <docs>fundamentals/receptors/long-running-receptors</docs>
+  /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/ReceptorRegistryLongRunningRegistrationTests.cs</tests>
+  void Register<TMessage, TResponse>(IReceptor<TMessage, TResponse> receptor, LifecycleStage stage, LongRunningDeclaration longRunning) where TMessage : IMessage =>
+    Register(receptor, stage);
 
   /// <summary>
   /// True when a RUNTIME-registered receptor consumes the given CLR type name (the storage form

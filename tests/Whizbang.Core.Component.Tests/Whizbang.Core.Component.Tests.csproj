@@ -54,6 +54,7 @@
     <Compile Include="../Whizbang.Core.Unit.Perspectives.Tests/Perspectives/RebuildEventDispatcherDouble.cs" Link="Shared/Perspectives/RebuildEventDispatcherDouble.cs" />
     <Compile Include="../Whizbang.Core.Unit.Workers.Tests/Workers/FakeDispatcher.cs" Link="Shared/Workers/FakeDispatcher.cs" />
     <Compile Include="../Whizbang.Core.Unit.Workers.Tests/Workers/WorkerTestEvents.cs" Link="Shared/Workers/WorkerTestEvents.cs" />
+    <Compile Include="../Whizbang.Core.Unit.Workers.Tests/Workers/InboxDispatchUnitHarness.cs" Link="Shared/Workers/InboxDispatchUnitHarness.cs" />
     <Compile Include="../Whizbang.Core.Unit.Workers.Tests/Workers/CheckpointTopicProbeEvents.cs" Link="Shared/Workers/CheckpointTopicProbeEvents.cs" />
     <Compile Include="../Whizbang.Core.Unit.Workers.Tests/Workers/FakeDbException.cs" Link="Shared/Workers/FakeDbException.cs" />
     <Compile Include="../Whizbang.Core.Unit.Workers.Tests/Workers/FakeClockPump.cs" Link="Shared/Workers/FakeClockPump.cs" />

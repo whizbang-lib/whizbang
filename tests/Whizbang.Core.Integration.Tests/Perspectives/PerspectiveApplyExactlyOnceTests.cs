@@ -757,7 +757,6 @@ public class PerspectiveApplyExactlyOnceTests {
       streamLockOptions: Options.Create(new PerspectiveStreamLockOptions()),
       streamAffinityOptions: Options.Create(new PerspectiveStreamAffinityOptions()),
       processedEventCacheObserver: NullProcessedEventCacheObserver.Instance,
-      workChannelWriter: new WorkChannelWriter(),
       rewindOptions: Options.Create(new PerspectiveRewindOptions()),
       perspectiveChannelWriter: harness.ChannelWriter,
       perspectiveCompletionChannel: harness.CompletionCapture,
@@ -1012,14 +1011,13 @@ public class PerspectiveApplyExactlyOnceTests {
         var streamIds = new List<Guid>(StreamIdsToReturnOnce);
         var work = new List<PerspectiveWork>(PerspectiveWorkToReturnOnce);
         return Task.FromResult(new WorkBatch {
-          OutboxWork = [],
           InboxWork = [],
           PerspectiveWork = work,
           PerspectiveStreamIds = streamIds
         });
       }
 
-      return Task.FromResult(new WorkBatch { OutboxWork = [], InboxWork = [], PerspectiveWork = [] });
+      return Task.FromResult(new WorkBatch { InboxWork = [], PerspectiveWork = [] });
     }
 
     public Task<List<StreamEventData>> GetStreamEventsAsync(Guid instanceId, Guid[] streamIds, CancellationToken cancellationToken = default) {
@@ -1153,7 +1151,6 @@ public class PerspectiveApplyExactlyOnceTests {
       streamLockOptions: Options.Create(new PerspectiveStreamLockOptions()),
       streamAffinityOptions: Options.Create(new PerspectiveStreamAffinityOptions()),
       processedEventCacheObserver: NullProcessedEventCacheObserver.Instance,
-      workChannelWriter: new WorkChannelWriter(),
       rewindOptions: Options.Create(new PerspectiveRewindOptions()),
       perspectiveChannelWriter: harness.ChannelWriter,
       perspectiveCompletionChannel: harness.CompletionCapture,

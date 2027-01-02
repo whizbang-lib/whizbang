@@ -20,8 +20,8 @@ namespace Whizbang.Data.Dapper.Postgres.Tests;
 /// leave unwalked:
 /// <list type="bullet">
 ///   <item><description><c>ClaimWorkAsync</c> row-classification arms — the
-///     <c>perspective_stream</c> accumulation branch and the outbox/inbox
-///     <see cref="NotImplementedException"/> guard (Phase C placeholder).</description></item>
+///     <c>perspective_stream</c> accumulation branch and the outbox and inbox arms, which return the
+///     stream a held row is on (#3399).</description></item>
 ///   <item><description><c>GetStreamEventsAsync</c> ownership-gate variants from migration 059 —
 ///     live-owner, dead-owner, unexpired foreign lease, and expired-lease reclaim.</description></item>
 ///   <item><description><c>CompletePerspectiveEventsAsync</c> with non-empty work ids in both
@@ -177,7 +177,7 @@ public class DapperWorkCoordinatorDeepPathTests : PostgresTestBase {
   }
 
   [Test]
-  public async Task ClaimWorkAsync_OwnedOutboxWork_ThrowsNotImplementedAsync() {
+  public async Task ClaimWorkAsync_OwnedOutboxWork_ReturnsItsStreamAsync() {
     var c = _build();
     var instanceId = (Guid)TrackedGuid.New();
     var streamId = (Guid)TrackedGuid.New();
@@ -192,18 +192,16 @@ public class DapperWorkCoordinatorDeepPathTests : PostgresTestBase {
       "UPDATE wh_outbox SET instance_id = @i, lease_expiry = NOW() + INTERVAL '5 minutes' WHERE message_id = @m",
       new { i = instanceId, m = msgId });
 
-    var threw = false;
-    try {
-      await c.ClaimWorkAsync(new ClaimWorkRequest(
-        instanceId, "svc-claim-o", "host-claim-o", 1,
-        MaxStreams: 50, PartitionCount: 100, LeaseSeconds: 300));
-    } catch (NotImplementedException) { threw = true; }
-    await Assert.That(threw).IsTrue()
-      .Because("Dapper ClaimWorkAsync must refuse outbox rows until the Phase C envelope path lands.");
+    var batch = await c.ClaimWorkAsync(new ClaimWorkRequest(
+      instanceId, "svc-claim-o", "host-claim-o", 1,
+      MaxStreams: 50, PartitionCount: 100, LeaseSeconds: 300));
+
+    await Assert.That(batch.OutboxStreamIds).IsEquivalentTo([streamId])
+      .Because("a claim re-offers the outbox stream this instance holds (#3399); the drain fetches its rows");
   }
 
   [Test]
-  public async Task ClaimWorkAsync_OwnedInboxWork_ThrowsNotImplementedAsync() {
+  public async Task ClaimWorkAsync_OwnedInboxWork_ReturnsItsStreamAsync() {
     var c = _build();
     var instanceId = (Guid)TrackedGuid.New();
     var streamId = (Guid)TrackedGuid.New();
@@ -220,14 +218,13 @@ public class DapperWorkCoordinatorDeepPathTests : PostgresTestBase {
       "UPDATE wh_inbox_state SET instance_id = @i, lease_expiry = NOW() + INTERVAL '5 minutes' WHERE message_id = @m",
       new { i = instanceId, m = msgId });
 
-    var threw = false;
-    try {
-      await c.ClaimWorkAsync(new ClaimWorkRequest(
-        instanceId, "svc-claim-i", "host-claim-i", 1,
-        MaxStreams: 50, PartitionCount: 100, LeaseSeconds: 300));
-    } catch (NotImplementedException) { threw = true; }
-    await Assert.That(threw).IsTrue()
-      .Because("Dapper ClaimWorkAsync must refuse inbox rows until the Phase C envelope path lands.");
+    var batch = await c.ClaimWorkAsync(new ClaimWorkRequest(
+      instanceId, "svc-claim-i", "host-claim-i", 1,
+      MaxStreams: 50, PartitionCount: 100, LeaseSeconds: 300));
+
+    await Assert.That(batch.InboxStreamIds).IsEquivalentTo([streamId])
+      .Because("a claim re-offers the inbox stream this instance holds (#3399); the drain fetches its rows");
+    await Assert.That(batch.InboxWork).IsEmpty();
   }
 
   // ----- GetStreamEventsAsync ownership-gate variants (migration 059) -----

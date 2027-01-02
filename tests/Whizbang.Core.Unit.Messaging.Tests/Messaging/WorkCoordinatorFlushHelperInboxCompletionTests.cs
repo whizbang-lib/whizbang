@@ -64,7 +64,7 @@ public class WorkCoordinatorFlushHelperInboxCompletionTests {
     OutboxMessages: [], InboxMessages: [], OutboxCompletions: [], InboxCompletions: inboxCompletions,
     OutboxFailures: [], InboxFailures: [],
     LifecycleMessageDeserializer: null, Logger: null, TracingOptions: null, LifecycleMetrics: null,
-    WorkChannelWriter: null, PendingAuditMessages: null, SkipLifecycle: true);
+    NewWorkSignal: null, PendingAuditMessages: null, SkipLifecycle: true);
 
   [Test]
   public async Task ScopePath_InboxCompletions_LandOnTheHandlerCommitChannelAsync() {

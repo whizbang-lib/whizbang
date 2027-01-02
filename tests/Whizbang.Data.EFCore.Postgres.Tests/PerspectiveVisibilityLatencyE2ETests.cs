@@ -176,7 +176,7 @@ public class PerspectiveVisibilityLatencyE2ETests : EFCoreTestBase {
       notificationListener: listener,
       options: Options.Create(new ClaimWorkerOptions { EnableSafetyNetPoll = false }),
       logger: NullLogger<ClaimWorker>.Instance,
-      outboxChannel: new WorkChannelWriter(),
+      newWorkSignal: new NewWorkSignal(),
       inboxChannel: new InboxChannelWriter(),
       perspectiveChannel: harness.ChannelWriter,
       perspectiveDrainChannel: harness.DrainChannel,
@@ -185,6 +185,7 @@ public class PerspectiveVisibilityLatencyE2ETests : EFCoreTestBase {
       signalingGate: sharedConnection,
       pinnedPool: NoOpPinnedConnectionPool.Instance,
       signalBus: NullSignalBus.Instance,
+      publishStrategy: TransportPresentPublishStrategy.Instance,
       busLiveness: doorbellVerdicts);
 
     // Production defaults on purpose (300 ms drain sliding window, 4 drain consumers,
@@ -207,7 +208,6 @@ public class PerspectiveVisibilityLatencyE2ETests : EFCoreTestBase {
       streamLockOptions: Options.Create(new PerspectiveStreamLockOptions()),
       streamAffinityOptions: Options.Create(new PerspectiveStreamAffinityOptions()),
       processedEventCacheObserver: NullProcessedEventCacheObserver.Instance,
-      workChannelWriter: new WorkChannelWriter(),
       rewindOptions: Options.Create(new PerspectiveRewindOptions()),
       perspectiveChannelWriter: harness.ChannelWriter,
       perspectiveCompletionChannel: harness.CompletionCapture,

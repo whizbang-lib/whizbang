@@ -262,4 +262,5 @@ WHIZ900 | active | Whizbang.Generators | Perspective Sync in Inline Receptor
 WHIZ901 | active | Whizbang.Generators | No stream model exists for this model
 WHIZ902 | active | Whizbang.Generators | Receptor reads its own stream through a lens
 WHIZ903 | active | Whizbang.Generators | [AwaitPerspectiveSync] on a command receptor
+WHIZ904 | active | Whizbang.Generators | A receptor's long-running declaration is invalid
 WSAGA004 | legacy | Whizbang.Sagas.Generators | [Saga] type must be partial

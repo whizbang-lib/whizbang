@@ -59,7 +59,7 @@ public class ClaimWorkerSignalCoalescingTests {
         NotifyHealthyPollingIntervalMilliseconds = null
       }),
       logger: NullLogger<ClaimWorker>.Instance,
-      outboxChannel: new WorkChannelWriter(),
+      newWorkSignal: new NewWorkSignal(),
       inboxChannel: new InboxChannelWriter(),
       perspectiveChannel: new PerspectiveChannelWriter(),
       perspectiveDrainChannel: new PerspectiveDrainChannel(),
@@ -67,7 +67,8 @@ public class ClaimWorkerSignalCoalescingTests {
       inboxDrainChannel: new InboxDrainChannel(),
       signalingGate: NullNotifySignalingGate.Instance,
       pinnedPool: NoOpPinnedConnectionPool.Instance,
-      signalBus: NullSignalBus.Instance);
+      signalBus: NullSignalBus.Instance,
+      publishStrategy: TransportPresentPublishStrategy.Instance);
 
     using var cts = new CancellationTokenSource();
     await worker.StartAsync(cts.Token);
@@ -143,7 +144,7 @@ public class ClaimWorkerSignalCoalescingTests {
         FirstCallStarted.TrySetResult();
         await _firstCallRelease.Task.WaitAsync(cancellationToken).ConfigureAwait(false);
       }
-      return new WorkBatch { OutboxWork = [], InboxWork = [], PerspectiveWork = [] };
+      return new WorkBatch { InboxWork = [], PerspectiveWork = [] };
     }
 
     public Task WaitForCallsAsync(int n, TimeSpan timeout) {

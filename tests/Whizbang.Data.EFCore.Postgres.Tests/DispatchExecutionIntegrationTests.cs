@@ -641,7 +641,7 @@ public class DispatchExecutionIntegrationTests : EFCoreTestBase {
       new ScopedWorkCoordinatorStrategy(
         coordinator: sp.GetRequiredService<IWorkCoordinator>(),
         instanceProvider: sp.GetRequiredService<IServiceInstanceProvider>(),
-        workChannelWriter: null,
+        newWorkSignal: null,
         options: new WorkCoordinatorOptions { LeaseSeconds = 30, AbandonStaleInstanceThresholdSeconds = 300, PartitionCount = 4 },
         logger: sp.GetRequiredService<ILogger<ScopedWorkCoordinatorStrategy>>(),
         inboxChannelWriter: new InboxChannelWriter(), detachedWork: new DetachedLifecycleWork()));
