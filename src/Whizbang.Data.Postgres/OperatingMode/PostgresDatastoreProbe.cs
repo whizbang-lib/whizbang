@@ -51,6 +51,9 @@ internal sealed partial class PostgresDatastoreProbe : IDatastoreProbe, IAsyncDi
   /// <remarks>Counted per server and port by every statement the framework runs there, this probe's included.</remarks>
   public long AnswersSeen => _answers?.Seen ?? 0;
 
+  /// <summary>Whether a session is kept for the next probe.</summary>
+  internal bool HoldsASession => _kept is not null;
+
   /// <inheritdoc />
   public async Task ProbeAsync(CancellationToken cancellationToken) {
     await _gate.WaitAsync(cancellationToken).ConfigureAwait(false);

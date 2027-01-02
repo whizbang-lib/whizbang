@@ -172,6 +172,54 @@ public class PostgresDatastoreProbeTests : PostgresTestBase {
   }
 
   /// <summary>
+  /// A host disposes the probe while one may still be running: the monitor stops without waiting for it. Npgsql does not
+  /// allow a connection to be closed while it is used: closed under a statement it can wait for ever (one try in six,
+  /// measured), which hung the host's shutdown, and closed under a login it throws.
+  /// </summary>
+  [Test]
+  [Arguments(true)]
+  [Arguments(false)]
+  public async Task DisposingWhileAProbeRuns_NeitherWaitsForItNorThrowsAsync(bool duringAStatement, CancellationToken cancellationToken) {
+    // Each round meets the probe at another moment; sixty rounds without the hang are one in a hundred thousand if it can happen.
+    for (var round = 0; round < 60; round++) {
+      var probe = _over(ConnectionString);
+      if (duringAStatement) {
+        await probe.ProbeAsync(cancellationToken);
+      }
+      var running = Task.Run(() => probe.ProbeAsync(cancellationToken), CancellationToken.None);
+      Thread.SpinWait(500 * round);
+
+      // A hang guard, far past what closing a connection takes.
+      await Task.Run(() => _disposeAtOnce(probe), CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(20), cancellationToken);
+
+      await running.ContinueWith(static t => _ = t.Exception, CancellationToken.None, TaskContinuationOptions.None, TaskScheduler.Default);
+    }
+  }
+
+  /// <summary>The probe that was running closes its session when it ends, so disposing under it leaves none on the server.</summary>
+  [Test]
+  public async Task AProbeThatOutlivesItsDisposal_ClosesItsSession_AndNoneStartsAfterAsync(CancellationToken cancellationToken) {
+    NpgsqlConnection? handed = null;
+    var opening = new TaskCompletionSource();
+    var proceed = new TaskCompletionSource();
+    var probe = new PostgresDatastoreProbe(() => {
+      opening.SetResult();
+      proceed.Task.GetAwaiter().GetResult();
+      return handed = new NpgsqlConnection(ConnectionString);
+    }, ConnectionLaneNames.Datastore(Guid.NewGuid()), NullLogger.Instance);
+    var running = Task.Run(() => probe.ProbeAsync(cancellationToken), CancellationToken.None);
+    await opening.Task.WaitAsync(cancellationToken);
+
+    await probe.DisposeAsync();
+    proceed.SetResult();
+    await running;
+
+    await Assert.That(handed).IsNotNull();
+    await Assert.That(probe.HoldsASession).IsFalse().Because("the probe that was running closed the session it had opened");
+    await Assert.That(async () => await probe.ProbeAsync(cancellationToken)).Throws<ObjectDisposedException>();
+  }
+
+  /// <summary>
   /// What a server answered is counted for that server alone (a server is a host name and a port), and a connection that
   /// is not open is on none.
   /// </summary>
