@@ -40,10 +40,9 @@ public sealed class RabbitMQDeadLetterUpgradeIntegrationTests {
   private RabbitMQChannelPool? _channelPool;
 
   [Before(Test)]
-  public async Task SetupAsync() {
-    _virtualHost = await SharedRabbitMqContainer.CreateVirtualHostAsync("dead-letter-upgrade");
-    var factory = new ConnectionFactory { Uri = new Uri(_virtualHost.ConnectionString) };
-    _connection = await factory.CreateConnectionAsync();
+  public async Task SetupAsync(CancellationToken cancellationToken) {
+    _virtualHost = await SharedRabbitMqContainer.CreateVirtualHostAsync("dead-letter-upgrade", cancellationToken: cancellationToken);
+    _connection = await RabbitMqTestBroker.ConnectAsync(_virtualHost.ConnectionString, cancellationToken);
     _channelPool = new RabbitMQChannelPool(_connection, maxChannels: 5);
   }
 
@@ -51,7 +50,7 @@ public sealed class RabbitMQDeadLetterUpgradeIntegrationTests {
   public Task CleanupAsync() => RabbitMqTestTeardown.EndAsync(_virtualHost, _connection, _channelPool);
 
   [Test]
-  [Timeout(90000)]
+  [Timeout(RabbitMqTestBroker.TEST_HANG_GUARD_MILLISECONDS)]
   public async Task EmptyQueueFromEarlierVersion_IsRedeclaredWithItsOwnDeadLetterRouteAsync(CancellationToken ct) {
     var (exchange, subscriber, queue, dlq) = _names("upgrade-empty");
     await _declareEarlierVersionTopologyAsync(exchange, queue, dlq, ct);
@@ -59,7 +58,7 @@ public sealed class RabbitMQDeadLetterUpgradeIntegrationTests {
     await using var transport = await _transportAsync(ct);
     var envelope = _envelope();
     var awaiter = new MessageIdAwaiter(envelope.MessageId.ToString());
-    var subscription = await transport.SubscribeAsync(awaiter.Handler, _destination(exchange, subscriber), ct);
+    var subscription = await transport.SubscribeRetryingTimeoutsAsync(awaiter.Handler, _destination(exchange, subscriber), ct);
     try {
       var arguments = await RabbitMqManagementProbe.QueueArgumentsAsync(_virtualHost!, queue, ct);
       await Assert.That(arguments!["x-dead-letter-exchange"]).IsEqualTo($"{exchange}.dlx.direct");
@@ -73,14 +72,14 @@ public sealed class RabbitMQDeadLetterUpgradeIntegrationTests {
 
       // The subscription consumes: the re-declare happened on channels of its own, not on a closed one.
       await transport.PublishAsync(envelope, new TransportDestination(exchange, "#"), cancellationToken: ct);
-      await Assert.That(await awaiter.WaitAsync(TimeSpan.FromSeconds(30), ct)).IsEqualTo(envelope.MessageId.ToString());
+      await Assert.That(await awaiter.WaitAsync(RabbitMqTestBroker.DeliveryHangGuard, ct)).IsEqualTo(envelope.MessageId.ToString());
     } finally {
       subscription.Dispose();
     }
   }
 
   [Test]
-  [Timeout(90000)]
+  [Timeout(RabbitMqTestBroker.TEST_HANG_GUARD_MILLISECONDS)]
   public async Task QueueFromEarlierVersionHoldingMessages_IsRefusedByNameAndKeepsThemAsync(CancellationToken ct) {
     var (exchange, subscriber, queue, dlq) = _names("upgrade-held");
     await _declareEarlierVersionTopologyAsync(exchange, queue, dlq, ct);
@@ -88,7 +87,7 @@ public sealed class RabbitMQDeadLetterUpgradeIntegrationTests {
 
     await using var transport = await _transportAsync(ct);
     var thrown = await Assert.ThrowsAsync<InvalidOperationException>(async () =>
-      await transport.SubscribeAsync((_, _, _) => Task.CompletedTask, _destination(exchange, subscriber), ct));
+      await transport.SubscribeRetryingTimeoutsAsync((_, _, _) => Task.CompletedTask, _destination(exchange, subscriber), ct));
 
     var refusal = thrown!.InnerException!.Message;
     await Assert.That(refusal).Contains($"'{queue}'").And.Contains("1 ready message")
@@ -105,7 +104,7 @@ public sealed class RabbitMQDeadLetterUpgradeIntegrationTests {
   }
 
   [Test]
-  [Timeout(90000)]
+  [Timeout(RabbitMqTestBroker.TEST_HANG_GUARD_MILLISECONDS)]
   public async Task QueueFromEarlierVersionWithAConsumer_IsRefusedByNameAsync(CancellationToken ct) {
     var (exchange, subscriber, queue, dlq) = _names("upgrade-consumed");
     await _declareEarlierVersionTopologyAsync(exchange, queue, dlq, ct);
@@ -117,7 +116,7 @@ public sealed class RabbitMQDeadLetterUpgradeIntegrationTests {
 
       await using var transport = await _transportAsync(ct);
       var thrown = await Assert.ThrowsAsync<InvalidOperationException>(async () =>
-        await transport.SubscribeAsync((_, _, _) => Task.CompletedTask, _destination(exchange, subscriber), ct));
+        await transport.SubscribeRetryingTimeoutsAsync((_, _, _) => Task.CompletedTask, _destination(exchange, subscriber), ct));
 
       await Assert.That(thrown!.InnerException!.Message).Contains($"'{queue}'").And.Contains("1 consumer");
       var arguments = await RabbitMqManagementProbe.QueueArgumentsAsync(_virtualHost!, queue, ct);
@@ -127,7 +126,7 @@ public sealed class RabbitMQDeadLetterUpgradeIntegrationTests {
   }
 
   [Test]
-  [Timeout(90000)]
+  [Timeout(RabbitMqTestBroker.TEST_HANG_GUARD_MILLISECONDS)]
   public async Task EarlierFanout_StaysWhileAnotherServicesDeadLetterQueueIsStillBoundAsync(CancellationToken ct) {
     // A rolling upgrade: this service upgrades while another service on the same exchange is still on the earlier
     // version. The other service's queue dead-letters into the fanout, so the fanout and its binding must stay.
@@ -138,7 +137,7 @@ public sealed class RabbitMQDeadLetterUpgradeIntegrationTests {
     await _declareEarlierVersionTopologyAsync(exchange, otherQueue, otherDlq, ct);
 
     await using var transport = await _transportAsync(ct);
-    var subscription = await transport.SubscribeAsync(
+    var subscription = await transport.SubscribeRetryingTimeoutsAsync(
       (_, _, _) => Task.CompletedTask, _destination(exchange, subscriber), ct);
     try {
       await Assert.That(await RabbitMqManagementProbe.ExchangeTypeAsync(_virtualHost!, $"{exchange}.dlx", ct)).IsEqualTo("fanout")
@@ -154,7 +153,7 @@ public sealed class RabbitMQDeadLetterUpgradeIntegrationTests {
   }
 
   [Test]
-  [Timeout(90000)]
+  [Timeout(RabbitMqTestBroker.TEST_HANG_GUARD_MILLISECONDS)]
   public async Task EmptyQueueWithOtherArgumentsAndNoEarlierFanout_IsRedeclaredAsync(CancellationToken ct) {
     // A queue whose arguments differ for another reason (declared with none), with no earlier fanout on the broker:
     // retiring a fanout that does not exist must not fail the subscribe.
@@ -166,7 +165,7 @@ public sealed class RabbitMQDeadLetterUpgradeIntegrationTests {
     }
 
     await using var transport = await _transportAsync(ct);
-    var subscription = await transport.SubscribeAsync(
+    var subscription = await transport.SubscribeRetryingTimeoutsAsync(
       (_, _, _) => Task.CompletedTask, _destination(exchange, subscriber), ct);
     try {
       var arguments = await RabbitMqManagementProbe.QueueArgumentsAsync(_virtualHost!, queue, ct);

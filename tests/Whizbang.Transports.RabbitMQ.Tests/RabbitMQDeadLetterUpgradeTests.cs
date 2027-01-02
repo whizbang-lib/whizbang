@@ -214,6 +214,29 @@ public class RabbitMQDeadLetterUpgradeTests {
   }
 
   [Test]
+  public async Task Upgrade_ABindThatFailsOnTheFreshChannel_FailsAndReleasesTheFreshChannelAsync() {
+    // #3404: the fresh channel is the helper's until it returns it; a bind that fails after the queue was declared again
+    // must not leave it open, or every retry of the subscribe keeps one.
+    var script = new BrokerScript { RefuseFirstDeclareOf = QUEUE, BindFailure = _closed(Constants.AccessRefused) };
+
+    await Assert.ThrowsAsync<OperationInterruptedException>(async () =>
+      await _declareAsync(script, script.NewChannel()));
+
+    await Assert.That(script.Channels[2].QueueDeclareArgumentsByQueue.ContainsKey(QUEUE)).IsTrue();
+    await Assert.That(script.Channels[2].IsDisposed).IsTrue();
+  }
+
+  [Test]
+  public async Task Declare_ABindThatFailsOnTheCallersChannel_LeavesThatChannelToTheCallerAsync() {
+    var script = new BrokerScript { BindFailure = _closed(Constants.AccessRefused) };
+    var main = script.NewChannel();
+
+    await Assert.ThrowsAsync<OperationInterruptedException>(async () => await _declareAsync(script, main));
+
+    await Assert.That(main.IsDisposed).IsFalse().Because("the caller opened it, and the caller releases it");
+  }
+
+  [Test]
   public async Task Declare_QueueWithTheSameArguments_StaysOnTheCallersChannelAsync() {
     var script = new BrokerScript();
     var main = script.NewChannel();
@@ -298,6 +321,7 @@ public class RabbitMQDeadLetterUpgradeTests {
     public Exception? DeleteFailure { get; init; }
     public Exception? UnbindFailure { get; init; }
     public Exception? ExchangeDeleteFailure { get; init; }
+    public Exception? BindFailure { get; init; }
 
     public ScriptedChannel NewChannel() {
       var channel = new ScriptedChannel(this);
@@ -336,6 +360,15 @@ public class RabbitMQDeadLetterUpgradeTests {
         throw failure;
       }
       return QueueDeclareAsync(queue, durable, exclusive, autoDelete, arguments, passive, noWait, cancellationToken);
+    }
+
+    public override Task QueueBindAsync(string queue, string exchange, string routingKey,
+        IDictionary<string, object?>? arguments = null, bool noWait = false, CancellationToken cancellationToken = default) {
+      // The queue's own bindings fail; its dead-letter queue, bound before the queue is declared, is left to bind.
+      if (script.BindFailure is not null && queue == QUEUE) {
+        throw script.BindFailure;
+      }
+      return base.QueueBindAsync(queue, exchange, routingKey, arguments, noWait, cancellationToken);
     }
 
     Task<QueueDeclareOk> IChannel.QueueDeclarePassiveAsync(string queue, CancellationToken cancellationToken) =>

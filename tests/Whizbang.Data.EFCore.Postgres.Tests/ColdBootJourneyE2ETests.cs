@@ -20,6 +20,7 @@ using Whizbang.Core.Startup;
 using Whizbang.Core.ValueObjects;
 using Whizbang.Core.Workers;
 using Whizbang.Data.EFCore.Postgres.Tests.Generated;
+using Whizbang.Data.EFCore.Postgres.Tests.StartupParity;
 using Whizbang.Testing.Containers;
 
 namespace Whizbang.Data.EFCore.Postgres.Tests;
@@ -35,6 +36,11 @@ namespace Whizbang.Data.EFCore.Postgres.Tests;
 /// releases is owned by <c>ReadModelsReadyDriverTests</c> (schema gate + perspective startup scan);
 /// this journey drives that moment explicitly and asserts everything downstream of it.
 /// </summary>
+/// <remarks>
+/// Each journey runs the real, full migration on a database nobody has migrated, the same work as a startup parity
+/// scenario, and is bounded by the same hang guard (<see cref="StartupParityHangGuard"/>): beside other shards' load a
+/// full schema start took more than the two minutes the journeys were once given (#3463).
+/// </remarks>
 /// <code-under-test>src/Whizbang.Core/Dispatcher.cs</code-under-test>
 /// <code-under-test>src/Whizbang.Core/RunControl/LifecyclePhaseWorker.cs</code-under-test>
 /// <code-under-test>src/Whizbang.Core/RunControl/LifecyclePhase.cs</code-under-test>
@@ -195,7 +201,7 @@ public class ColdBootJourneyE2ETests {
   }
 
   [Test]
-  [Timeout(120000)]
+  [Timeout(StartupParityHangGuard.MILLISECONDS)]
   public async Task ColdBoot_DispatchWaitsForMigrateAndReadsRefuse_ThenTheLadderOpensInOrderAsync(CancellationToken cancellationToken) {
     var pod = new Pod();
     var schemaGate = new SchemaReadyGate();
@@ -285,7 +291,7 @@ public class ColdBootJourneyE2ETests {
   }
 
   [Test]
-  [Timeout(120000)]
+  [Timeout(StartupParityHangGuard.MILLISECONDS)]
   public async Task ColdBoot_TwoPods_RealInitializersRace_BothPipelinesReachReadyAsync(CancellationToken cancellationToken) {
     // Two pods, each its own pipeline (real Assess over the real ledger, real Migrate over its own
     // gate), racing the REAL generated initializer against one cold database — the in-database

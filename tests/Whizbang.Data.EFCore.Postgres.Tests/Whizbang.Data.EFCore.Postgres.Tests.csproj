@@ -136,6 +136,7 @@
     <!-- #3126: the one way a test waits for a notification, which ends even when Npgsql loses the cancel, shared with the
          Dapper tests. -->
     <Compile Include="../Whizbang.Data.Dapper.Postgres.Tests/PgNotificationWait.cs" Link="Shared/Notifications/PgNotificationWait.cs" />
+    <Compile Include="../Whizbang.Data.Dapper.Postgres.Tests/PostgresWaitReport.cs" Link="Shared/Diagnostics/PostgresWaitReport.cs" />
     <Compile Include="../Whizbang.Data.Dapper.Postgres.Tests/NpgsqlWaitGuardTests.cs" Link="Shared/Notifications/NpgsqlWaitGuardTests.cs" />
     <!-- #3344: the watched maintenance lane and the dispatcher double, shared with the worker unit tests: a request that
          waits for a slot its own tick holds fails at once. -->
