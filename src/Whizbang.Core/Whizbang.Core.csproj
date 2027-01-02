@@ -132,7 +132,6 @@ internal static class WhizbangVersionInfo
     <!-- #2503: the archive object format (ArchiveChunk), written by the driver's archive coordinator and read back by its tests. -->
     <InternalsVisibleTo Include="Whizbang.Data.Postgres" />
     <InternalsVisibleTo Include="Whizbang.Data.Dapper.Postgres.Tests" />
-    <InternalsVisibleTo Include="Whizbang.Data.EFCore.Postgres.Tests" />
     <InternalsVisibleTo Include="Whizbang.Storage.AzureBlob.Integration.Tests" />
     <InternalsVisibleTo Include="Whizbang.Archive.AzureBlob.Integration.Tests" />
     <InternalsVisibleTo Include="Whizbang.Benchmarks" />

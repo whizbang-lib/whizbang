@@ -275,7 +275,7 @@ public class LostDoorbellIntegrationTests : EFCoreTestBase {
     private readonly Channel<(WorkBatch Batch, DateTimeOffset At)> _batches = Channel.CreateUnbounded<(WorkBatch, DateTimeOffset)>();
     private readonly CountingCoordinator _coordinator;
     private readonly FailureLog _log = new();
-    private int? _pause;
+    private TimeSpan? _pause;
 
     public Host(Func<WorkCoordinationDbContext> createContext, Guid instanceId) {
       InstanceId = instanceId;
@@ -301,8 +301,6 @@ public class LostDoorbellIntegrationTests : EFCoreTestBase {
         signalBus: new SignalBus([], []),
         timeProvider: _clock);
       _worker.OnBatchClaimed += batch => _batches.Writer.TryWrite((batch, _clock.GetUtcNow()));
-      _worker.SpacingNapStarted += _clock.Announce;
-      _worker.WakeWaitStarted += _clock.Announce;
     }
 
     public Guid InstanceId { get; }
@@ -317,9 +315,9 @@ public class LostDoorbellIntegrationTests : EFCoreTestBase {
     /// <summary>Moves time to the end of the pause the loop is in, or is about to start.</summary>
     public async Task EndPauseAsync() {
       await AtTheStartOfAPauseAsync();
-      var milliseconds = _pause!.Value;
+      var pause = _pause!.Value;
       _pause = null;
-      _clock.Advance(TimeSpan.FromMilliseconds(milliseconds));
+      _clock.Advance(pause);
     }
 
     /// <summary>Runs the loop until a claim finds work; returns it and how long that took on the loop's clock.</summary>
@@ -358,21 +356,16 @@ public class LostDoorbellIntegrationTests : EFCoreTestBase {
   }
 
   /// <summary>
-  /// A fake clock that says when the loop has armed the timer of the pause it announced. The loop announces a pause just
-  /// before it arms the timer, and time moved in between would be lost to that pause.
+  /// A fake clock that reports each pause of the loop, once its timer is armed: nothing else keeps time on this clock, and
+  /// time moved before the timer is armed would be lost to the pause.
   /// </summary>
   private sealed class PauseClock : FakeTimeProvider {
-    private int? _announced;
-
-    public Channel<int> Pauses { get; } = Channel.CreateUnbounded<int>();
-
-    public void Announce(int milliseconds) => _announced = milliseconds;
+    public Channel<TimeSpan> Pauses { get; } = Channel.CreateUnbounded<TimeSpan>();
 
     public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period) {
       var timer = base.CreateTimer(callback, state, dueTime, period);
-      if (period == Timeout.InfiniteTimeSpan && _announced is { } pause) {
-        _announced = null;
-        Pauses.Writer.TryWrite(pause);
+      if (period == Timeout.InfiniteTimeSpan && dueTime > TimeSpan.Zero) {
+        Pauses.Writer.TryWrite(dueTime);
       }
       return timer;
     }
