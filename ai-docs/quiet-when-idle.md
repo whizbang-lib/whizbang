@@ -32,23 +32,20 @@ If a change seems to need one of them gone, raise it first. Do not work around i
 
 ## How a saved message is noticed
 
-There are four layers. Each covers the failures of the one above it.
+There are three layers. Each covers the failures of the one above it.
 
 | Layer | When it acts | What it covers |
 |---|---|---|
 | Doorbell | At once, after the commit | The normal case |
 | Drain linger | About every 500 ms for 8 s after work is found | Doorbells held back under a flood (at most 7 s) |
-| The one-second question | Every second while calm | A doorbell that was lost |
-| Safety-net claim | 5 to 10 s, and up to about 20 s from the last empty claim | The question itself being wrong |
+| The one-second claim | Within a second of the last claim, while calm and while re-offering held work | A doorbell that was lost |
 
 ```text
 message saved -> doorbell -> claim -> linger: claim about every 0.5 s for 8 s
                     |                         |
                   lost?                       v
-                    |              calm: "is anything waiting for me?" every second
+                    |              calm: claim again within one second
                     +------------------------>|
-                                              v
-                                    yes: claim at once
 ```
 
 **Why doorbells are held back at all.** Every `NOTIFY` commit takes one database-wide lock. Under a flood the rings
@@ -58,10 +55,30 @@ themselves became the bottleneck, so the store rings less and the worker, alread
 (migration 146). Or the listening connection can drop, which its 30-second keepalive notices late. The work is committed
 in both cases. It is late, not lost.
 
-**Why the question is asked every second and not less often when idle.** The pull sources used to back off to 60 s,
-because three separate queries at a short interval cost a busy server over a hundred transactions a second. The cost was
-in the number of queries, so there is now one for all three kinds of work, and it does not back off. Do not bring the
-idle backoff back to save load: make the question cheaper instead.
+**Why the claim itself runs every second, and not a cheaper question.** A separate "is anything waiting for me?"
+query was built and measured first. It cost the same as a claim that finds nothing (about 1 ms, no writes, no row locks),
+it had to copy the claim's rules exactly for ever, and it got one wrong in 1,500 random states. In most of the states where
+a claim is expensive it could not decide, so it paid for the claim as well. The claim is the authority: it cannot answer
+no while work waits.
+
+**What it costs.** About 1 ms a second for an idle instance. A calm instance beside another instance's import pays about
+50 ms a second, which made the database about 15% busier in a four-instance test, with no visible change in throughput.
+That is the price of rule 1, and it was accepted. To lower it, make the claim cheaper: do not bring back the idle
+backoff. (It was 5 s, then 10 s, for exactly this cost, in a time when a claim was priced by the backlog.)
+
+**Failures have their own backoff** (1, 2, 4, 8, then 10 s), so a failing database is not tried every second. **The stall
+warning is measured in time**, not in claims, so a faster cadence did not change what it means.
+
+**A find with no doorbell is not an outage by itself.** Work that came due rings nothing. Three finds without a doorbell
+make the bus test its wire at once, and only a failed test reports NOTIFY as down.
+
+**Without ownership by map** the guarantee is weaker: behind another instance's deep backlog of unowned outbox rows, a
+claim at the loop's smallest window does not reach this instance's row (#3525). It is the fallback mode, and the limit is
+older than this design.
+
+**`EnableSafetyNetPoll = false` gives up the one-second guarantee** while NOTIFY is healthy. **A host that sets
+`NotifyHealthyPollingIntervalMilliseconds` itself keeps its value**: a deployment that pinned 5000 stays at five seconds
+until the setting is removed.
 
 ## When a checkpoint goes out
 
@@ -137,6 +154,8 @@ stood, so raising it could hide a real gap. It heals with one more rebuild.
 
 | Idea | Why not |
 |---|---|
+| A separate cheap question every second, with a claim only on yes or "don't know" | Same idle cost as a claim, a second copy of the claim's rules to keep right, and one wrong no in 1,500 random states. |
+| Spacing out the claims that follow a "don't know" (at once, then after 2, then every 4) | Up to 4 s for inbox commands and interactive rows, the most urgent work, to save about one claim a second. |
 | One follow-up check after a find instead of the linger | A store that began earlier can have its doorbell held back and commit after that check. The message then waits for the safety net. |
 | Linger only when the store reports a flood | The saving was about 1% of a server, and a doorbell lost in calm traffic would have waited 5 to 10 s. Rejected by the owner: delivery is critical. |
 | Rely on the 5 to 10 s safety net when calm | The same wait, for the same reason. |
@@ -161,6 +180,8 @@ stood, so raising it could hide a real gap. It heals with one more rebuild.
 | Setting | Default | Constraint |
 |---|---|---|
 | `Whizbang:Workers:Claim:NotifyDrainLingerSeconds` | 8 | Must stay above `notify_debounce_seconds` |
+| `Whizbang:Workers:Claim:NotifyHealthyPollingIntervalMilliseconds` | 1000 | The longest an instance goes without claiming; at least 250 |
+| `Whizbang:Workers:Claim:RepeatStallWarningSeconds` | 75 | How long the same work is re-offered before the stall warning |
 | `notify_debounce_seconds` (`wh_settings`) | 7 | Must stay below the linger |
 | `Whizbang:StreamIntegrity:CheckpointIntervalSeconds` | 60 | Also how long a consumer waits between two looks at an open gap |
 | `Whizbang:StreamIntegrity:CheckpointHeartbeatMinutes` | 15 | How long an idle origin stays silent |
