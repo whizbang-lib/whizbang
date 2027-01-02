@@ -54,6 +54,21 @@ public class MessageContractRemovalTests {
     await Assert.That(_run([2, 3], 3, removed: 2)).IsEqualTo("RemovedButThere Shop.Cart 2: Carts are \"baskets\" now");
   }
 
+  [Test]
+  public async Task ARemoval_CountsOnlyUpToItsVersion_AndOnlyForItsOwnMessageAsync() {
+    await Assert.That(_run([3], 3, removed: 2)).IsEqualTo("").Because("version 3 was locked after the removal, and has its class");
+    await Assert.That(_run([0], 2, removed: 2)).IsEqualTo("VersionSkipped Shop.Cart 0: 3").Because("a version below 1 is none the removal could mean");
+
+    var self = new ContractAnchor("Shop.Cart", null, []);
+    MessageContractLock[] locks = [new("Shop.Cart", 1, "Shop.Cart", null, [], _shape)];
+    MessageContractRemoval[] another = [new("Shop.Order", 1, "Orders moved")];
+    string run(params IdentifiedContract[] types) => string.Join("; ",
+      MessageContractCheck.Run(types, locks, requireReason: true, another).Select(static f => $"{f.Kind} {f.Message} {f.Version}: {f.Detail}"));
+
+    await Assert.That(run()).IsEqualTo("VersionGone Shop.Cart 1: Shop.Cart").Because("the removal is of another message");
+    await Assert.That(run(new IdentifiedContract("Shop.Cart", new DeclaredContract(self, null, self, 1, ["r"], _shape)))).IsEqualTo("");
+  }
+
   private static string _run(int[] types, int locked, int removed) {
     var self = new ContractAnchor("Shop.Cart", null, []);
     return string.Join("; ", MessageContractCheck.Run(

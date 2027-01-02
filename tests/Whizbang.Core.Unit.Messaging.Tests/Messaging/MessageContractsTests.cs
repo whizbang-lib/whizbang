@@ -6,6 +6,7 @@ using TUnit.Assertions.Extensions;
 using TUnit.Core;
 using Whizbang.Core.Attributes;
 using Whizbang.Core.Messaging;
+using Whizbang.Core.Observability;
 
 namespace Whizbang.Core.Tests.Messaging;
 
@@ -85,6 +86,56 @@ public class MessageContractsTests {
     await Assert.That(() => table.Register(typeof(First), 0)).Throws<ArgumentOutOfRangeException>();
     await Assert.That(() => table.RegisterKey(typeof(First), " ")).Throws<ArgumentException>();
     await Assert.That(() => table.TypesOf(null!)).Throws<ArgumentNullException>();
+  }
+
+  private sealed class Shipment : Whizbang.Core.Minting.CompositeEventBase;
+
+  /// <summary>
+  /// #3372: a composite written with its children says each child's version beside its own, by ordinal, and nothing more than
+  /// its own when no child has anything to say.
+  /// </summary>
+  [Test]
+  public async Task ACompositesStamp_CarriesEachChildsByOrdinal_BesideItsOwnAsync() {
+    var table = new MessageContracts();
+    table.Register(typeof(OrderNamed), 2, "orders/named");
+    var named = new MessageContractStamp { Key = "orders/named", Version = 2 };
+    var id = Guid.CreateVersion7();
+    var shipment = new Shipment { Inner = [new ParcelSent(id, "1 Main St"), null!, new OrderNamed(id)] };
+
+    await Assert.That(table.StampOf((object?)null)).IsNull();
+    await Assert.That(table.StampOf(new OrderNamed(id))).IsEqualTo(named);
+    await Assert.That(table.StampOf(new Shipment())).IsNull();
+    await Assert.That(table.StampOf(new Shipment { Inner = [new ParcelSent(id, "1 Main St"), null!] })).IsNull()
+      .Because("nothing is said of any child, nor of the composite");
+
+    var ofAnUnversionedComposite = table.StampOf(shipment);
+    await Assert.That(ofAnUnversionedComposite?.Key).IsNull();
+    await Assert.That(ofAnUnversionedComposite?.Version).IsEqualTo(1).Because("a composite that says nothing of itself is at its first version");
+    await Assert.That(ofAnUnversionedComposite!.Inner!.Count).IsEqualTo(3);
+    await Assert.That(ofAnUnversionedComposite.Inner[0]).IsNull();
+    await Assert.That(ofAnUnversionedComposite.Inner[1]).IsNull().Because("a child that is missing has nothing said of it, and keeps its place");
+    await Assert.That(ofAnUnversionedComposite.Inner[2]).IsEqualTo(named);
+
+    table.Register(typeof(Shipment), 4, "shipments");
+    var ofAVersionedComposite = table.StampOf(shipment);
+    await Assert.That(ofAVersionedComposite?.Key).IsEqualTo("shipments");
+    await Assert.That(ofAVersionedComposite?.Version).IsEqualTo(4);
+    await Assert.That(ofAVersionedComposite!.Inner![2]).IsEqualTo(named);
+  }
+
+  /// <summary>#3375: a message is a later one only when it says a version past this build's. One that says nothing is not.</summary>
+  [Test]
+  public async Task AMessageIsLaterThanThisBuilds_OnlyWhenItSaysAVersionPastItAsync() {
+    var table = new MessageContracts();
+    table.Register(typeof(First), 3);
+
+    await Assert.That(table.IsLaterThanThisBuilds(typeof(First), new MessageContractStamp { Version = 4 })).IsTrue();
+    await Assert.That(table.IsLaterThanThisBuilds(typeof(First), new MessageContractStamp { Version = 3 })).IsFalse();
+    await Assert.That(table.IsLaterThanThisBuilds(typeof(First), null)).IsFalse().Because("a version that isn't known isn't taken for a later one");
+    await Assert.That(table.IsLaterThanThisBuilds(typeof(Second), new MessageContractStamp { Version = 2 })).IsTrue()
+      .Because("a type nothing was declared for is at version 1");
+    await Assert.That(table.IsLaterThanThisBuilds(typeof(Second), new MessageContractStamp { Version = 1 })).IsFalse();
+    await Assert.That(table.IsLaterThanThisBuilds(typeof(Second), null)).IsFalse();
   }
 
   private sealed class Catalog(params Type[] messages) : IMessageTypeCatalog {

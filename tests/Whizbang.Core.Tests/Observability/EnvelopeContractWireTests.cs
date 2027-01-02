@@ -134,6 +134,16 @@ public class EnvelopeContractWireTests {
     await Assert.That(MessageContractStamp.In(JsonElement.Parse("[]"))).IsNull();
   }
 
+  /// <summary>A reader that has the metadata only as text gets the same stamp, and none from text that is no JSON.</summary>
+  [Test]
+  public async Task StoredMetadataAsText_GivesTheStamp_AndNoneWhenTheTextIsNoJsonAsync() {
+    await Assert.That(MessageContractStamp.InText("""{ "cv": { "k": "a", "v": 3 } }""")).IsEqualTo(new MessageContractStamp { Key = "a", Version = 3 });
+    await Assert.That(MessageContractStamp.InText("""{ "cv": { "k": "a", "v": 3 }""")).IsNull()
+      .Because("text cut short is no JSON, and whoever reads the metadata for itself is the one to say so");
+    await Assert.That(MessageContractStamp.InText("""{ "other": { "v": 3 } }""")).IsNull();
+    await Assert.That(MessageContractStamp.InText(null)).IsNull();
+  }
+
   [Test]
   public async Task WhatALaterVersionAdds_IsPassedOverAsync() {
     var node = JsonNode.Parse(_wireOf(_serialized(new ContractWireSecond(_order, "n")).JsonEnvelope))!;

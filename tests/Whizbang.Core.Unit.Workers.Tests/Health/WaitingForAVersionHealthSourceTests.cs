@@ -51,6 +51,21 @@ public class WaitingForAVersionHealthSourceTests {
       + $"{oldest.UtcDateTime:u}. They are handled when a build of this service that has the version starts"));
   }
 
+  /// <summary>
+  /// Given no clock, it reads the system's. Whatever that says, it is past 1970 and before the last instant there is, so both
+  /// answers are the same on every run.
+  /// </summary>
+  [Test]
+  public async Task WithoutAClockOfItsOwn_ItReadsTheSystemsAsync() {
+    var options = Options.Create(new DeadLetterRecoveryOptions { WaitingForAVersionWarningMinutes = 1 });
+    ValueTask<ComponentHealth> reportAsync(DateTimeOffset oldest) => new WaitingForAVersionHealthSource(
+      new WaitingForAVersionState { Waiting = new(1, oldest, "Shop.Orders.OrderPlaced, Shop.Contracts") }, options).ReportAsync(CancellationToken.None);
+
+    await Assert.That((await reportAsync(DateTimeOffset.UnixEpoch)).State).IsEqualTo(ComponentState.Degraded);
+    await Assert.That((await reportAsync(DateTimeOffset.MaxValue)).State).IsEqualTo(ComponentState.Operational)
+      .Because("nothing has waited since a time that is yet to come");
+  }
+
   [Test]
   public async Task TheWorkerPipeline_ReportsWhatTheRecoveryWorkerFindsAsync() {
     var services = new ServiceCollection();

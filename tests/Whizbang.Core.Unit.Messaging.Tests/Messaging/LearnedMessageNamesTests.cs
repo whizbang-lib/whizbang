@@ -87,6 +87,19 @@ public class LearnedMessageNamesTests {
     await Assert.That(StoredTypeResolver.TryResolve(name, out _)).IsFalse();
   }
 
+  /// <summary>A message with a key of its own is that key's, and not its type name's: a sender that says the name says another message.</summary>
+  [Test]
+  public async Task ATypesOwnName_IsNotTheKeyOfAMessageThatHasOneAsync() {
+    var name = _newName();
+
+    await Assert.That(LearnedMessageNames.Registered.Learn(name, _key(TypeNameFormatter.GetFullName(_lost)))).IsFalse();
+
+    await Assert.That(StoredTypeResolver.TryResolve(name, out _)).IsFalse();
+    await Assert.That(LearnedMessageNames.IsAnothersName(_sent, _key(TypeNameFormatter.GetFullName(_lost)))).IsFalse()
+      .Because("no message here has that key, so nothing says whose name it is");
+    await Assert.That(LearnedMessageNames.Registered.Learn(name, _key(LOST_KEY))).IsTrue().Because("under its key it is learned");
+  }
+
   /// <summary>What a name already means is this build's to say, not a sender's.</summary>
   [Test]
   public async Task AKnownName_KeepsItsTypeAsync() {

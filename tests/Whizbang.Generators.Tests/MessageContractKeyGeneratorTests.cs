@@ -57,6 +57,18 @@ public class MessageContractKeyGeneratorTests {
 
   [Test]
   [RequiresAssemblyFiles]
+  public async Task AFileTheBuildCanNotRead_IsPassedOver_AndTheOthersStillCountAsync() {
+    const string key = """[assembly: global::System.Reflection.AssemblyMetadata("Whizbang.MessageContract", "Shop.Basket=Shop.Cart")]""";
+    (string, string?) unreadLedger = ("/repo/Other/.whizbang/pinned-type-ledger.json", null);
+    (string, string?) unreadLock = ("/repo/.whizbang/contracts/Shop.Pay/v1.json", null);
+
+    await Assert.That(_generated(unreadLedger, _cartLock)).IsEqualTo("").Because("nothing says which type the lock's message is now");
+    await Assert.That(_generated(_ledger("Shop.Basket", "Shop.Cart"), unreadLock)).IsEqualTo("").Because("a lock without text names no message");
+    await Assert.That(_generated(unreadLedger, _ledger("Shop.Basket", "Shop.Cart"), unreadLock, _cartLock)).Contains(key);
+  }
+
+  [Test]
+  [RequiresAssemblyFiles]
   public async Task AVersionInAnotherProject_IsAVersionOfTheMessageItWasLockedAsAsync() {
     var contracts = GeneratorTestHelper.RunGeneratorsWithFullReferences(
       [new MessageContractKeyGenerator()],

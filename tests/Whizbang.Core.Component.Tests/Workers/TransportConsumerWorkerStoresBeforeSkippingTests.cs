@@ -409,6 +409,27 @@ namespace Whizbang.Core.Tests.Workers {
       await Assert.That(custody.EnvelopeJson).Contains(swapped.MessageId.Value.ToString());
     }
 
+    /// <summary>A message refused for its name is a failed inbox message to an operator, counted once under its type.</summary>
+    [Test]
+    public async Task AnEventUnderAnotherMessagesName_IsCountedAsAFailedInboxMessage_AndTheStoredOneIsNotAsync() {
+      MessageContracts.Registered.RegisterKey(typeof(SwappedShipmentEvent), "shipments/swapped");
+      JsonContextRegistry.RegisterTypeName(TypeNameFormatter.Format(typeof(OwnedShipmentEvent)), typeof(OwnedShipmentEvent),
+        JsonContextRegistry.CreateCombinedOptions().TypeInfoResolver!);
+      using var meterFactory = new TestMeterFactory();
+      var metrics = new TransportMetrics(new WhizbangMetrics(meterFactory));
+      using var meter = new MetricAssertionHelper(meterFactory.CreatedMeters[0]);
+      var harness = new Harness(hasAnyConsumer: true, catalog: [typeof(OwnedShipmentEvent)], metrics: metrics);
+      var (swapped, sound) = (_envelope(lastHopService: OTHER_SERVICE), _envelope(lastHopService: OTHER_SERVICE));
+      swapped.Contract = new MessageContractStamp { Key = "shipments/swapped", Version = 1 };
+
+      await harness.DeliverBatchAsync((swapped, _envelopeTypeOf<OwnedShipmentEvent>()), (sound, _envelopeTypeOf<OwnedShipmentEvent>()));
+
+      await Assert.That(harness.Coordinator.DeadLetterImports.Single().MessageId).IsEqualTo(swapped.MessageId.Value);
+      var failed = meter.GetByName("whizbang.transport.inbox.messages_failed").Where(m => m.Value > 0).ToList();
+      await Assert.That(failed.Sum(m => m.Value)).IsEqualTo(1d).Because("the message stored beside it did not fail");
+      await Assert.That(failed.Single().Tags["message_type"]).IsEqualTo(nameof(OwnedShipmentEvent));
+    }
+
     private const string OWNED_MESSAGE = "shipments/owned";
     private sealed record SwappedShipmentEvent;
 

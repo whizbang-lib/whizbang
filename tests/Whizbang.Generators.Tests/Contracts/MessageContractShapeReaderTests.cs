@@ -90,6 +90,19 @@ public class MessageContractShapeReaderTests {
     await Assert.That(shape.Fields.Single(static f => f.Name == "CartId")).IsEqualTo(new ContractField("CartId", "guid", StreamId: true));
   }
 
+  /// <summary>A service's own tag is one of Whizbang's by what it derives from, and is written under the name it has.</summary>
+  [Test]
+  [RequiresAssemblyFiles]
+  public async Task ATagAServiceDerivesFromWhizbangs_IsNotedUnderItsOwnName_AndAListItLeavesOutAsNullAsync() {
+    var shape = _read("""
+        [Carted(Tag = "carts", Properties = null)]
+        public record Cart : IEvent { public Guid CartId { get; init; } }
+        public sealed class Carted : MessageTagAttribute;
+        """);
+
+    await Assert.That(shape.Attributes!.ToArray()).IsEquivalentTo(["TestApp.Carted(Tag = \"carts\", Properties = null)"]);
+  }
+
   [Test]
   [RequiresAssemblyFiles]
   // A1: the message's own members.
@@ -402,6 +415,10 @@ public class MessageContractShapeReaderTests {
   [Arguments("Dictionary<string, int> Items { get; init; } = new(StringComparer.Ordinal);", "new ( StringComparer . Ordinal )")]
   [Arguments("List<int> Items { get; init; } = [1, 2];", "[ 1 , 2 ]")]
   [Arguments("int[] Items { get; init; } = new int[3];", "new int [ 3 ]")]
+  [Arguments("int[] Items { get; init; } = new int[Size()]; private static int Size() => 0;", "new int [ Size ( ) ]")]
+  [Arguments("List<int> Items { get; init; } = new List<int> { 1 };", "new List < int > { 1 }")]
+  [Arguments("List<int> Items { get; init; } = new List<int>(4) { };", "new List < int > ( 4 ) { }")]
+  [Arguments("System.Collections.ArrayList Items { get; init; } = new();", "[]")]
   [Arguments("int Count { get; init; } = 0;", null)]
   [Arguments("bool On { get; init; } = false;", null)]
   [Arguments("char Mark { get; init; } = '\\0';", null)]
@@ -443,6 +460,38 @@ public class MessageContractShapeReaderTests {
     await Assert.That(shape.Fields.Select(static f => f.Type).ToArray())
       .IsEquivalentTo(["System.Version", "datetimeoffset", "datetime", "json", "object"]);
     await Assert.That(shape.Types.Length).IsEqualTo(0);
+  }
+
+  /// <summary>A type parameter and <c>dynamic</c> are no class to open and no list: each is named as it is written.</summary>
+  [Test]
+  [RequiresAssemblyFiles]
+  public async Task ATypeThatIsNeitherAClassNorAList_IsNamedAsItIsWrittenAsync() {
+    var open = _read("public record Cart<T> : IEvent { public T? Item { get; init; } }", "Cart`1");
+    var loose = _read("public record Cart : IEvent { public dynamic? Anything { get; init; } }");
+
+    await Assert.That(open.Fields.ToArray()).IsEquivalentTo(new ContractField[] { new("Item", "T", Nullable: true) });
+    await Assert.That(loose.Fields.ToArray()).IsEquivalentTo(new ContractField[] { new("Anything", "dynamic", Nullable: true) });
+    await Assert.That(open.Types.Length + loose.Types.Length).IsEqualTo(0);
+  }
+
+  /// <summary>
+  /// A member a version doesn't have must be readable without it. A positional member is, when its parameter has a default,
+  /// and isn't when it has none: nothing else could give it a value.
+  /// </summary>
+  [Test]
+  [RequiresAssemblyFiles]
+  [Arguments("""string Coupon = "none" """, "WHIZ211")]
+  [Arguments("string Coupon", "WHIZ226")]
+  public async Task APositionalMemberMissingFromAVersion_IsReadableOnlyWithADefaultAsync(string parameter, string expected) {
+    var locked = new MessageContractLock("TestApp.Cart", 1, "TestApp.Cart", null, ["Because"], _read("public record Cart : IEvent;")).ToJson();
+
+    var found = (await AnalyzerTestHelper.GetDiagnosticsAsync<Whizbang.Generators.Analyzers.MessageContractAnalyzer>(
+        _source($$"""public record Cart([InVersions(From = 2, Reason = "Coupons")] {{parameter}}) : IEvent;"""),
+        [("/repo/.whizbang/contracts/TestApp.Cart/v1.json", locked)], new() { ["build_property.WhizbangLockContracts"] = "" }))
+      .Where(static d => d.Id.StartsWith("WHIZ", StringComparison.Ordinal)).ToArray();
+
+    await Assert.That(found.Select(static d => d.Id).ToArray()).IsEquivalentTo([expected]);
+    await Assert.That(found[0].GetMessage(System.Globalization.CultureInfo.InvariantCulture)).Contains(expected == "WHIZ226" ? "'Cart.Coupon'" : "version 2 of message 'TestApp.Cart'");
   }
 
   [RequiresAssemblyFiles]

@@ -217,6 +217,51 @@ public class RepresentedMessageReadTests {
     await Assert.That(read($$"""{ "Id": "{{_id}}", "Customer": { "name": "Ann" } }""")).IsTypeOf<CarelesslyDeclared>();
   }
 
+  [Test]
+  public async Task AMessageNothingRepresents_HasNoReadTypeAmongAnyCandidatesAsync() {
+    var candidates = EventTypeMatchingHelper.BuildTypeLookup([typeof(CartForShipping), typeof(AnyCartForShipping)]);
+    var keys = Whizbang.Core.DataProtection.ProtectedPayloadLeases.None;
+    var cart = _json($$"""{ "Id": "{{_id}}", "Customer": "Ann", "Coupon": "TEN" }""");
+
+    var isUnknownFound = RepresentedMessageReader.TryFindReadType(candidates, "Elsewhere.Unknown, Elsewhere", cart, null, _options, keys, out var unknown);
+    var isCartFound = RepresentedMessageReader.TryFindReadType(candidates, STORED_NAME, cart, null, _options, keys, out var found);
+
+    await Assert.That(isUnknownFound).IsFalse();
+    await Assert.That(unknown).IsNull();
+    await Assert.That(isCartFound).IsTrue();
+    await Assert.That(found).IsEqualTo(typeof(CartForShipping));
+  }
+
+  /// <summary>A payload that is JSON's null holds no message: every type refuses it, and it is said why.</summary>
+  [Test]
+  public async Task APayloadThatIsNull_IsRefused_AsOneNoTypeCanHoldAsync() {
+    var refused = await Assert.That(() => RepresentedMessageReader.Read(
+      "Elsewhere.Sales.Sealed, Elsewhere", _json("null"), null, _options, Whizbang.Core.DataProtection.ProtectedPayloadLeases.None))
+      .Throws<MessageRepresentationRefusedException>();
+
+    await Assert.That(refused!.Reasons.ToArray()).IsEquivalentTo(["CarelesslyDeclared (any version) can't hold it: The payload is null."]);
+    await Assert.That(refused.InnerException).IsTypeOf<JsonException>();
+  }
+
+  private sealed class NeverSerialized;
+
+  /// <summary>
+  /// A representing type the JSON contexts don't know is a fault of this build, and not of the message: it is said which type,
+  /// and the message is not counted as one no type can hold.
+  /// </summary>
+  [Test]
+  public async Task ARepresentingTypeWithNoJsonMetadata_FailsNamingTheType_AndRefusesNothingAsync() {
+    const string name = "Elsewhere.Sales.NeverWritten, Elsewhere.Contracts";
+    MessageRepresentations.Registered.Register(new(name, 0, typeof(NeverSerialized), [], []));
+
+    var failed = await Assert.That(() => RepresentedMessageReader.Read(
+      name, _json("{}"), null, _options, Whizbang.Core.DataProtection.ProtectedPayloadLeases.None)).Throws<InvalidOperationException>();
+
+    await Assert.That(failed!.Message)
+      .IsEqualTo($"No JSON metadata is registered for '{TypeNameFormatter.Format(typeof(NeverSerialized))}', which represents a message.");
+    await Assert.That(failed).IsNotTypeOf<MessageRepresentationRefusedException>();
+  }
+
   // The answer for a payload that is JSON already and for one that is text, which have to be the same.
   private static Type? _readType(string payload, params Type[] candidates) {
     var lookup = EventTypeMatchingHelper.BuildTypeLookup(candidates);

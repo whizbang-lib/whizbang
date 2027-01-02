@@ -95,6 +95,37 @@ public class ContractCompatibilityTests {
   }
 
   [Test]
+  public async Task AReaderWithoutVariants_KnowsNoneOfTheSendersAsync() {
+    ContractType one = new("One", "object", [], []);
+    var plain = new MessageContractShape("event", [new("X", "{Shape}")], [new("Shape", "object", [], [])]);
+    var varied = new MessageContractShape("event", [new("X", "{Shape}")], [one, new("Shape", "object", [], [], null, [new("Circle", "{One}")])]);
+
+    await Assert.That(string.Join("; ", ContractCompatibility.Problems(plain, varied))).IsEqualTo("'X' doesn't know 'Circle'");
+    await Assert.That(string.Join("; ", ContractCompatibility.Problems(varied, plain))).IsEqualTo("").Because("a sender without variants sends none");
+  }
+
+  [Test]
+  public async Task ANestedTypeOfAnotherKind_OrWrittenByAnotherConverter_IsAProblemAsync() {
+    static string between(ContractType mine, ContractType theirs) => string.Join("; ", ContractCompatibility.Problems(
+      new("event", [new("X", "{A}")], [mine]), new("event", [new("X", "{B}")], [theirs])));
+
+    // Said once for the type: what is inside two kinds of thing can't be compared.
+    await Assert.That(between(new("A", "enum", [], ["Open=0"]), new("B", "object", [new("Sku", "string", Required: true)], [])))
+      .IsEqualTo("'X' is an enum here, and the message has an object");
+    await Assert.That(between(new("A", "object", [new("Sku", "string", Required: true)], []), new("B", "enum", [], ["Open=0"])))
+      .IsEqualTo("'X' is an object here, and the message has an enum");
+    await Assert.That(between(new("A", "converter", [], [], "Mine.MoneyConverter"), new("B", "converter", [], [], "Sales.MoneyConverter")))
+      .IsEqualTo("'X' is a converter written by Mine.MoneyConverter here, and the message has a converter written by Sales.MoneyConverter");
+    await Assert.That(between(new("A", "converter", [], [], "Shared.MoneyConverter"), new("B", "converter", [], [], "Shared.MoneyConverter"))).IsEqualTo("");
+  }
+
+  [Test]
+  public async Task ATypeWithoutAName_IsComparedLikeAnyOtherAsync() {
+    await Assert.That(_problems([new("X", "")], [new("X", "")])).IsEqualTo("");
+    await Assert.That(_problems([new("X", "")], [new("X", "int")])).IsEqualTo("'X' is  here, and the message has int");
+  }
+
+  [Test]
   public async Task AProtectedMember_HasToStayProtectedTheSameWayAsync() {
     ContractField plain = new("Email", "string");
     ContractField personal = new("Email", "string", Protected: "personal");

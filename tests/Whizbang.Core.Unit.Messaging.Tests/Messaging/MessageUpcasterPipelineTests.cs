@@ -217,6 +217,60 @@ public class MessageUpcasterPipelineTests {
     await Assert.That(pipeline.ExtraInputTypesFor([typeof(OrderV2Event)]).Count).IsEqualTo(0);
   }
 
+  private sealed class Inquiry;
+
+  /// <summary>Only events and commands have upcasters: anything else a service receives is handled as it was sent.</summary>
+  [Test]
+  public async Task ApplyToReceived_ConvertsAnEvent_AndLeavesWhatIsNeitherAnEventNorACommandAsItIsAsync() {
+    var pipeline = new MessageUpcasterPipeline([new V1ToV2Upcaster()]);
+    var inquiry = new Inquiry();
+
+    await Assert.That(pipeline.ApplyToReceived(inquiry, new MessageContractStamp { Version = 2 })).IsSameReferenceAs(inquiry);
+    await Assert.That(pipeline.ApplyToReceived(new OrderV1Event { StreamId = Guid.NewGuid(), Data = "x" }, contract: null)).IsTypeOf<OrderV2Event>();
+  }
+
+  /// <summary>#2837: the receive gate asks what a stored name can become, through as many declared type changes as it takes.</summary>
+  [Test]
+  public async Task TypeNamesMadeFrom_AreWhatTheDeclaredTypeChangesLeadTo_AndNoneWithoutAnyAsync() {
+    var (v1, v2, v3) = (TypeNameFormatter.Format(typeof(OrderV1Event)), TypeNameFormatter.Format(typeof(OrderV2Event)), TypeNameFormatter.Format(typeof(OrderV3Event)));
+    var chain = new MessageUpcasterPipeline([new DeclaringV1ToV2Upcaster(), new DeclaringV2ToV3Upcaster()]);
+
+    await Assert.That(chain.TypeNamesMadeFrom(v1)).IsEquivalentTo([v2, v3]);
+    await Assert.That(chain.TypeNamesMadeFrom(v2)).IsEquivalentTo([v3]);
+    await Assert.That(chain.TypeNamesMadeFrom(v3)).IsEmpty();
+    await Assert.That(new MessageUpcasterPipeline([new V1ToV2Upcaster()]).TypeNamesMadeFrom(v1)).IsEmpty()
+      .Because("an upcaster that declares no type change says nothing of what a name becomes");
+    await Assert.That(new MessageUpcasterPipeline([]).TypeNamesMadeFrom(v1)).IsEmpty();
+  }
+
+  private sealed class Declares(Type source, Type target) : IEventUpcaster {
+    public IReadOnlyList<Type> SourceTypes => [source];
+    public IReadOnlyList<Type> TargetTypes => [target];
+    public bool CanUpcast(IEvent storedEvent) => false;
+    public IEvent Upcast(IEvent storedEvent) => storedEvent;
+  }
+
+  /// <summary>
+  /// What an upcaster reads is subscribed to as handled in the namespace its own type is in, and a type with no namespace is
+  /// in none. A type the service handles for itself is listed once, by its own handler.
+  /// </summary>
+  [Test]
+  public async Task SourcesOfHandled_AreHandledInTheirOwnNamespace_UnlessTheyAreHandledAlreadyAsync() {
+    const string taken = "Whizbang.Core.Tests.Messaging.PaymentTaken";
+    var received = new HandledMessageInfo("Whizbang.Core.Tests.Messaging.PaymentReceived", "payments", Whizbang.Core.Routing.MessageKind.Event);
+    var pipeline = new MessageUpcasterPipeline([
+      new Declares(typeof(PaymentTaken), typeof(PaymentReceived)), new Declares(typeof(GlobalNamespaceCoverageCommand), typeof(PaymentReceived))]);
+
+    var sources = pipeline.SourcesOfHandled([received]).ToList();
+    var whenOneIsHandled = pipeline.SourcesOfHandled([received, received with { MessageTypeName = taken }]).ToList();
+
+    await Assert.That(sources).IsEquivalentTo([
+      received with { MessageTypeName = taken, ContractNamespace = "whizbang.core.tests.messaging" },
+      received with { MessageTypeName = nameof(GlobalNamespaceCoverageCommand), ContractNamespace = "" }]);
+    await Assert.That(whenOneIsHandled).IsEquivalentTo([received with { MessageTypeName = nameof(GlobalNamespaceCoverageCommand), ContractNamespace = "" }]);
+    await Assert.That(pipeline.SourcesOfHandled([])).IsEmpty().Because("nothing here handles what they become");
+  }
+
   // ── test events (each carries [StreamId] to satisfy WHIZ009) ──
 #pragma warning disable WHIZ009
   public record OrderV1Event : IEvent {

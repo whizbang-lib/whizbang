@@ -86,5 +86,26 @@ public class ReaderVersionsTests {
     await Assert.That(directory.MayAReaderBeBehind).IsTrue();
   }
 
+  /// <summary>
+  /// A service that still lists a message under a name it had reads it there. A former name is whatever was stored, and one
+  /// without a namespace is in no namespace a service takes whole.
+  /// </summary>
+  [Test]
+  public async Task AReaderOfAFormerName_IsBehindToo_AndANameWithoutANamespaceIsInNoneAsync() {
+    const string former = "Legacy.Sales.BuyerChanged, Legacy.Contracts";
+    const string bare = "BuyerChanged, Legacy.Contracts";
+    Whizbang.Core.Perspectives.RenamedMessageType[] renamed = [new(Wire<BuyerRenamed>(), [former, bare])];
+
+    await Assert.That(ReaderVersions.IsAnyBehind([Entry("billing", "h", former)], _sent, renamed)).IsTrue();
+    await Assert.That(ReaderVersions.IsAnyBehind([Entry("billing", "h", bare)], _sent, renamed)).IsTrue();
+    await Assert.That(ReaderVersions.IsAnyBehind([Entry("billing", "h", former)], _sent)).IsFalse()
+      .Because("nothing says that name is this message's");
+    await Assert.That(ReaderVersions.IsAnyBehind([Entry("billing", "h", former, KEY + "@3")], _sent, renamed)).IsFalse();
+    await Assert.That(ReaderVersions.IsAnyBehind([Entry("audit", "h") with { Namespaces = ["legacy.sales"] }], _sent, renamed)).IsTrue()
+      .Because("it takes the former name's whole namespace");
+    await Assert.That(ReaderVersions.IsAnyBehind([Entry("audit", "h") with { Namespaces = ["", "legacy.contracts"] }], _sent, renamed)).IsFalse()
+      .Because("the name without a namespace is in none, and the others are in neither of these");
+  }
+
   private static bool _isBehind(params string[] types) => ReaderVersions.IsAnyBehind([Entry("billing", "h", types)], _sent);
 }

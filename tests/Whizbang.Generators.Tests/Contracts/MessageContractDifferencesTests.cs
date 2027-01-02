@@ -54,6 +54,21 @@ public class MessageContractDifferencesTests {
   }
 
   [Test]
+  public async Task AFormerName_IsARenameOnlyOfAMemberThatIsGoneAsync() {
+    static string between(ContractField[] before, ContractField[] after) => string.Join("; ", MessageContractDifferences.Between(
+      new("event", [new("Home", "{Address}")], [new("Address", "object", before, [])]),
+      new("event", [new("Home", "{Address}")], [new("Address", "object", after, [])])));
+    ContractField street = new("Street", "string");
+
+    await Assert.That(between([street], [new("Line", "string", Formerly: "Zip"), street]))
+      .IsEqualTo("added 'Home.Line' (string)").Because("no member was ever called Zip");
+    await Assert.That(between([street], [new("Line", "string", Formerly: "Street"), street]))
+      .IsEqualTo("added 'Home.Line' (string)").Because("Street is still there under its own name");
+    await Assert.That(between([street], [new("Line", "string", Formerly: "Road, Street")]))
+      .IsEqualTo("'Home.Street' is called 'Home.Line' now").Because("the first of its former names that is gone is the one it had");
+  }
+
+  [Test]
   public async Task AChangeInsideANestedType_IsNamedByItsPath_OnceAsync() {
     // The type renames as well, which is no change, and it is recursive.
     var before = new MessageContractShape("event", [new("Home", "{A.Address}"), new("Work", "{A.Address}")],

@@ -148,6 +148,34 @@ public class UpgradeStandDownE2ETests : EFCoreTestBase {
     await Assert.That((await _assessor(new Pod()).AssessAsync(ct)).Verdict).IsEqualTo(StartupVerdict.StandDown);
   }
 
+  /// <summary>
+  /// #3375: beside a newer application with the same message contracts this instance serves the schema as it is. A schema
+  /// that is not current has something to apply, which is the newer instance's to do: this one stands down for it.
+  /// </summary>
+  [Test]
+  [Timeout(60000)]
+  public async Task BesideANewerApplicationWithTheSameMessageContracts_ASchemaThatIsNotCurrent_StandsDownForItAsync(CancellationToken ct) {
+    const string contracts = "the-same-contracts";
+    var newer = await _onlineAsync("999.0.0", "2.0.0", "Running", ct);
+    await using (var ctx = CreateDbContext()) {
+      await new EFCoreWorkCoordinator<WorkCoordinationDbContext>(ctx, JsonContextRegistry.CreateCombinedOptions())
+        .RecordMessageContractsAsync(newer, contracts, ct);
+    }
+    var gate = new StartupGateInput(
+      new VersionSighting("999.0.0", "1.0.0", new Pod().InstanceId) { MessageContracts = contracts },
+      () => new Dictionary<string, string>(), SchemaGateOverrides.None);
+    await using var connection = await _openAsync(ct);
+
+    var current = await PostgresStartupAssessment.AssessAsync(connection, "public", gate, _ => Task.FromResult(true), ct);
+    var pending = await PostgresStartupAssessment.AssessAsync(connection, "public", gate, _ => Task.FromResult(false), ct);
+
+    await Assert.That(current.Verdict).IsEqualTo(StartupVerdict.Current).Because(current.Reason);
+    await Assert.That(pending.Verdict).IsEqualTo(StartupVerdict.StandDown).Because(pending.Reason);
+    await Assert.That(pending.Reason).IsEqualTo(
+      $"instance {newer} is online with application version 2.0.0, newer than this instance's 1.0.0"
+      + "; standing down: never apply anything, hold the data plane, report not-ready-while-alive");
+  }
+
   [Test]
   [Timeout(60000)]
   public async Task ANewerApplicationVersionOnline_StandsAnOlderInstanceDown_NamingTheNewerInstanceAsync(CancellationToken ct) {

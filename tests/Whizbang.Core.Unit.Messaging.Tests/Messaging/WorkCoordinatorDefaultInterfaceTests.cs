@@ -335,6 +335,16 @@ public class WorkCoordinatorDefaultInterfaceTests {
     await Assert.That(await _coordinator.GetConsumedTypeRegistrationsAsync()).IsEmpty();
   }
 
+  /// <summary>A store that keeps no registry of consumed types has none to ask for again, and asking is no failure.</summary>
+  [Test]
+  public async Task RequeueConsumedTypeBackfillAsync_DefaultImplementation_RequeuesNothingAsync() {
+    var requeue = _coordinator.RequeueConsumedTypeBackfillAsync("Legacy.TypeA", DateTimeOffset.UnixEpoch);
+
+    await Assert.That(requeue.IsCompletedSuccessfully).IsTrue().Because("the default has nothing to wait for");
+    await requeue;
+    await Assert.That(await _coordinator.GetConsumedTypeRegistrationsAsync()).IsEmpty();
+  }
+
   [Test]
   public async Task RecordMessageContractsAsync_DefaultImplementation_RecordsNothingAsync() =>
     await Assert.That(await _coordinator.RecordMessageContractsAsync(Guid.NewGuid(), "hash")).IsFalse();

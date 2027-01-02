@@ -309,6 +309,54 @@ public class SubscriptionExpansionWorkerTests {
     await Assert.That(coordinator.Seeds).Count().IsEqualTo(1).Because("the next start finds it asked for since the rename");
   }
 
+  /// <summary>
+  /// The former name is asked for again only when events under it can have been dropped: it was registered before the
+  /// current name, which an earlier release took for a new type. Registered in no known order, or after the current name,
+  /// nothing was dropped under it; and one still waiting to be asked for is asked for anyway.
+  /// </summary>
+  [Test]
+  [Arguments(ConsumedTypeBackfillStatus.Baseline, 0, 30, true)]
+  [Arguments(ConsumedTypeBackfillStatus.Pending, 0, 30, false)]
+  [Arguments(ConsumedTypeBackfillStatus.Baseline, 30, 0, false)]
+  [Arguments(ConsumedTypeBackfillStatus.Baseline, 30, 30, false)]
+  [Arguments(ConsumedTypeBackfillStatus.Baseline, null, 30, false)]
+  [Arguments(ConsumedTypeBackfillStatus.Baseline, 0, null, false)]
+  public async Task AFormerName_IsAskedForAgain_OnlyWhenItWasRegisteredBeforeTheCurrentOne_AndIsNotWaitingAlreadyAsync(
+      ConsumedTypeBackfillStatus formerStatus, int? formerSeenOnDay, int? currentSeenOnDay, bool isAskedForAgain) {
+    var coordinator = new RegistryCoordinator { Clock = _laterRelease.AddDays(1) };
+    coordinator.Registry[FORMER_TYPE] = formerStatus;
+    coordinator.Registry[_expandedType] = ConsumedTypeBackfillStatus.Requested;
+    if (formerSeenOnDay is { } formerDay) {
+      coordinator.FirstSeen[FORMER_TYPE] = _firstRelease.AddDays(formerDay);
+    }
+    if (currentSeenOnDay is { } currentDay) {
+      coordinator.FirstSeen[_expandedType] = _firstRelease.AddDays(currentDay);
+    }
+
+    await _renamedWorker(coordinator).RunOnceAsync(CancellationToken.None);
+
+    await Assert.That(coordinator.Requeued).IsEquivalentTo(isAskedForAgain ? [FORMER_TYPE] : Array.Empty<string>());
+  }
+
+  /// <summary>What is asked for under a new name is a backfill an operator sees on the backfill metric, like any other.</summary>
+  [Test]
+  [NotInParallel("Metrics")]
+  public async Task ARename_WithStreamIntegrityMetrics_CountsTheNameAskedForAsync() {
+    using var factory = new Whizbang.Core.Tests.Observability.TestMeterFactory();
+    var metrics = new StreamIntegrityMetrics(new WhizbangMetrics(factory));
+    using var helper = new Whizbang.Core.Tests.Observability.MetricAssertionHelper(factory.CreatedMeters[0]);
+    var coordinator = new RegistryCoordinator();
+    coordinator.Registry[FORMER_TYPE] = ConsumedTypeBackfillStatus.Baseline;
+    var worker = _buildWorker(coordinator, new CaptureTransport(), new StreamIntegrityOptions { RepairMode = IntegrityRepairMode.AutoRepairCapped },
+      metrics: metrics, catalog: new RenamedCatalog());
+
+    await worker.RunOnceAsync(CancellationToken.None);
+
+    await Assert.That(coordinator.Seeds.Select(s => s.EventType)).IsEquivalentTo([_expandedWireType]);
+    await Assert.That(helper.GetByName("whizbang.stream_integrity.backfills_requested").Sum(m => m.Value)).IsEqualTo(1d)
+      .Because("one name was asked for, and nothing else was pending");
+  }
+
   private const string REPRESENTED_WIRE_TYPE = "Elsewhere.Backfill.OrderTaken, Elsewhere.Contracts";
 
   private sealed record TakenForShipping : IEvent;
@@ -415,7 +463,11 @@ public class SubscriptionExpansionWorkerTests {
     public Dictionary<string, DateTimeOffset> RequestedAt { get; } = [];
     public DateTimeOffset Clock { get; init; } = _firstRelease;
 
+    /// <summary>Each former name the worker asked to have requested again.</summary>
+    public List<string> Requeued { get; } = [];
+
     public Task RequeueConsumedTypeBackfillAsync(string eventType, DateTimeOffset notRequestedSince, CancellationToken cancellationToken = default) {
+      Requeued.Add(eventType);
       if (!RequestedAt.TryGetValue(eventType, out var asked) || asked < notRequestedSince) {
         Registry[eventType] = ConsumedTypeBackfillStatus.Pending;
       }

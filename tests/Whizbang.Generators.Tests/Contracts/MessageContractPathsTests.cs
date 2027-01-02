@@ -66,6 +66,8 @@ public class MessageContractPathsTests {
   [Arguments("/repo/.whizbang/contracts/Shop.Cart/v1.json.orig", false)]
   [Arguments("/repo/.whizbang/contracts/Shop.Cart/v0.json", false)]
   [Arguments("/repo/.whizbang/contracts/Shop.Cart/vNext.json", false)]
+  [Arguments("/repo/.whizbang/contracts/Shop.Cart/v1.5.json", false)]
+  [Arguments("/repo/.whizbang/contracts/Shop.Cart/v-1.json", false)]
   [Arguments("/repo/.whizbang/contracts/v1.json", false)]
   [Arguments("/repo/contracts/Shop.Cart/v1.json", false)]
   [Arguments("/repo/.whizbang/pinned-type-ledger.json", false)]

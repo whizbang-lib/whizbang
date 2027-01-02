@@ -99,6 +99,24 @@ public class MessageContractLockTests {
   }
 
   [Test]
+  public async Task AnEmptyListOfNotesOrVariants_ReadsAsOneWithNothingInIt_AndIsNoChangeAsync() {
+    var text = _locked(["Coupons"], _small).ToJson()
+      .Replace("  \"kind\": \"event\",\n", "  \"kind\": \"event\",\n  \"attributes\": [],\n")
+      .Replace("\"name\": \"Status\", ", "\"name\": \"Status\", \"attributes\": [], ")
+      .Replace("      \"kind\": \"enum\",\n", "      \"kind\": \"enum\",\n      \"variants\": [],\n");
+    await Assert.That(text.Split("\"attributes\": []").Length).IsEqualTo(3);
+    await Assert.That(text).Contains("\"variants\": []");
+
+    var read = MessageContractLock.Parse(text, out var problem);
+
+    await Assert.That(problem).IsEqualTo(ContractLockProblem.None);
+    await Assert.That(read!.Shape.Hash).IsEqualTo(_small.Hash);
+    await Assert.That(read.Shape.Attributes!.Length).IsEqualTo(0);
+    await Assert.That(read.Shape.Fields[1].Attributes!.Length).IsEqualTo(0);
+    await Assert.That(read.Shape.Types[0].Variants!.Length).IsEqualTo(0);
+  }
+
+  [Test]
   public async Task AVariant_IsOneLineWithTheValueItIsStoredWithAsync() {
     await Assert.That(_cart.ToJson()).Contains("""
               "variants": [
@@ -191,6 +209,8 @@ public class MessageContractLockTests {
   [Arguments("  \"kind\": \"event\",\n", "")]
   [Arguments("\"reasons\": [", "\"reason\": [")]
   [Arguments("\"fields\": [\n    {", "\"fields\": [\n    5, {")]
+  [Arguments("\"fields\": [", "\"fields\": {}, \"was\": [")]
+  [Arguments("\"reasons\": [", "\"reasons\": \"Coupons\", \"were\": [")]
   [Arguments("\"required\": true", "\"required\": \"true\"")]
   [Arguments("\"Open=0\"", "null")]
   [Arguments("\"name\": \"CartId\", ", "")]

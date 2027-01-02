@@ -57,4 +57,30 @@ public class MessageEnvelopeBranchCoverageTests {
       .Because("an empty hop list has no first hop to establish a correlation");
     await Assert.That(envelope.GetCausationId()).IsNull();
   }
+
+  /// <summary>
+  /// A dispatch's own hold time is kept whether it is the first thing the dispatch set for its message or not, and clearing
+  /// it leaves what else was set.
+  /// </summary>
+  [Test]
+  public async Task SequenceHoldTimeOverride_IsKeptAlone_AndBesideAnotherOverrideAsync() {
+    var alone = _envelope([]);
+    alone.SequenceHoldTimeOverride = null;
+    await Assert.That(alone.SequenceHoldTimeOverride).IsNull().Because("nothing was set, and clearing nothing sets nothing");
+
+    alone.SequenceHoldTimeOverride = TimeSpan.FromSeconds(30);
+    await Assert.That(alone.SequenceHoldTimeOverride).IsEqualTo(TimeSpan.FromSeconds(30));
+    await Assert.That(alone.PayloadLimitOverride).IsNull();
+    await Assert.That(alone.SequenceIntegrityOverride).IsNull();
+
+    var beside = _envelope([]);
+    beside.PayloadLimitOverride = 1024;
+    beside.SequenceHoldTimeOverride = TimeSpan.FromMinutes(2);
+    await Assert.That(beside.SequenceHoldTimeOverride).IsEqualTo(TimeSpan.FromMinutes(2));
+    await Assert.That(beside.PayloadLimitOverride).IsEqualTo(1024L);
+
+    beside.SequenceHoldTimeOverride = null;
+    await Assert.That(beside.SequenceHoldTimeOverride).IsNull();
+    await Assert.That(beside.PayloadLimitOverride).IsEqualTo(1024L).Because("clearing one leaves the other");
+  }
 }

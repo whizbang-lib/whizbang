@@ -196,6 +196,16 @@ public class RepresentsMessageAnalyzerTests {
 
   [Test]
   [RequiresAssemblyFiles]
+  public async Task ASendersLockWithoutText_IsAnEmptyOne_AndAnErrorAsync() {
+    const string path = "/repo/.whizbang/represented/Sales.Cart/v1.json";
+    var found = await _runAsync("[RepresentsMessage(\"Sales.Cart, Sales\")] public record Mine : IEvent;", (path, null));
+
+    await Assert.That(_ids(found)).IsEqualTo("WHIZ215");
+    await Assert.That(found[0].GetMessage(CultureInfo.InvariantCulture)).Contains(path).And.Contains("it is empty. Restore it from Git.");
+  }
+
+  [Test]
+  [RequiresAssemblyFiles]
   public async Task ARepresentation_NeedsNoPinnedIdAsync() {
     await Assert.That((await AnalyzerTestHelper.GetDiagnosticsAsync<PinnedIdAnalyzer>(_source($$"""[RepresentsMessage("Sales.CartCreated, Sales")] {{CART}}""")))
       .Where(static d => d.Id == "WHIZ110").ToArray()).IsEmpty();

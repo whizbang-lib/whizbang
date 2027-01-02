@@ -69,5 +69,35 @@ public sealed class DapperEventStoreTests : EventStoreContractTests {
   [Skip("SQLite is single-writer; concurrent appends deadlock on shared in-memory connection")]
   public override Task AppendAsync_ConcurrentAppends_ShouldBeThreadSafeAsync() => Task.CompletedTask;
 
+  /// <summary>
+  /// #2801: an anchor the stream does not hold has no place in it, so the read falls back to the events whose id is after
+  /// the anchor's, still in the order the stream was written in.
+  /// </summary>
+  [Test]
+  public async Task ReadAsync_ByAnEventIdTheStreamDoesNotHold_ReadsTheEventsAfterThatId_InStreamOrderAsync() {
+    var eventStore = await CreateEventStoreAsync();
+    var streamId = Guid.CreateVersion7();
+    static Guid id(int last) => Guid.Parse($"00000000-0000-7000-8000-00000000000{last}");
+    foreach (var written in new[] { 1, 4, 3 }) {
+      await eventStore.AppendAsync(streamId, new Whizbang.Core.Observability.MessageEnvelope<TestEvent> {
+        MessageId = Whizbang.Core.ValueObjects.MessageId.From(id(written)),
+        Payload = new TestEvent { StreamId = streamId, Payload = $"event-{written}" },
+        Hops = [],
+        DispatchContext = new Whizbang.Core.Observability.MessageDispatchContext {
+          Mode = Whizbang.Core.Dispatch.DispatchModes.Local,
+          Source = MessageSource.Local
+        }
+      });
+    }
+
+    var afterAnIdNotHeld = new List<Guid>();
+    await foreach (var evt in eventStore.ReadAsync<TestEvent>(streamId, fromEventId: id(2))) {
+      afterAnIdNotHeld.Add(evt.MessageId.Value);
+    }
+
+    await Assert.That(string.Join(",", afterAnIdNotHeld)).IsEqualTo(string.Join(",", new[] { id(4), id(3) }))
+      .Because("the first event's id is before the anchor's; the other two are after it, and keep the order they were written in");
+  }
+
   private sealed class TestFixture : DapperTestBase;
 }

@@ -106,6 +106,52 @@ public class MessageContractAnalyzerTests {
 
   [Test]
   [RequiresAssemblyFiles]
+  public async Task ALockFileWithoutText_IsAnEmptyOneAsync() {
+    const string path = "/repo/.whizbang/contracts/TestApp.Cart/v1.json";
+    var found = await _runAsync(CART_CHANGED, (path, null));
+
+    await Assert.That(_ids(found)).IsEqualTo("WHIZ215");
+    await Assert.That(_text(found[0])).Contains(path).And.Contains("it is empty. Restore it from Git.");
+  }
+
+  [Test]
+  [RequiresAssemblyFiles]
+  public async Task ALockEditedByHand_IsTheOnlyError_AndSaysSoAsync() {
+    // The hash is of the shape that was locked, so a shape written in by hand doesn't have it.
+    var (path, locked) = _locked(CART, "Cart");
+    await Assert.That(locked!).Contains("\"decimal\"");
+    var found = await _runAsync(CART_CHANGED, (path, locked!.Replace("\"decimal\"", "\"string\"")));
+
+    await Assert.That(_ids(found)).IsEqualTo("WHIZ215");
+    await Assert.That(_text(found[0])).Contains(path)
+      .And.Contains("its content isn't what was locked. Restore it from Git: locks are written by the lock command, never by hand.");
+  }
+
+  [Test]
+  [RequiresAssemblyFiles]
+  public async Task ALockUnderAnotherVersionsName_IsTheOnlyError_AndSaysSoAsync() {
+    const string path = "/repo/.whizbang/contracts/TestApp.Cart/v2.json";
+    var found = await _runAsync(CART_CHANGED, _locked(CART, "Cart"), (path, _locked(CART, "Cart").Item2));
+
+    await Assert.That(_ids(found)).IsEqualTo("WHIZ215");
+    await Assert.That(_text(found[0])).Contains(path).And.Contains("its name gives another version than its content. Restore it from Git.");
+  }
+
+  [Test]
+  [RequiresAssemblyFiles]
+  public async Task OneVersionOfOneMessageInTwoFiles_IsAnErrorOnTheSecondAsync() {
+    // By path, so which of the two is reported doesn't depend on the order the build lists them in.
+    const string first = "/repo/.whizbang/contracts/Basket/v1.json";
+    var second = _locked(CART, "Cart");
+    var found = await _runAsync(CART_CHANGED, second, (first, second.Item2));
+
+    await Assert.That(_ids(found)).IsEqualTo("WHIZ215");
+    await Assert.That(_text(found[0])).Contains(second.Item1)
+      .And.Contains("another file already holds the same version of the same message. Keep the one that was merged first.");
+  }
+
+  [Test]
+  [RequiresAssemblyFiles]
   public async Task TypesThatPointAtEachOther_AndAtThemselves_AreErrorsAsync() {
     var found = await _runAsync("""
         [SchemaVersion(typeof(B), 2, Reason = "Coupons")] public record A : IEvent;

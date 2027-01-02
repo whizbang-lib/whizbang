@@ -166,6 +166,81 @@ public class ConvertedMessageHandlingTests {
     await Assert.That(read().Contract?.Version).IsEqualTo(4);
   }
 
+  private sealed class RuntimeBooks;
+
+  private sealed class KeepsEveryHandler : IEventUpcaster {
+    public IReadOnlyList<Type> SourceTypes => [typeof(PaymentTaken)];
+    public IReadOnlyList<Type> TargetTypes => [typeof(PaymentReceived)];
+    public bool CanUpcast(IEvent storedEvent) => storedEvent is PaymentTaken;
+    public IEvent Upcast(IEvent storedEvent) => new PaymentReceived { PaymentId = ((PaymentTaken)storedEvent).PaymentId };
+    public bool AlsoDeliverOriginalTo(Type receptorType) => true;
+  }
+
+  // Says nothing of the original's handlers, as most upcasters do.
+  private sealed class SaysNothingOfHandlers : IEventUpcaster {
+    public IReadOnlyList<Type> SourceTypes => [typeof(PaymentTaken)];
+    public IReadOnlyList<Type> TargetTypes => [typeof(PaymentReceived)];
+    public bool CanUpcast(IEvent storedEvent) => storedEvent is PaymentTaken;
+    public IEvent Upcast(IEvent storedEvent) => new PaymentReceived { PaymentId = ((PaymentTaken)storedEvent).PaymentId };
+  }
+
+  private static ReceptorInfo _handler(Type messageType, string id, Type? receptorType = null, object? instance = null) =>
+    new(messageType, id, static (_, _, _, _, _) => ValueTask.FromResult<object?>(null), RuntimeInstance: instance, ReceptorType: receptorType);
+
+  /// <summary>
+  /// A handler registered at runtime has no class in the generated tables, and its converter is asked about its instance's.
+  /// One with neither can't be asked about, so it is never kept.
+  /// </summary>
+  [Test]
+  public async Task AHandlerRegisteredAtRuntime_IsKeptByItsInstancesClass_AndOneWithNoClassNeverIsAsync() {
+    var handlers = new FixedHandlers(typeof(PaymentTaken),
+      _handler(typeof(PaymentTaken), "runtime books", instance: new RuntimeBooks()),
+      _handler(typeof(PaymentTaken), "runtime mail", instance: new OldMail()),
+      _handler(typeof(PaymentTaken), "no class"));
+    object converted(IEventUpcaster upcaster) =>
+      new MessageUpcasterPipeline([upcaster]).Apply(new PaymentTaken { PaymentId = Guid.CreateVersion7(), Cents = 500 });
+
+    var keptForOne = ConvertedOriginals.WithKept(converted(new PaymentUpcaster(typeof(RuntimeBooks))), [], handlers, STAGE);
+    var keptForAll = ConvertedOriginals.WithKept(converted(new KeepsEveryHandler()), [], handlers, STAGE);
+
+    await Assert.That(keptForOne.Select(static r => r.ReceptorId)).IsEquivalentTo(["runtime books"]);
+    await Assert.That(keptForAll.Select(static r => r.ReceptorId)).IsEquivalentTo(["runtime books", "runtime mail"])
+      .Because("there is no class to ask the converter about for the third");
+  }
+
+  /// <summary>Unless its converter says otherwise, only what a message became is handled: an event's and a command's alike.</summary>
+  [Test]
+  public async Task WithoutAWordFromItsConverter_NoHandlerOfTheOriginalRunsAsync() {
+    var pipeline = new MessageUpcasterPipeline([new SaysNothingOfHandlers()], [new RefundUpcaster()]);
+    var paymentHandlers = new FixedHandlers(typeof(PaymentTaken), _handler(typeof(PaymentTaken), "old books", receptorType: typeof(OldBooks)));
+    var refundHandlers = new FixedHandlers(typeof(RefundPayment), _handler(typeof(RefundPayment), "old books", receptorType: typeof(OldBooks)));
+
+    var payment = pipeline.ApplyToReceived(new PaymentTaken { PaymentId = Guid.CreateVersion7(), Cents = 500 }, contract: null);
+    var refund = pipeline.ApplyToReceived(new RefundPayment { Cents = 700 }, contract: null);
+
+    await Assert.That(payment).IsTypeOf<PaymentReceived>();
+    await Assert.That(refund).IsEqualTo(new ReturnPayment { Amount = 7m });
+    await Assert.That(ConvertedOriginals.WithKept(payment, [], paymentHandlers, STAGE)).IsEmpty();
+    await Assert.That(ConvertedOriginals.WithKept(refund, [], refundHandlers, STAGE)).IsEmpty();
+    await Assert.That(ConvertedOriginals.HasKept(refund, refundHandlers, STAGE)).IsFalse();
+    await Assert.That(paymentHandlers.Asked).IsEquivalentTo([typeof(PaymentTaken)]).Because("the original's handlers were found, and not kept");
+    await Assert.That(refundHandlers.Asked).IsEquivalentTo([typeof(RefundPayment), typeof(RefundPayment)]);
+  }
+
+  private sealed class FixedHandlers(Type handled, params ReceptorInfo[] receptors) : IReceptorRegistry {
+    public List<Type> Asked { get; } = [];
+
+    public IReadOnlyList<ReceptorInfo> GetReceptorsFor(Type messageType, LifecycleStage stage) {
+      Asked.Add(messageType);
+      return messageType == handled && stage == STAGE ? receptors : [];
+    }
+
+    public void Register<TMessage>(IReceptor<TMessage> receptor, LifecycleStage stage) where TMessage : IMessage => throw new NotSupportedException();
+    public void Register<TMessage, TResponse>(IReceptor<TMessage, TResponse> receptor, LifecycleStage stage) where TMessage : IMessage => throw new NotSupportedException();
+    public bool Unregister<TMessage>(IReceptor<TMessage> receptor, LifecycleStage stage) where TMessage : IMessage => throw new NotSupportedException();
+    public bool Unregister<TMessage, TResponse>(IReceptor<TMessage, TResponse> receptor, LifecycleStage stage) where TMessage : IMessage => throw new NotSupportedException();
+  }
+
   private sealed class Handlers : IReceptorRegistry {
     public List<string> Ran { get; } = [];
 

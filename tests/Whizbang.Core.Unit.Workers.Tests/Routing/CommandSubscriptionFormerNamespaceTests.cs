@@ -67,6 +67,20 @@ namespace Whizbang.Core.Tests.Routing {
       await Assert.That(manifest.Subscriptions.Select(s => s.Topic)).Contains(FORMER_INBOX);
     }
 
+    /// <summary>A type that had no namespace has no inbox of one: its former name is still handled, under no namespace.</summary>
+    [Test]
+    public async Task WithFormerNames_AFormerNameWithoutANamespace_IsHandledUnderNoNamespaceAsync() {
+      var handled = new Handles(typeof(CancelOrder)).GetHandledMessages();
+
+      var all = RenamedHandledMessages.WithFormerNames(handled, new Catalog(_entry(typeof(CancelOrder), "AbortOrder", "Legacy.Sales.VoidOrder")));
+
+      await Assert.That(all).IsEquivalentTo([
+        handled[0],
+        handled[0] with { MessageTypeName = "AbortOrder", ContractNamespace = string.Empty },
+        handled[0] with { MessageTypeName = "Legacy.Sales.VoidOrder", ContractNamespace = "legacy.sales" },
+      ]);
+    }
+
     private static MessageTypeCatalogEntry _entry(Type type, params string[] formerNames) =>
       new(type, TypeNameFormatter.GetFullName(TypeNameFormatter.Format(type)), "command", null) { FormerNames = formerNames };
 

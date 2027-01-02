@@ -96,6 +96,17 @@ public class RepresentedMessageSubscriptionTests {
     await Assert.That(unconsumed.GetRequiredService<EventSubscriptionDiscovery>().DiscoverEventNamespaces()).DoesNotContain("elsewhere.stock");
   }
 
+  /// <summary>A represented event whose name has no namespace is in no owned one: it is no contradiction, and adds no topic.</summary>
+  [Test]
+  public async Task ARepresentedEventWithoutANamespace_IsNotRefused_AndAddsNoNamespaceAsync() {
+    MessageRepresentations.Registered.Register(new("InvoiceSentWithoutANamespace, Elsewhere.Contracts", 0, typeof(InvoiceForShipping), [], []));
+    await using var provider = _provider(options => options.OwnDomains("elsewhere.stock"));
+
+    var namespaces = provider.GetRequiredService<EventSubscriptionDiscovery>().DiscoverEventNamespaces();
+
+    await Assert.That(namespaces).IsEquivalentTo(["shipping.local", "elsewhere.billing"]);
+  }
+
   private sealed class Namespaces(params string[] names) : IEventNamespaceRegistry {
     public IReadOnlySet<string> GetPerspectiveEventNamespaces() => new HashSet<string>(names);
     public IReadOnlySet<string> GetReceptorEventNamespaces() => new HashSet<string>();
