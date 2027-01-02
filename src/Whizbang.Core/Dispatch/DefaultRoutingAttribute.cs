@@ -28,7 +28,7 @@ namespace Whizbang.Core.Dispatch;
 ///   <item><b>Receptor class attribute</b> - applies to all returns from handler</item>
 ///   <item><b>Individual Routed&lt;T&gt; wrapper</b> - explicit per-item routing</item>
 ///   <item><b>Collection Routed&lt;T&gt; wrapper</b> - applies to all items in collection</item>
-///   <item><b>System default</b> - DispatchModes.Outbox</item>
+///   <item><b>System default</b> - DispatchModes.Both (local receptors and the outbox)</item>
 /// </list>
 /// </remarks>
 /// <example>

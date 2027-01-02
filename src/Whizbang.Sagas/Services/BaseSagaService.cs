@@ -258,6 +258,7 @@ public abstract partial class BaseSagaService<TInit, TItemsDispatched, TItemStar
 
     var evt = BuildInitiatedEvent(ctx, itemIdentifiers, hookNames, predecessorSagaId, DateTimeOffset.UtcNow);
     await _emitter.PublishAsync(evt).ConfigureAwait(false);
+    _options.Metrics?.SagasInitiated.Add(1, _sagaNameTag);
 
     // Framework-managed completion: arm a watchdog tick so the saga has a guaranteed
     // wake-up even if every per-item terminal event is silently dropped or strands the
@@ -1516,6 +1517,8 @@ public abstract partial class BaseSagaService<TInit, TItemsDispatched, TItemStar
         return false;
       }
       ending = decided;
+    } else {
+      _countEnding(finalStatus);
     }
     _remember(ctx.SagaId, SagaRunState.Final);
     await _releaseRunLocksAsync(ctx).ConfigureAwait(false);
@@ -1533,6 +1536,44 @@ public abstract partial class BaseSagaService<TInit, TItemsDispatched, TItemStar
 
   /// <summary>The counts a closing event records.</summary>
   private readonly record struct ClosingCounts(int Total, int Completed, int Failed);
+
+  /// <summary>The tag every saga instrument carries.</summary>
+  private KeyValuePair<string, object?> _sagaNameTag => new("saga_name", _sagaName);
+
+  /// <summary>
+  /// Counts the ending a completion won the run with (#3500): a fail fast on <c>whizbang.sagas.failed</c>, a run that
+  /// reached its end on <c>whizbang.sagas.completed</c> tagged by its final status. Counted only by the completion
+  /// that won the finality claim, so a run is counted once however many instances complete it.
+  /// </summary>
+  /// <docs>operations/observability/metrics#every-instrument-is-recorded</docs>
+  /// <tests>tests/Whizbang.Sagas.Tests/SagaMetricsRecordingTests.cs:Completion_ThatWinsTheRun_IsCountedOnce_TaggedByItsFinalStatusAsync</tests>
+  /// <tests>tests/Whizbang.Sagas.Tests/SagaMetricsRecordingTests.cs:FailFast_ThatWinsTheRun_IsCountedAsFailed_NotAsCompletedAsync</tests>
+  private void _countEnding(SagaStatus ending) {
+    if (ending == SagaStatus.Failed) {
+      _options.Metrics?.SagasFailed.Add(1, _sagaNameTag);
+    } else if (ending is SagaStatus.Completed or SagaStatus.CompletedWithFailures) {
+      _options.Metrics?.SagasCompleted.Add(1, _sagaNameTag, new KeyValuePair<string, object?>("final_status", ending.ToString()));
+    }
+  }
+
+  /// <summary>
+  /// Records a run whose books this instance closed (#3500): its item counts, and its duration from initiation to its
+  /// ending when the initiation time is known. Recorded under the closed claim, so once per run.
+  /// </summary>
+  /// <docs>operations/observability/metrics#every-instrument-is-recorded</docs>
+  /// <tests>tests/Whizbang.Sagas.Tests/SagaMetricsRecordingTests.cs:ClosingTheBooks_RecordsTheRunsDurationAndItemCountsAsync</tests>
+  /// <tests>tests/Whizbang.Sagas.Tests/SagaMetricsRecordingTests.cs:ClosingTheBooks_InitiationTimeUnknown_RecordsTheItemCountsAndNoDurationAsync</tests>
+  private void _recordClosedRun(SagaClosedEvent closed) {
+    if (_options.Metrics is not { } metrics) {
+      return;
+    }
+    metrics.ItemsCompletedPerSaga.Record(closed.CompletedItems, _sagaNameTag);
+    metrics.ItemsFailedPerSaga.Record(closed.FailedItems, _sagaNameTag);
+    if (closed.InitiatedAt is { } initiatedAt) {
+      metrics.SagaDurationSeconds.Record((closed.FinalAt - initiatedAt).TotalSeconds, _sagaNameTag,
+        new KeyValuePair<string, object?>("final_status", closed.FinalStatus.ToString()));
+    }
+  }
 
   /// <summary>
   /// A decided ending's follow-ups: continuations, then the outcome signal. Each is claimed on its own and
@@ -1680,6 +1721,7 @@ public abstract partial class BaseSagaService<TInit, TItemsDispatched, TItemStar
       AbandonAfter = _options.AbandonAfterFor(_sagaName),
     };
     if (await _emitter.PublishOnceAsync(SagaClosedGuard.ClaimKey(_sagaName, ctx.SagaId), closed, cancellationToken).ConfigureAwait(false)) {
+      _recordClosedRun(closed);
       // The instance that closed the books schedules the reclaim, in the same flush; one that lost the claim leaves it.
       await _scheduleReclaimAsync(ctx, closed.ClosedAt, cancellationToken).ConfigureAwait(false);
     }
@@ -2120,6 +2162,7 @@ public abstract partial class BaseSagaService<TInit, TItemsDispatched, TItemStar
     await _refuseIfFinalAsync(ctx, cancellationToken).ConfigureAwait(false);
     var evt = BuildResetEvent(ctx, itemIdentifier, previousStatus, DateTimeOffset.UtcNow);
     await _emitter.PublishAsync(evt).ConfigureAwait(false);
+    _options.Metrics?.ItemsReset.Add(1, _sagaNameTag);
   }
 
   /// <summary>
@@ -2159,6 +2202,7 @@ public abstract partial class BaseSagaService<TInit, TItemsDispatched, TItemStar
       await work(cancellationToken).ConfigureAwait(false);
     } catch (Exception ex) {
       LogHookFailed(_logger, hookName, _sagaName, ctx.SagaId, ex);
+      _options.Metrics?.HooksFailed.Add(1, _sagaNameTag, new KeyValuePair<string, object?>("hook_name", hookName));
       await _emitter.PublishAsync(
         BuildHookCompletedEvent(ctx, hookName, SagaItemState.Failed, ex.Message, ex.ToString(), DateTimeOffset.UtcNow))
         .ConfigureAwait(false);
@@ -2166,6 +2210,7 @@ public abstract partial class BaseSagaService<TInit, TItemsDispatched, TItemStar
       throw;
     }
 
+    _options.Metrics?.HooksCompleted.Add(1, _sagaNameTag, new KeyValuePair<string, object?>("hook_name", hookName));
     await _emitter.PublishAsync(
       BuildHookCompletedEvent(ctx, hookName, SagaItemState.Completed, null, null, DateTimeOffset.UtcNow))
       .ConfigureAwait(false);

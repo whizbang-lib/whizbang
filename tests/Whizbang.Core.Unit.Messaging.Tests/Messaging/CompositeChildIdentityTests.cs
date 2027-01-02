@@ -202,4 +202,29 @@ public class CompositeChildIdentityTests {
       CompositeChildIdentity.ForChild(_composite, 4094, typeof(ProbeChild)), _composite, typeof(OtherChild))).IsFalse()
       .Because("below the saturated field the hash decides");
   }
+
+  /// <summary>
+  /// KNOWN LIMIT, not wanted behavior (#3501): at the saturated ordinal field the recognition accepts the 80-bit prefix
+  /// alone, and an ordinary emission of a handling shares its handled message's 80 bits. Since a returned message's first
+  /// hop names the handled message as its cause, an ordinary event that is the 4,096th or later emission of one handling
+  /// (ordinal 4095 and up) is taken for a composite child of the handled message, and, when it arrives with no origin
+  /// position, is placed at that message's place. Its neighbor at ordinal 4094 is not. Closing this means changing the
+  /// recognition (and its SQL twin, with a migration), which is a change of its own; this test states the limit exactly
+  /// so that change has something to flip.
+  /// </summary>
+  /// <docs>fundamentals/event-store/origin-version-order#a-child-is-recognized-by-its-derived-id</docs>
+  [Test]
+  public async Task IsDerivedChild_KnownLimit_AnOrdinaryEmissionAtTheSaturatedOrdinal_IsTakenForAChildOfItsCauseAsync() {
+    var typeName = TypeNameFormatter.Format(typeof(ProbeChild));
+    var saturated = EmissionIdentity.Derive(_composite, "service", "handler", typeName, 4095);
+    var past = EmissionIdentity.Derive(_composite, "service", "handler", typeName, 4096);
+    var neighbor = EmissionIdentity.Derive(_composite, "service", "handler", typeName, 4094);
+
+    await Assert.That(CompositeChildIdentity.IsDerivedChild(saturated, _composite, typeof(ProbeChild))).IsTrue()
+      .Because("known limit: the emission is no composite child, but at the saturated field the prefix alone decides");
+    await Assert.That(CompositeChildIdentity.IsDerivedChild(past, _composite, typeof(ProbeChild))).IsTrue()
+      .Because("known limit: every emission from the 4,096th on carries the saturated field");
+    await Assert.That(CompositeChildIdentity.IsDerivedChild(neighbor, _composite, typeof(ProbeChild))).IsFalse()
+      .Because("below the saturated field the hash decides, and an emission's hash is not a child's");
+  }
 }

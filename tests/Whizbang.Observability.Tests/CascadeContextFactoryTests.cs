@@ -129,6 +129,22 @@ public class CascadeContextFactoryTests {
   }
 
   [Test]
+  public async Task FromEnvelope_EnvelopeStoredUnderAnotherId_SetsCausationIdToTheStoredIdAsync() {
+    // Arrange: a send that is also handled here keeps an id for the local run and stores its copy under another
+    var factory = new CascadeContextFactory([]);
+    var envelope = _createTestEnvelope(CorrelationId.New(), null);
+    var storedId = MessageId.New();
+    envelope.StoredMessageId = storedId;
+    ScopeContextAccessor.CurrentContext = null;
+
+    // Act
+    var context = factory.FromEnvelope(envelope);
+
+    // Assert
+    await Assert.That(context.CausationId).IsEqualTo(storedId);
+  }
+
+  [Test]
   public async Task FromEnvelope_PrefersAmbientSecurityOverEnvelopeSecurityAsync() {
     // Arrange
     var factory = new CascadeContextFactory([]);
