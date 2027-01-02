@@ -9,12 +9,17 @@ using Whizbang.Core;
 namespace ECommerce.ShippingWorker.Receptors;
 
 /// <summary>
-/// Handles PaymentProcessedEvent DIRECTLY and dispatches CreateShipmentCommand
+/// Handles PaymentProcessedEvent DIRECTLY and returns CreateShipmentCommand.
 /// This demonstrates that EVENTS can have RECEPTORS (not just perspectives!)
 /// </summary>
-public class PaymentShippingReceptor(IDispatcher dispatcher, ILogger<PaymentShippingReceptor> logger) : IReceptor<PaymentProcessedEvent, CreateShipmentCommand> {
+/// <remarks>
+/// Returning the command is what dispatches it: Whizbang cascades a returned command to
+/// <see cref="CreateShipmentReceptor"/>. Sending it through the dispatcher as well would create the shipment twice.
+/// </remarks>
+/// <docs>fundamentals/dispatcher/message-cascade</docs>
+public class PaymentShippingReceptor(ILogger<PaymentShippingReceptor> logger) : IReceptor<PaymentProcessedEvent, CreateShipmentCommand> {
 
-  public async ValueTask<CreateShipmentCommand> HandleAsync(
+  public ValueTask<CreateShipmentCommand> HandleAsync(
     PaymentProcessedEvent message,
     CancellationToken cancellationToken = default) {
 
@@ -23,18 +28,10 @@ public class PaymentShippingReceptor(IDispatcher dispatcher, ILogger<PaymentShip
       message.OrderId);
 
     // In a real system, would look up shipping address from order
-    var createShipmentCommand = new CreateShipmentCommand {
+    return ValueTask.FromResult(new CreateShipmentCommand {
       OrderId = message.OrderId,
+      CustomerId = message.CustomerId,
       ShippingAddress = "123 Main St, City, State 12345"
-    };
-
-    // Dispatch the command
-    await dispatcher.SendAsync(createShipmentCommand);
-
-    logger.LogInformation(
-      "Dispatched create shipment command for order {OrderId}",
-      message.OrderId);
-
-    return createShipmentCommand;
+    });
   }
 }

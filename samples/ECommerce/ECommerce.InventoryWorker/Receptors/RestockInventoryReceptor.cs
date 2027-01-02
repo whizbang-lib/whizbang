@@ -11,14 +11,13 @@ using Whizbang.Core.Perspectives;
 namespace ECommerce.InventoryWorker.Receptors;
 
 /// <summary>
-/// Handles RestockInventoryCommand and publishes InventoryRestockedEvent.
+/// Handles RestockInventoryCommand and returns InventoryRestockedEvent, which Whizbang cascades.
 /// Reads the product's inventory through IStreamModel, which folds every event committed to the product's stream onto
 /// the stored row, so a restock sent right after the product was created, or right after another restock, computes its
 /// total from the stream's latest events without waiting for the perspective to apply them.
 /// </summary>
 /// <docs>fundamentals/perspectives/fold-on-read</docs>
 public class RestockInventoryReceptor(
-  IDispatcher dispatcher,
   IStreamModel<InventoryLevelDto> inventory,
   ILogger<RestockInventoryReceptor> logger) : IReceptor<RestockInventoryCommand, InventoryRestockedEvent> {
   public async ValueTask<InventoryRestockedEvent> HandleAsync(
@@ -40,21 +39,12 @@ public class RestockInventoryReceptor(
       message.QuantityToAdd,
       newTotalQuantity);
 
-    // Create InventoryRestockedEvent
-    var inventoryRestocked = new InventoryRestockedEvent {
+    // Returned, not published: the returned event is the cascade.
+    return new InventoryRestockedEvent {
       ProductId = message.ProductId,
       QuantityAdded = message.QuantityToAdd,
       NewTotalQuantity = newTotalQuantity,
       RestockedAt = DateTime.UtcNow
     };
-
-    // Publish the event
-    await dispatcher.PublishAsync(inventoryRestocked);
-
-    logger.LogInformation(
-      "Inventory restocked for product {ProductId}",
-      message.ProductId);
-
-    return inventoryRestocked;
   }
 }

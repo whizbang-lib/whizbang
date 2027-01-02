@@ -64,9 +64,9 @@ builder.Services.AddSingleton<OrderedStreamProcessor>();
 _ = builder.Services
   .AddWhizbang()
   .WithRouting(routing => {
-    routing
-      .OwnDomains("ecommerce.payment.commands")
-      .SubscribeTo("ecommerce.orders.events");
+    // The events this worker reacts to need no SubscribeTo: the topic of every event namespace its receptors
+    // handle (ecommerce.contracts.events) is subscribed automatically.
+    routing.OwnDomains("ecommerce.payment.commands");
   })
   .WithEFCore<PaymentDbContext>()
   .WithDriver.Postgres
@@ -75,6 +75,10 @@ _ = builder.Services
 // Register Whizbang generated services (from ECommerce.Contracts)
 builder.Services.AddReceptors();
 builder.Services.AddWhizbangDispatcher();
+
+// The payment provider ProcessPaymentReceptor asks. The sample's stand-in approves every payment up to
+// SimulatedPaymentGateway.DECLINE_ABOVE and declines a larger one.
+builder.Services.AddSingleton<ECommerce.PaymentWorker.Payments.IPaymentGateway, ECommerce.PaymentWorker.Payments.SimulatedPaymentGateway>();
 
 // WorkCoordinator publisher - atomic coordination with lease-based work claiming
 var host = builder.Build();

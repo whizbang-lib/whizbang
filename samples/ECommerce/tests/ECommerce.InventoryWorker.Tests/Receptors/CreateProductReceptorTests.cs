@@ -136,6 +136,7 @@ public class CreateProductReceptorTests {
 /// </summary>
 internal class TestDispatcher : IDispatcher {
   public List<object> PublishedEvents { get; } = [];
+  public List<object> SentMessages { get; } = [];
 
   public Task<IDeliveryReceipt> PublishAsync<TEvent>(TEvent @event) {
     PublishedEvents.Add(@event!);
@@ -143,8 +144,10 @@ internal class TestDispatcher : IDispatcher {
   }
 
   // Minimal stub implementations for other IDispatcher methods
-  public Task<IDeliveryReceipt> SendAsync<TMessage>(TMessage message) where TMessage : notnull =>
-    throw new NotImplementedException();
+  public Task<IDeliveryReceipt> SendAsync<TMessage>(TMessage message) where TMessage : notnull {
+    SentMessages.Add(message);
+    return Task.FromResult<IDeliveryReceipt>(DeliveryReceipt.Accepted(Whizbang.Core.ValueObjects.MessageId.New(), "test"));
+  }
 
   public Task<IDeliveryReceipt> SendAsync(object message) =>
     throw new NotImplementedException();

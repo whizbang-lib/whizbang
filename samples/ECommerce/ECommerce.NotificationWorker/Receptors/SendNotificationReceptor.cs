@@ -8,9 +8,9 @@ using Whizbang.Core;
 namespace ECommerce.NotificationWorker.Receptors;
 
 /// <summary>
-/// Handles SendNotificationCommand and publishes NotificationSentEvent
+/// Handles SendNotificationCommand and returns NotificationSentEvent, which Whizbang cascades.
 /// </summary>
-public class SendNotificationReceptor(IDispatcher dispatcher, ILogger<SendNotificationReceptor> logger) : IReceptor<SendNotificationCommand, NotificationSentEvent> {
+public class SendNotificationReceptor(ILogger<SendNotificationReceptor> logger) : IReceptor<SendNotificationCommand, NotificationSentEvent> {
 
   public async ValueTask<NotificationSentEvent> HandleAsync(
     SendNotificationCommand message,
@@ -28,21 +28,16 @@ public class SendNotificationReceptor(IDispatcher dispatcher, ILogger<SendNotifi
     // Simulate sending delay
     await Task.Delay(100, cancellationToken);
 
-    var notificationSent = new NotificationSentEvent {
+    logger.LogInformation(
+      "Notification sent to customer {CustomerId}",
+      message.CustomerId);
+
+    // Returned, not published: the returned event is the cascade.
+    return new NotificationSentEvent {
       CustomerId = message.CustomerId,
       Subject = message.Subject,
       Type = message.Type,
       SentAt = DateTime.UtcNow
     };
-
-    // Publish the event
-    //
-    await dispatcher.PublishAsync(notificationSent);
-
-    logger.LogInformation(
-      "Notification sent to customer {CustomerId}",
-      message.CustomerId);
-
-    return notificationSent;
   }
 }

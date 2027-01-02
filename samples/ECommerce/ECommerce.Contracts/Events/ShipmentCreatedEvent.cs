@@ -13,6 +13,8 @@ namespace ECommerce.Contracts.Events;
 public record ShipmentCreatedEvent : IEvent {
   [StreamId]
   public required string OrderId { get; init; }
+  /// <summary>The customer the order belongs to, so a consumer can tell them about the shipment.</summary>
+  public required string CustomerId { get; init; }
   public required string ShipmentId { get; init; }
   public required string TrackingNumber { get; init; }
 }

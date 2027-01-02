@@ -1,17 +1,10 @@
 // Copyright (c) whizbang-lib contributors.
 // SPDX-License-Identifier: MIT
 
-using System.Runtime.CompilerServices;
 using ECommerce.Contracts.Commands;
 using ECommerce.Contracts.Events;
 using ECommerce.OrderService.API.Receptors;
-using Microsoft.Extensions.DependencyInjection;
-using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
-using Whizbang.Core;
-using Whizbang.Core.Dispatch;
-using Whizbang.Core.Messaging;
-using Whizbang.Core.Observability;
 
 namespace ECommerce.OrderService.Tests;
 
@@ -19,92 +12,11 @@ namespace ECommerce.OrderService.Tests;
 /// Unit tests for CreateOrderReceptor
 /// </summary>
 public class CreateOrderReceptorTests {
-  /// <summary>
-  /// Helper class to track dispatcher calls
-  /// </summary>
-  private class TestDispatcher : IDispatcher {
-    public List<object> PublishedMessages { get; } = [];
-    public int PublishCount => PublishedMessages.Count;
-
-    public Task<IDeliveryReceipt> PublishAsync<TEvent>(TEvent @event) {
-      PublishedMessages.Add(@event!);
-      return Task.FromResult<IDeliveryReceipt>(DeliveryReceipt.Delivered(Whizbang.Core.ValueObjects.MessageId.New(), "test"));
-    }
-
-    // Generic SendAsync methods
-    public Task<IDeliveryReceipt> SendAsync<TMessage>(TMessage message) where TMessage : notnull => throw new NotImplementedException();
-    public Task<IDeliveryReceipt> SendAsync<TMessage>(TMessage message, IMessageContext context, string callerMemberName = "", string callerFilePath = "", int callerLineNumber = 0) where TMessage : notnull => throw new NotImplementedException();
-
-    // Non-generic SendAsync methods
-    public Task<IDeliveryReceipt> SendAsync(object message) => throw new NotImplementedException();
-    public Task<IDeliveryReceipt> SendAsync(object message, IMessageContext context, string callerMemberName = "", string callerFilePath = "", int callerLineNumber = 0) => throw new NotImplementedException();
-
-    // Generic LocalInvokeAsync methods with result
-    public ValueTask<TResult> LocalInvokeAsync<TMessage, TResult>(TMessage message) where TMessage : notnull => throw new NotImplementedException();
-    public ValueTask<TResult> LocalInvokeAsync<TMessage, TResult>(TMessage message, IMessageContext context, string callerMemberName = "", string callerFilePath = "", int callerLineNumber = 0) where TMessage : notnull => throw new NotImplementedException();
-
-    // Non-generic LocalInvokeAsync methods with result
-    public ValueTask<TResult> LocalInvokeAsync<TResult>(object message) => throw new NotImplementedException();
-    public ValueTask<TResult> LocalInvokeAsync<TResult>(object message, IMessageContext context, string callerMemberName = "", string callerFilePath = "", int callerLineNumber = 0) => throw new NotImplementedException();
-
-    // Generic LocalInvokeAsync methods without result
-    public ValueTask LocalInvokeAsync<TMessage>(TMessage message) where TMessage : notnull => throw new NotImplementedException();
-    public ValueTask LocalInvokeAsync<TMessage>(TMessage message, IMessageContext context, string callerMemberName = "", string callerFilePath = "", int callerLineNumber = 0) where TMessage : notnull => throw new NotImplementedException();
-
-    // Non-generic LocalInvokeAsync methods without result
-    public ValueTask LocalInvokeAsync(object message) => throw new NotImplementedException();
-    public ValueTask LocalInvokeAsync(object message, IMessageContext context, string callerMemberName = "", string callerFilePath = "", int callerLineNumber = 0) => throw new NotImplementedException();
-
-    public Task<IEnumerable<IDeliveryReceipt>> SendManyAsync<TMessage>(IEnumerable<TMessage> messages) where TMessage : notnull => throw new NotImplementedException();
-    public Task<IEnumerable<IDeliveryReceipt>> SendManyAsync(IEnumerable<object> messages) => throw new NotImplementedException();
-    public ValueTask<IEnumerable<TResult>> LocalInvokeManyAsync<TResult>(IEnumerable<object> messages) => throw new NotImplementedException();
-    public ValueTask<IEnumerable<IDeliveryReceipt>> LocalSendManyAsync<TMessage>(IEnumerable<TMessage> messages) where TMessage : notnull => throw new NotImplementedException();
-    public ValueTask<IEnumerable<IDeliveryReceipt>> LocalSendManyAsync(IEnumerable<object> messages) => throw new NotImplementedException();
-    public Task<IEnumerable<IDeliveryReceipt>> PublishManyAsync<TEvent>(IEnumerable<TEvent> events) where TEvent : notnull => throw new NotImplementedException();
-    public Task<IEnumerable<IDeliveryReceipt>> PublishManyAsync(IEnumerable<object> events) => throw new NotImplementedException();
-
-    // DispatchOptions overloads
-    public Task<IDeliveryReceipt> SendAsync<TMessage>(TMessage message, DispatchOptions options) where TMessage : notnull => throw new NotImplementedException();
-    public Task<IDeliveryReceipt> SendAsync(object message, DispatchOptions options) => throw new NotImplementedException();
-    public Task<IDeliveryReceipt> SendAsync(object message, IMessageContext context, DispatchOptions options, string callerMemberName = "", string callerFilePath = "", int callerLineNumber = 0) => throw new NotImplementedException();
-    public ValueTask<TResult> LocalInvokeAsync<TResult>(object message, DispatchOptions options) => throw new NotImplementedException();
-    public ValueTask LocalInvokeAsync(object message, DispatchOptions options) => throw new NotImplementedException();
-    public Task<IDeliveryReceipt> PublishAsync<TEvent>(TEvent eventData, DispatchOptions options) {
-      PublishedMessages.Add(eventData!);
-      return Task.FromResult<IDeliveryReceipt>(DeliveryReceipt.Delivered(Whizbang.Core.ValueObjects.MessageId.New(), "test"));
-    }
-    public Task<bool> PublishOnceAsync<TEvent>(string claimKey, TEvent eventData, CancellationToken cancellationToken = default) =>
-        throw new NotImplementedException();
-    public Task CascadeMessageAsync(IMessage message, IMessageEnvelope? sourceEnvelope, DispatchModes mode, CancellationToken cancellationToken = default) =>
-        Task.CompletedTask;
-
-    public ValueTask<InvokeResult<TResult>> LocalInvokeWithReceiptAsync<TMessage, TResult>(TMessage message) where TMessage : notnull {
-      throw new NotImplementedException();
-    }
-
-    public ValueTask<InvokeResult<TResult>> LocalInvokeWithReceiptAsync<TResult>(object message) {
-      throw new NotImplementedException();
-    }
-
-    public ValueTask<InvokeResult<TResult>> LocalInvokeWithReceiptAsync<TMessage, TResult>(TMessage message, IMessageContext context, [CallerMemberName] string callerMemberName = "", [CallerFilePath] string callerFilePath = "", [CallerLineNumber] int callerLineNumber = 0) where TMessage : notnull {
-      throw new NotImplementedException();
-    }
-
-    public ValueTask<InvokeResult<TResult>> LocalInvokeWithReceiptAsync<TResult>(object message, IMessageContext context, [CallerMemberName] string callerMemberName = "", [CallerFilePath] string callerFilePath = "", [CallerLineNumber] int callerLineNumber = 0) {
-      throw new NotImplementedException();
-    }
-
-    public ValueTask<InvokeResult<TResult>> LocalInvokeWithReceiptAsync<TResult>(object message, DispatchOptions options) {
-      throw new NotImplementedException();
-    }
-  }
-
   [Test]
-  public async Task CreateOrderReceptor_ValidOrder_PublishesEventAsync() {
+  public async Task CreateOrderReceptor_ValidOrder_ReturnsTheOrderCreatedEventToBeCascadedAsync() {
     // Arrange
-    var dispatcher = new TestDispatcher();
     var logger = NullLogger<CreateOrderReceptor>.Instance;
-    var receptor = new CreateOrderReceptor(dispatcher, logger);
+    var receptor = new CreateOrderReceptor(logger);
 
     var orderId = OrderId.New();
     var customerId = CustomerId.New();
@@ -132,18 +44,15 @@ public class CreateOrderReceptorTests {
     await Assert.That(result.CustomerId).IsEqualTo(command.CustomerId);
     await Assert.That(result.LineItems).Count().IsEqualTo(1);
     await Assert.That(result.TotalAmount).IsEqualTo(39.98m);
-
-    // Verify PublishAsync was called
-    await Assert.That(dispatcher.PublishCount).IsEqualTo(1);
-    await Assert.That(dispatcher.PublishedMessages[0]).IsTypeOf<OrderCreatedEvent>();
+    // The returned event is the one Whizbang cascades. The receptor takes no dispatcher, so it cannot publish a
+    // second copy of it.
   }
 
   [Test]
   public async Task CreateOrderReceptor_NegativeTotalAmount_ThrowsInvalidOperationExceptionAsync() {
     // Arrange
-    var dispatcher = new TestDispatcher();
     var logger = NullLogger<CreateOrderReceptor>.Instance;
-    var receptor = new CreateOrderReceptor(dispatcher, logger);
+    var receptor = new CreateOrderReceptor(logger);
 
     var command = new CreateOrderCommand {
       OrderId = OrderId.New(),
@@ -168,9 +77,8 @@ public class CreateOrderReceptorTests {
   [Test]
   public async Task CreateOrderReceptor_ZeroTotalAmount_ThrowsInvalidOperationExceptionAsync() {
     // Arrange
-    var dispatcher = new TestDispatcher();
     var logger = NullLogger<CreateOrderReceptor>.Instance;
-    var receptor = new CreateOrderReceptor(dispatcher, logger);
+    var receptor = new CreateOrderReceptor(logger);
 
     var command = new CreateOrderCommand {
       OrderId = OrderId.New(),
@@ -195,9 +103,8 @@ public class CreateOrderReceptorTests {
   [Test]
   public async Task CreateOrderReceptor_EmptyLineItems_ThrowsInvalidOperationExceptionAsync() {
     // Arrange
-    var dispatcher = new TestDispatcher();
     var logger = NullLogger<CreateOrderReceptor>.Instance;
-    var receptor = new CreateOrderReceptor(dispatcher, logger);
+    var receptor = new CreateOrderReceptor(logger);
 
     var command = new CreateOrderCommand {
       OrderId = OrderId.New(),
@@ -215,9 +122,8 @@ public class CreateOrderReceptorTests {
   [Test]
   public async Task CreateOrderReceptor_ValidOrder_MapsAllPropertiesCorrectlyAsync() {
     // Arrange
-    var dispatcher = new TestDispatcher();
     var logger = NullLogger<CreateOrderReceptor>.Instance;
-    var receptor = new CreateOrderReceptor(dispatcher, logger);
+    var receptor = new CreateOrderReceptor(logger);
 
     var orderId = OrderId.New();
     var customerId = CustomerId.New();

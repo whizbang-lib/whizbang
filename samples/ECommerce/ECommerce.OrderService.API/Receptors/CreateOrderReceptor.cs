@@ -1,24 +1,24 @@
 // Copyright (c) whizbang-lib contributors.
 // SPDX-License-Identifier: MIT
 
-using System.Text.Json;
-using System.Text.Json.Serialization.Metadata;
 using ECommerce.Contracts.Commands;
 using ECommerce.Contracts.Events;
-using ECommerce.Contracts.Generated;
 using Whizbang.Core;
-using Whizbang.Core.Messaging;
-using Whizbang.Core.Observability;
-using Whizbang.Core.ValueObjects;
 
 namespace ECommerce.OrderService.API.Receptors;
 
 /// <summary>
-/// Handles CreateOrderCommand and publishes OrderCreatedEvent
+/// Handles CreateOrderCommand and returns OrderCreatedEvent.
 /// </summary>
-public class CreateOrderReceptor(IDispatcher dispatcher, ILogger<CreateOrderReceptor> logger) : IReceptor<CreateOrderCommand, OrderCreatedEvent> {
+/// <remarks>
+/// Returning the event is what emits it: Whizbang cascades a receptor's returned messages, storing the event and
+/// sending it to the other services. The receptor takes no dispatcher, because publishing the event as well would
+/// store and deliver a second copy of it.
+/// </remarks>
+/// <docs>fundamentals/dispatcher/message-cascade</docs>
+public class CreateOrderReceptor(ILogger<CreateOrderReceptor> logger) : IReceptor<CreateOrderCommand, OrderCreatedEvent> {
 
-  public async ValueTask<OrderCreatedEvent> HandleAsync(
+  public ValueTask<OrderCreatedEvent> HandleAsync(
     CreateOrderCommand message,
     CancellationToken cancellationToken = default) {
 
@@ -37,7 +37,6 @@ public class CreateOrderReceptor(IDispatcher dispatcher, ILogger<CreateOrderRece
       throw new InvalidOperationException("Order must contain at least one item");
     }
 
-    // Create the event
     var orderCreated = new OrderCreatedEvent {
       OrderId = message.OrderId,
       CustomerId = message.CustomerId,
@@ -46,12 +45,9 @@ public class CreateOrderReceptor(IDispatcher dispatcher, ILogger<CreateOrderRece
       CreatedAt = DateTime.UtcNow
     };
 
-    // Publish the event for cross-service delivery
-    // This will be sent to Azure Service Bus and consumed by other services
-    await dispatcher.PublishAsync(orderCreated);
+    logger.LogInformation("Order {OrderId} created", message.OrderId);
 
-    logger.LogInformation("Order {OrderId} created and event published", message.OrderId);
-
-    return orderCreated;
+    // Returned, not published: the cascade stores it and sends it to the payment, inventory and notification workers.
+    return ValueTask.FromResult(orderCreated);
   }
 }

@@ -16,9 +16,8 @@ public class DeleteProductReceptorTests {
   [Test]
   public async Task HandleAsync_WithValidCommand_ReturnsProductDeletedEventAsync() {
     // Arrange
-    var dispatcher = new TestDispatcher();
     var logger = new TestLogger<DeleteProductReceptor>();
-    var receptor = new DeleteProductReceptor(dispatcher, logger);
+    var receptor = new DeleteProductReceptor(logger);
 
     var productId = Guid.CreateVersion7();
     var command = new DeleteProductCommand {
@@ -35,11 +34,10 @@ public class DeleteProductReceptorTests {
   }
 
   [Test]
-  public async Task HandleAsync_PublishesProductDeletedEventAsync() {
+  public async Task HandleAsync_ReturnsProductDeletedEventToBeCascadedAsync() {
     // Arrange
-    var dispatcher = new TestDispatcher();
     var logger = new TestLogger<DeleteProductReceptor>();
-    var receptor = new DeleteProductReceptor(dispatcher, logger);
+    var receptor = new DeleteProductReceptor(logger);
 
     var productId = Guid.CreateVersion7();
     var command = new DeleteProductCommand {
@@ -48,22 +46,18 @@ public class DeleteProductReceptorTests {
     };
 
     // Act
-    await receptor.HandleAsync(command);
+    var cascadedEvent = await receptor.HandleAsync(command);
 
-    // Assert
-    await Assert.That(dispatcher.PublishedEvents).Count().IsEqualTo(1);
-    await Assert.That(dispatcher.PublishedEvents[0]).IsTypeOf<ProductDeletedEvent>();
-
-    var publishedEvent = (ProductDeletedEvent)dispatcher.PublishedEvents[0];
-    await Assert.That(publishedEvent.ProductId).IsEqualTo(productId);
+    // Assert: the returned event is the one Whizbang cascades. The receptor takes no dispatcher, so it cannot
+    // publish a second copy of it.
+    await Assert.That(cascadedEvent.ProductId).IsEqualTo(productId);
   }
 
   [Test]
   public async Task HandleAsync_SetsDeletedAtTimestampAsync() {
     // Arrange
-    var dispatcher = new TestDispatcher();
     var logger = new TestLogger<DeleteProductReceptor>();
-    var receptor = new DeleteProductReceptor(dispatcher, logger);
+    var receptor = new DeleteProductReceptor(logger);
 
     var beforeCall = DateTime.UtcNow;
 
@@ -86,9 +80,8 @@ public class DeleteProductReceptorTests {
   [Test]
   public async Task HandleAsync_LogsInformation_AboutProductDeletionAsync() {
     // Arrange
-    var dispatcher = new TestDispatcher();
     var logger = new TestLogger<DeleteProductReceptor>();
-    var receptor = new DeleteProductReceptor(dispatcher, logger);
+    var receptor = new DeleteProductReceptor(logger);
 
     var productId = Guid.CreateVersion7();
     var command = new DeleteProductCommand {
@@ -106,9 +99,8 @@ public class DeleteProductReceptorTests {
   [Test]
   public async Task HandleAsync_WithCancellationToken_CompletesSuccessfullyAsync() {
     // Arrange
-    var dispatcher = new TestDispatcher();
     var logger = new TestLogger<DeleteProductReceptor>();
-    var receptor = new DeleteProductReceptor(dispatcher, logger);
+    var receptor = new DeleteProductReceptor(logger);
 
     var productId = Guid.CreateVersion7();
     var command = new DeleteProductCommand {
@@ -128,9 +120,8 @@ public class DeleteProductReceptorTests {
   [Test]
   public async Task HandleAsync_WithDifferentProductIds_CreatesCorrectEventsAsync() {
     // Arrange
-    var dispatcher = new TestDispatcher();
     var logger = new TestLogger<DeleteProductReceptor>();
-    var receptor = new DeleteProductReceptor(dispatcher, logger);
+    var receptor = new DeleteProductReceptor(logger);
 
     var productId1 = Guid.CreateVersion7();
     var command1 = new DeleteProductCommand { ProductId = productId1 };
@@ -144,6 +135,5 @@ public class DeleteProductReceptorTests {
     // Assert
     await Assert.That(result1.ProductId).IsEqualTo(productId1);
     await Assert.That(result2.ProductId).IsEqualTo(productId2);
-    await Assert.That(dispatcher.PublishedEvents).Count().IsEqualTo(2);
   }
 }
