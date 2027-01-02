@@ -37,6 +37,11 @@ public static class MessageContractSource {
 
   private static string _number(int number) => number.ToString(CultureInfo.InvariantCulture);
 
+  // What a lock calls the types of .NET that are references.
+  private static readonly HashSet<string> _referenceNames = new(StringComparer.Ordinal) {
+    "string", "object", "uri", "bytes", "any message", "any event", "any command",
+  };
+
   private static readonly HashSet<string> _keywords = new(StringComparer.Ordinal) {
     "abstract", "as", "base", "bool", "break", "byte", "case", "catch", "char", "checked", "class", "const", "continue", "decimal", "default",
     "delegate", "do", "double", "else", "enum", "event", "explicit", "extern", "false", "finally", "fixed", "float", "for", "foreach", "goto", "if",
@@ -205,7 +210,7 @@ public static class MessageContractSource {
     }
 
     private bool _mayBeReference(ContractFieldType type) =>
-      type.Items.Count > 0 || type.Name is "string" or "object" or "uri" or "bytes" or "any message" or "any event" or "any command"
+      type.Items.Count > 0 || _referenceNames.Contains(type.Name)
       || (type.IsDescribed && _types[type.Name].Kind != "enum");
 
     private string _valueOf(string value, ContractFieldType type) => type switch {

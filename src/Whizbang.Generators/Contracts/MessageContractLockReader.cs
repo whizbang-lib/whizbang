@@ -74,13 +74,17 @@ internal static class MessageContractLockReader {
     _optionalText(field, "default"), _flag(field, "streamId"), _optionalText(field, "protected"), _optionalText(field, "ignored"),
     _optionalText(field, "formerly"), _optionalText(field, "member"), _notes(field));
 
+  // Held once: a delegate the compiler makes where it is used is made only by whichever use runs first.
+  private static readonly Func<JsonElement, ContractField> _readField = _field;
+  private static readonly Func<JsonElement, string> _readText = _textOf;
+
   // Written only when there are some, so none is the same as no list.
   private static EquatableArray<string>? _notes(JsonElement parent) =>
-    _find(parent, "attributes") is { } notes ? [.. _itemsOf(notes).Select(_textOf)] : null;
+    _find(parent, "attributes") is { } notes ? [.. _itemsOf(notes).Select(_readText)] : null;
 
   private static ContractType _type(JsonElement type) => new(
     _text(type, "name"), _text(type, "kind"),
-    [.. _optionalItems(type, "fields").Select(_field)], [.. _optionalItems(type, "members").Select(_textOf)],
+    [.. _optionalItems(type, "fields").Select(_readField)], [.. _optionalItems(type, "members").Select(_readText)],
     _optionalText(type, "converter"),
     _find(type, "variants") is { } variants ? [.. _itemsOf(variants).Select(_variant)] : null);
 

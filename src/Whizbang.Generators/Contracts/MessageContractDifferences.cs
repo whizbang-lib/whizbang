@@ -58,7 +58,7 @@ public static class MessageContractDifferences {
     // A carried type's member that says it had the name of one that is gone.
     private static List<(string From, string To)> _renamed(Dictionary<string, ContractField> old, Dictionary<string, ContractField> current) =>
       [.. current.Values.Where(now => now.Formerly is not null && !old.ContainsKey(now.Name))
-        .SelectMany(now => (now.Formerly ?? "").Split([", "], StringSplitOptions.None).Where(name => old.ContainsKey(name) && !current.ContainsKey(name)).Take(1)
+        .SelectMany(now => now.Formerly!.Split([", "], StringSplitOptions.None).Where(name => old.ContainsKey(name) && !current.ContainsKey(name)).Take(1)
           .Select(name => (From: name, To: now.Name)))];
 
     // Inside a carried type nothing else tells a rename from a member gone and another added, and locked as that, older

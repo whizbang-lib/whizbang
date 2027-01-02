@@ -71,9 +71,12 @@ internal static class ContractNotes {
     return arguments.Count == 0 ? name : $"{name}({string.Join(", ", arguments)})";
   }
 
+  // Held once: a delegate the compiler makes where it is used is made only by whichever use runs first.
+  private static readonly Func<TypedConstant, string> _itemValue = _value;
+
   // A list is written by Roslyn as its items in braces, which is no expression.
   private static string _value(TypedConstant value) =>
     value is { Kind: TypedConstantKind.Array, IsNull: false, Type: IArrayTypeSymbol list }
-      ? $"new {TypeNameUtilities.Display(list.ElementType)}[] {{ {string.Join(", ", value.Values.Select(_value))} }}"
+      ? $"new {TypeNameUtilities.Display(list.ElementType)}[] {{ {string.Join(", ", value.Values.Select(_itemValue))} }}"
       : value.ToCSharpString();
 }

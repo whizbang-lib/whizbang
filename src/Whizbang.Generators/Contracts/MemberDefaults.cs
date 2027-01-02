@@ -73,8 +73,8 @@ internal static class MemberDefaults {
       bool b => b ? "true" : "false",
       // One text for 1m and 1.00m.
       decimal d => d.ToString("G29", CultureInfo.InvariantCulture),
-      System.IFormattable number => number.ToString(null, CultureInfo.InvariantCulture),
-      _ => value.ToString(),
+      // Every other constant is a number: written the same in every culture.
+      _ => System.Convert.ToString(value, CultureInfo.InvariantCulture),
     };
     return text is "0" or "false" or "'\\0'" && !JsonMemberRules.AdmitsNull(type) ? null : text;
   }

@@ -634,8 +634,8 @@ public partial class ServiceBusConsumerWorker(
       // registries preserve legacy fire-unconditionally behavior for test harnesses.
       if (!_receptorRegistry.HasReceptors(LifecycleStage.PreInboxDetached, work.MessageType)
           && !_receptorRegistry.HasReceptors(LifecycleStage.PreInboxInline, work.MessageType)
-          && !_runtimeHandles(typedEnvelope.Payload, LifecycleStage.PreInboxDetached)
-          && !_runtimeHandles(typedEnvelope.Payload, LifecycleStage.PreInboxInline)) {
+          && !RuntimeHandles(typedEnvelope.Payload, LifecycleStage.PreInboxDetached)
+          && !RuntimeHandles(typedEnvelope.Payload, LifecycleStage.PreInboxInline)) {
         continue;
       }
       var lifecycleContext = new LifecycleExecutionContext {
@@ -753,7 +753,8 @@ public partial class ServiceBusConsumerWorker(
 
 
   // The payload's own startup handlers, or those a converter kept of what it was (#2837).
-  private bool _runtimeHandles(object? payload, LifecycleStage stage) =>
+  // Internal for its test: the receive loop always has a payload by then, and one that is null is handled by nothing.
+  internal bool RuntimeHandles(object? payload, LifecycleStage stage) =>
     RuntimeHasReceptors(payload?.GetType(), stage) || ConvertedOriginals.HasKept(payload, _runtimeReceptorRegistry, stage);
 
   /// <summary>

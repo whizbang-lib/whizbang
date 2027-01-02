@@ -128,7 +128,7 @@ public static class RenamedTypeAssociations {
         _append(added, former);
       }
     }
-    return added.Length == 0 ? associationsJson : associationsJson.TrimEnd()[..^1] + added + "]";
+    return added.Length == 0 ? associationsJson : added.Insert(0, associationsJson.TrimEnd()[..^1]).Append(']').ToString();
   }
 
   /// <summary>

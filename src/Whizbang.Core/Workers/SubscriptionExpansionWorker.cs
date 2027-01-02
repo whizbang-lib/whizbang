@@ -156,8 +156,8 @@ public sealed partial class SubscriptionExpansionWorker(
       var current = TypeNameFormatter.GetFullName(type.CurrentName);
       var formers = type.FormerNames.Select(TypeNameFormatter.GetFullName).Where(byName.ContainsKey).Distinct(StringComparer.Ordinal).ToList();
       if (formers.Count > 0 || byName.ContainsKey(current)) {
-        newNames.AddRange(type.FormerNames.Where(static name => LearnedMessageNames.Registered.Find(name) is not null)
-          .Select(TypeNameFormatter.GetFullName).Where(registeredNames.Add));
+        var learned = type.FormerNames.Where(static name => LearnedMessageNames.Registered.Find(name) is not null);
+        newNames.AddRange(learned.Select(TypeNameFormatter.GetFullName).Where(registeredNames.Add));
       }
       if (!byName.TryGetValue(current, out var now)) {
         if (formers.Count > 0 && registeredNames.Add(current)) {
