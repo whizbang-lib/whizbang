@@ -42,7 +42,9 @@ public class PostgresSchemaBuilder : ISchemaBuilder {
   /// Always quotes to ensure safety regardless of the identifier value.
   /// Example: "user" → "\"user\"", "bff" → "\"bff\""
   /// </summary>
-  private static string _quoteIdentifier(string identifier) => $"\"{identifier}\"";
+  // A quote inside the name is doubled, as PostgreSQL writes it inside a quoted identifier (#3535): written once it
+  // ends the identifier. The rule PgIdentifier.Quote applies in the data packages, which this package cannot reference.
+  private static string _quoteIdentifier(string identifier) => "\"" + identifier.Replace("\"", "\"\"", StringComparison.Ordinal) + "\"";
   /// <summary>
   /// Builds a CREATE TABLE statement for a single table definition.
   /// </summary>
