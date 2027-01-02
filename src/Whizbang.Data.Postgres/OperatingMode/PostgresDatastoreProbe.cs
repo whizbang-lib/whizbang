@@ -24,6 +24,10 @@ namespace Whizbang.Data.Postgres.OperatingMode;
 /// A kept session that fails (the server ended it, a pooler dropped it) says nothing about the server on its own: the
 /// probe asks again on a new one, and that answer counts.
 /// </para>
+/// <para>
+/// Disposing neither waits for a running probe nor closes the connection under it. Npgsql allows neither: closed under a
+/// statement, a connection can wait for ever, and under a login it throws. Whoever holds the gate last closes the session.
+/// </para>
 /// </remarks>
 /// <docs>operations/operating-mode/disconnected#probing</docs>
 /// <tests>tests/Whizbang.Data.Dapper.Postgres.Tests/PostgresDatastoreProbeTests.cs</tests>
@@ -35,6 +39,7 @@ internal sealed partial class PostgresDatastoreProbe : IDatastoreProbe, IAsyncDi
   // disposed: a probe may still hold it when the container is disposed.
   private readonly SemaphoreSlim _gate = new(1, 1);
   private NpgsqlConnection? _kept;
+  private volatile bool _disposed;
   private volatile PostgresAnswers? _answers;
 
   /// <summary>Creates the probe.</summary>
@@ -58,6 +63,7 @@ internal sealed partial class PostgresDatastoreProbe : IDatastoreProbe, IAsyncDi
   public async Task ProbeAsync(CancellationToken cancellationToken) {
     await _gate.WaitAsync(cancellationToken).ConfigureAwait(false);
     try {
+      ObjectDisposedException.ThrowIf(_disposed, this);
       if (_kept is { State: ConnectionState.Open } kept) {
         try {
           await _askAsync(kept, cancellationToken).ConfigureAwait(false);
@@ -68,23 +74,50 @@ internal sealed partial class PostgresDatastoreProbe : IDatastoreProbe, IAsyncDi
       }
       await _askAsync(await _openAsync(cancellationToken).ConfigureAwait(false), cancellationToken).ConfigureAwait(false);
     } finally {
-      _gate.Release();
+      _ = _gate.Release();
+      if (_disposed) {
+        // Disposed meanwhile, which left the session to this probe.
+        await DisposeAsync().ConfigureAwait(false);
+      }
     }
   }
 
   /// <inheritdoc />
   public async ValueTask DisposeAsync() {
-    if (Interlocked.Exchange(ref _kept, null) is { } kept) {
-      await kept.DisposeAsync().ConfigureAwait(false);
+    _disposed = true;
+    if (_gate.Wait(0, CancellationToken.None)) {
+      try {
+        await _dropAsync().ConfigureAwait(false);
+      } finally {
+        _ = _gate.Release();
+      }
     }
   }
 
   /// <inheritdoc />
-  public void Dispose() => Interlocked.Exchange(ref _kept, null)?.Dispose();
+  public void Dispose() {
+    _disposed = true;
+    if (_gate.Wait(0, CancellationToken.None)) {
+      try {
+        _kept?.Dispose();
+        _kept = null;
+      } finally {
+        _ = _gate.Release();
+      }
+    }
+  }
+
+  /// <summary>Closes the kept session. The caller holds the gate, so nothing uses it.</summary>
+  private async ValueTask _dropAsync() {
+    if (_kept is { } kept) {
+      _kept = null;
+      await kept.DisposeAsync().ConfigureAwait(false);
+    }
+  }
 
   /// <summary>Opens the session every later probe uses, in place of the last one. One that did not open is replaced by the next probe.</summary>
   private async Task<NpgsqlConnection> _openAsync(CancellationToken cancellationToken) {
-    await DisposeAsync().ConfigureAwait(false);
+    await _dropAsync().ConfigureAwait(false);
     await using var template = _template();
     var settings = new NpgsqlConnectionStringBuilder(template.ConnectionString) { Pooling = false };
     if (_applicationName is not null) {
