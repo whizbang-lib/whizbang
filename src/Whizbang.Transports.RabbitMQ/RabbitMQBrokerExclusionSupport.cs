@@ -1,6 +1,7 @@
 // Copyright (c) whizbang-lib contributors.
 // SPDX-License-Identifier: MIT
 
+using Whizbang.Contracts;
 using Whizbang.Core.Transports;
 
 namespace Whizbang.Transports.RabbitMQ;
@@ -21,7 +22,7 @@ internal sealed class RabbitMQBrokerExclusionSupport(RabbitMQOptions options) : 
 
   /// <inheritdoc />
   public string SubscriptionNameFor(string subscriberName, string topic) =>
-    _options.DefaultQueueName ?? $"{subscriberName}-{topic}";
+    TransportNames.RabbitMqQueue(_options.DefaultQueueName, subscriberName, topic);
 
   /// <inheritdoc />
   public BrokerExclusionNotAppliedReason? WhyExclusionCannotApply(IReadOnlyList<string> excludedSubjects) =>

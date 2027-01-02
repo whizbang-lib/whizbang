@@ -27,7 +27,9 @@ public sealed class RabbitMqBindingMarker : IEnvironmentBrokerMarker {
     ArgumentException.ThrowIfNullOrWhiteSpace(brokerNamespace);
     ArgumentException.ThrowIfNullOrWhiteSpace(serviceName);
     _connection = connection;
+    // not a transport name: the environment fence's marker, which the shared naming does not cover yet (#3539)
     BrokerNamespace = brokerNamespace.ToLowerInvariant();
+    // not a transport name: the environment fence's marker, which the shared naming does not cover yet (#3539)
     QueueName = "whizbang.environment." + serviceName.ToLowerInvariant();
   }
 

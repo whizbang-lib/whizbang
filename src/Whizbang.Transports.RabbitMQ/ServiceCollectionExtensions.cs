@@ -8,6 +8,7 @@ using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Diagnostics.HealthChecks;
 using Microsoft.Extensions.Logging;
 using RabbitMQ.Client;
+using Whizbang.Contracts;
 using Whizbang.Core;
 using Whizbang.Core.Routing;
 using Whizbang.Core.Serialization;
@@ -147,6 +148,7 @@ public static class ServiceCollectionExtensions {
     if (!existingConn) {
       services.AddSingleton<IConnection>(sp => {
         // #2712: a broker protected for another environment is never connected to.
+        // not a transport name: the broker's host, for the environment fence
         Whizbang.Core.OperatingMode.TransportRegistration.EnsureMayConnect(sp, new Uri(connectionString).Host.ToLowerInvariant());
         var options = sp.GetRequiredService<RabbitMQOptions>();
         var logger = sp.GetService<ILogger<RabbitMQConnectionRetry>>();
@@ -512,7 +514,8 @@ public static class ServiceCollectionExtensions {
       return [];
     }
 
-    return [.. manifest.Subscriptions.Select(s => $"{manifest.ServiceName}-{s.Topic.ToLowerInvariant()}")];
+    var defaultQueueName = services.GetRequiredService<RabbitMQOptions>().DefaultQueueName;
+    return [.. manifest.Subscriptions.Select(s => TransportNames.RabbitMqQueue(defaultQueueName, manifest.ServiceName, s.Topic))];
   }
 
 }

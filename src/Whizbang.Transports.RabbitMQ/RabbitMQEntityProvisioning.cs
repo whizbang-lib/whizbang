@@ -5,6 +5,8 @@ using Microsoft.Extensions.Logging;
 using RabbitMQ.Client;
 using RabbitMQ.Client.Exceptions;
 
+using Whizbang.Contracts;
+
 namespace Whizbang.Transports.RabbitMQ;
 
 /// <summary>
@@ -271,13 +273,13 @@ internal static class RabbitMQEntityProvisioning {
   /// declared, because RabbitMQ cannot change an exchange's type in place and services still on an earlier version
   /// keep dead-lettering into the fanout until they are upgraded.
   /// </summary>
-  internal static string DeadLetterExchangeName(string exchangeName) => $"{exchangeName}.dlx.direct";
+  internal static string DeadLetterExchangeName(string exchangeName) => TransportNames.RabbitMqDeadLetterExchange(exchangeName);
 
   /// <summary>The fanout dead-letter exchange versions before #2421 declared for <paramref name="exchangeName"/>.</summary>
-  internal static string EarlierFanoutDeadLetterExchangeName(string exchangeName) => $"{exchangeName}.dlx";
+  internal static string EarlierFanoutDeadLetterExchangeName(string exchangeName) => TransportNames.RabbitMqEarlierFanoutDeadLetterExchange(exchangeName);
 
   /// <summary>The dead-letter queue of <paramref name="queueName"/>, and its routing key on the dead-letter exchange.</summary>
-  internal static string DeadLetterQueueName(string queueName) => $"{queueName}.dlq";
+  internal static string DeadLetterQueueName(string queueName) => TransportNames.RabbitMqDeadLetterQueue(queueName);
 
   /// <summary>
   /// Declares the direct dead-letter exchange of <paramref name="exchangeName"/> and the dead-letter queue of

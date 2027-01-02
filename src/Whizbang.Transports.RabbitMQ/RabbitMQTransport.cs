@@ -10,6 +10,7 @@ using Microsoft.Extensions.Logging;
 using RabbitMQ.Client;
 using RabbitMQ.Client.Events;
 using RabbitMQ.Client.Exceptions;
+using Whizbang.Contracts;
 using Whizbang.Core;
 using Whizbang.Core.Messaging;
 using Whizbang.Core.Observability;
@@ -930,7 +931,7 @@ public class RabbitMQTransport : ITransport, ITransportWithRecovery, IAsyncDispo
         $"Exchange: '{exchangeName}'");
     }
 
-    return _options.DefaultQueueName ?? $"{subscriberName}-{exchangeName}";
+    return TransportNames.RabbitMqQueue(_options.DefaultQueueName, subscriberName, exchangeName);
   }
 
   /// <summary>
@@ -1020,6 +1021,7 @@ public class RabbitMQTransport : ITransport, ITransportWithRecovery, IAsyncDispo
     channel.BasicConsumeAsync(
       queue: queueName,
       autoAck: false,
+      // not a transport name: a consumer tag, unique to this consumer
       consumerTag: $"{queueName}-{TrackedGuid.New().Value:N}",
       noLocal: false,
       exclusive: false,

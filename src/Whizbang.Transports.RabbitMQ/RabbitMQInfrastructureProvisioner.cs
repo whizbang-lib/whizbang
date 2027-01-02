@@ -5,6 +5,7 @@ using System.Collections.Concurrent;
 using Microsoft.Extensions.Logging;
 using RabbitMQ.Client;
 using RabbitMQ.Client.Exceptions;
+using Whizbang.Contracts;
 using Whizbang.Core.Routing;
 using Whizbang.Core.Transports;
 
@@ -93,7 +94,7 @@ public sealed class RabbitMQInfrastructureProvisioner : IInfrastructureProvision
     foreach (var domain in ownedDomains) {
       cancellationToken.ThrowIfCancellationRequested();
 
-      var exchangeName = domain.ToLowerInvariant();
+      var exchangeName = TransportNames.TopicEntity(domain);
 
       if (_logger.IsEnabled(LogLevel.Debug)) {
         var domainName = domain;
@@ -157,7 +158,7 @@ public sealed class RabbitMQInfrastructureProvisioner : IInfrastructureProvision
         continue;
       }
 
-      var exchangeName = address.ToLowerInvariant();
+      var exchangeName = TransportNames.TopicEntity(address);
       if (_declaredExchanges.ContainsKey(exchangeName)) {
         continue;
       }
@@ -192,7 +193,8 @@ public sealed class RabbitMQInfrastructureProvisioner : IInfrastructureProvision
     foreach (var subscription in manifest.Subscriptions) {
       cancellationToken.ThrowIfCancellationRequested();
       var exchangeName = subscription.Topic;
-      var queueName = $"{manifest.ServiceName}-{exchangeName}";
+      // #3539: the queue the transport consumes, by the one rule both follow (DefaultQueueName included).
+      var queueName = TransportNames.RabbitMqQueue(_options.DefaultQueueName, manifest.ServiceName, exchangeName);
       if (_declaredSubscriptions.ContainsKey((exchangeName, queueName))) {
         continue;
       }
