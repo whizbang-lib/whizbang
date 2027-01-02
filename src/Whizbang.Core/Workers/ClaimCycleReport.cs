@@ -36,7 +36,12 @@ public sealed partial class ClaimCycleReport {
 
   private readonly int _threshold;
   private int _repeatStreak;
+  private readonly TimeSpan _stallAfter;
+  private readonly TimeProvider _time;
   private int _nextWarnAt;
+  private TimeSpan _nextWarnAfter;
+  private long _streakStarted;
+  private bool _warned;
 
   /// <summary>Consecutive claims that re-offered the previous work set.</summary>
   public int CurrentRepeatStreak => _repeatStreak;
@@ -60,10 +65,28 @@ public sealed partial class ClaimCycleReport {
   /// Consecutive repeats before the loop is reported as stalled. Must be at least one; a
   /// non-positive value would either warn on the first ordinary re-offer or never warn at all.
   /// </param>
-  public ClaimCycleReport(int repeatStreakThreshold) {
+  public ClaimCycleReport(int repeatStreakThreshold) : this(repeatStreakThreshold, TimeSpan.Zero, TimeProvider.System) {
+  }
+
+  /// <summary>
+  /// Initializes a report that calls the loop stalled only once the repeats have also lasted
+  /// <paramref name="stallAfter"/> (#3495).
+  /// </summary>
+  /// <param name="repeatStreakThreshold">Consecutive repeats before the loop can be reported as stalled; at least one.</param>
+  /// <param name="stallAfter">
+  /// How long the repeats must have lasted. A count alone says less the more often the loop claims: eight repeats are over
+  /// a minute at one claim every ten seconds and eight seconds at one a second, which ordinary work can take.
+  /// </param>
+  /// <param name="time">The clock the repeats are timed on.</param>
+  /// <tests>tests/Whizbang.Core.Component.Tests/Workers/ClaimWorkerCalmCadenceTests.cs:WorkOfferedAgainAndAgain_IsReportedByHowLong_NotByHowManyClaimsAsync</tests>
+  public ClaimCycleReport(int repeatStreakThreshold, TimeSpan stallAfter, TimeProvider time) {
     ArgumentOutOfRangeException.ThrowIfLessThan(repeatStreakThreshold, 1);
+    ArgumentNullException.ThrowIfNull(time);
     _threshold = repeatStreakThreshold;
+    _stallAfter = stallAfter;
+    _time = time;
     _nextWarnAt = repeatStreakThreshold;
+    _nextWarnAfter = stallAfter;
   }
 
   /// <summary>
@@ -95,12 +118,16 @@ public sealed partial class ClaimCycleReport {
     }
 
     if (claimedAnything && wasRepeat) {
-      _repeatStreak++;
-      if (_repeatStreak >= _nextWarnAt) {
+      if (_repeatStreak++ == 0) {
+        _streakStarted = _time.GetTimestamp();
+      }
+      if (_repeatStreak >= _nextWarnAt && _time.GetElapsedTime(_streakStarted) >= _nextWarnAfter) {
         _emitStallWarning(logger, details);
+        _warned = true;
         // Back off geometrically. A stalled loop keeps polling, so one line per cycle would bury
         // the incident in its own alert volume; going silent instead would hide how long it lasted.
         _nextWarnAt = _repeatStreak * 4;
+        _nextWarnAfter *= 4;
       }
       return;
     }
@@ -108,11 +135,13 @@ public sealed partial class ClaimCycleReport {
     // An empty claim does not clear the streak on its own — an empty store and a stalled loop can
     // interleave — but genuine progress does, and is worth reporting so the incident has an end.
     if (claimedAnything) {
-      if (_repeatStreak >= _threshold) {
+      if (_warned) {
         LogClaimRecovered(logger, _repeatStreak);
       }
+      _warned = false;
       _repeatStreak = 0;
       _nextWarnAt = _threshold;
+      _nextWarnAfter = _stallAfter;
     }
   }
 

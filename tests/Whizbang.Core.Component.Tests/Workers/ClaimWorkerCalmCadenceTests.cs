@@ -85,16 +85,19 @@ public class ClaimWorkerCalmCadenceTests {
     await Assert.That(gaps.Distinct()).IsEquivalentTo([SECOND]);
   }
 
+  /// <summary>
+  /// Inside the linger the loop pauses half a second at a time, as before: once after the find, then a nap and a wait
+  /// after each empty claim, because the two together are its worst case.
+  /// </summary>
   [Test]
   public async Task AfterFreshWork_TheLingerPollsAsBefore_ThenItIsEverySecondAsync() {
     await using var host = new Host { Script = { Claim = call => call == 1 ? Outcome.NewWork : Outcome.Nothing } };
 
-    var gaps = await host.GapsAsync(claims: 20);
+    _ = await host.GapsAsync(claims: 20);
 
-    var lingering = gaps.TakeWhile(g => g != SECOND).ToList();
-    await Assert.That(lingering.Sum()).IsBetween(7_000, 9_000).Because("the linger is 8 seconds, unchanged");
-    await Assert.That(lingering).Count().IsGreaterThanOrEqualTo(8);
-    await Assert.That(gaps[lingering.Count..].Distinct()).IsEquivalentTo([SECOND]);
+    var lingering = host.Pauses.TakeWhile(static p => p == 500).ToList();
+    await Assert.That(lingering.Sum()).IsBetween(8_000, 9_000).Because("the linger is 8 seconds, unchanged");
+    await Assert.That(host.Pauses[lingering.Count..].Distinct()).IsEquivalentTo([SECOND]);
   }
 
   [Test]
@@ -220,6 +223,8 @@ public class ClaimWorkerCalmCadenceTests {
     public ScriptedCoordinator Script { get; } = new();
     public StallLogger Logger { get; } = new();
     public ClaimWorker Worker { get; }
+    /// <summary>Every pause <see cref="GapsAsync"/> let the loop finish, in milliseconds.</summary>
+    public List<int> Pauses { get; } = [];
 
     public Task StartAsync() => Worker.StartAsync(CancellationToken.None);
     public async Task<int> NextPauseAsync() => await Clock.Pauses.Reader.ReadAsync().AsTask().WaitAsync(_patience);
@@ -232,7 +237,8 @@ public class ClaimWorkerCalmCadenceTests {
         var next = Clock.Pauses.Reader.ReadAsync().AsTask();
         _ = await Task.WhenAny(next, Script.ReachedAsync(claims + 1)).WaitAsync(_patience);
         if (next.IsCompleted) {
-          EndPause(await next);
+          Pauses.Add(await next);
+          EndPause(Pauses[^1]);
         }
       }
       return Script.Gaps(claims);

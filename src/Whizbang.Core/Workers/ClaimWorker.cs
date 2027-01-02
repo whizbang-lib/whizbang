@@ -19,14 +19,17 @@ namespace Whizbang.Core.Workers;
 
 /// <summary>
 /// The polling worker. The only place that calls <see cref="IWorkCoordinator.ClaimWorkAsync"/>.
-/// Adaptive backoff on consecutive empty polls; wake semaphore lets external producers
-/// (NOTIFY listener, local channel writes) interrupt the wait so burst latency stays low.
+/// It claims at least once a second while nothing wakes it, so work whose doorbell was lost waits no longer than that;
+/// the wake semaphore lets external producers (NOTIFY listener, local channel writes) interrupt the wait so burst latency
+/// stays low. Only failures back off.
 /// Distributes claimed work to the existing channel writers.
 /// Phase C of work-pump decomposition.
 /// </summary>
 /// <docs>fundamentals/work-coordinator/claim-loop</docs>
 /// <tests>tests/Whizbang.Core.Component.Tests/Workers/ClaimWorkerAttemptAccountingTests.cs</tests>
 /// <tests>tests/Whizbang.Core.Component.Tests/Workers/ClaimWorkerMetricsTests.cs:AClaim_RecordsItsDurationAsync</tests>
+/// <tests>tests/Whizbang.Core.Component.Tests/Workers/ClaimWorkerCalmCadenceTests.cs</tests>
+/// <tests>tests/Whizbang.Data.Dapper.Postgres.Tests/LostDoorbellIntegrationTests.cs</tests>
 public sealed partial class ClaimWorker : BackgroundService, Whizbang.Core.RunControl.IObeysRunPermit, Whizbang.Core.RunControl.IReleasesHeldWork {
   private readonly IServiceScopeFactory _scopeFactory;
   private readonly IServiceInstanceProvider _instanceProvider;
@@ -41,7 +44,7 @@ public sealed partial class ClaimWorker : BackgroundService, Whizbang.Core.RunCo
   private readonly Whizbang.Core.Priority.PriorityHookChain? _priorityHooks;
   private readonly ClaimWorkerOptions _options;
   private readonly AdaptiveClaimWindow _claimWindow;
-  private readonly ClaimCycleReport _cycleReport = new(repeatStreakThreshold: 8);
+  private readonly ClaimCycleReport _cycleReport;
   private readonly ClaimChurnFeedback? _churnFeedback;
   /// <summary>Clock for the claim's own duration (#714); injectable so the latency feedback is testable without waiting.</summary>
   private readonly TimeProvider _time;
@@ -133,6 +136,12 @@ public sealed partial class ClaimWorker : BackgroundService, Whizbang.Core.RunCo
   // both writes fenced, at least one side sees the other, so the wake is never lost.
   private int _napInterruptPending;
   private int _consecutiveEmptyPolls;
+
+  /// <summary>
+  /// Claims that failed one after another (#3495). Kept apart from the empty ones: an empty claim is followed by another
+  /// within a second, and a failing database must not be tried that often.
+  /// </summary>
+  private int _consecutiveFailures;
 
   // #665 drain linger: _time.GetTimestamp() of the last claim that found FRESH work. While within
   // NotifyDrainLingerSeconds of it, empty polls run at LINGER_POLL_MS so a doorbell the SQL
@@ -250,6 +259,8 @@ public sealed partial class ClaimWorker : BackgroundService, Whizbang.Core.RunCo
     _completionMeter = completionMeter;
     _churnFeedback = churnFeedback;
     _time = timeProvider ?? TimeProvider.System;
+    _cycleReport = new ClaimCycleReport(
+      repeatStreakThreshold: 8, TimeSpan.FromSeconds(_options.RepeatStallWarningSeconds), _time);
     _databaseFailures = new DatabaseFailureEscalation(
       nameof(ClaimWorker), databaseFailureEscalation ?? new DatabaseFailureEscalationOptions(), _time, logger);
 
@@ -543,6 +554,7 @@ public sealed partial class ClaimWorker : BackgroundService, Whizbang.Core.RunCo
         Volatile.Write(ref _lastClaimed, batch);
         // The claim reached the database and came back: whatever run of failures came before has ended.
         _databaseFailures.Succeeded();
+        _consecutiveFailures = 0;
         var hadWork = batch.OutboxWork.Count > 0
                    || batch.InboxWork.Count > 0
                    || batch.PerspectiveStreamIds.Count > 0
@@ -675,7 +687,7 @@ public sealed partial class ClaimWorker : BackgroundService, Whizbang.Core.RunCo
             _databaseFailures.Failed(transient);
           },
           cause => LogError(_logger, cause));
-        Interlocked.Increment(ref _consecutiveEmptyPolls);  // back off after errors too
+        _consecutiveFailures++;
         _claimAgainNow = false;
       }
 
@@ -689,16 +701,10 @@ public sealed partial class ClaimWorker : BackgroundService, Whizbang.Core.RunCo
         continue;
       }
 
-      // F1 unify-now: when the signal bus is wired, bus signals + NOTIFY push drive the fast path via
-      // RequestImmediatePoll (the semaphore). But signals only cover work that is *owned* or has a
-      // targeted channel — ORPHANED/unleased work (e.g. cascade-created perspective rows with
-      // instance_id NULL and no wh_active_streams owner) has no signal, and the Postgres pull-source
-      // backstop isn't wired on every host (in-process transport). So keep a max-interval backstop poll
-      // even when bus-wired, so claim_work/claim_orphaned still run periodically and no work can wedge
-      // forever waiting on a signal that never fires. The interval (PollingMaxIntervalMs, ~10 s) is far
-      // longer than the bus-wake tests' wait window, so signal-driven behavior is unchanged for them. Inside the drain
-      // linger (#665) the wait is the linger cadence instead (#2958): the linger is a tail of real polls after work.
-      // When the bus isn't wired (legacy DI), fall back to the adaptive backoff.
+      // The pause before the next claim. Doorbells cut it short; nothing else makes the loop claim sooner, and nothing but a
+      // failure makes it claim later than the claim interval (#3495). Doorbells can be lost, and some work rings none at
+      // all (a lease that ran out, work with no owner), so this is what bounds how long work waits. Inside the drain
+      // linger (#665) the wait is the linger cadence (#2958): the linger is a tail of real polls after work.
       try {
         // A pending wake permit short-circuits both waits below, and the system's own completion
         // traffic keeps setting one: publishes complete, completions signal, the permit is
@@ -719,12 +725,19 @@ public sealed partial class ClaimWorker : BackgroundService, Whizbang.Core.RunCo
         // SignalNewWork's cancel only reaches a nap that has already registered its token, so
         // without this check a doorbell in that window would wait out the full floor. The flag is
         // not consumed here — the next claim's liveness accounting still reads it.
+        // #3495: a claim that failed is spaced out whatever else is pending: it kept its doorbell, and answering that at
+        // once would turn a failing database into a busy loop. A doorbell that rings from here on still cuts the nap.
         var doorbellPending = Volatile.Read(ref _doorbellSinceLastClaim) == 1;
-        var spaceOut = !doorbellPending
-          && (_lastClaimWasRepeat
-            || (Volatile.Read(ref _consecutiveEmptyPolls) > 0 && _signalingGate.IsAvailable));
+        var failed = _consecutiveFailures > 0;
+        var spaceOut = failed
+          || (!doorbellPending
+            && (_lastClaimWasRepeat
+              || (Volatile.Read(ref _consecutiveEmptyPolls) > 0 && _signalingGate.IsAvailable)));
+        var pauseStarted = _time.GetTimestamp();
         if (spaceOut) {
-          var floorMs = Math.Min(_computeAdaptivePollWaitMs(), _options.PollingMaxIntervalMilliseconds);
+          var floorMs = failed
+            ? _failureBackoffMs()
+            : Math.Min(_computeAdaptivePollWaitMs(), _options.PollingMaxIntervalMilliseconds);
           if (floorMs > 0) {
             // Interruptible nap: a NEW-WORK doorbell (SignalNewWork) cancels it so a fresh row
             // proceeds straight to the wake wait below, where the permit the doorbell released
@@ -747,22 +760,23 @@ public sealed partial class ClaimWorker : BackgroundService, Whizbang.Core.RunCo
             }
           }
         }
-        if (_signalBus.IsConfigured) {
-          var wakeWaitMs = _options.PollingMaxIntervalMilliseconds;
+        // #3495: the nap above is part of the pause, not added to it: what follows waits only for what is left of it.
+        if (failed) {
+          await _waitForWakeAsync(_leftOf(_failureBackoffMs(), pauseStarted), stoppingToken);
+        } else if (_signalBus.IsConfigured) {
+          var wakeWaitMs = _claimIntervalMs is { } interval ? _leftOf(interval, pauseStarted) : _options.PollingMaxIntervalMilliseconds;
           // #2958, restoring #665: inside the drain linger the wake wait is the linger cadence, so the loop really
-          // polls while producers may be suppressing doorbells toward it (its watermark is fresh). Waiting out the
-          // backstop here let a suppressed doorbell's work sit until some other wake or the 10 s timeout, past the 7 s
-          // debounce window the linger exists to outlast. A repeat claim does not linger (the nap above damps re-offer
-          // spin), and the backstop stays the longest wait, never the shortest.
-          if (!_lastClaimWasRepeat && _withinDrainLinger()) {
-            wakeWaitMs = Math.Min(LINGER_POLL_MS, wakeWaitMs);
+          // polls while producers may be suppressing doorbells toward it (its watermark is fresh). Waiting out the claim
+          // interval here let a suppressed doorbell's work sit longer than the linger promises. A repeat claim does not
+          // linger (the nap above damps re-offer spin), and the cap stays the longest wait, never the shortest.
+          if (_lingerPolls) {
+            wakeWaitMs = Math.Min(LINGER_POLL_MS, _options.PollingMaxIntervalMilliseconds);
           }
-          WakeWaitStarted?.Invoke(wakeWaitMs);
           await _waitForWakeAsync(wakeWaitMs, stoppingToken);
         } else {
           var adaptiveWaitMs = _computeAdaptivePollWaitMs();
-          WakeWaitStarted?.Invoke(adaptiveWaitMs);
-          await _waitForWakeAsync(adaptiveWaitMs, stoppingToken);
+          await _waitForWakeAsync(
+            _claimIntervalMs is not null && !_lingerPolls ? _leftOf(adaptiveWaitMs, pauseStarted) : adaptiveWaitMs, stoppingToken);
         }
       } catch (OperationCanceledException) {
         break;
@@ -776,7 +790,13 @@ public sealed partial class ClaimWorker : BackgroundService, Whizbang.Core.RunCo
   /// Waits for a wake permit on <see cref="_wake"/> bounded by <paramref name="waitMs"/> on <see cref="_time"/>,
   /// canceling the internal wait token on timeout so no waiter stays parked on the semaphore.
   /// </summary>
+  /// <remarks>With nothing left to wait it only takes a permit that is already there, so a wake the nap outlasted is spent.</remarks>
   private async Task _waitForWakeAsync(int waitMs, CancellationToken stoppingToken) {
+    WakeWaitStarted?.Invoke(waitMs);
+    if (waitMs <= 0) {
+      _ = await _wake.WaitAsync(0, stoppingToken);
+      return;
+    }
     using var timeoutCts = new CancellationTokenSource(TimeSpan.FromMilliseconds(waitMs), _time);
     using var linkedCts = CancellationTokenSource.CreateLinkedTokenSource(stoppingToken, timeoutCts.Token);
     try {
@@ -1590,6 +1610,39 @@ public sealed partial class ClaimWorker : BackgroundService, Whizbang.Core.RunCo
     return perspectives;
   }
 
+  /// <summary>
+  /// The longest the loop goes without a claim while nothing wakes it (#3495): one second by default, after an empty claim
+  /// and after one that only offered the same work again. Null while the safety net is off and NOTIFY is healthy, or when
+  /// no interval is configured; the cadence is then the adaptive one below.
+  /// </summary>
+  /// <remarks>
+  /// It never grows while the service is idle: an idle service is where a lost doorbell waits longest. Do not bring an idle
+  /// backoff back to save load; a claim with nothing to take is about as cheap as asking whether there is anything to
+  /// take. See ai-docs/quiet-when-idle.md.
+  /// </remarks>
+  private int? _claimIntervalMs =>
+    _options.NotifyHealthyPollingIntervalMilliseconds is { } interval && (_options.EnableSafetyNetPoll || !_signalingGate.IsAvailable)
+      ? Math.Min(Math.Max(interval, _options.PollingIntervalMilliseconds), _options.PollingMaxIntervalMilliseconds)
+      : null;
+
+  /// <summary>What is left of a pause of <paramref name="pauseMs"/> that began at <paramref name="started"/>; zero when it is over.</summary>
+  private int _leftOf(int pauseMs, long started) =>
+    (int)Math.Max(0, Math.Ceiling(pauseMs - _time.GetElapsedTime(started).TotalMilliseconds));
+
+  /// <summary>
+  /// How long to wait after the latest of a run of failed claims (#3495): the claim interval first, so one passing failure
+  /// delays nothing, then doubling to the cap.
+  /// </summary>
+  private int _failureBackoffMs() {
+    var first = _claimIntervalMs ?? _options.PollingIntervalMilliseconds;
+    return (int)Math.Min((long)first << Math.Min(_consecutiveFailures - 1, 10), _options.PollingMaxIntervalMilliseconds);
+  }
+
+  /// <summary>Whether the loop is polling at the linger's cadence: inside the linger, and the last claim was no re-offer.</summary>
+  private bool _lingerPolls => !_lastClaimWasRepeat && _withinDrainLinger();
+
+  // The linger (8 s) is longer than the longest the store holds a doorbell back (notify_debounce_seconds, 7 s), on
+  // purpose: no held-back doorbell may outlive the polling that covers it. See ai-docs/quiet-when-idle.md.
   private bool _withinDrainLinger() {
     var lingerMs = (long)_options.NotifyDrainLingerSeconds * 1000;
     return lingerMs > 0
@@ -1612,17 +1665,18 @@ public sealed partial class ClaimWorker : BackgroundService, Whizbang.Core.RunCo
     // during the linger, polling IS the delivery mechanism. A REPEAT claim opts out: the
     // spacing nap exists to damp re-offer spin, and the linger must not revive it — a
     // suppressed store during a repeat streak is floored by the backstop poll instead.
-    if (!_lastClaimWasRepeat && _withinDrainLinger()) {
+    if (_lingerPolls) {
       return Math.Min(LINGER_POLL_MS, _options.PollingMaxIntervalMilliseconds);
     }
     if (!_options.EnableSafetyNetPoll && _signalingGate.IsAvailable) {
       return int.MaxValue;
     }
-    var notifyHealthyBase = _options.NotifyHealthyPollingIntervalMilliseconds;
-    if (_signalingGate.IsAvailable && notifyHealthyBase.HasValue && notifyHealthyBase.Value > baseMs) {
-      baseMs = notifyHealthyBase.Value;
+    // #3495: with NOTIFY healthy the pause is the claim interval, however long the service has been idle. Without a
+    // notification driver the loop starts tighter and stretches to the same interval.
+    if (_claimIntervalMs is { } interval && _signalingGate.IsAvailable) {
+      return interval;
     }
-    var maxMs = _options.PollingMaxIntervalMilliseconds;
+    var maxMs = _claimIntervalMs ?? _options.PollingMaxIntervalMilliseconds;
     var empty = Volatile.Read(ref _consecutiveEmptyPolls);
     if (maxMs <= baseMs || empty <= 0) {
       return baseMs;
@@ -1762,13 +1816,16 @@ public sealed class ClaimWorkerOptions {
   public bool Enabled { get; set; } = true;
 
   /// <summary>
-  /// When <c>true</c> (default), the claim loop runs a safety-net poll on the
-  /// <see cref="NotifyHealthyPollingIntervalMilliseconds"/> cadence (default 5 s, doubling per empty claim up to
-  /// <see cref="PollingMaxIntervalMilliseconds"/>) even when LISTEN/NOTIFY is healthy, to catch any work the listener
-  /// might have missed. With the signal bus wired the loop also waits at most
-  /// <see cref="PollingMaxIntervalMilliseconds"/> for a wake between claims, whatever this says.
+  /// When <c>true</c> (default), the claim loop claims every
+  /// <see cref="NotifyHealthyPollingIntervalMilliseconds"/> (default one second) even when LISTEN/NOTIFY is healthy, so
+  /// work whose doorbell was lost waits no longer than that.
   /// </summary>
   /// <remarks>
+  /// <para>
+  /// <strong>Setting it to <c>false</c> gives up that guarantee.</strong> Work whose doorbell is lost while NOTIFY reads
+  /// healthy then waits up to twice <see cref="PollingMaxIntervalMilliseconds"/> (20 seconds) on a host with the signal
+  /// bus wired, and without one until something else wakes the loop.
+  /// </para>
   /// <para>
   /// Set to <c>false</c> for pure NOTIFY-only operation: when the gate reports NOTIFY
   /// healthy, the loop sleeps until an actual signal arrives (Outbox/Inbox/Perspective/
@@ -1800,7 +1857,7 @@ public sealed class ClaimWorkerOptions {
 
   /// <summary>Base polling cadence in ms. Default 250.</summary>
   public int PollingIntervalMilliseconds { get; set; } = 250;
-  /// <summary>Adaptive backoff cap in ms. Default 10 000 (10 s).
+  /// <summary>The longest pause in ms, whatever asks for it: the cap of a run of failures. Default 10 000 (10 s).
   /// Constrained at startup to <c>AbandonStaleInstanceThresholdSeconds × 1000 / 3</c>
   /// to preserve heartbeat-budget freshness.</summary>
   public int PollingMaxIntervalMilliseconds { get; set; } = 10_000;
@@ -1819,38 +1876,31 @@ public sealed class ClaimWorkerOptions {
   public int NotifyDrainLingerSeconds { get; set; } = 8;
 
   /// <summary>
-  /// Relaxed baseline polling cadence when LISTEN/NOTIFY is verified healthy. Replaces
-  /// <see cref="PollingIntervalMilliseconds"/> as the loop's base wait while the gate
-  /// reports <c>IsAvailable=true</c>. Only takes effect when its value is greater than
-  /// <see cref="PollingIntervalMilliseconds"/>; otherwise ignored.
+  /// The longest, in milliseconds, this instance goes without claiming while nothing wakes it (#3495). Default 1000; at
+  /// least 250; never shorter than <see cref="PollingIntervalMilliseconds"/> or longer than
+  /// <see cref="PollingMaxIntervalMilliseconds"/>.
   /// </summary>
   /// <remarks>
   /// <para>
-  /// Default <c>5_000</c> (5 s) as of v0.684. v0.502 introduced 30_000 to eliminate the
-  /// ~4 calls/sec/pod safety-net cost; the v0.683 alpha dropped it to 1_000 to fix a
-  /// 30 s+ cold-start latency observed on a production bulk-job import.
-  /// 1_000 multiplied claim_work call count ~10× on the import drain path and combined
-  /// with the v0.683 emit_chain guard to push claim_work back to 19 % of DB time in production
-  /// (the original problem). 5_000 is the compromise: cold-start latency stays under
-  /// 5 s, but workers don't poll claim_work every second on a steady-state DB.
+  /// It is how long saved work waits when its doorbell was lost: the sender died between its commit and its ring, or the
+  /// listening connection dropped and nothing noticed yet. It holds after an empty claim and after a claim that only
+  /// offered the same work again, and it does not grow while the service is idle. A host without a notification driver gets
+  /// the same interval. Failed claims back off on a count of their own.
   /// </para>
   /// <para>
-  /// The cold-start latency it was tuned against came from doorbells that reached no instance for a stream nobody
-  /// had claimed yet. That is no longer so: a store rings the instance that will claim a new stream (the partition's
-  /// owner with ownership by map, the rank-deterministic owner otherwise), and the work-available pull sources ask
-  /// whether there is work the instance could take now. This value is the steady-state cost of the safety-net poll
-  /// against how late it catches a doorbell that was lost.
+  /// One second was tried before and raised to five (v0.684), because each claim then read the whole backlog. A claim with
+  /// nothing to take now ends at its short-circuit and writes nothing. Raising this trades delivery latency for load; see
+  /// <c>ai-docs/quiet-when-idle.md</c> first.
   /// </para>
   /// <para>
-  /// Falls back to the tight <see cref="PollingIntervalMilliseconds"/> automatically the
-  /// moment NOTIFY availability flips to false (so a listener outage doesn't silently
-  /// increase claim latency).
-  /// </para>
-  /// <para>
-  /// Set explicitly to <c>null</c> to restore the pre-v0.502 behavior (tight polling always).
+  /// <c>null</c> sets no interval: the loop backs off from <see cref="PollingIntervalMilliseconds"/> to
+  /// <see cref="PollingMaxIntervalMilliseconds"/> while idle, and the guarantee is gone.
   /// </para>
   /// </remarks>
-  public int? NotifyHealthyPollingIntervalMilliseconds { get; set; } = 5_000;
+  /// <docs>fundamentals/work-coordinator/claim-loop#one-second-between-claims</docs>
+  /// <tests>tests/Whizbang.Core.Component.Tests/Workers/ClaimWorkerCalmCadenceTests.cs:Calm_ItClaimsEverySecond_AndNeverSlowsDownAsync</tests>
+  /// <tests>tests/Whizbang.Core.Unit.Workers.Tests/Workers/ClaimWorkerOptionsValidatorTests.cs</tests>
+  public int? NotifyHealthyPollingIntervalMilliseconds { get; set; } = 1_000;
 
   /// <summary>The shortest <see cref="NotifyHealthyPollingIntervalMilliseconds"/> accepted.</summary>
   public const int MINIMUM_NOTIFY_HEALTHY_POLLING_INTERVAL_MILLISECONDS = 250;
