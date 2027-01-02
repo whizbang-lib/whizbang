@@ -82,24 +82,50 @@ public class IntegrityGapTrackerStoreSqlTests : EFCoreTestBase {
   public async Task PendingGaps_AreReplacedPerOrigin_AndReadBackAsync() {
     var coordinator = _coordinator();
     var (origin, other) = (TrackedGuid.New().Value, TrackedGuid.New().Value);
-    await coordinator.IntegrityReplacePendingGapsAsync(origin, [_gap(origin, "Contracts.A"), _gap(origin, "Contracts.B", tenant: null)]);
-    await coordinator.IntegrityReplacePendingGapsAsync(other, [_gap(other, "Contracts.A")]);
+    await coordinator.IntegrityUpdatePendingGapsAsync(origin, [], [_gap(origin, "Contracts.A"), _gap(origin, "Contracts.B", tenant: null)]);
+    await coordinator.IntegrityUpdatePendingGapsAsync(other, [], [_gap(other, "Contracts.A")]);
 
-    await coordinator.IntegrityReplacePendingGapsAsync(origin, [_gap(origin, "Contracts.B", tenant: null)]);
+    await coordinator.IntegrityUpdatePendingGapsAsync(origin, [_gap(origin, "Contracts.A")], []);
 
     var pending = (await _coordinator().IntegrityLoadGapTrackerStateAsync())!.Pending;
     await Assert.That(pending).IsEquivalentTo([_gap(origin, "Contracts.B", tenant: null), _gap(other, "Contracts.A")])
-      .Because("a replace is per origin: the confirmed gap leaves, the other origin's stay, and no tenant reads back as none");
+      .Because("the confirmed gap leaves, the other origin's stay, and no tenant reads back as none");
   }
 
   [Test]
   public async Task ReplacingWithNothing_ClearsTheOriginsPendingGapsAsync() {
     var coordinator = _coordinator();
     var origin = TrackedGuid.New().Value;
-    await coordinator.IntegrityReplacePendingGapsAsync(origin, [_gap(origin, "Contracts.A")]);
+    await coordinator.IntegrityUpdatePendingGapsAsync(origin, [], [_gap(origin, "Contracts.A", tenant: null)]);
 
-    await coordinator.IntegrityReplacePendingGapsAsync(origin, []);
+    await coordinator.IntegrityUpdatePendingGapsAsync(origin, [_gap(origin, "Contracts.A", tenant: null)], []);
 
     await Assert.That((await _coordinator().IntegrityLoadGapTrackerStateAsync())!.Pending).IsEmpty();
+  }
+
+  /// <summary>#3497: an instance writes what it changed, so what another instance kept for the origin meanwhile stays.</summary>
+  /// <docs>resilience/stream-integrity#the-gap-tracker-survives-a-handover</docs>
+  [Test]
+  public async Task AnInstancesChanges_LeaveWhatAnotherInstanceKeptAsync() {
+    var coordinator = _coordinator();
+    var origin = TrackedGuid.New().Value;
+    await coordinator.IntegrityUpdatePendingGapsAsync(origin, [], [_gap(origin, "Contracts.Settled"), _gap(origin, "Contracts.FoundElsewhere")]);
+
+    await coordinator.IntegrityUpdatePendingGapsAsync(origin, [_gap(origin, "Contracts.Settled"), _gap(origin, "Contracts.NeverKept")],
+      [_gap(origin, "Contracts.Found")]);
+
+    await Assert.That((await _coordinator().IntegrityLoadGapTrackerStateAsync())!.Pending.Select(g => g.EventType))
+      .IsEquivalentTo(["Contracts.Found", "Contracts.FoundElsewhere"]);
+  }
+
+  [Test]
+  public async Task AGapCountedAgain_IsKeptOnce_WithTheLaterCountAsync() {
+    var coordinator = _coordinator();
+    var origin = TrackedGuid.New().Value;
+    await coordinator.IntegrityUpdatePendingGapsAsync(origin, [], [_gap(origin, "Contracts.A")]);
+
+    await coordinator.IntegrityUpdatePendingGapsAsync(origin, [_gap(origin, "Contracts.A")], [_gap(origin, "Contracts.A") with { ExpectedCount = 5 }]);
+
+    await Assert.That((await _coordinator().IntegrityLoadGapTrackerStateAsync())!.Pending.Single().ExpectedCount).IsEqualTo(5);
   }
 }

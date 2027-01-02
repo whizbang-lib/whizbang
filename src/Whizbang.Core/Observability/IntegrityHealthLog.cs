@@ -133,11 +133,18 @@ public sealed partial class IntegrityHealthLog {
     var facts = _facts(report.ServiceFacts);
     var coverageGaps = report.CoverageGapStreams;
     var bound = _bound(report);
-    LogServiceUnhealthy(_logger, _options.Level, bound, coverageGaps, facts, IntegrityHealthReport.DOCS_LINK);
+    var coverage = _coverage(report);
+    LogServiceUnhealthy(_logger, _options.Level, bound, coverageGaps, facts, coverage, IntegrityHealthReport.DOCS_LINK);
   }
 
-  private void _logHealthy(IntegrityHealthReport report) =>
-    LogAllHealthy(_logger, report.VerifiedPercentAllOrigins, report.RepairCloseRatioPercent, _options.Interval);
+  private void _logHealthy(IntegrityHealthReport report) {
+    var coverage = _coverage(report);
+    LogAllHealthy(_logger, report.VerifiedPercentAllOrigins, report.RepairCloseRatioPercent, coverage, _options.Interval);
+  }
+
+  // #3496: no finding is not a proof: both lines about the service say whether its store has been read.
+  private static string _coverage(IntegrityHealthReport report) =>
+    report.Coverage?.ToString() ?? "perspective coverage has not been audited yet";
 
   // Why a pair is not healthy, in words, with the reason's code an operator can search for. A table, not a switch: a
   // string switch of seven or more cases compiles to length and character dispatch whose fall-through outcomes no
@@ -237,15 +244,16 @@ public sealed partial class IntegrityHealthLog {
   [LoggerMessage(EventId = 31641,
     Message = "Integrity health: this service is not healthy: {CoverageGapStreamsBound}{CoverageGapStreams} coverage-gap " +
               "streams (settled history a registered perspective never folded, as the last full lap of the audit's coverage " +
-              "walk found, or at least that many while a lap is in progress); facts: {Facts}. What to do: {DocsLink} (#3164)")]
+              "walk found, or at least that many while a lap is in progress); facts: {Facts}; {Coverage}. What to do: {DocsLink} (#3164)")]
   static partial void LogServiceUnhealthy(ILogger logger, LogLevel level, string coverageGapStreamsBound, long coverageGapStreams,
-    string facts, string docsLink);
+    string facts, string coverage, string docsLink);
 
   [LoggerMessage(EventId = 31642, Level = LogLevel.Information,
     Message = "Integrity health: every origin pair is healthy: no seal is pinned or stopped, no held event awaits an operator, " +
               "and no health fact is above zero ({VerifiedPercentAllOrigins}% of the history the origins announced is " +
-              "verified; repair close ratio {RepairCloseRatioPercent}%). The next report is in {Interval} (#3164)")]
-  static partial void LogAllHealthy(ILogger logger, double? verifiedPercentAllOrigins, double? repairCloseRatioPercent, TimeSpan interval);
+              "verified; repair close ratio {RepairCloseRatioPercent}%); {Coverage}. The next report is in {Interval} (#3164)")]
+  static partial void LogAllHealthy(
+    ILogger logger, double? verifiedPercentAllOrigins, double? repairCloseRatioPercent, string coverage, TimeSpan interval);
 
   [LoggerMessage(EventId = 31643, Level = LogLevel.Information,
     Message = "Integrity health: origin '{OriginServiceName}' ({OriginServiceId}) is healthy again: nothing stops its seal, " +

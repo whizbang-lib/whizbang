@@ -294,6 +294,13 @@ public class WorkCoordinatorDefaultsTests {
     await Assert.That(async () => await coordinator.ReadCoverageWalkPageAsync(null!)).Throws<ArgumentNullException>();
   }
 
+  [Test]
+  public async Task CoverageVerification_WithoutProviderSupport_IsNullAsync() {
+    IWorkCoordinator coordinator = new MinimalWorkCoordinator();
+
+    await Assert.That(coordinator.CoverageVerification).IsNull().Because("the audit then walks the whole store, as before (#3496)");
+  }
+
   /// <summary>A provider that implements only the unresumed coverage-gap query.</summary>
   private sealed class GapsFromTheStartCoordinator(PerspectiveCoverageGap gap) : MinimalWorkCoordinator, IWorkCoordinator {
     Task<IReadOnlyList<PerspectiveCoverageGap>> IWorkCoordinator.GetPerspectiveCoverageGapsAsync(

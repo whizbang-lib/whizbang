@@ -65,6 +65,8 @@ public sealed partial class DutyHolderWorker : BackgroundService {
   private readonly RoleAssignmentMetrics? _metrics;
   private readonly TimeProvider _time;
   private readonly Dictionary<string, IDutyGrant> _held = new(StringComparer.Ordinal);
+  // How many times each role was won here; read by other workers while a pass runs.
+  private readonly System.Collections.Concurrent.ConcurrentDictionary<string, long> _tenures = new(StringComparer.Ordinal);
   private readonly SemaphoreSlim _passGate = new(1, 1);
   private readonly Whizbang.Core.Async.WakeSignal _wake = new();
 
@@ -130,6 +132,16 @@ public sealed partial class DutyHolderWorker : BackgroundService {
   /// <returns>True when held.</returns>
   /// <tests>tests/Whizbang.Core.Component.Tests/Startup/DutyHolderWorkerTests.cs:Holds_TurnsFalseTheMomentTheGrantIsLost_WithoutWaitingForAPassAsync</tests>
   public bool Holds(string role) => _held.TryGetValue(role, out var grant) && !grant.LostToken.IsCancellationRequested;
+
+  /// <summary>
+  /// How many times this instance has won <paramref name="role"/>; 0 when it never did. What it kept in memory for the role
+  /// may be another holder's past once this has moved (#3497). Already moved when <see cref="Holds"/> first answers true.
+  /// </summary>
+  /// <param name="role">The role.</param>
+  /// <returns>The count.</returns>
+  /// <docs>operations/startup/capabilities-and-duties#watching-the-holder-loop</docs>
+  /// <tests>tests/Whizbang.Core.Component.Tests/Startup/DutyHolderWorkerTests.cs:TenureOf_MovesEachTimeTheRoleIsWonAsync</tests>
+  public long TenureOf(string role) => _tenures.GetValueOrDefault(role);
 
   /// <summary>
   /// Raised when this instance wins a role, with the role, once it is recorded as held: from then on
@@ -261,6 +273,7 @@ public sealed partial class DutyHolderWorker : BackgroundService {
     }
     for (var i = 0; i < roles.Count; i++) {
       if (attempts[i].Grant is { } grant) {
+        _ = _tenures.AddOrUpdate(roles[i], 1, (_, won) => won + 1);   // before Holds can answer true (#3497)
         _held[roles[i]] = grant;
         _ = won.Add(roles[i]);
         LogBecameHolder(_logger, roles[i], grant.Epoch);

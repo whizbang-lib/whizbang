@@ -46,7 +46,49 @@ internal static class PerspectiveCoverageGapSql {
 
     /// <summary>No slot was free: nothing was read.</summary>
     Refused = 3,
+
+    /// <summary>A pair that waits for an event at or below the coverage mark (#3496): its stream and perspective.</summary>
+    Waiting = 4,
+
+    /// <summary>How many events the page read (#3496), as its amount.</summary>
+    Read = 5,
   }
+
+  // #3496: the pairs of the page that no cursor covers and that are no gap only because an event at or below the mark is not
+  // settled or has work pending. An event above the mark, or not stamped, is judged when the mark reaches it.
+  private static string _waiting(string schema) => $"""
+    ,
+    waiting AS (
+      SELECT DISTINCT p.stream_id, ma.target_name::text AS target_name
+      FROM page p
+      JOIN {schema}.wh_message_associations ma
+        ON ma.normalized_message_type = p.event_type AND ma.association_type = 'perspective'
+      WHERE p.commit_sequence <= @p_judged_through
+        -- not the digest rule: an ephemeral event owes no perspective a row
+        AND COALESCE(p.flags, 0) & 8 = 0
+        AND ma.target_name <> '{CollectiveRouting.SINK_PERSPECTIVE_NAME}'
+        AND NOT EXISTS (
+          SELECT 1 FROM {schema}.wh_perspective_cursors c
+          WHERE c.stream_id = p.stream_id AND c.perspective_name = ma.target_name)
+        AND (p.created_at >= NOW() - @p_settle::interval
+          OR EXISTS (
+            SELECT 1 FROM {schema}.wh_perspective_events pe
+            WHERE pe.stream_id = p.stream_id AND pe.event_id = p.event_id AND pe.processed_at IS NULL))
+        AND NOT {PurgeMarkerSql.Covers(schema + ".", "p.stream_id", "ma.target_name")}
+    )
+    """;
+
+  private const string WAITING_ROWS = """
+    UNION ALL
+    SELECT 4, w.stream_id, w.target_name, NULL, NULL FROM waiting w
+    UNION ALL
+    SELECT 5, NULL, NULL, (SELECT COUNT(*) FROM page), NULL
+    """;
+
+  // #3496: the next stream of the walk, from the store or from the streams it was given.
+  private static string _nextStream(string schema, bool ofStreams, string condition) => ofStreams
+    ? $"SELECT es.stream_id FROM unnest(@p_streams) AS es(stream_id) WHERE {condition} ORDER BY es.stream_id LIMIT 1"
+    : $"SELECT es.stream_id FROM {schema}.wh_event_store es WHERE {condition} ORDER BY es.stream_id LIMIT 1";
 
   /// <summary>
   /// The query text for one schema. It takes <c>@p_settle</c> (an interval), <c>@p_max</c> (the report cap),
@@ -124,19 +166,24 @@ internal static class PerspectiveCoverageGapSql {
   /// own transaction, so it counts the walks of every instance of the service, costs no write, needs no release or expiry,
   /// and holds behind a transaction pooler, where a session's lock would not.
   /// </para>
+  /// <para>
+  /// For a walk whose findings are kept (<paramref name="verifying"/>, #3496) it also takes <c>@p_judged_through</c>, the
+  /// coverage mark, and returns the <see cref="RowKind.Waiting"/> and <see cref="RowKind.Read"/> rows. A walk of the open
+  /// list (<paramref name="ofStreams"/>) takes its streams from <c>@p_streams</c> instead of the store; everything else,
+  /// and so what a gap is, stays the same one query.
+  /// </para>
   /// </remarks>
   /// <param name="schema">The schema-qualified prefix the coordinator resolved for its tables.</param>
+  /// <param name="verifying">Whether the page also names the waiting pairs and the events it read.</param>
+  /// <param name="ofStreams">Whether the walk visits the streams it is given instead of the store's.</param>
   /// <returns>The SQL text.</returns>
-  internal static string Build(string schema) => $"""
+  internal static string Build(string schema, bool verifying = false, bool ofStreams = false) => $"""
     WITH RECURSIVE walk(stream_id, depth, after_version, events, events_through) AS (
       -- each step: the next stream, and how many of its events fit in what is left of the page (#3349)
       SELECT n.stream_id, 1, n.after_version, c.events, c.events
       FROM (
-        SELECT es.stream_id,
-               CASE WHEN es.stream_id = @p_from_stream THEN @p_after_version ELSE {ANY_VERSION} END AS after_version
-        FROM {schema}.wh_event_store es
-        WHERE es.stream_id >= @p_from_stream AND EXISTS (SELECT 1 FROM slot)
-        ORDER BY es.stream_id LIMIT 1
+        SELECT f.stream_id, CASE WHEN f.stream_id = @p_from_stream THEN @p_after_version ELSE {ANY_VERSION} END AS after_version
+        FROM ({_nextStream(schema, ofStreams, "es.stream_id >= @p_from_stream AND EXISTS (SELECT 1 FROM slot)")}) f
       ) n
       CROSS JOIN LATERAL (
         SELECT COUNT(*)::int AS events FROM (
@@ -148,11 +195,7 @@ internal static class PerspectiveCoverageGapSql {
       UNION ALL
       SELECT n.stream_id, w.depth + 1, {ANY_VERSION}, c.events, w.events_through + c.events
       FROM walk w
-      CROSS JOIN LATERAL (
-        SELECT es.stream_id FROM {schema}.wh_event_store es
-        WHERE es.stream_id > w.stream_id
-        ORDER BY es.stream_id LIMIT 1
-      ) n
+      CROSS JOIN LATERAL ({_nextStream(schema, ofStreams, "es.stream_id > w.stream_id")}) n
       CROSS JOIN LATERAL (
         SELECT COUNT(*)::int AS events FROM (
           SELECT 1 FROM {schema}.wh_event_store es
@@ -219,7 +262,7 @@ internal static class PerspectiveCoverageGapSql {
         WHERE EXISTS (SELECT 1 FROM walk w WHERE w.stream_id = @p_from_stream)
       ) f
       GROUP BY f.stream_id, f.event_type
-    )
+    ){(verifying ? _waiting(schema) : "")}
     SELECT 0 AS kind, gap.stream_id, gap.target_name::text AS name, gap.event_count AS amount, NULL::bigint AS folds_through
     FROM (
       SELECT h.stream_id, ma.target_name, SUM(h.event_count)::bigint AS event_count
@@ -256,6 +299,7 @@ internal static class PerspectiveCoverageGapSql {
     SELECT 2, h.stream_id, h.event_type, h.event_count, h.folds_through FROM held h JOIN cut ON cut.stream_id = h.stream_id
     UNION ALL
     SELECT 3, NULL, NULL, NULL, NULL WHERE NOT EXISTS (SELECT 1 FROM slot)
+    {(verifying ? WAITING_ROWS : "")}
     ORDER BY 1, 2, 3
     """;
 }

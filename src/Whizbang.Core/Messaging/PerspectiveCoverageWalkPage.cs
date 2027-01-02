@@ -57,7 +57,19 @@ public sealed record CoverageWalkLimits {
 /// <param name="Limits">What bounds the statement.</param>
 /// <docs>resilience/stream-integrity#the-walk-is-bounded-by-events-and-runs-one-at-a-time</docs>
 public sealed record CoverageWalkQuery(
-  TimeSpan SettleWindow, int MaxGaps, PerspectiveCoverageGap? After, CoverageWalkPosition? From, CoverageWalkLimits Limits);
+  TimeSpan SettleWindow, int MaxGaps, PerspectiveCoverageGap? After, CoverageWalkPosition? From, CoverageWalkLimits Limits) {
+  /// <summary>The streams to walk instead of the whole store (#3496), at most <see cref="CoverageWalkLimits.StreamsPerQuery"/>
+  /// of them; null for the store.</summary>
+  /// <docs>resilience/stream-integrity#the-open-list-of-coverage-gaps</docs>
+  public IReadOnlyList<Guid>? Streams { get; init; }
+
+  /// <summary>
+  /// The coverage mark (#3496), for a walk whose findings are kept: the page then also names the pairs that wait for an event
+  /// at or below it, and how many events it read. Null for a walk that wants only the gaps.
+  /// </summary>
+  /// <docs>resilience/stream-integrity#the-open-list-of-coverage-gaps</docs>
+  public long? JudgedThrough { get; init; }
+}
 
 /// <summary>
 /// Where a statement of the coverage walk ended (#3349): at the start of a stream, or inside one that holds more events
@@ -84,4 +96,13 @@ public sealed record CoverageWalkHeldType(string EventType, long EventCount, lon
 /// <param name="Next">Where the next statement starts, or null when the walk reached the end of the store.</param>
 /// <param name="Refused">True when the statement read nothing, because the service already runs as many walks as it may.</param>
 /// <docs>resilience/stream-integrity#the-walk-is-bounded-by-events-and-runs-one-at-a-time</docs>
-public sealed record CoverageWalkPage(IReadOnlyList<PerspectiveCoverageGap> Gaps, CoverageWalkPosition? Next, bool Refused = false);
+public sealed record CoverageWalkPage(IReadOnlyList<PerspectiveCoverageGap> Gaps, CoverageWalkPosition? Next, bool Refused = false) {
+  /// <summary>The pairs that wait for an event at or below <see cref="CoverageWalkQuery.JudgedThrough"/> (#3496): it is not
+  /// settled, or its work is still pending. Empty without a mark.</summary>
+  /// <docs>resilience/stream-integrity#the-open-list-of-coverage-gaps</docs>
+  public IReadOnlyList<CoverageWaitingPair> Waiting { get; init; } = [];
+
+  /// <summary>The events the statement read (#3496); 0 without a mark.</summary>
+  /// <docs>resilience/stream-integrity#the-full-coverage-pass</docs>
+  public int EventsRead { get; init; }
+}

@@ -35,6 +35,11 @@ public sealed record IntegrityHealthReport {
   /// <summary>The facts recorded for the whole service.</summary>
   public IReadOnlyList<IntegrityHealthFact> ServiceFacts { get; init; } = [];
 
+  /// <summary>What the perspective coverage audit has verified (#3496); null before its first audit.</summary>
+  /// <docs>resilience/stream-integrity#what-the-coverage-audit-reports</docs>
+  /// <tests>tests/Whizbang.Core.Tests/Observability/IntegrityHealthLogTests.cs:TheServiceLines_SayWhatCoverageIsVerifiedAsync</tests>
+  public Whizbang.Core.Messaging.CoverageVerificationStatus? Coverage { get; init; }
+
   /// <summary>The <c>verified_percent_all_origins</c> reading; null when it has none.</summary>
   public double? VerifiedPercentAllOrigins { get; init; }
 
@@ -50,7 +55,8 @@ public sealed record IntegrityHealthReport {
   /// <summary>
   /// True while <see cref="CoverageGapStreams"/> is a floor (#3294): the coverage walk's lap is in progress and has found at
   /// least that many, recorded by <see cref="IntegrityHealthFacts.COVERAGE_GAP_STREAMS_LAP_IN_PROGRESS"/>; false once a lap
-  /// completed, when it is the lap's exact total.
+  /// completed, when it is the lap's exact total. In a store that keeps what the audit verified (#3496), true until a full
+  /// pass has read the whole store.
   /// </summary>
   /// <docs>resilience/stream-integrity#the-coverage-gap-count-is-a-laps-total</docs>
   /// <tests>tests/Whizbang.Core.Tests/Observability/IntegrityHealthLogTests.cs:AServiceWhoseCoverageLapIsInProgress_SaysTheCountIsAFloorAsync</tests>

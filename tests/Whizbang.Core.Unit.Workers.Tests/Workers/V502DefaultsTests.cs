@@ -42,14 +42,12 @@ public class V502DefaultsTests {
   }
 
   [Test]
-  public async Task NotifyHealthyPollingIntervalMilliseconds_DefaultsToFiveSecondsAsync() {
+  public async Task NotifyHealthyPollingIntervalMilliseconds_DefaultsToOneSecondAsync() {
     var options = new ClaimWorkerOptions();
-    await Assert.That(options.NotifyHealthyPollingIntervalMilliseconds).IsEqualTo(5_000)
-      .Because("v0.684 settled on 5000 after measuring both extremes in production: " +
-               "30000 produced 30 s+ cold-start latency on new streams not yet in wh_active_streams; " +
-               "1000 multiplied claim_work call count ~10x on the bulk-import drain path. " +
-               "5000 keeps cold-start under 5 s without paying the steady-state polling cost. " +
-               "Proper fix (broadcast NOTIFY on first-touch) is architectural follow-up.");
+    await Assert.That(options.NotifyHealthyPollingIntervalMilliseconds).IsEqualTo(1_000)
+      .Because("it is the longest saved work waits when its doorbell was lost (#3495), and the owner never trades " +
+               "delivery latency for CPU. v0.684 chose 5000 because 1000 then multiplied a claim that read the whole " +
+               "backlog; a claim with nothing to take now ends at its short-circuit, in about a millisecond, writing nothing.");
   }
 
   [Test]

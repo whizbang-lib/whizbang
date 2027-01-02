@@ -22,6 +22,7 @@ This directory contains focused documentation topics to help Claude Code underst
 - [schema-initialization-connections.md](schema-initialization-connections.md) — two traps that each shipped once: statements that need a commit between them, and why there is almost never a connection string to open a second connection from
 - [read-only-session-heal.md](read-only-session-heal.md): every Postgres statement is a `WhizbangNpgsqlCommand` so a pooled session another client left read-only is healed; why the retry is an explicit transaction and how the bypasses are refused
 - [load-under-bulk-import.md](load-under-bulk-import.md) — where a bulk load's database CPU went, measured: the claim poll priced by the backlog, maintenance running at the peak, the stamper sorting on every wake, DDL at startup under load, idle polling; the rule each became, and how to measure without being misled by cumulative counters
+- [quiet-when-idle.md](quiet-when-idle.md): how a saved message is noticed within a second, why the drain linger outlasts the doorbell hold-back, why a checkpoint goes out only for what a service wrote, what an audit reads, and the ideas that were rejected
 - [efcore-test-parallelism.md](efcore-test-parallelism.md): the EF Core Postgres tests run in parallel by default; when a test serializes, on what, and the guards that enforce it
 - [dapper-test-parallelism.md](dapper-test-parallelism.md): the Dapper Postgres tests follow the same rules; the schema template every base-class test copies, the classification and the guards
 - [test-sharding.md](test-sharding.md) — how CI splits slow test projects across runners, and the guard that stops a class silently running in no shard
@@ -60,9 +61,15 @@ This directory contains focused documentation topics to help Claude Code underst
 - **[integrity-convergence-harness.md](integrity-convergence-harness.md)** - The gate every stream-integrity change passes (#3010): the convergence harness, snapshots, and the era matrix
   - **When to use:** Changing the audit, seal, ledger, repair, re-check, position fill, placement, exclusions or digest folds; adding an era, a mechanism or a framework table
   - **Critical:** A scenario records the verdict it reaches today; the fixing change flips it to Converges in the same pull request
+- **[perspective-coverage-audit.md](perspective-coverage-audit.md)** - Why the coverage audit may skip what it has read (#3496): the mark's invariant, and every removal of a cursor or a work row with why it is safe
+  - **When to use:** Changing the audit's coverage half, or any function that removes a cursor or a work row, lifts a purge marker, restores or refiles an event, or stamps a commit sequence
+  - **Critical:** A new way to open a gap without a new event must list its pair or ask for a full pass, by a trigger
 - **[load-under-bulk-import.md](load-under-bulk-import.md)** - What a bulk load costs the database and the rules that bound it: the claim poll, the housekeeping gate, the stamper, the bootstrap, the pull sources
   - **When to use:** Touching `claim_work`, `HousekeepingCoordinator` or `ServiceBacklog`, the commit-order stamper, `SchemaBootstrapPhase`, or a poll source; investigating database CPU under load
   - **Critical:** Snapshot and diff the statistics, sample sessions; cumulative counters and a thrashing statement cache both mislead
+- **[quiet-when-idle.md](quiet-when-idle.md)** - The design behind polling, integrity checkpoints and audits, and the decisions in it
+  - **When to use:** Touching the claim loop's cadence, doorbells, checkpoints or the coverage audit; investigating an idle service that is busy
+  - **Critical:** Never trade delivery latency for CPU; receiving is not changing; a check costs what changed, not what exists
 - **[startup-registration-invariants.md](startup-registration-invariants.md)** - Six invariants for startup and DI registration, each from a shipped defect
   - **When to use:** Touching `AddWhizbangWorkers`, `DbContextInitializationRegistry`, `PostgresDriverExtensions`, `EventSubscriptionDiscovery`, or notification connection resolution
   - **Critical:** Never let the framework silently do less than the consumer asked for; refuse with a reason or log the consequence

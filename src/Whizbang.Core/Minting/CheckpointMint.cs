@@ -28,6 +28,15 @@ public sealed record ControlMintRequest<TPayload> where TPayload : notnull {
   /// (a one-shot answer to a request, say). Beats both the derivation and the configured override.
   /// </summary>
   public TimeSpan? TimeToLive { get; init; }
+
+  /// <summary>
+  /// #3497: the shortest lifetime the derivation may give this message, for an emitter that is sometimes silent longer than
+  /// its cadence says (a checkpoint, which goes out at its heartbeat while nothing is written). Null adds no bound. The
+  /// operator's configured override and the killswitch still win.
+  /// </summary>
+  /// <docs>resilience/stream-integrity#a-checkpoint-outlives-a-consumers-absence</docs>
+  /// <tests>tests/Whizbang.Core.Tests/Minting/CheckpointMintTests.cs:Mint_AMinimum_RaisesTheDerivation_AndNeverTheOperatorsOverrideAsync</tests>
+  public TimeSpan? MinimumTimeToLive { get; init; }
 }
 
 /// <summary>
@@ -77,8 +86,14 @@ public sealed class CheckpointMint : ICheckpointMint {
     return new MintedControlMessage<TPayload> {
       Payload = request.Payload,
       TimeToLive = _options.Enabled
-        ? request.TimeToLive ?? _options.EffectiveTimeToLive(request.Cadence)
+        ? request.TimeToLive ?? _options.TimeToLive ?? _derived(request)
         : null,
     };
+  }
+
+  // No operator override here, so this is the derivation alone, raised to what the emitter needs (#3497).
+  private TimeSpan _derived<TPayload>(ControlMintRequest<TPayload> request) where TPayload : notnull {
+    var derived = _options.EffectiveTimeToLive(request.Cadence);
+    return request.MinimumTimeToLive is { } minimum && minimum > derived ? minimum : derived;
   }
 }

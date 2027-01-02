@@ -83,4 +83,37 @@ public class MaintainerDutyTests {
 
     await Assert.That(MaintainerDuty.IsThisInstancesTurn(services)).IsTrue();
   }
+
+  /// <summary>
+  /// #3497: every integrity worker asks whose turn it is before it reads the gap tracker, so the answer is where an instance
+  /// that took the duty back stops working from the pending gaps it held before another instance had it.
+  /// </summary>
+  /// <docs>resilience/stream-integrity#the-gap-tracker-survives-a-handover</docs>
+  [Test]
+  public async Task ATurnInANewTenure_ForgetsThePendingGapsOfTheLastOneAsync() {
+    var holder = await MaintainerDutyHolders.ElectedAsync(grants: true);
+    var tracker = new Whizbang.Core.Messaging.IntegrityGapTracker();
+    await using var services = new ServiceCollection().AddSingleton(holder).AddSingleton(tracker).BuildServiceProvider();
+    var origin = Guid.Parse("0f000000-0000-0000-0000-00000000000f");
+    tracker.AddPending(new Whizbang.Core.Messaging.IntegrityGapTracker.PendingGap {
+      OriginServiceId = origin,
+      OriginServiceName = "origin-svc",
+      EventType = "Contracts.TypeX",
+      FromCommitSequence = 0,
+      ToCommitSequence = 5,
+      ExpectedCount = 3,
+    });
+    _ = MaintainerDuty.IsThisInstancesTurn(services);
+    _ = MaintainerDuty.IsThisInstancesTurn(services);
+    var withinTheTenure = tracker.PeekPending(origin).Count;
+
+    await holder.ReleaseHeldAsync();
+    var awayHeld = MaintainerDuty.IsThisInstancesTurn(services);
+    await holder.RunOnceAsync(CancellationToken.None);
+    _ = MaintainerDuty.IsThisInstancesTurn(services);
+
+    await Assert.That(withinTheTenure).IsEqualTo(1);
+    await Assert.That(awayHeld).IsFalse();
+    await Assert.That(tracker.PeekPending(origin)).IsEmpty();
+  }
 }

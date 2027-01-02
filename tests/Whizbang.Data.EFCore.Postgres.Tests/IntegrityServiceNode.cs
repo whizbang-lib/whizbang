@@ -5,6 +5,7 @@ using System.Globalization;
 using System.Text.Json;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
 using Npgsql;
@@ -316,6 +317,9 @@ internal sealed class IntegrityServiceNode : IAsyncDisposable {
     }
     if (spec.DeferDeliveries) {
       services.AddSingleton<IntegrityDeliveryRegistry>();
+      // #3497: what the drain rechecks pending gaps through, as the driver registers it.
+      services.AddSingleton<IIntegrityGapRecheck>(sp => new IntegrityCheckpointReceptor(
+        sp.GetRequiredService<IServiceScopeFactory>(), spec.Loggers.CreateLogger<IntegrityCheckpointReceptor>()));
     }
     if (spec.Catalog is { } catalog) {
       // #3010: the message-type catalog a host's generator registers, and the opt-in that settles ephemeral history the
@@ -435,6 +439,9 @@ internal sealed record IntegrityProviderSpec(
 
   /// <summary>#3010: register the integrity delivery registry, so integrity messages are recorded and drained.</summary>
   public bool DeferDeliveries { get; init; }
+
+  /// <summary>#3497: what the service's own components log to; nothing by default.</summary>
+  public ILoggerFactory Loggers { get; init; } = NullLoggerFactory.Instance;
 
   /// <summary>#3010: the message-type catalog the service's generator would register; null registers none.</summary>
   public IMessageTypeCatalog? Catalog { get; init; }

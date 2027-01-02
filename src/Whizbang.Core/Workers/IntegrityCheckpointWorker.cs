@@ -21,7 +21,7 @@ namespace Whizbang.Core.Workers;
 /// <see cref="StreamIntegrityOptions.CheckpointIntervalSeconds"/> it advances the checkpoint
 /// watermark through the coordinator (a multi-instance-safe compare-and-swap — one winner per
 /// window) and publishes one <see cref="IntegrityCheckpoint"/> through the normal dispatch
-/// pipeline. #2348: a window that did not move goes out only as a heartbeat, every
+/// pipeline. #2348: a window that counts no event this service wrote goes out only as a heartbeat, every
 /// <see cref="StreamIntegrityOptions.CheckpointHeartbeatMinutes"/>; a missing heartbeat is the consumer's liveness alarm,
 /// so silence past it is always abnormal. ON by default; disable with
 /// <see cref="StreamIntegrityOptions.CheckpointsEnabled"/>.
@@ -46,6 +46,8 @@ public sealed partial class IntegrityCheckpointWorker(
   private readonly TimeProvider _time = timeProvider ?? TimeProvider.System;
   // #2348: when this instance last sent a checkpoint; null until the first, which always goes.
   private DateTimeOffset? _lastSentAt;
+  // #3497: since when this instance has watched its origins without a break; null until its first cycle on the duty.
+  private DateTimeOffset? _watchingSince;
 
   /// <inheritdoc />
   protected override async Task ExecuteAsync(CancellationToken stoppingToken) {
@@ -73,9 +75,13 @@ public sealed partial class IntegrityCheckpointWorker(
     }
   }
 
-  /// <summary>One checkpoint cycle: advance the watermark, publish the window when it moved or the heartbeat is due.</summary>
+  /// <summary>
+  /// One checkpoint cycle: advance the watermark, publish the window when it counts an event this service wrote or the
+  /// heartbeat is due.
+  /// </summary>
   /// <docs>resilience/stream-integrity#checkpoints-go-out-on-change</docs>
   /// <tests>tests/Whizbang.Core.Component.Tests/Workers/IntegrityCheckpointWorkerTests.cs:RunCheckpointOnce_AnUnmovedWindow_WaitsForTheHeartbeat_AndAMovedOneGoesAtOnceAsync</tests>
+  /// <tests>tests/Whizbang.Core.Component.Tests/Workers/IntegrityCheckpointWorkerTests.cs:RunCheckpointOnce_AWatermarkThatRoseOverNothingCounted_WaitsForTheHeartbeatAsync</tests>
   public async Task RunCheckpointOnceAsync(CancellationToken cancellationToken) {
     // #2910: on the maintainer, the publish runs on the reserved light slot, so a heavy step never delays it.
     await using var scope = await MaintenanceLaneScope.CreateAsync(_scopeFactory, MaintenanceLaneSlot.Light, nameof(IntegrityCheckpointWorker), cancellationToken).ConfigureAwait(false);
@@ -83,6 +89,7 @@ public sealed partial class IntegrityCheckpointWorker(
     // #2001: on the maintainer only (every instance when role assignment does not manage that duty; the watermark CAS
     // still picks one winner per window). Never idle-gated: see the type's remarks.
     if (!MaintainerDuty.IsThisInstancesTurn(scope.ServiceProvider)) {
+      _watchingSince = null;
       return;
     }
     var coordinator = scope.ServiceProvider.GetService<IWorkCoordinator>();
@@ -105,21 +112,23 @@ public sealed partial class IntegrityCheckpointWorker(
       return;
     }
 
-    // #2348: a window that did not move counts nothing, so it goes out only as the heartbeat: the first after a start,
-    // then once CheckpointHeartbeatMinutes passed since the last one sent. A moved window goes at once.
+    // #2008: the local lane follows registered ownership. A type this service does not own was received, not authored,
+    // so it is not counted as an emission; the owned domains ride the checkpoint so consumers learn who authors what.
+    var ownedDomains = _ownedDomains(scope.ServiceProvider);
+    List<CheckpointBucket> buckets = [.. window.Buckets.Where(b => OwnedNamespaceMatcher.IsLocalEventType(b.EventType, ownedDomains))];
+
+    // #2348: a window goes out at once when it counts an event this service wrote; otherwise only as the heartbeat: the
+    // first after a start, then once CheckpointHeartbeatMinutes passed since the last one sent.
+    // #3497: the watermark is no sign of that. It also rises over what this service received, checkpoints included, and
+    // answering each received checkpoint with one of its own kept a whole fleet of idle services sending every minute.
+    // Receiving is not changing: see ai-docs/quiet-when-idle.md, rule 4, before reading anything else as news here.
     var now = _time.GetUtcNow();
-    var moved = window.ToCommitSequence > window.FromCommitSequence;
-    if (!moved && _lastSentAt is { } lastSent && now - lastSent < TimeSpan.FromMinutes(_options.CheckpointHeartbeatMinutes)) {
+    if (buckets.Count == 0 && _lastSentAt is { } lastSent && now - lastSent < TimeSpan.FromMinutes(_options.CheckpointHeartbeatMinutes)) {
       await _reportStaleOriginsAsync(scope.ServiceProvider, coordinator, now, cancellationToken).ConfigureAwait(false);
       return;
     }
 
     var originServiceName = scope.ServiceProvider.GetService<IServiceInstanceProvider>()?.ServiceName ?? string.Empty;
-    // #2008: the local lane follows registered ownership. A type this service does not own was received, not authored,
-    // so it is not counted as an emission; the owned domains ride the checkpoint so consumers learn who authors what.
-    var ownedDomains = _ownedDomains(scope.ServiceProvider);
-
-    List<CheckpointBucket> buckets = [.. window.Buckets.Where(b => OwnedNamespaceMatcher.IsLocalEventType(b.EventType, ownedDomains))];
     var checkpoint = new IntegrityCheckpoint {
       CheckpointStreamId = originServiceId,
       OriginServiceId = originServiceId,
@@ -146,15 +155,15 @@ public sealed partial class IntegrityCheckpointWorker(
     // would land a copy on every topic a consumer subscribes to); with no owned domains registered, the window's types
     // UNION the historically-emitted (own-lane digest) types, so quiet periods still heartbeat every covered topic. Falls back to the dispatcher when the transport infrastructure (or any
     // resolvable topic) is absent — in-memory hosts keep the original behavior.
-    // CONTROL CLASS (topology arc phase 9): the checkpoint is the archetypal supersedable control
-    // signal — the next cycle re-derives it from the same watermarks, so a copy that outlives its
-    // successor is pure backlog. mint.Checkpoints owns the lifetime derivation (TTL ≈ 2× cadence) —
-    // the worker supplies only the cadence it actually runs on, so retuning the interval retunes
+    // CONTROL CLASS (topology arc phase 9): mint.Checkpoints owns the lifetime derivation; the worker supplies the cadence
+    // it runs on and the least its checkpoints may live (the silence a consumer allows, #3497), so retuning either retunes
     // the lifetime with it. Absent mint (host built without AddWhizbang) ⇒ no TTL, pre-phase-9.
     var minted = scope.ServiceProvider.GetService<Minting.ICheckpointMint>()?.Mint(
       new Minting.ControlMintRequest<IntegrityCheckpoint> {
         Payload = checkpoint,
         Cadence = TimeSpan.FromSeconds(_options.CheckpointIntervalSeconds),
+        // #3497: the next one may be a heartbeat away, and only this one carries its window's counts.
+        MinimumTimeToLive = _options.GetOriginSilenceBound(),
       });
 
     var topicsPublished = await _tryPublishToOwnEventTopicsAsync(
@@ -182,8 +191,14 @@ public sealed partial class IntegrityCheckpointWorker(
     }
     // #2104: liveness keeps the last-seen times from before a restart.
     await tracker.EnsureHydratedAsync(coordinator, cancellationToken).ConfigureAwait(false);
-    var staleAfter = TimeSpan.FromMinutes(_options.CheckpointHeartbeatMinutes)
-      + TimeSpan.FromSeconds(_options.CheckpointIntervalSeconds * 2L);
+    // #3497: a consumer that just started, or just took the duty, has not yet read the checkpoints that waited for it. It
+    // gives them the two intervals the bound allows any checkpoint to arrive in.
+    var watchingSince = _watchingSince ?? now;
+    _watchingSince = watchingSince;
+    if (now - watchingSince <= TimeSpan.FromSeconds(_options.CheckpointIntervalSeconds * 2L)) {
+      return;
+    }
+    var staleAfter = _options.GetOriginSilenceBound();
     // #2001: received checkpoints wait in the integrity delivery queue while the idle gate defers the drain, so a
     // live origin's checkpoint is late by as long as the deferral. Widen the bound by it rather than raise the alarm.
     if (services.GetService<IntegrityDeliveryWorker>()?.DeferredSince is { } deferredSince) {

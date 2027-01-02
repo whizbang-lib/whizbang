@@ -325,6 +325,9 @@ public static class PostgresDriverExtensions {
         // TURNKEY: stream-integrity B2/B3 — runtime-register IntegrityCheckpointReceptor so received
         // checkpoints drive windowed gap detection (and ladder-gated auto-repair). Same rationale as above.
         selector.Services.AddHostedService<IntegrityCheckpointReceptorRegistrar>();
+        // #3497: and the recheck of its pending gaps the integrity delivery drain runs, for an origin that sends no further
+        // checkpoint: the same receptor, so a gap is confirmed by one implementation.
+        selector.Services.TryAddSingleton<Whizbang.Core.Messaging.IIntegrityGapRecheck, IntegrityCheckpointReceptor>();
 
         // TURNKEY: stream-integrity Phase A — runtime-register the manifest receptors so the deep
         // audit's request/response exchange works out of the box. Same rationale as above.

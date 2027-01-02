@@ -1437,8 +1437,10 @@ public interface IWorkCoordinator {
   /// takes a history floor: events written before it that the stamper sequences only afterwards
   /// (history left unstamped by an upgrade) land above the baseline but are left out of every
   /// window, since they were delivered under no sequence; the digests verify them instead. At-most-once
-  /// schedule occurrences, checkpoints themselves and the <see cref="Whizbang.Core.SystemEvents.DigestExemptTypes"/>
-  /// audit records are excluded from the counts. Default: null
+  /// schedule occurrences and the <see cref="Whizbang.Core.SystemEvents.DigestExemptTypes"/> audit records are excluded from
+  /// the counts, and so is everything this service did not write (#3497): events received from another service, and
+  /// control-plane messages (<see cref="ControlPlaneTypeRegistry"/>), checkpoints among them. The watermark still moves over
+  /// all of them, so a window can move and count nothing. Default: null
   /// (engines without commit-sequence stamping cannot checkpoint).
   /// </summary>
   /// <param name="cancellationToken">Cancellation token.</param>
@@ -1744,6 +1746,15 @@ public interface IWorkCoordinator {
     return new CoverageWalkPage(await GetPerspectiveCoverageGapsAsync(query.SettleWindow, query.MaxGaps, query.After,
       query.Limits.StreamsPerQuery, cancellationToken).ConfigureAwait(false), Next: null);
   }
+
+  /// <summary>
+  /// What the coverage audit keeps in the service's database (#3496), or null for a store that keeps nothing: the audit then
+  /// walks the whole store, a part at a time.
+  /// </summary>
+  /// <docs>resilience/stream-integrity#the-coverage-mark</docs>
+  /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/WorkCoordinatorDefaultsTests.cs:CoverageVerification_WithoutProviderSupport_IsNullAsync</tests>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/PerspectiveCoverageVerificationSqlTests.cs</tests>
+  IPerspectiveCoverageVerification? CoverageVerification => null;
 
   /// <summary>
   /// Claims the current integrity-audit cycle for the calling instance — the same
@@ -2790,16 +2801,18 @@ public interface IWorkCoordinator {
     long? latestCommitSequence = null, CancellationToken cancellationToken = default) => Task.CompletedTask;
 
   /// <summary>
-  /// #2104: replaces the kept pending gaps of one origin with <paramref name="pending"/> (empty = none), so a gap seen
-  /// before a restart is confirmed by the first checkpoint after it. No-op = unsupported.
+  /// #2104: keeps the pending gaps of one origin across restarts. #3497: only the changes are written, so what another
+  /// instance kept for the origin stays. No-op = unsupported.
   /// </summary>
   /// <param name="originServiceId">The origin.</param>
-  /// <param name="pending">The origin's pending gaps after this checkpoint.</param>
+  /// <param name="settled">The gaps no longer pending; one the store does not hold is ignored.</param>
+  /// <param name="found">The gaps newly pending; one the store already holds takes the count given.</param>
   /// <param name="cancellationToken">Cancellation token.</param>
-  /// <docs>resilience/stream-integrity#the-gap-tracker-survives-a-restart</docs>
+  /// <docs>resilience/stream-integrity#the-gap-tracker-survives-a-handover</docs>
   /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/IntegrityGapTrackerStoreSqlTests.cs</tests>
-  Task IntegrityReplacePendingGapsAsync(
-    Guid originServiceId, IReadOnlyList<IntegrityGapTracker.PendingGap> pending, CancellationToken cancellationToken = default) =>
+  Task IntegrityUpdatePendingGapsAsync(
+    Guid originServiceId, IReadOnlyList<IntegrityGapTracker.PendingGap> settled,
+    IReadOnlyList<IntegrityGapTracker.PendingGap> found, CancellationToken cancellationToken = default) =>
     Task.CompletedTask;
 
   /// <summary>

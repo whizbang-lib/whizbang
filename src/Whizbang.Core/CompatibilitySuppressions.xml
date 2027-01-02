@@ -5,6 +5,9 @@
      events in batches. Upgrade note in changelog.d/3335.md. -->
 <!-- #3369 (2026-12-31, additive): TransportCapabilities gains MultiStreamBatch, so All, which is every flag, has a new value.
      Changelog entry in changelog.d/3369.md. -->
+<!-- #3497 (2027-01-01, pre-1.0 break under the owner's standing rule): IntegrityUpdatePendingGapsAsync takes the pending gaps
+     removed and added, in place of IntegrityReplacePendingGapsAsync's whole set, so an instance never erases what another
+     kept. Upgrade note in changelog.d/3497.md. -->
 <!-- #3500 (2027-01-01, pre-1.0 break under the owner's standing rule): three instruments nothing ever recorded are removed
      with their properties: PinnedPoolMetrics.ConnectionRecycles, and WorkCoordinatorMetrics.MaintenanceTaskDuration and
      MaintenanceTaskRowsAffected (maintenance task cost is recorded on the Whizbang.Maintenance meter). Upgrade note in
@@ -15,6 +18,20 @@
      deduplicate; the inbox does) and TagProcessingDuration (the same measurement as LifecycleMetrics.TagProcessingDuration,
      which the tag processor records). Upgrade note in changelog.d/3500.md. -->
 <Suppressions xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xmlns:xsd="http://www.w3.org/2001/XMLSchema">
+  <Suppression>
+    <DiagnosticId>CP0002</DiagnosticId>
+    <Target>M:Whizbang.Core.Messaging.IWorkCoordinator.IntegrityReplacePendingGapsAsync(System.Guid,System.Collections.Generic.IReadOnlyList{Whizbang.Core.Messaging.IntegrityGapTracker.PendingGap},System.Threading.CancellationToken)</Target>
+    <Left>lib/net10.0/Whizbang.Core.dll</Left>
+    <Right>lib/net10.0/Whizbang.Core.dll</Right>
+    <IsBaselineSuppression>true</IsBaselineSuppression>
+  </Suppression>
+  <Suppression>
+    <DiagnosticId>CP0002</DiagnosticId>
+    <Target>M:Whizbang.Core.Messaging.IWorkCoordinator.IntegrityReplacePendingGapsAsync(System.Guid,System.Collections.Generic.IReadOnlyList{Whizbang.Core.Messaging.IntegrityGapTracker.PendingGap},System.Threading.CancellationToken)</Target>
+    <Left>lib/net11.0/Whizbang.Core.dll</Left>
+    <Right>lib/net11.0/Whizbang.Core.dll</Right>
+    <IsBaselineSuppression>true</IsBaselineSuppression>
+  </Suppression>
   <Suppression>
     <DiagnosticId>CP0002</DiagnosticId>
     <Target>M:Whizbang.Core.Messaging.IWorkCoordinator.GetOrphanedLifecycleEventsAsync(System.Collections.Generic.Dictionary{System.String,System.Collections.Generic.IReadOnlyList{System.String}},System.TimeSpan,System.Int32,System.Threading.CancellationToken)</Target>

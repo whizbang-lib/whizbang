@@ -37,7 +37,7 @@ namespace Whizbang.Data.EFCore.Postgres.Tests;
 /// <code-under-test>src/Whizbang.Data.EFCore.Postgres/IntegrityCheckpointReceptor.cs</code-under-test>
 /// <code-under-test>src/Whizbang.Core/Messaging/IntegrityGapTracker.cs</code-under-test>
 [Category("Shard4")]
-public class IntegrityCheckpointReceptorTests {
+public partial class IntegrityCheckpointReceptorTests {
   // A fixed instant: these tests pass "now" explicitly, so it never needs the real clock.
   private static readonly DateTimeOffset _fixedNow = new(2026, 6, 1, 12, 0, 0, TimeSpan.Zero);
 
@@ -398,6 +398,7 @@ public class IntegrityCheckpointReceptorTests {
     public required Whizbang.Core.Messaging.IntegrityRepairLedger Ledger { get; init; }
     public required RecordingIntegrityRepairLedger Recorder { get; init; }
     public required IntegrityGapTracker Tracker { get; init; }
+    public required IServiceProvider Services { get; init; }
     public Guid OriginId { get; } = TrackedGuid.New().Value;
   }
 
@@ -516,13 +517,17 @@ public class IntegrityCheckpointReceptorTests {
       bool withMetrics = true,
       VerifyCoordinator? coordinator = null,
       string[]? ownedDomains = null,
-      Whizbang.Core.Addressing.IAddressedDeliveryFleet? fleet = null) {
+      Whizbang.Core.Addressing.IAddressedDeliveryFleet? fleet = null,
+      TimeProvider? clock = null) {
     coordinator ??= new VerifyCoordinator();
     var dispatcher = new CaptureDispatcher();
     var transport = new CaptureTransport();
     var services = new ServiceCollection();
     if (fleet is not null) {
       services.AddSingleton(fleet);
+    }
+    if (clock is not null) {
+      services.AddSingleton(clock);
     }
     services.AddSingleton<IWorkCoordinator>(coordinator);
     services.AddSingleton<IDispatcher>(dispatcher);
@@ -536,6 +541,9 @@ public class IntegrityCheckpointReceptorTests {
     if (ownedDomains is not null) {
       services.AddSingleton(Options.Create(new Whizbang.Core.Routing.RoutingOptions().OwnDomains(ownedDomains)));
     }
+    // #3497: a pair guard of its own, so a test that halts the pair never halts another test's "origin-svc".
+    services.AddSingleton(new IntegrityPairGuard(CatalogRuleFingerprintSource.Empty, Options.Create(new StreamIntegrityOptions()),
+      NullLogger<IntegrityPairGuard>.Instance, clock));
     // A fresh warn-once memory per fixture: the receptor's process-wide fallback would leak between tests.
     services.AddSingleton(new IntegrityOwnershipConflicts());
     var ledger = new RecordingIntegrityRepairLedger();
@@ -559,6 +567,7 @@ public class IntegrityCheckpointReceptorTests {
       Ledger = ledger.Inner,
       Recorder = ledger,
       Tracker = tracker,
+      Services = sp,
       Receptor = new IntegrityCheckpointReceptor(
         sp.GetRequiredService<IServiceScopeFactory>(), logger ?? NullLogger<IntegrityCheckpointReceptor>.Instance),
     };
@@ -681,8 +690,17 @@ public class IntegrityCheckpointReceptorTests {
     public Func<(Guid Origin, long From, long To), IReadOnlyList<CheckpointBucket>> Counts { get; set; } = _ => [];
     public ServiceBacklog? Backlog { get; set; }
 
-    public ValueTask<ServiceBacklog?> CountServiceBacklogAsync(CancellationToken cancellationToken = default) =>
-      ValueTask.FromResult(Backlog);
+    /// <summary>#3497: every read a confirmation makes, by name, so a recheck that should read nothing can show it.</summary>
+    public List<string> Reads { get; } = [];
+    /// <summary>#3497: when set, a received count waits for it (a confirmation held in the middle of its work).</summary>
+    public Task? HoldCounts { get; set; }
+    /// <summary>#3497: when set, a received count throws it.</summary>
+    public Exception? FailCounts { get; set; }
+
+    public ValueTask<ServiceBacklog?> CountServiceBacklogAsync(CancellationToken cancellationToken = default) {
+      Reads.Add("backlog");
+      return ValueTask.FromResult(Backlog);
+    }
 
     public List<(Guid Owner, string Name, string? Topic, IReadOnlyList<string> Domains)> RecordedClaims { get; } = [];
     public IReadOnlyList<IntegrityDomainClaim> Conflicts { get; set; } = [];
@@ -695,24 +713,33 @@ public class IntegrityCheckpointReceptorTests {
       return Task.FromResult(Conflicts);
     }
 
-    public Task<IReadOnlyList<IntegrityDomainClaim>> GetIntegrityDomainClaimsAsync(CancellationToken cancellationToken = default) =>
-      Task.FromResult(Claims);
+    public Task<IReadOnlyList<IntegrityDomainClaim>> GetIntegrityDomainClaimsAsync(CancellationToken cancellationToken = default) {
+      Reads.Add("claims");
+      return Task.FromResult(Claims);
+    }
 
     public Task<Guid> GetLocalServiceIdAsync(CancellationToken cancellationToken = default) =>
       Task.FromResult(LocalServiceId);
 
-    public Task<IReadOnlyList<CheckpointBucket>> CountReceivedFromOriginAsync(
-      Guid originServiceId, long fromCommitSequence, long toCommitSequence, CancellationToken cancellationToken = default) =>
-      Task.FromResult(Counts((originServiceId, fromCommitSequence, toCommitSequence)));
+    public async Task<IReadOnlyList<CheckpointBucket>> CountReceivedFromOriginAsync(
+      Guid originServiceId, long fromCommitSequence, long toCommitSequence, CancellationToken cancellationToken = default) {
+      Reads.Add("received");
+      if (HoldCounts is { } hold) {
+        await hold;
+      }
+      return FailCounts is { } failure ? throw failure : Counts((originServiceId, fromCommitSequence, toCommitSequence));
+    }
 
     /// <summary>#2104: what the store keeps of the gap tracker, shared by the fixtures of a simulated restart.</summary>
     public Dictionary<Guid, IntegrityKnownOrigin> KeptOrigins { get; } = [];
     public Dictionary<Guid, IReadOnlyList<IntegrityGapTracker.PendingGap>> KeptPending { get; } = [];
     public int PendingWrites { get; private set; }
 
-    public Task<IntegrityGapTrackerState?> IntegrityLoadGapTrackerStateAsync(CancellationToken cancellationToken = default) =>
-      Task.FromResult<IntegrityGapTrackerState?>(new IntegrityGapTrackerState(
+    public Task<IntegrityGapTrackerState?> IntegrityLoadGapTrackerStateAsync(CancellationToken cancellationToken = default) {
+      Reads.Add("tracker state");
+      return Task.FromResult<IntegrityGapTrackerState?>(new IntegrityGapTrackerState(
         [.. KeptOrigins.Values], [.. KeptPending.Values.SelectMany(p => p)]));
+    }
 
     /// <summary>#2261: the latest commit sequence each origin's checkpoints announced.</summary>
     public Dictionary<Guid, long?> KeptLatest { get; } = [];
@@ -727,10 +754,17 @@ public class IntegrityCheckpointReceptorTests {
       return Task.CompletedTask;
     }
 
-    public Task IntegrityReplacePendingGapsAsync(
-        Guid originServiceId, IReadOnlyList<IntegrityGapTracker.PendingGap> pending, CancellationToken cancellationToken = default) {
+    /// <summary>#3497: when set, keeping pending gaps throws it.</summary>
+    public Exception? FailKeeping { get; set; }
+
+    public Task IntegrityUpdatePendingGapsAsync(
+        Guid originServiceId, IReadOnlyList<IntegrityGapTracker.PendingGap> settled,
+        IReadOnlyList<IntegrityGapTracker.PendingGap> found, CancellationToken cancellationToken = default) {
+      if (FailKeeping is { } failure) {
+        return Task.FromException(failure);
+      }
       PendingWrites++;
-      KeptPending[originServiceId] = pending;
+      KeptPending[originServiceId] = [.. KeptPending.GetValueOrDefault(originServiceId, []).Except(settled), .. found];
       return Task.CompletedTask;
     }
 

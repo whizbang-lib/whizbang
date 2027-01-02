@@ -887,6 +887,9 @@ public class CleanupIntegrityMatrixTests : EFCoreTestBase {
     /// with no sequence.
     /// </summary>
     private static async Task _stampAsync(NpgsqlConnection conn, Guid[] ids, Store store) {
+      // Each step stamps in a block of 100 positions of its own, so the head passes the epoch a step wrote in as soon as the
+      // next step stamps, and that epoch can be sealed. The sequence did this by accident until 1980 (#3496).
+      await _executeAsync(conn, "SELECT setval('wh_commit_seq', (s.last_value + 99) / 100 * 100) FROM wh_commit_seq s WHERE s.is_called");
       await _executeAsync(conn, "SELECT stamp_pending_commit_sequences(1000)");
       var unstamped = await _scalarAsync(conn,
         "SELECT COUNT(*) FROM wh_event_store WHERE event_id = ANY(@ids) AND commit_sequence IS NULL", ("ids", ids));
