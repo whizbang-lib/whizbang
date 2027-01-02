@@ -24,8 +24,7 @@ var builder = Host.CreateApplicationBuilder(args);
 builder.AddServiceDefaults();
 
 // Get connection strings from Aspire configuration
-var postgresConnection = builder.Configuration.GetConnectionString("shippingdb")
-    ?? throw new InvalidOperationException("PostgreSQL connection string 'shippingdb' not found");
+// Note: PostgreSQL connection string "db" is resolved by .WithEFCore<ShippingDbContext>().WithDriver.Postgres
 
 #if AZURESERVICEBUS
 var serviceBusConnection = builder.Configuration.GetConnectionString("servicebus")
@@ -48,10 +47,6 @@ builder.Services.AddRabbitMQHealthChecks();
 
 // Add trace store for observability
 builder.Services.AddWhizbangInMemoryTraceStore();
-
-// Register EF Core DbContext for Inbox/Outbox/EventStore
-builder.Services.AddDbContext<ShippingDbContext>(options =>
-  options.UseNpgsql(postgresConnection));
 
 // WithRouting() configures message routing and AddTransportConsumer() auto-generates subscriptions.
 // No Inbox/Outbox call: the DEFAULT topology is per-namespace command inboxes — this worker

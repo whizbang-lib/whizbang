@@ -24,6 +24,19 @@
         "DOTNET_DASHBOARD_OTLP_ENDPOINT_URL": "http://localhost:19236",
         "DOTNET_RESOURCE_SERVICE_ENDPOINT_URL": "http://localhost:20021"
       }
+    },
+    "http-full-tracing": {
+      "commandName": "Project",
+      "dotnetRunMessages": true,
+      "launchBrowser": true,
+      "applicationUrl": "http://localhost:15195",
+      "environmentVariables": {
+        "ASPNETCORE_ENVIRONMENT": "Development",
+        "DOTNET_ENVIRONMENT": "Development",
+        "DOTNET_DASHBOARD_OTLP_ENDPOINT_URL": "http://localhost:19236",
+        "DOTNET_RESOURCE_SERVICE_ENDPOINT_URL": "http://localhost:20021",
+        "Telemetry__TracingProfile": "Full"
+      }
     }
   }
 }

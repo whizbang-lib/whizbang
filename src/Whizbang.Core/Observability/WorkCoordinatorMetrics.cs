@@ -104,14 +104,6 @@ public sealed class WorkCoordinatorMetrics {
   /// <tests>tests/Whizbang.Core.Component.Tests/Workers/SlidingWindowInboxFlushFailureTests.cs:FlushFailsTransientlyOnEveryAttempt_DeadLettersTheBatchAfterMaxFlushAttemptsAsync</tests>
   public PassiveCounter<long> InboxFlushFailedMessages { get; }
 
-  // Maintenance
-
-  /// <summary>Duration per maintenance task.</summary>
-  public Histogram<double> MaintenanceTaskDuration { get; }
-
-  /// <summary>Rows cleaned per task.</summary>
-  public Histogram<long> MaintenanceTaskRowsAffected { get; }
-
   // Gate
 
   /// <summary>
@@ -299,9 +291,6 @@ public sealed class WorkCoordinatorMetrics {
       "whizbang.work_coordinator.inbox_flush.failed_messages",
       description: "Inbox messages the inbox batcher accepted and could not store; tagged by cause and outcome (dead_lettered or not_recorded)");
     InboxFlushFailedMessages.Touch(OUTCOME_TAG, [OUTCOME_DEAD_LETTERED, OUTCOME_NOT_RECORDED]);
-
-    MaintenanceTaskDuration = meter.CreateHistogram<double>("whizbang.maintenance.task.duration", "ms", "Duration per maintenance task");
-    MaintenanceTaskRowsAffected = meter.CreateHistogram<long>("whizbang.maintenance.task.rows_affected", description: "Rows cleaned per task");
 
     GateHoldDuration = meter.CreateHistogram<double>("whizbang.gate.hold_duration_ms", "ms", "WorkCoordinatorGate slot-held duration; tagged with caller");
 
