@@ -71,7 +71,9 @@ public sealed partial class PostgresObjectArchiveStore : IArchiveUploadAhead {
     await using var command = new WhizbangNpgsqlCommand(
       "SELECT es.event_id, es.stream_id, es.version, es.event_type, eb.event_data::text, eb.metadata::text, es.scope::text, " +
       "es.aggregate_id, es.aggregate_type, es.created_at, es.flags, es.commit_sequence, es.origin_service_id, " +
-      $"es.origin_commit_sequence, es.insert_order, es.origin_stream_version, es.derivation_fingerprint, {ROW_IDENTITY} " +
+      "es.origin_commit_sequence, es.insert_order, es.origin_stream_version, es.derivation_fingerprint, " +
+      "es.supersede_key, es.supersede_group, es.supersede_slot_at, es.supersede_slot_type, eb.locator_kind, eb.locator_target, " +
+      $"{ROW_IDENTITY} " +
       $"FROM {_prefix}wh_event_store es LEFT JOIN {_prefix}wh_event_body eb ON eb.event_id = es.event_id " +
       "WHERE es.stream_id = $1 AND (SELECT " +
       $"NOT EXISTS (SELECT 1 FROM {_prefix}wh_settings s WHERE s.setting_key = 'debug_mode' AND s.setting_value = 'true') " +
@@ -88,7 +90,7 @@ public sealed partial class PostgresObjectArchiveStore : IArchiveUploadAhead {
     await using var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
     while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false)) {
       lines.Add(_line(reader));
-      rows.Add(reader.GetString(17));
+      rows.Add(reader.GetString(STAGED_COLUMN_COUNT));
     }
     return (lines, string.Join(',', rows));
   }

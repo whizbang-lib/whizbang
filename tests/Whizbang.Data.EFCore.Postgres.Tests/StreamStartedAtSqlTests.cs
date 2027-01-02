@@ -191,7 +191,7 @@ public class StreamStartedAtSqlTests : EFCoreTestBase {
   private static Task _stampAsync(NpgsqlConnection conn) => _executeAsync(conn, "SELECT stamp_pending_commit_sequences(1000)");
 
   private static async Task<long> _reapAsync(NpgsqlConnection conn) {
-    await using var cmd = new NpgsqlCommand("SELECT rows_affected FROM wh_reap_superseded_events(5000)", conn);
+    await using var cmd = new NpgsqlCommand(SupersedeLayoutSql.REAP_COUNT, conn);
     return (long)(await cmd.ExecuteScalarAsync())!;
   }
 

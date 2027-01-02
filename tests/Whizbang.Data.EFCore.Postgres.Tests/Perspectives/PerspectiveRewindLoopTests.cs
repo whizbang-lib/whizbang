@@ -332,7 +332,7 @@ public partial class PerspectiveRewindLoopTests : EFCoreTestBase {
     await _completionOfAllAsync(pipeline, conn, streamId, live, ct);
     await Assert.That(await _cursorAsync(conn, streamId, ct)).IsNotEqualTo("no cursor")
       .Because("the live pass applied o2, so the stream has a cursor");
-    await TwoServiceHarness.ExecuteAsync(h.Consumer, "SELECT * FROM wh_reap_superseded_events(5000)");
+    await TwoServiceHarness.ExecuteAsync(h.Consumer, SupersedeLayoutSql.REAP);
     await Assert.That(await h.ConsumerHoldsAsync(p1)).IsFalse().Because("precondition: the reaper removed the superseded copy");
 
     // Cycle 1: the audit finds o1 missing, the origin redelivers it, and the claim loop applies it.
@@ -343,15 +343,15 @@ public partial class PerspectiveRewindLoopTests : EFCoreTestBase {
     _ = await _reclaimsOverQuietPollsAsync(pipeline, conn, streamId, ct);
     // Each service reaps its own copies: the origin's superseded copy goes too, closing the accepted window in which the
     // two digests differ by it (superseding-events#across-services).
-    await TwoServiceHarness.ExecuteAsync(h.Origin, "SELECT * FROM wh_reap_superseded_events(5000)");
+    await TwoServiceHarness.ExecuteAsync(h.Origin, SupersedeLayoutSql.REAP);
     await Assert.That(await TwoServiceHarness.CountAsync(h.Origin, "SELECT COUNT(*) FROM wh_event_store WHERE event_id = @id",
       ("id", p1))).IsEqualTo(0L).Because("positive control: the origin reaped its superseded copy");
     var afterFirst = new CycleBaseline(rewinds.Count, h.Tally(), await TwoServiceHarness.FingerprintAsync(h.Consumer, [streamId]));
     await Assert.That(afterFirst.Rewinds).IsLessThanOrEqualTo(1).Because("the late arrival is applied by at most one rewind");
 
     for (var cycle = 2; cycle <= 4; cycle++) {
-      await TwoServiceHarness.ExecuteAsync(h.Origin, "SELECT * FROM wh_reap_superseded_events(5000)");
-      await TwoServiceHarness.ExecuteAsync(h.Consumer, "SELECT * FROM wh_reap_superseded_events(5000)");
+      await TwoServiceHarness.ExecuteAsync(h.Origin, SupersedeLayoutSql.REAP);
+      await TwoServiceHarness.ExecuteAsync(h.Consumer, SupersedeLayoutSql.REAP);
       await h.AuditAsync(TwoServiceAudit.TypesTable, order, probe);
       await h.AuditAsync(TwoServiceAudit.Streams, order, probe);
       var reclaims = await _reclaimsOverQuietPollsAsync(pipeline, conn, streamId, ct);

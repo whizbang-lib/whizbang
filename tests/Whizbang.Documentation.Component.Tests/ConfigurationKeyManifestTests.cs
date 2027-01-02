@@ -83,6 +83,9 @@ public class ConfigurationKeyManifestTests {
       // A retention policy (#3009): the list index is the consumer's, so it records as '*'.
       [$"Whizbang:DataProtection:Retention:Policies:{ConfigurationKeyRecorder.PLACEHOLDER}:DataClass"] = "PersonalData",
       [$"Whizbang:DataProtection:Retention:Policies:{ConfigurationKeyRecorder.PLACEHOLDER}:Period"] = "30.00:00:00",
+      // A superseding type's layout (#2435): the type name is the consumer's, so it records as '*'.
+      [$"Whizbang:EventStore:Superseding:Types:{ConfigurationKeyRecorder.PLACEHOLDER}:Layout"] = "EnvelopeOnly",
+      [$"Whizbang:EventStore:Superseding:Types:{ConfigurationKeyRecorder.PLACEHOLDER}:MarkerReplay"] = "Deliver",
     };
     foreach (var (key, value) in values ?? new Dictionary<string, string>()) {
       seeds[key] = value;

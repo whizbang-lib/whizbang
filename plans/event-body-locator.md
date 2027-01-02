@@ -254,6 +254,45 @@ golden file or a version bump through the pair guard.
 - **Docs.** `fundamentals/events/superseding-events` rewritten around layouts; a new `fundamentals/events/body-locator`
   page.
 
+**S1 as built (2027-01-02).** Decisions the slice made where this plan did not spell them out; the owner confirms or
+changes each.
+
+- **`Default` while only S1 exists keeps every copy whole.** Neither layout it resolves to (Layered, Archive) is built, so
+  a type that names no layout converts and removes nothing, and its older copies stay queued for the layout it is given
+  later. Nothing a later default would have kept is given up. The startup report says so per type. Naming Archive,
+  Layered or ReplaceInPlace fails the start, naming the setting.
+- **Schema.** `wh_event_body.locator_kind SMALLINT` (NULL is Inline, 3 is Superseded; no constraint over the values, so a
+  later kind is a new number) and `locator_target UUID` (the newer copy that replaced it at conversion). `event_data` is
+  nullable under `ck_event_body_inline_or_located` (NOT VALID: the column was NOT NULL for every earlier row). The flag is
+  `EventFlags.BodyNotInline` (1 << 10). The metadata of a converted row stays. Migration 2020, lossy to reverse
+  (its reverse drops the locator and restores removal; a copy already converted keeps its envelope with no body).
+- **The reaper reads each type's layout from `wh_supersede_layouts`**, written by the maintenance step `supersede-layouts`
+  from the resolved layouts (only the rows that differ). It runs inside `wh_perform_maintenance`, which takes no
+  arguments, so the layout reaches it through a table, one cycle after a start or a configuration change.
+- **A marker reads as the newest copy of its key, in its lane, that is stored whole**, found once per key per read, not
+  by following `locator_target` (which may itself have been converted since). A marker with no whole copy left is passed
+  over and logged.
+- **The resolver is a post-pass, not a change to the read functions.** A read joins the body row as before; only rows
+  whose body row came back with no content are resolved, in one statement per read (`EventBodyLocatorSql`), by
+  `EventBodyResolver`. A function's result never changes under its name, so the drain's read functions are untouched.
+- **Redelivery leaves a marker out.** Another service always receives a full event; the newest copy of the key is
+  selected and carries its value. The flag never travels.
+- **The marker context** is `MessageEnvelope<T>.BodyMarker` on a read and `ApplyContext.Current.BodyMarker` inside a
+  perspective's `Apply`.
+- **Archive and restore carry the locator (migration 2021).** `wh_event_archive` and each line of an archive object
+  carry `locator_kind`, `locator_target` and the superseding columns the archive never kept (`supersede_key`,
+  `supersede_group`, `supersede_slot_at`, `supersede_slot_type`); the flag was already in `flags`. A restore puts them
+  back, so a marker returns as a marker, read as the newest whole copy of its key, and a restored superseding copy is
+  superseded and counted as before the archive. An archive written earlier holds none of them and restores as before.
+  A read through the archive without a restore passes over an archived marker.
+- **Protected and superseding together.** The eager re-encryption read and the restored-subject fill leave a marker out:
+  it has no content to re-seal and no payload to read a subject from, and the newest whole copy of its key, in the same
+  stream, carries both. The history reconcile re-stamps a marker with the key it is stored with when its type joins a
+  group.
+- **Not done in S1:** the emit chain's queue filters converted copies of a key instead of skipping them by an index (a
+  key with very many converted copies is read in full by each new copy); an object archived by an instance of an earlier
+  release during a rolling deploy carries no locator.
+
 ### S2. Layered (option C) (#2436)
 
 - **Diff format.** JSON Merge Patch (RFC 7386) over the stored JSON body: simple, deterministic and readable in SQL.

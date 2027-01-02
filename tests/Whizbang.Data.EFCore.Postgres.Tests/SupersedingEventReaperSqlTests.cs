@@ -41,7 +41,7 @@ public sealed record SupersedingProbeEmbedded : IEvent {
 /// <code-under-test>src/Whizbang.Data.Postgres/Migrations/295_SupersedingEvents.sql</code-under-test>
 [Category("Integration")]
 [Category("Shard3")]
-public class SupersedingEventReaperSqlTests : EFCoreTestBase {
+public partial class SupersedingEventReaperSqlTests : EFCoreTestBase {
   private const string TYPE = "Probe.Contracts.EmbeddingUpdated, Probe.Contracts";
   private const string OTHER_TYPE = "Probe.Contracts.ProfileRenamed, Probe.Contracts";
   private const int SUPERSEDING = 128;
@@ -453,9 +453,14 @@ public class SupersedingEventReaperSqlTests : EFCoreTestBase {
 
   // ===== Helpers =====
 
+  // #2435: the types these tests reap are RemoveOlder, the layout every type had when they were written; the layouts
+  // themselves are tested in SupersedingEventReaperSqlTests.Layouts.cs, with types of their own.
+  private static readonly string[] _removedTypes = [TYPE, OTHER_TYPE, TypeNameFormatter.Format(typeof(SupersedingProbeEmbedded))];
+
   private async Task<NpgsqlConnection> _openAsync() {
     var conn = new NpgsqlConnection(ConnectionString);
     await conn.OpenAsync();
+    await SupersedeLayoutSql.SetAsync(conn, SupersedeLayoutSql.REMOVE_OLDER, _removedTypes);
     return conn;
   }
 
@@ -474,6 +479,7 @@ public class SupersedingEventReaperSqlTests : EFCoreTestBase {
     if (conn.State != ConnectionState.Open) {
       await conn.OpenAsync();
     }
+    await SupersedeLayoutSql.SetAsync(conn, SupersedeLayoutSql.REMOVE_OLDER, _removedTypes);
     return conn;
   }
 

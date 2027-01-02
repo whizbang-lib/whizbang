@@ -3,12 +3,44 @@
 <!-- #3335 (2026-12-31, pre-1.0 break under the owner's standing rule): GetOrphanedLifecycleEventsAsync takes a window and a
      position and returns a page, in place of a look-back span and a limit, so a start can replay a day of unfinished
      events in batches. Upgrade note in changelog.d/3335.md. -->
+<!-- #2435 (2027-01-02, pre-1.0 break under the owner's standing rule): the event store and the work coordinator take the
+     service's resolved superseding layouts as an optional last constructor parameter, which says what a read does with
+     a marker. A caller that constructs one directly recompiles; its arguments are unchanged. Upgrade note in
+     changelog.d/2435.md. -->
 <Suppressions xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xmlns:xsd="http://www.w3.org/2001/XMLSchema">
+  <Suppression>
+    <DiagnosticId>CP0002</DiagnosticId>
+    <Target>M:Whizbang.Data.Dapper.Postgres.DapperPostgresEventStore.#ctor(Whizbang.Core.Data.IDbConnectionFactory,System.Text.Json.JsonSerializerOptions,Whizbang.Core.Data.IJsonbPersistenceAdapter{Whizbang.Core.Observability.IMessageEnvelope},Whizbang.Core.Data.JsonbSizeValidator,Whizbang.Core.Policies.IPolicyEngine,Whizbang.Core.Perspectives.IPerspectiveInvoker,Microsoft.Extensions.Logging.ILogger{Whizbang.Data.Dapper.Postgres.DapperPostgresEventStore},Whizbang.Core.IEphemeralModeResolver,Whizbang.Core.Validation.GuidOrderingValidator,Whizbang.Core.DataProtection.ProtectedPayloadLeases)</Target>
+    <Left>lib/net10.0/Whizbang.Data.Dapper.Postgres.dll</Left>
+    <Right>lib/net10.0/Whizbang.Data.Dapper.Postgres.dll</Right>
+    <IsBaselineSuppression>true</IsBaselineSuppression>
+  </Suppression>
+  <Suppression>
+    <DiagnosticId>CP0002</DiagnosticId>
+    <Target>M:Whizbang.Data.Dapper.Postgres.DapperWorkCoordinator.#ctor(System.String,System.Text.Json.JsonSerializerOptions,Microsoft.Extensions.Logging.ILogger{Whizbang.Data.Dapper.Postgres.DapperWorkCoordinator},Whizbang.Core.Messaging.WorkCoordinatorGate,System.String,Whizbang.Core.Validation.GuidOrderingValidator,Whizbang.Core.Observability.WorkCoordinatorMetrics,Whizbang.Core.Messaging.PartitionTenures,Whizbang.Core.Addressing.IntegrityCapabilityAnnouncement)</Target>
+    <Left>lib/net10.0/Whizbang.Data.Dapper.Postgres.dll</Left>
+    <Right>lib/net10.0/Whizbang.Data.Dapper.Postgres.dll</Right>
+    <IsBaselineSuppression>true</IsBaselineSuppression>
+  </Suppression>
   <Suppression>
     <DiagnosticId>CP0002</DiagnosticId>
     <Target>M:Whizbang.Data.Dapper.Postgres.DapperWorkCoordinator.GetOrphanedLifecycleEventsAsync(System.Collections.Generic.Dictionary{System.String,System.Collections.Generic.IReadOnlyList{System.String}},System.TimeSpan,System.Int32,System.Threading.CancellationToken)</Target>
     <Left>lib/net10.0/Whizbang.Data.Dapper.Postgres.dll</Left>
     <Right>lib/net10.0/Whizbang.Data.Dapper.Postgres.dll</Right>
+    <IsBaselineSuppression>true</IsBaselineSuppression>
+  </Suppression>
+  <Suppression>
+    <DiagnosticId>CP0002</DiagnosticId>
+    <Target>M:Whizbang.Data.Dapper.Postgres.DapperPostgresEventStore.#ctor(Whizbang.Core.Data.IDbConnectionFactory,System.Text.Json.JsonSerializerOptions,Whizbang.Core.Data.IJsonbPersistenceAdapter{Whizbang.Core.Observability.IMessageEnvelope},Whizbang.Core.Data.JsonbSizeValidator,Whizbang.Core.Policies.IPolicyEngine,Whizbang.Core.Perspectives.IPerspectiveInvoker,Microsoft.Extensions.Logging.ILogger{Whizbang.Data.Dapper.Postgres.DapperPostgresEventStore},Whizbang.Core.IEphemeralModeResolver,Whizbang.Core.Validation.GuidOrderingValidator,Whizbang.Core.DataProtection.ProtectedPayloadLeases)</Target>
+    <Left>lib/net11.0/Whizbang.Data.Dapper.Postgres.dll</Left>
+    <Right>lib/net11.0/Whizbang.Data.Dapper.Postgres.dll</Right>
+    <IsBaselineSuppression>true</IsBaselineSuppression>
+  </Suppression>
+  <Suppression>
+    <DiagnosticId>CP0002</DiagnosticId>
+    <Target>M:Whizbang.Data.Dapper.Postgres.DapperWorkCoordinator.#ctor(System.String,System.Text.Json.JsonSerializerOptions,Microsoft.Extensions.Logging.ILogger{Whizbang.Data.Dapper.Postgres.DapperWorkCoordinator},Whizbang.Core.Messaging.WorkCoordinatorGate,System.String,Whizbang.Core.Validation.GuidOrderingValidator,Whizbang.Core.Observability.WorkCoordinatorMetrics,Whizbang.Core.Messaging.PartitionTenures,Whizbang.Core.Addressing.IntegrityCapabilityAnnouncement)</Target>
+    <Left>lib/net11.0/Whizbang.Data.Dapper.Postgres.dll</Left>
+    <Right>lib/net11.0/Whizbang.Data.Dapper.Postgres.dll</Right>
     <IsBaselineSuppression>true</IsBaselineSuppression>
   </Suppression>
   <Suppression>

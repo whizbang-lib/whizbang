@@ -530,6 +530,12 @@ public static class PostgresDriverExtensions {
         // <docs>fundamentals/events/superseding-events#history-stored-before-the-declaration</docs>
         selector.Services.TryAddEnumerable(ServiceDescriptor.Scoped<global::Whizbang.Core.Workers.IMaintenanceStep, SupersedingHistoryReconcileStep>(
           SupersedingHistoryReconcileStep.FromServices));
+        // TURNKEY: the maintenance step that writes each superseding type's resolved layout (#2435) where the
+        // superseded-event reaper reads it, under the maintainer duty. Declared on the type or set under
+        // Whizbang:EventStore:Superseding:Types:<Type>:Layout; a type with neither keeps its older copies whole.
+        // <docs>fundamentals/events/superseding-events#layouts</docs>
+        selector.Services.TryAddEnumerable(ServiceDescriptor.Scoped<global::Whizbang.Core.Workers.IMaintenanceStep, SupersedeLayoutStep>(
+          SupersedeLayoutStep.FromServices));
         // TURNKEY: the maintenance step that reclassifies the history an [Ephemeral] type stored before its declaration
         // (#2206), in bounded batches under the maintainer duty, when Whizbang:Ephemeral:ReconcileHistoricalOnStartup opts in.
         // <docs>fundamentals/events/ephemeral-events#making-an-existing-type-ephemeral</docs>

@@ -43,10 +43,13 @@ public class EFCoreWorkCoordinator<TDbContext>(
   Microsoft.Extensions.Options.IOptions<Whizbang.Core.Configuration.WhizbangCoreOptions>? coreOptions = null,
   Whizbang.Core.Validation.GuidOrderingValidator? guidOrdering = null,
   PartitionTenures? tenures = null,
-  Whizbang.Core.Addressing.IntegrityCapabilityAnnouncement? integrity = null
+  Whizbang.Core.Addressing.IntegrityCapabilityAnnouncement? integrity = null,
+  Whizbang.Core.Lifecycle.SupersedeLayouts? supersedeLayouts = null
 ) : IWorkCoordinator
   where TDbContext : DbContext {
 #pragma warning restore S107
+  // #2435: what a read does with a marker of each superseding type; none delivers every marker.
+  private readonly Whizbang.Core.Lifecycle.SupersedeLayouts? _supersedeLayouts = supersedeLayouts;
   // #3087: this instance's integrity capability level, from the one source the addressed-delivery hello reads; every beat
   // says it.
   private readonly int _integrityLevel = Whizbang.Core.Addressing.IntegrityCapability.LevelOf(integrity);
@@ -6635,12 +6638,17 @@ public class EFCoreWorkCoordinator<TDbContext>(
   /// Stream-integrity R1a selection (see <see cref="IWorkCoordinator.SelectRedeliveryEventsAsync"/>).
   /// Joins the event body so reaped ephemeral events are excluded structurally, filters
   /// at-most-once occurrences by their <see cref="EventFlags.AtMostOnce"/> flag, and returns rows
-  /// ordered (stream, version) under a hard LIMIT.
+  /// ordered (stream, version) under a hard LIMIT. An event whose body is not stored inline
+  /// (<see cref="EventFlags.BodyNotInline"/>, #2435) is left out: another service always receives a full event, and a
+  /// superseded copy has no body of its own to send, while the newest copy of its key, which is selected, carries the
+  /// key's value. The locator is local storage, so the flag never leaves the service.
   /// </summary>
   /// <docs>resilience/stream-integrity</docs>
   /// <docs>data/event-store#what-leaves-the-database</docs>
   /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/SelectRedeliveryEventsTests.cs</tests>
   /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/PackedVectorExportSqlTests.cs:Redelivery_APackedEvent_IsSelectedInTheWireForm_WhichAPlainReaderReadsAsync</tests>
+  /// <docs>fundamentals/events/body-locator#other-services</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/SupersededMarkerReadTests.cs:Redelivery_LeavesOutAMarker_AndSendsTheNewestCopyOfItsKeyWholeAsync</tests>
   public async Task<IReadOnlyList<RedeliveryEvent>> SelectRedeliveryEventsAsync(
     RedeliveryRequest request,
     CancellationToken cancellationToken = default) {
@@ -6666,6 +6674,8 @@ public class EFCoreWorkCoordinator<TDbContext>(
         AND (@p_to_seq::bigint IS NULL OR es.commit_sequence <= @p_to_seq)
         -- not the digest rule: an at-most-once event is never redelivered, whatever counts it
         AND COALESCE(es.flags, 0) & {AT_MOST_ONCE_FLAG} = 0
+        -- #2435: an event that gave up its body to a newer copy of its key has none to send; the newer copy carries the key
+        AND COALESCE(es.flags, 0) & {(int)EventFlags.BodyNotInline} = 0
         AND (@p_authored_by::text IS NULL OR {Whizbang.Data.Postgres.RedeliverySql.WrittenBy("es.origin_service_id", "eb.metadata", "@p_authored_by::text")})
       """;
     var normalize = BuildSchemaQualifiedName(schema, NORMALIZE_EVENT_TYPE_FUNCTION);
@@ -9093,9 +9103,11 @@ public class EFCoreWorkCoordinator<TDbContext>(
     }
 
     await reader.CloseAsync().ConfigureAwait(false);
-    // #2591: a row without a body is named reaped (an ephemeral event) or missing (any other).
+    // #2591: a row without a body is named reaped (an ephemeral event) or missing (any other). #2435: one whose event
+    // gave up its body to a newer copy of its key is read as that copy, through the one resolver.
     results = await Whizbang.Data.Postgres.MissingEventBodySql.NameAsync(
-      dbConnection, PgIdentifier.QualifyPrefix(schema), results, cancellationToken).ConfigureAwait(false);
+      dbConnection, PgIdentifier.QualifyPrefix(schema), results, _supersedeLayouts,
+      (ILogger?)_logger ?? Microsoft.Extensions.Logging.Abstractions.NullLogger.Instance, cancellationToken).ConfigureAwait(false);
 
     // #2556: each fetched piece of work is recorded under its stream's claimed tenure, which its result then names.
     TenureFill.RecordFetchedPerspective(_tenures, results, r => r.EventWorkId, r => r.StreamId);
@@ -9537,21 +9549,28 @@ public class EFCoreWorkCoordinator<TDbContext>(
     cmd.Parameters.Add(new NpgsqlParameter(P_EVENT_IDS, NpgsqlTypes.NpgsqlDbType.Array | NpgsqlTypes.NpgsqlDbType.Uuid) { Value = idArr });
 
     var results = new List<StreamEventData>();
-    await using var reader = await cmd.ExecuteReaderAsync(cancellationToken);
-    while (await reader.ReadAsync(cancellationToken)) {
-      results.Add(new StreamEventData {
-        StreamId = reader.GetGuid(0),
-        EventId = reader.GetGuid(1),
-        EventType = reader.GetString(2),
-        EventData = reader.GetString(3),
-        // The body's event_data and metadata are both NOT NULL: metadata is null only with no body row, and then
-        // reading event_data above has already failed.
-        Metadata = reader.GetString(4),
-        Scope = await reader.IsDBNullAsync(5, cancellationToken).ConfigureAwait(false) ? null : reader.GetString(5),
-        EventWorkId = Guid.Empty
-      });
+    await using (var reader = await cmd.ExecuteReaderAsync(cancellationToken)) {
+      while (await reader.ReadAsync(cancellationToken)) {
+        // #2435: a body that is not stored inline reads as NULL; the row is resolved below, never cast.
+        var bodyMissing = await reader.IsDBNullAsync(3, cancellationToken).ConfigureAwait(false);
+        results.Add(new StreamEventData {
+          StreamId = reader.GetGuid(0),
+          EventId = reader.GetGuid(1),
+          EventType = reader.GetString(2),
+          EventData = bodyMissing ? string.Empty : reader.GetString(3),
+          UnreadableReason = bodyMissing ? StreamEventData.BODY_MISSING : null,
+          // The read joins the body row, whose metadata is NOT NULL.
+          Metadata = reader.GetString(4),
+          Scope = await reader.IsDBNullAsync(5, cancellationToken).ConfigureAwait(false) ? null : reader.GetString(5),
+          EventWorkId = Guid.Empty
+        });
+      }
     }
-    return results;
+    // #2435: an event that gave up its body to a newer copy of its key is read as that copy; one with no body to read is
+    // left out.
+    return await Whizbang.Data.Postgres.MissingEventBodySql.ReadableAsync(
+      dbConnection, PgIdentifier.QualifyPrefix(schema), results, _supersedeLayouts,
+      (ILogger?)_logger ?? Microsoft.Extensions.Logging.Abstractions.NullLogger.Instance, cancellationToken).ConfigureAwait(false);
   }
 
   /// <inheritdoc />

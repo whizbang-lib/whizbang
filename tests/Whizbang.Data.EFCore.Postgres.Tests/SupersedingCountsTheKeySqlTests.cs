@@ -22,7 +22,7 @@ namespace Whizbang.Data.EFCore.Postgres.Tests;
 /// <docs>fundamentals/events/superseding-events#the-digest-counts-the-key</docs>
 [Category("Integration")]
 [Category("Shard3")]
-public class SupersedingCountsTheKeySqlTests : EFCoreTestBase {
+public partial class SupersedingCountsTheKeySqlTests : EFCoreTestBase {
   private const string TYPE = "Probe.Contracts.KeySlotUpdated, Probe.Contracts";
   private const string OTHER_IN_GROUP = "Probe.Contracts.KeySlotReplaced, Probe.Contracts";
   private const int SUPERSEDING = 128;
@@ -182,7 +182,7 @@ public class SupersedingCountsTheKeySqlTests : EFCoreTestBase {
     await _executeAsync(conn, "SELECT close_digest_epochs(NOW(), 0, 1000)");
   }
 
-  private static Task _reapAsync(NpgsqlConnection conn) => _executeAsync(conn, "SELECT * FROM wh_reap_superseded_events(5000)");
+  private static Task _reapAsync(NpgsqlConnection conn) => _executeAsync(conn, SupersedeLayoutSql.REAP);
 
   private static async Task<(long Lo, long Hi, int Count)> _bucketAsync(NpgsqlConnection conn, Guid stream, string type) {
     await using var cmd = conn.CreateCommand();

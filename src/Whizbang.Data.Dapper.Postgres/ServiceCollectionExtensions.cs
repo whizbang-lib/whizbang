@@ -259,7 +259,9 @@ public static class ServiceCollectionExtensions {
         // #2556: the process's tenure ledger, so every write names the epoch its work was claimed under.
         tenures: sp.GetService<Whizbang.Core.Messaging.PartitionTenures>(),
         // #3087: the integrity capability level the host registered, which every beat says.
-        integrity: sp.GetService<Whizbang.Core.Addressing.IntegrityCapabilityAnnouncement>()));
+        integrity: sp.GetService<Whizbang.Core.Addressing.IntegrityCapabilityAnnouncement>(),
+        // #2435: what a read does with a marker of each superseding type.
+        supersedeLayouts: sp.GetService<Whizbang.Core.Lifecycle.SupersedeLayouts>()));
     services.AddSingleton<IRequestResponseStore, DapperPostgresRequestResponseStore>();
     // #2359: records past their own expiry are removed every maintenance cycle; the store's expiry had no caller.
     services.TryAddEnumerable(ServiceDescriptor.Scoped<global::Whizbang.Core.Workers.IMaintenanceStep,
@@ -455,7 +457,9 @@ public static class ServiceCollectionExtensions {
         // #2556: the process's tenure ledger, so every write names the epoch its work was claimed under.
         tenures: sp.GetService<Whizbang.Core.Messaging.PartitionTenures>(),
         // #3087: the integrity capability level the host registered, which every beat says.
-        integrity: sp.GetService<Whizbang.Core.Addressing.IntegrityCapabilityAnnouncement>()));
+        integrity: sp.GetService<Whizbang.Core.Addressing.IntegrityCapabilityAnnouncement>(),
+        // #2435: what a read does with a marker of each superseding type.
+        supersedeLayouts: sp.GetService<Whizbang.Core.Lifecycle.SupersedeLayouts>()));
     services.AddSingleton<IRequestResponseStore, DapperPostgresRequestResponseStore>();
     // #2359: records past their own expiry are removed every maintenance cycle; the store's expiry had no caller.
     services.TryAddEnumerable(ServiceDescriptor.Scoped<global::Whizbang.Core.Workers.IMaintenanceStep,
@@ -632,7 +636,9 @@ public static class ServiceCollectionExtensions {
       // #2528: the time-ordering check for appended event ids, with the configured severity.
       sp.GetService<Whizbang.Core.Validation.GuidOrderingValidator>(),
       // #2850: the keys of protected payloads, resolved before each is written or read.
-      sp.GetService<Whizbang.Core.DataProtection.ProtectedPayloadLeases>());
+      sp.GetService<Whizbang.Core.DataProtection.ProtectedPayloadLeases>(),
+      // #2435: what a read does with a marker of each superseding type.
+      sp.GetService<Whizbang.Core.Lifecycle.SupersedeLayouts>());
 
   /// <summary>
   /// Registers the purge markers that keep a purged perspective row purged (<see cref="IPerspectivePurgeMarkerStore"/>)
@@ -770,6 +776,9 @@ public static class ServiceCollectionExtensions {
     // #2110: the maintenance step that brings the history a superseding type stored before its declaration under the rule.
     services.TryAddEnumerable(ServiceDescriptor.Scoped<global::Whizbang.Core.Workers.IMaintenanceStep, SupersedingHistoryReconcileStep>(
       SupersedingHistoryReconcileStep.FromServices));
+    // #2435: the maintenance step that writes each superseding type's resolved layout where the reaper reads it.
+    services.TryAddEnumerable(ServiceDescriptor.Scoped<global::Whizbang.Core.Workers.IMaintenanceStep, SupersedeLayoutStep>(
+      SupersedeLayoutStep.FromServices));
     // #2206: the maintenance step that reclassifies the history an [Ephemeral] type stored before its declaration, opt-in.
     services.TryAddEnumerable(ServiceDescriptor.Scoped<global::Whizbang.Core.Workers.IMaintenanceStep, EphemeralHistoryReclassifyStep>(
       EphemeralHistoryReclassifyStep.FromServices));

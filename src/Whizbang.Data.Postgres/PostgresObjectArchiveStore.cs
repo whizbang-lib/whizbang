@@ -92,7 +92,10 @@ public sealed partial class PostgresObjectArchiveStore : IArchiveObjectCoordinat
   private const string STAGED_COLUMNS =
     "event_id, stream_id, version, event_type, event_data::text, metadata::text, scope::text, aggregate_id, aggregate_type, " +
     "created_at, flags, commit_sequence, origin_service_id, origin_commit_sequence, insert_order, origin_stream_version, " +
-    "derivation_fingerprint";
+    "derivation_fingerprint, supersede_key, supersede_group, supersede_slot_at, supersede_slot_type, locator_kind, locator_target";
+
+  // How many columns a staged line is read from: what follows them in a read is the read's own.
+  private const int STAGED_COLUMN_COUNT = 23;
 
   private readonly PostgresArchiveConnection _database;
   private readonly IArchiveObjectStore _objects;
@@ -1296,15 +1299,19 @@ public sealed partial class PostgresObjectArchiveStore : IArchiveObjectCoordinat
     await using var command = new WhizbangNpgsqlCommand(
       $"INSERT INTO {_prefix}wh_event_archive " +
       "(event_id, stream_id, version, event_type, event_data, metadata, scope, aggregate_id, aggregate_type, created_at, flags, " +
-      " commit_sequence, origin_service_id, origin_commit_sequence, insert_order, origin_stream_version, derivation_fingerprint) " +
+      " commit_sequence, origin_service_id, origin_commit_sequence, insert_order, origin_stream_version, derivation_fingerprint, " +
+      " supersede_key, supersede_group, supersede_slot_at, supersede_slot_type, locator_kind, locator_target) " +
       "SELECT u.event_id, u.stream_id, u.version, u.event_type, u.event_data::jsonb, u.metadata::jsonb, u.scope::jsonb, " +
       "       u.aggregate_id, u.aggregate_type, u.created_at, u.flags, u.commit_sequence, u.origin_service_id, " +
-      "       u.origin_commit_sequence, u.insert_order, u.origin_stream_version, u.derivation_fingerprint " +
+      "       u.origin_commit_sequence, u.insert_order, u.origin_stream_version, u.derivation_fingerprint, " +
+      "       u.supersede_key, u.supersede_group, u.supersede_slot_at, u.supersede_slot_type, u.locator_kind, u.locator_target " +
       "FROM unnest($1::uuid[], $2::uuid[], $3::int[], $4::text[], $5::text[], $6::text[], $7::text[], $8::uuid[], $9::text[], " +
-      "            $10::timestamptz[], $11::int[], $12::bigint[], $13::uuid[], $14::bigint[], $15::bigint[], $16::bigint[], $17::int[]) " +
+      "            $10::timestamptz[], $11::int[], $12::bigint[], $13::uuid[], $14::bigint[], $15::bigint[], $16::bigint[], $17::int[], " +
+      "            $18::text[], $19::text[], $20::bigint[], $21::text[], $22::smallint[], $23::uuid[]) " +
       "AS u(event_id, stream_id, version, event_type, event_data, metadata, scope, aggregate_id, aggregate_type, created_at, " +
       "     flags, commit_sequence, origin_service_id, origin_commit_sequence, insert_order, origin_stream_version, " +
-      "     derivation_fingerprint) " +
+      "     derivation_fingerprint, supersede_key, supersede_group, supersede_slot_at, supersede_slot_type, locator_kind, " +
+      "     locator_target) " +
       "ON CONFLICT (event_id) DO NOTHING",
       connection, transaction);
     command.Parameters.AddWithValue(lines.Select(l => l.EventId).ToArray());
@@ -1324,6 +1331,13 @@ public sealed partial class PostgresObjectArchiveStore : IArchiveObjectCoordinat
     command.Parameters.AddWithValue(lines.Select(l => l.InsertOrder).ToArray());
     command.Parameters.AddWithValue(lines.Select(l => l.OriginStreamVersion).ToArray());   // #2800
     command.Parameters.AddWithValue(lines.Select(l => l.DerivationFingerprint).ToArray());   // #2832
+    // #2435: what makes a superseding copy readable again, and the locator of a copy that gave up its body.
+    command.Parameters.AddWithValue(lines.Select(l => l.SupersedeKey).ToArray());
+    command.Parameters.AddWithValue(lines.Select(l => l.SupersedeGroup).ToArray());
+    command.Parameters.AddWithValue(lines.Select(l => l.SupersedeSlotAt).ToArray());
+    command.Parameters.AddWithValue(lines.Select(l => l.SupersedeSlotType).ToArray());
+    command.Parameters.AddWithValue(lines.Select(l => l.LocatorKind).ToArray());
+    command.Parameters.AddWithValue(lines.Select(l => l.LocatorTarget).ToArray());
     _ = await command.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
   }
 
@@ -1365,6 +1379,13 @@ public sealed partial class PostgresObjectArchiveStore : IArchiveObjectCoordinat
       OriginStreamVersion = reader.IsDBNull(15) ? null : reader.GetInt64(15),
       // #2832: and its derivation fingerprint, so a restored event is compared like a hot one.
       DerivationFingerprint = reader.IsDBNull(16) ? null : reader.GetInt32(16),
+      // #2435: a superseding copy's key, group and inherited slot, and the locator of a copy that gave up its body.
+      SupersedeKey = _textOrNull(reader, 17),
+      SupersedeGroup = _textOrNull(reader, 18),
+      SupersedeSlotAt = reader.IsDBNull(19) ? null : reader.GetInt64(19),
+      SupersedeSlotType = _textOrNull(reader, 20),
+      LocatorKind = reader.IsDBNull(21) ? null : reader.GetInt16(21),
+      LocatorTarget = reader.IsDBNull(22) ? null : reader.GetGuid(22),
     };
 
   private static string? _textOrNull(NpgsqlDataReader reader, int ordinal) => reader.IsDBNull(ordinal) ? null : reader.GetString(ordinal);

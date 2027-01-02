@@ -27,15 +27,32 @@ internal static class SupersedingResolver {
   /// name, since it is stored with every event. A type with no declaration walks up to System.Object.
   /// </summary>
   public static (bool IsDeclared, string? Group) Declaration(INamedTypeSymbol type) {
+    var declaration = _nearest(type);
+    if (declaration is null) {
+      return (false, null);
+    }
+    var group = declaration.NamedArguments.FirstOrDefault(a => a.Key == "Group").Value.Value as string;
+    return (true, string.IsNullOrEmpty(group) ? null : group);
+  }
+
+  /// <summary>
+  /// The layout a <c>[Superseding]</c> declaration names (#2435), as the number of its <c>SupersedeLayout</c> member; 0
+  /// (<c>Default</c>) when it names none. Taken as written: whether this release builds the layout is decided at startup,
+  /// where configuration may override it.
+  /// </summary>
+  private static int _layoutOf(AttributeData declaration) =>
+    declaration.NamedArguments.FirstOrDefault(a => a.Key == "Layout").Value.Value as int? ?? 0;
+
+  // The nearest [Superseding], on the type or a base type, or null. A type with no declaration walks up to System.Object.
+  private static AttributeData? _nearest(INamedTypeSymbol type) {
     for (var level = type; level is not null; level = level.BaseType) {
       var declaration = level.GetAttributes()
         .FirstOrDefault(a => TypeNameUtilities.IsFullyQualifiedNamed(a.AttributeClass, SUPERSEDING_ATTRIBUTE));
       if (declaration is not null) {
-        var group = declaration.NamedArguments.FirstOrDefault(a => a.Key == "Group").Value.Value as string;
-        return (true, string.IsNullOrEmpty(group) ? null : group);
+        return declaration;
       }
     }
-    return (false, null);
+    return null;
   }
 
   /// <summary>
@@ -70,10 +87,11 @@ internal static class SupersedingResolver {
     if (!declared || EphemeralResolver.IsEphemeral(type)) {
       return default;
     }
+    var layout = _layoutOf(_nearest(type)!);
     var keys = KeyProperties(type);
     return keys.Count switch {
-      0 => new SupersedingRegistration(true, null, null, group),
-      1 => new SupersedingRegistration(true, keys[0].Name, KeyJsonName(keys[0]), group),
+      0 => new SupersedingRegistration(true, null, null, group, layout),
+      1 => new SupersedingRegistration(true, keys[0].Name, KeyJsonName(keys[0]), group, layout),
       _ => default,
     };
   }
@@ -96,6 +114,7 @@ internal static class SupersedingResolver {
 
 /// <summary>
 /// What the catalog generator registers for a superseding type: whether it is superseding, its key property (null for one
-/// key per stream), the key's own <c>[JsonPropertyName]</c> and its superseding group. The default is not superseding.
+/// key per stream), the key's own <c>[JsonPropertyName]</c>, its superseding group and the number of the layout it declares
+/// (#2435; 0 for none). The default is not superseding.
 /// </summary>
-internal readonly record struct SupersedingRegistration(bool IsSuperseding, string? Key, string? KeyJsonName, string? Group);
+internal readonly record struct SupersedingRegistration(bool IsSuperseding, string? Key, string? KeyJsonName, string? Group, int Layout = 0);

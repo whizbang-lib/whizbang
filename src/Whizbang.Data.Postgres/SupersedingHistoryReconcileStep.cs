@@ -37,7 +37,8 @@ public readonly record struct SupersedingHistoryReconcileResult(
 /// (<see cref="TypeHistoryWalker"/>, #2205): in commit order through the type's index, a window of
 /// <see cref="SCAN_SIZE"/> of them per batch and each batch its own transaction. It reads each unflagged event's key from
 /// its payload with the generated accessor the write paths use, and has the SQL stamp the flag and the key and queue every
-/// event a newer one of its stream, type and key supersedes. The superseded-event reaper then deletes a queued event only past every one of its gates.
+/// event a newer one of its stream, type and key supersedes. The superseded-event reaper then acts on a queued event, by
+/// its type's layout (<see cref="SupersedeLayoutStep"/>, #2435), only past every one of its gates.
 /// A type's superseding group (#2124) is stamped with its key; when the group a type declares changes, its walk starts
 /// again from the first event and re-stamps every stored event of the type whose group differs, so a type that joins a
 /// group later has its history superseded within the group. A walk completes only once it has read past the type's newest
@@ -65,6 +66,7 @@ public readonly record struct SupersedingHistoryReconcileResult(
 /// <tests>tests/Whizbang.Data.Dapper.Postgres.Tests/DapperSupersedingKeyTests.cs:HistoryStoredBeforeTheDeclaration_IsReconciledByTheRegisteredStep_AndReapedToTheNewestAsync</tests>
 /// <tests>tests/Whizbang.Data.Dapper.Postgres.Tests/DapperSupersedingKeyTests.cs:HistoryMissingAValueTypeKey_IsReconciledUnkeyed_AndNoneIsReapedAsync</tests>
 /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/SupersedingGroupSqlTests.cs:Reconcile_TypesThatJoinAGroupLater_AreReStamped_AndTheOlderEventOfTheGroupIsReapedAsync</tests>
+/// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/SupersedingGroupSqlTests.cs:Reconcile_ACopyAlreadyConverted_OfATypeThatJoinsAGroupLater_IsReStampedWithItsStoredKeyAsync</tests>
 /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/SupersedingHistoryReconcileSqlTests.cs:Reconcile_AValueTypeKeyMissingFromThePayload_IsStampedUnkeyed_KeptAndLogged_APresentDefaultIsAKeyAsync</tests>
 [System.Diagnostics.CodeAnalysis.SuppressMessage("Security", "S2077:Formatting SQL queries is security-sensitive", Justification = "Only the schema prefix is formatted in, built by SqlText.Identifier; every value is a bound parameter.")]
 public sealed partial class SupersedingHistoryReconcileStep : IMaintenanceStep {
@@ -213,7 +215,11 @@ public sealed partial class SupersedingHistoryReconcileStep : IMaintenanceStep {
       NpgsqlTransaction transaction, string prefix, SupersedingTarget target, TypeHistoryWindow window,
       JsonSerializerOptions json, CancellationToken cancellationToken) {
     await using var command = new WhizbangNpgsqlCommand(
-      $"SELECT event_id, event_data::text FROM {prefix}wh_superseding_history_rows($1, $2, $3)", transaction.Connection, transaction);
+      // #2435: a copy that gave up its body has no payload to read a key from; it keeps the key it is stored with, read
+      // only for such a row.
+      "SELECT r.event_id, r.event_data::text, " +
+      $"(SELECT es.supersede_key FROM {prefix}wh_event_store es WHERE es.event_id = r.event_id AND r.event_data IS NULL) " +
+      $"FROM {prefix}wh_superseding_history_rows($1, $2, $3) r", transaction.Connection, transaction);
     command.Parameters.AddWithValue(target.EventType);
     command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Bigint, Value = (object?)window.After ?? DBNull.Value });
     command.Parameters.AddWithValue(window.Through);
@@ -223,7 +229,10 @@ public sealed partial class SupersedingHistoryReconcileStep : IMaintenanceStep {
     while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false)) {
       var eventId = reader.GetGuid(0);
       ids.Add(eventId);
-      keys.Add(_keyOf(eventId, target.KeyTypeName, reader.GetString(1), json));
+      // A row without a body keeps the key it is stored with (a database null reads as no key).
+      keys.Add(reader.GetValue(1) is string payload
+        ? _keyOf(eventId, target.KeyTypeName, payload, json)
+        : reader.GetValue(2) as string);
     }
     return ([.. ids], [.. keys]);
   }

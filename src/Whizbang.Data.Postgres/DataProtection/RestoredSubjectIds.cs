@@ -12,10 +12,13 @@ namespace Whizbang.Data.Postgres.DataProtection;
 /// <summary>
 /// Names a restored stream's subjects again (#2980): each restored protected event whose row carries no
 /// <c>subject_ids</c> gets the subject ids its payload names, read as the write path reads them, so the erasure cascade
-/// reaches a stream that came back from the archive. Both archive stores call it as their restore completes.
+/// reaches a stream that came back from the archive. Both archive stores call it as their restore completes. A copy that
+/// gave up its body to a newer copy of its key (#2435) has no payload to read a subject from and is left as it is: the
+/// newest whole copy of its key, in the same stream, names the subject.
 /// </summary>
 /// <docs>fundamentals/security/subject-data-protection#the-erasure-cascade</docs>
 /// <tests>tests/Whizbang.Data.Postgres.DataProtection.Integration.Tests/ErasureCascadeTests.cs:ARestoredArchivedStream_NamesItsSubjectsAgain_SoTheCascadeReachesItAsync</tests>
+/// <tests>tests/Whizbang.Data.Postgres.DataProtection.Integration.Tests/SupersededMarkerProtectionTests.cs:Fill_OnARestoredStreamWithAConvertedCopy_NamesTheWholeCopysSubjects_AndLeavesTheMarkerAsync</tests>
 [System.Diagnostics.CodeAnalysis.SuppressMessage("Security", "S2077:Formatting SQL queries is security-sensitive",
   Justification = "Only the schema prefix is formatted in, quoted by the caller; every value is a bound parameter.")]
 internal static class RestoredSubjectIds {
@@ -28,7 +31,7 @@ internal static class RestoredSubjectIds {
     await using (var read = new WhizbangNpgsqlCommand($"""
         SELECT es.event_id, es.event_type, eb.event_data::text
         FROM {prefix}wh_event_store es JOIN {prefix}wh_event_body eb ON eb.event_id = es.event_id
-        WHERE es.stream_id = $1 AND es.subject_ids IS NULL
+        WHERE es.stream_id = $1 AND es.subject_ids IS NULL AND eb.event_data IS NOT NULL
         """, connection, transaction)) {
       read.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Uuid, Value = streamId });
       await using var reader = await read.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);

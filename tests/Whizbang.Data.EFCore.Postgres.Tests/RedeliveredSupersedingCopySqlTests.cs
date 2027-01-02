@@ -238,7 +238,7 @@ public class RedeliveredSupersedingCopySqlTests : EFCoreTestBase {
 
   private static async Task<long> _reapAsync(NpgsqlConnection conn) {
     await using var cmd = conn.CreateCommand();
-    cmd.CommandText = "SELECT rows_affected FROM wh_reap_superseded_events(5000)";
+    cmd.CommandText = SupersedeLayoutSql.REAP_COUNT;
     return Convert.ToInt64(await cmd.ExecuteScalarAsync(), System.Globalization.CultureInfo.InvariantCulture);
   }
 

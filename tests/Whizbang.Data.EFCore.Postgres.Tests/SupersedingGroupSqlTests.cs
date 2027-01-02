@@ -246,6 +246,37 @@ public class SupersedingGroupSqlTests : EFCoreTestBase {
     await Assert.That(again.EventsStamped).IsEqualTo(0L).Because("once its group is stamped, nothing of the type is read again");
   }
 
+  /// <summary>
+  /// #2435: a copy that already gave up its body is re-stamped too when its type joins a group, with the key it is stored
+  /// with: it has no payload to read a key from, and losing the key would leave it with no copy to be read as.
+  /// </summary>
+  [Test]
+  public async Task Reconcile_ACopyAlreadyConverted_OfATypeThatJoinsAGroupLater_IsReStampedWithItsStoredKeyAsync() {
+    await using var conn = await _openAsync();
+    var stream = (Guid)TrackedGuid.New();
+    var older = await _appendAsync(conn, stream, _createdType, SUPERSEDING, "m", new SupersedingGroupProbeCreated { DocumentId = stream, Model = "m" });
+    var newer = await _appendAsync(conn, stream, _createdType, SUPERSEDING, "m", new SupersedingGroupProbeCreated { DocumentId = stream, Model = "m" });
+    await _stampAsync(conn);
+    await SupersedeLayoutSql.SetAsync(conn, SupersedeLayoutSql.ENVELOPE_ONLY, _createdType);
+    await Assert.That(await _scalarAsync(conn, "SELECT rows_affected FROM wh_reap_superseded_events(5000)")).IsEqualTo(1L)
+      .Because("precondition: the older copy is converted, under no group");
+    await _executeAsync(conn, "SELECT wh_type_history_ensure('superseding', @t, @d)", ("t", _createdType), ("d", _createdType));
+    await _executeAsync(conn,
+      "UPDATE wh_type_history_walks SET completed_at = NOW(), last_commit_sequence = 9223372036854775807 WHERE operation = 'superseding' AND event_type = @t",
+      ("t", _createdType));
+
+    var result = await _step().ReconcileAsync(_services(), CancellationToken.None);
+
+    await Assert.That(result.EventsStamped).IsEqualTo(2L).Because("both copies are stamped with the group, the converted one included");
+    await Assert.That(await _groupAsync(conn, older)).IsEqualTo("superseding-group-probe");
+    await Assert.That(await _groupAsync(conn, newer)).IsEqualTo("superseding-group-probe");
+    await Assert.That(await _scalarAsync(conn,
+      "SELECT COUNT(*) FROM wh_event_store WHERE event_id = @e AND supersede_key = 'm' AND flags & 1024 <> 0", ("e", older))).IsEqualTo(1L)
+      .Because("the converted copy keeps the key it is stored with, and its locator");
+    await Assert.That(await _scalarAsync(conn, "SELECT COUNT(*) FROM wh_event_body WHERE event_id = @e AND locator_kind = 3", ("e", older)))
+      .IsEqualTo(1L);
+  }
+
   [Test]
   public async Task Reconcile_HistoryStoredBeforeAGroupedTypeWasSuperseding_IsStampedWithItsGroupAsync() {
     await using var conn = await _openAsync();
@@ -457,7 +488,7 @@ public class SupersedingGroupSqlTests : EFCoreTestBase {
   private static Task _stampAsync(NpgsqlConnection conn) => _executeAsync(conn, "SELECT stamp_pending_commit_sequences(1000)");
 
   private static Task<long> _reapAsync(NpgsqlConnection conn) =>
-    _scalarAsync(conn, "SELECT rows_affected FROM wh_reap_superseded_events(5000)");
+    _scalarAsync(conn, SupersedeLayoutSql.REAP_COUNT);
 
   private static Task<long> _flagsAsync(NpgsqlConnection conn, Guid eventId) =>
     _scalarAsync(conn, "SELECT COALESCE(flags, 0) FROM wh_event_store WHERE event_id = @id", ("id", eventId));

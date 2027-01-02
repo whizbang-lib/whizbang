@@ -200,7 +200,9 @@ __PHYSICAL_FIELD_CONFIGS__
         // #2528: the time-ordering check for appended event ids, with the configured severity.
         sp.GetService<global::Whizbang.Core.Validation.GuidOrderingValidator>(),
         // #2850: the keys of protected payloads, resolved before each is written or read.
-        sp.GetService<global::Whizbang.Core.DataProtection.ProtectedPayloadLeases>()
+        sp.GetService<global::Whizbang.Core.DataProtection.ProtectedPayloadLeases>(),
+        // #2435: what a read does with a marker of each superseding type.
+        sp.GetService<global::Whizbang.Core.Lifecycle.SupersedeLayouts>()
       );
     });
     services.AddScoped<global::Whizbang.Core.Messaging.IWorkCoordinator, global::Whizbang.Data.EFCore.Postgres.EFCoreWorkCoordinator<__DBCONTEXT_FQN__>>();

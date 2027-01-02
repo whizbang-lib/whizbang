@@ -97,6 +97,40 @@ public class ArchiveChunkTests {
     await Assert.That(ArchiveChunk.Decode(older, ArchiveCompression.None)[0].OriginStreamVersion).IsNull();
   }
 
+  /// <summary>
+  /// #2435: a line carries what makes a superseding copy readable after a restore: its key, group and inherited slot,
+  /// and, for a copy that gave up its body, the locator. A line an older release wrote has none of them and reads with
+  /// none; a line with none of them encodes to the bytes, and its object to the name, an older release wrote.
+  /// </summary>
+  [Test]
+  public async Task TheLocatorAndTheSupersedingKey_RoundTrip_AndAnOlderLineReadsWithNoneAsync() {
+    var target = Guid.Parse("0199a1b2-0000-7000-8000-0000000000aa");
+    ArchiveChunkLine[] lines = [
+      _full(1) with {
+        EventData = null, LocatorKind = 3, LocatorTarget = target, SupersedeKey = "k", SupersedeGroup = "g",
+        SupersedeSlotAt = 9, SupersedeSlotType = "Orders.LineAdded, Orders",
+      },
+      _full(2),
+    ];
+    const string ADDED = ",\"supersede_key\":\"k\",\"supersede_group\":\"g\",\"supersede_slot_at\":9,"
+      + "\"supersede_slot_type\":\"Orders.LineAdded, Orders\",\"locator_kind\":3,\"locator_target\":\"0199a1b2-0000-7000-8000-0000000000aa\"";
+
+    var bytes = ArchiveChunk.Encode(lines, ArchiveCompression.None, quality: 4);
+    var text = Encoding.UTF8.GetString(bytes);
+    var older = Encoding.UTF8.GetBytes(text.Replace(ADDED, "", StringComparison.Ordinal));
+    var read = ArchiveChunk.Decode(bytes, ArchiveCompression.None)[0];
+    var readOlder = ArchiveChunk.Decode(older, ArchiveCompression.None)[0];
+
+    await Assert.That(text).Contains(ADDED);
+    await Assert.That(read).IsEqualTo(lines[0]);
+    await Assert.That(text.Split('\n')[1]).DoesNotContain("locator").And.DoesNotContain("supersede")
+      .Because("a line without them encodes to the bytes, and its object to the name, an older release wrote");
+    await Assert.That(ArchiveChunk.Encode([_full(2)], ArchiveCompression.None, quality: 4))
+      .IsEquivalentTo(Encoding.UTF8.GetBytes(text.Split('\n')[1] + "\n"), TUnit.Assertions.Enums.CollectionOrdering.Matching);
+    await Assert.That(readOlder).IsEqualTo(_full(1) with { EventData = null })
+      .Because("an object written before the fields reads as before: no locator, no key");
+  }
+
   [Test]
   public async Task Encode_IsDeterministic_SoARetryWritesTheSameObjectName_AndOtherEventsAnotherAsync() {
     var first = ArchiveChunk.Encode(_lines(5), ArchiveCompression.Brotli, quality: 4);

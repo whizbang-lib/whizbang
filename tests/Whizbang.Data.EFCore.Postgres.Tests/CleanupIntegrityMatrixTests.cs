@@ -299,6 +299,10 @@ public class CleanupIntegrityMatrixTests : EFCoreTestBase {
           // agreeing while one of them cannot purge yet.
           return Side == CleanupSide.Both;
         }
+        if (Cleanup is CleanupPath.SupersededEnvelopeOnlyAgainstRemoval or CleanupPath.SupersededRemovalAgainstEnvelopeOnly) {
+          // Each side has its own layout, so the row is both sides at once; one side alone is the two rows above.
+          return Side == CleanupSide.Both;
+        }
         if (Cleanup is CleanupPath.RewindBookkeeping or CleanupPath.CoverageGapReports) {
           // Local records on the local lane, never on the wire: only the per-store mechanisms of the store that has them.
           return Side == CleanupSide.Origin && Mechanism is IntegrityMechanism.StoredDigestHeal or IntegrityMechanism.EpochSeal;
@@ -315,8 +319,24 @@ public class CleanupIntegrityMatrixTests : EFCoreTestBase {
 
   /// <summary>The cleanup paths of the matrix.</summary>
   public enum CleanupPath {
-    /// <summary>The superseded-event reaper (perform_maintenance Task 16) removes an older copy of a key.</summary>
+    /// <summary>
+    /// The superseded-event reaper (perform_maintenance Task 16) removes an older copy of a key: the <c>RemoveOlder</c>
+    /// layout, against a side that keeps every copy whole.
+    /// </summary>
     SupersededReap,
+    /// <summary>
+    /// The reaper turns an older copy's body into a Superseded locator and keeps its envelope (#2435, the
+    /// <c>EnvelopeOnly</c> layout), against a side that keeps every copy whole. A locator change is storage, not cleanup:
+    /// integrity must see no difference at all.
+    /// </summary>
+    SupersededEnvelopeOnly,
+    /// <summary>
+    /// The origin keeps the envelope of an older copy while the consumer removes it (#2435): two layouts of one type, one
+    /// on each side, which must fold to the same digest.
+    /// </summary>
+    SupersededEnvelopeOnlyAgainstRemoval,
+    /// <summary>The origin removes an older copy while the consumer keeps its envelope (#2435).</summary>
+    SupersededRemovalAgainstEnvelopeOnly,
     /// <summary>The ephemeral body reaper (Task 8) removes consumed ephemeral bodies.</summary>
     EphemeralBodyReap,
     /// <summary>The tier-2 pointer prune removes ancient ephemeral pointers whose body is gone.</summary>
@@ -420,7 +440,10 @@ public class CleanupIntegrityMatrixTests : EFCoreTestBase {
     private readonly Dictionary<Guid, Guid> _controlStreams = [];
 
     public static Scenario For(CleanupPath path) => path switch {
-      CleanupPath.SupersededReap => new SupersededScenario(),
+      CleanupPath.SupersededReap => new SupersededScenario(SupersedeLayoutSql.REMOVE_OLDER, SupersedeLayoutSql.REMOVE_OLDER),
+      CleanupPath.SupersededEnvelopeOnly => new SupersededScenario(SupersedeLayoutSql.ENVELOPE_ONLY, SupersedeLayoutSql.ENVELOPE_ONLY),
+      CleanupPath.SupersededEnvelopeOnlyAgainstRemoval => new SupersededScenario(SupersedeLayoutSql.ENVELOPE_ONLY, SupersedeLayoutSql.REMOVE_OLDER),
+      CleanupPath.SupersededRemovalAgainstEnvelopeOnly => new SupersededScenario(SupersedeLayoutSql.REMOVE_OLDER, SupersedeLayoutSql.ENVELOPE_ONLY),
       CleanupPath.EphemeralBodyReap => new EphemeralScenario(prune: false),
       CleanupPath.EphemeralPointerPrune => new EphemeralScenario(prune: true),
       CleanupPath.ReclassifyToEphemeral => new ReclassifyScenario(),
@@ -472,7 +495,11 @@ public class CleanupIntegrityMatrixTests : EFCoreTestBase {
     public Guid ControlStream(Guid control) => _controlStreams[control];
   }
 
-  private sealed class SupersededScenario : Scenario {
+  /// <summary>
+  /// A key replaced once on each of two streams, and the reaper under the layout each side gives the type (#2435): the
+  /// origin's when it runs on the origin, the consumer's on the consumer.
+  /// </summary>
+  private sealed class SupersededScenario(short originLayout, short consumerLayout) : Scenario {
     public override string[] Types => [SUPERSEDING];
     public override string ControlType => SUPERSEDING;
 
@@ -490,8 +517,13 @@ public class CleanupIntegrityMatrixTests : EFCoreTestBase {
       }
     }
 
-    protected override Task CleanOnAsync(Harness h, Store store) =>
-      Harness.ExecuteAsync(store, "SELECT * FROM wh_reap_superseded_events(5000)");
+    protected override async Task CleanOnAsync(Harness h, Store store) {
+      // The layout as the side's own layout step writes it, then the reaper as maintenance runs it.
+      await Harness.ExecuteAsync(store,
+        "INSERT INTO wh_supersede_layouts (event_type, layout) VALUES (@t, @l) ON CONFLICT (event_type) DO UPDATE SET layout = EXCLUDED.layout",
+        ("t", SUPERSEDING), ("l", ReferenceEquals(store, h.Origin) ? originLayout : consumerLayout));
+      await Harness.ExecuteAsync(store, "SELECT * FROM wh_reap_superseded_events(5000)");
+    }
   }
 
   private sealed class EphemeralScenario(bool prune) : Scenario {

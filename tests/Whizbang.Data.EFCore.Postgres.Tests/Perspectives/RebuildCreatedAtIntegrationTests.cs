@@ -31,7 +31,7 @@ namespace Whizbang.Data.EFCore.Postgres.Tests.Perspectives;
 /// <code-under-test>src/Whizbang.Core/Perspectives/PerspectiveRunnerBase.cs</code-under-test>
 [Category("Integration")]
 [Category("Shard2")]
-public class RebuildCreatedAtIntegrationTests : EFCoreTestBase {
+public partial class RebuildCreatedAtIntegrationTests : EFCoreTestBase {
   private const string PERSPECTIVE = "Whizbang.Data.EFCore.Postgres.Tests.Perspectives.RebuildBalancePerspective";
   private const string MODEL = "Whizbang.Data.EFCore.Postgres.Tests.Perspectives.RebuildBalanceModel";
   private const string TABLE = "wh_per_rebuild_balance__store";
@@ -216,7 +216,7 @@ public class RebuildCreatedAtIntegrationTests : EFCoreTestBase {
   // Stamps the commit order and runs the reaper, which removes the stream's first event once a newer one of its key is stored.
   private async Task _reapAsync(Guid stream) {
     await _executeAsync("SELECT stamp_pending_commit_sequences(1000)");
-    await _executeAsync("SELECT * FROM wh_reap_superseded_events(5000)");
+    await _executeAsync(SupersedeLayoutSql.REAP);
     await Assert.That(await _scalarAsync("SELECT count(*) FROM wh_event_store WHERE stream_id = @s AND version = 1", ("s", stream)))
       .IsEqualTo(0L).Because("the precondition: the reaper removed the stream's first event");
   }

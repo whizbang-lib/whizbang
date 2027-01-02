@@ -271,6 +271,8 @@ Whizbang:EventStore:Metadata:WriteForm
 Whizbang:EventStore:RetiredTypes:BatchStreams
 Whizbang:EventStore:RetiredTypes:MaxBatchesPerCycle
 Whizbang:EventStore:RetiredTypes:Names:*
+Whizbang:EventStore:Superseding:Types:*:Layout
+Whizbang:EventStore:Superseding:Types:*:MarkerReplay
 Whizbang:Guardrails:EnableChaosHooks
 Whizbang:Guardrails:HeldWritesWarningThreshold
 Whizbang:Guardrails:OnDoubleFire

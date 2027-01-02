@@ -80,6 +80,67 @@ public sealed class ProcessWideOptionsBindingTests {
     await Assert.That(off.GetRequiredService<IOptions<SupersedingOptions>>().Value.ReconcileHistory).IsFalse();
   }
 
+  /// <summary>
+  /// #2435: a superseding type's layout and marker replay bind per type, a type that names nothing keeps every copy
+  /// whole, and a layout this release does not build stops the host at startup naming the setting.
+  /// </summary>
+  [Test]
+  public async Task SupersedingLayouts_BindPerType_AndALayoutThatIsNotBuiltStopsTheHostNamingTheSettingAsync() {
+    const string TYPES = "Whizbang:EventStore:Superseding:Types";
+    await using var unconfigured = _workers([]);
+    await using var configured = _workers(new() {
+      [$"{TYPES}:MyApp.Documents.EmbeddingUpdated:Layout"] = "EnvelopeOnly",
+      [$"{TYPES}:MyApp.Documents.EmbeddingUpdated:MarkerReplay"] = "Skip",
+      [$"{TYPES}:MyApp.Documents.PermissionsReplaced:Layout"] = "RemoveOlder",
+    });
+    await using var unbuilt = _workers(new() { [$"{TYPES}:MyApp.Documents.EmbeddingUpdated:Layout"] = "Layered" });
+
+    await Assert.That(unconfigured.GetRequiredService<IOptions<SupersedingLayoutOptions>>().Value.Types).IsEmpty()
+      .Because("nothing is configured by default: every type uses what its attribute declares");
+    var types = configured.GetRequiredService<IOptions<SupersedingLayoutOptions>>().Value.Types;
+    await Assert.That(types["MyApp.Documents.EmbeddingUpdated"].Layout).IsEqualTo(Whizbang.Core.Lifecycle.SupersedeLayout.EnvelopeOnly);
+    await Assert.That(types["MyApp.Documents.EmbeddingUpdated"].MarkerReplay).IsEqualTo(Whizbang.Core.Lifecycle.MarkerReplay.Skip);
+    await Assert.That(types["MyApp.Documents.PermissionsReplaced"].Layout).IsEqualTo(Whizbang.Core.Lifecycle.SupersedeLayout.RemoveOlder);
+    await Assert.That(types["MyApp.Documents.PermissionsReplaced"].MarkerReplay).IsNull();
+    await Assert.That(configured.GetRequiredService<Whizbang.Core.Lifecycle.SupersedeLayouts>().UnmatchedKeys)
+      .IsEquivalentTo(["MyApp.Documents.EmbeddingUpdated", "MyApp.Documents.PermissionsReplaced"])
+      .Because("the layouts are resolved from the bound options; neither type is declared superseding in this process");
+    await Assert.That(configured.GetServices<IValidateOptions<SupersedingLayoutOptions>>().Count()).IsEqualTo(1);
+
+    var refused = await Assert.That(() => unbuilt.GetRequiredService<IOptions<SupersedingLayoutOptions>>().Value)
+      .Throws<OptionsValidationException>();
+    await Assert.That(refused!.Message).Contains($"{TYPES}:MyApp.Documents.EmbeddingUpdated:Layout is Layered")
+      .Because("a layout that is not built fails the start naming the setting, as every explicitly configured feature that cannot run does");
+  }
+
+  /// <summary>
+  /// #2435: the layouts are registered once however often the pipeline is registered (the binder adds to the dictionary
+  /// it binds), and the startup report that names each type's layout is registered as a hosted service, once. That the
+  /// host starts it is tested where hosts are started (SupersedeLayoutStartupReportTests, a component test).
+  /// </summary>
+  [Test]
+  public async Task SupersedingLayouts_AreRegisteredOnce_WithTheStartupReportThatNamesThemAsync() {
+    var services = new ServiceCollection();
+    services.AddLogging();
+    services.AddSingleton<IConfiguration>(new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?> {
+      ["Whizbang:EventStore:Superseding:Types:MyApp.Documents.EmbeddingUpdated:Layout"] = "EnvelopeOnly",
+    }).Build());
+
+    ProcessWideOptionsBinding.AddSupersedingLayouts(services);
+    ProcessWideOptionsBinding.AddSupersedingLayouts(services);
+    await using var provider = services.BuildServiceProvider();
+
+    await Assert.That(provider.GetServices<IConfigureOptions<SupersedingLayoutOptions>>().Count()).IsEqualTo(1)
+      .Because("a second binding would bind the same entries into the dictionary again");
+    await Assert.That(provider.GetServices<IValidateOptions<SupersedingLayoutOptions>>().Count()).IsEqualTo(1);
+    var hosted = provider.GetServices<Microsoft.Extensions.Hosting.IHostedService>().ToList();
+    await Assert.That(hosted.Count).IsEqualTo(1);
+    await Assert.That(hosted[0]).IsTypeOf<Whizbang.Core.Lifecycle.SupersedeLayoutStartupReport>()
+      .Because("the startup report names each type's resolved layout, once");
+    await Assert.That(provider.GetRequiredService<Whizbang.Core.Lifecycle.SupersedeLayouts>().UnmatchedKeys)
+      .IsEquivalentTo(["MyApp.Documents.EmbeddingUpdated"]);
+  }
+
   [Test]
   public async Task EventStoreMetadata_BindsFromItsSectionAsync() {
     await using var provider = _workers(new() {

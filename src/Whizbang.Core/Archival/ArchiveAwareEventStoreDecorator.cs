@@ -296,6 +296,7 @@ public sealed class ArchiveAwareEventStoreDecorator(IEventStore inner, IArchiveS
     SourceStreamVersion = envelope.SourceStreamVersion,   // #2800
     LocalCommitSequence = envelope.LocalCommitSequence,
     LocalStreamVersion = envelope.LocalStreamVersion,
+    BodyMarker = envelope.BodyMarker,
     Flags = envelope.Flags,
   };
 }

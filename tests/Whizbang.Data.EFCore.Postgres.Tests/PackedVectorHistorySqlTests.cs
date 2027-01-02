@@ -161,6 +161,35 @@ public class PackedVectorHistorySqlTests : EFCoreTestBase {
     await Assert.That(await _scalarAsync<string>(conn, BODY_SQL, ("e", id))).IsEqualTo(before);
   }
 
+  /// <summary>
+  /// #2435: a copy that gave up its body to a newer copy of its key has nothing to pack or unpack. The history pass reads
+  /// it with its type's other events and leaves it as it is.
+  /// </summary>
+  [Test]
+  public async Task Pack_AndUnpack_ACopyThatGaveUpItsBody_IsLeftAsItIsAsync() {
+    await using var conn = await _openAsync();
+    var marker = await _appendAsync(conn, _sample(1));
+    var whole = await _appendAsync(conn, _sample(2));
+    // As the superseded-event reaper leaves an older copy under EnvelopeOnly.
+    await _executeAsync(conn, "UPDATE wh_event_body SET event_data = NULL, locator_kind = 3, locator_target = @w WHERE event_id = @e",
+      ("w", whole), ("e", marker));
+    await _executeAsync(conn, "UPDATE wh_event_store SET flags = COALESCE(flags, 0) | 1024 WHERE event_id = @e", ("e", marker));
+    await _openTheGateAsync();
+    await _executeAsync(conn, "SELECT wh_type_history_ensure('pack-vectors', @t, @t, NULL)", ("t", _sampleType));
+
+    var status = await _scalarAsync<string>(conn, """
+      SELECT status FROM wh_vector_history_pack_apply(@t, NULL, 1000000000, 10, 2, '[["Embedding"]]'::jsonb)
+      """, ("t", _sampleType));
+
+    await Assert.That(status).IsNotEqualTo("skipped (the packing gate is closed)").Because("precondition: the batch ran");
+    await Assert.That(await _scalarAsync<long>(conn,
+      "SELECT count(*) FROM wh_event_body WHERE event_id = @e AND event_data IS NULL AND locator_kind = 3", ("e", marker))).IsEqualTo(1L)
+      .Because("the pass packs bodies; a copy with none is read and left");
+    await Assert.That(await _scalarAsync<long>(conn, """
+      SELECT ((_wh_pack_vectors(NULL::jsonb, '[["Embedding"]]'::jsonb) IS NULL)::int + (_wh_unpack_vectors(NULL::jsonb, '[["Embedding"]]'::jsonb) IS NULL)::int)::bigint
+      """)).IsEqualTo(2L).Because("neither direction makes a body of none, so the unpack's rewrite finds nothing to change either");
+  }
+
   // ===== Unpacking for a downgrade =====
 
   [Test]

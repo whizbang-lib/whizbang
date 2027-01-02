@@ -15,6 +15,7 @@ namespace Whizbang.Core.Archival;
 /// with the body, metadata and scope as the exact <c>jsonb</c> text the hot store returned, so a read is byte-identical.
 /// </summary>
 /// <docs>fundamentals/events/archive-store#azure-blob-object-format</docs>
+/// <tests>tests/Whizbang.Core.Unit.Perspectives.Tests/Archival/ArchiveChunkTests.cs:TheLocatorAndTheSupersedingKey_RoundTrip_AndAnOlderLineReadsWithNoneAsync</tests>
 internal sealed record ArchiveChunkLine(
   [property: JsonPropertyName("event_id")] Guid EventId,
   [property: JsonPropertyName("stream_id")] Guid StreamId,
@@ -49,6 +50,43 @@ internal sealed record ArchiveChunkLine(
   [JsonPropertyName("derivation_fingerprint")]
   [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
   public int? DerivationFingerprint { get; init; }
+
+  /// <summary>
+  /// #2435: a superseding copy's key. Absent from a line an older release wrote and from an event that is not superseding,
+  /// which read as null; left out when null, so such a line encodes to the bytes an older release wrote.
+  /// </summary>
+  [JsonPropertyName("supersede_key")]
+  [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+  public string? SupersedeKey { get; init; }
+
+  /// <summary>#2435: a superseding copy's group, when its type declares one. Left out when null.</summary>
+  [JsonPropertyName("supersede_group")]
+  [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+  public string? SupersedeGroup { get; init; }
+
+  /// <summary>#2435: the place a superseding copy inherited from a removed older copy of its key. Left out when null.</summary>
+  [JsonPropertyName("supersede_slot_at")]
+  [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+  public long? SupersedeSlotAt { get; init; }
+
+  /// <summary>#2435: the type whose bucket counts the inherited place. Left out when null.</summary>
+  [JsonPropertyName("supersede_slot_type")]
+  [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+  public string? SupersedeSlotType { get; init; }
+
+  /// <summary>
+  /// #2435: the event body locator kind of an event whose content is not in its own body row (3 is Superseded), so a
+  /// restore brings it back as it left. Null for an event stored whole, and on a line an older release wrote; left out
+  /// when null.
+  /// </summary>
+  [JsonPropertyName("locator_kind")]
+  [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+  public short? LocatorKind { get; init; }
+
+  /// <summary>#2435: the event the locator named when the event was archived. Left out when null.</summary>
+  [JsonPropertyName("locator_target")]
+  [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+  public Guid? LocatorTarget { get; init; }
 
   /// <summary>The event as <see cref="IArchiveStore.ReadAsync"/> returns it.</summary>
   public ArchivedEvent ToArchivedEvent() =>
