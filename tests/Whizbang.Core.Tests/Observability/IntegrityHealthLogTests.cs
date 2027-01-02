@@ -321,6 +321,21 @@ public class IntegrityHealthLogTests {
   }
 
   [Test]
+  public async Task TheServiceLines_SayWhatCoverageIsVerifiedAsync() {
+    var unverified = new CoverageVerificationStatus { JudgedThrough = 40, PassStartedAt = _start, PassUrgent = true, PassEvents = 5, EstimatedEvents = 20 };
+    var (log, logger) = _log();
+
+    log.Observe(_healthy(), _start);
+    log.Observe(_healthy() with { Coverage = unverified }, _start.AddHours(1));
+    log.Observe(_unhealthy() with { Coverage = unverified }, _start.AddHours(2));
+
+    await Assert.That(logger.Entries.Where(e => e.EventId == ALL_HEALTHY).Select(e => e.Message).First()).Contains("has not been audited yet");
+    await Assert.That(logger.Entries.Where(e => e.EventId == ALL_HEALTHY).Select(e => e.Message).Last()).Contains("perspective coverage is NOT verified yet")
+      .Because("no finding is not a proof, so the line that says all is healthy says what was not read (#3496)");
+    await Assert.That(logger.Entries.Single(e => e.EventId == UNHEALTHY_SERVICE).Message).Contains("about 25% of the store");
+  }
+
+  [Test]
   public async Task APairThatTurnsUnhealthy_IsLoggedAtOnce_AndWhenItRecovers_SoIsThatAsync() {
     var (log, logger) = _log();
     log.Observe(_healthy(), _start);

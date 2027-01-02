@@ -50,6 +50,8 @@ public sealed class StreamIntegrityOptionsValidator : IValidateOptions<StreamInt
       "it is how long a coverage walk that waits for its turn waits before it asks again, and an empty wait spins (#3349)");
     _positive(failures, "CoverageWalkBudgetPerAudit", options.CoverageWalkBudgetPerAudit,
       "it is how long one audit walks the store for coverage gaps, and an empty budget lets no walk get anywhere (#3382)");
+    _positive(failures, "CoverageFullPassPeriod", options.CoverageFullPassPeriod,
+      "it is how long after one full coverage pass began the next is due, and an empty period reads the whole store at every audit (#3496)");
     _atLeastOne(failures, "CoverageCatchUpBatchStreams", options.CoverageCatchUpBatchStreams,
       "it is the gaps one batch of a bulk coverage catch-up reads, and a batch below one repairs nothing (#3294)");
     _atLeastOne(failures, "ControlMessageTimeToLiveMinutes", options.ControlMessageTimeToLiveMinutes,

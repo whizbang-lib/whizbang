@@ -1776,6 +1776,7 @@ public sealed class StreamIntegrityMetrics {
       Reported = true,
       Pairs = pairs,
       ServiceFacts = health.ServiceFacts,
+      Coverage = health.Coverage,
       VerifiedPercentAllOrigins = verified.AllOrigins,
       RepairCloseRatioPercent = rates.CloseRatioPercent,
       BacklogEtaSeconds = rates.EtaSeconds,

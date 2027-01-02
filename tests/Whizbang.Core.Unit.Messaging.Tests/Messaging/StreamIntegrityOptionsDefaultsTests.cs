@@ -65,6 +65,8 @@ public class StreamIntegrityOptionsDefaultsTests {
     await Assert.That(options.CoverageWalkTurnWait).IsEqualTo(TimeSpan.FromMilliseconds(250));
     await Assert.That(options.CoverageWalkBudgetPerAudit).IsEqualTo(TimeSpan.FromMinutes(5))
       .Because("#3382: half of the 10 minutes another heavy borrower waits for the slot the audit holds");
+    await Assert.That(options.CoverageFullPassPeriod).IsEqualTo(TimeSpan.FromHours(24))
+      .Because("#3496: the whole store is read once a day, spread over the day's audits");
     await Assert.That(options.MaxDrillDownTypesPerAudit).IsEqualTo(10);
     await Assert.That(options.FullSweepEveryNthAudit).IsEqualTo(7);
   }

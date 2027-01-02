@@ -299,6 +299,7 @@ Whizbang:StreamIntegrity:ControlMessageHeadroomBytes=16384
 Whizbang:StreamIntegrity:ControlMessageTimeToLiveMinutes=60
 Whizbang:StreamIntegrity:CoverageCatchUpBatchStreams=500
 Whizbang:StreamIntegrity:CoverageCatchUpThreshold=50
+Whizbang:StreamIntegrity:CoverageFullPassPeriod=1.00:00:00
 Whizbang:StreamIntegrity:CoverageWalkBudgetPerAudit=00:05:00
 Whizbang:StreamIntegrity:CoverageWalkQueriesPerTurn=50
 Whizbang:StreamIntegrity:CoverageWalkTurnWait=00:00:00.2500000

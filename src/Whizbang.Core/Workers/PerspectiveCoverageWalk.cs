@@ -68,34 +68,71 @@ public sealed class PerspectiveCoverageWalk : IAsyncDisposable {
   /// <param name="from">The position an earlier walk stopped at, which <paramref name="after"/> gives way to.</param>
   /// <param name="cancellationToken">Stops the walk.</param>
   /// <returns>What the walk found.</returns>
-  public async Task<CoverageWalkResult> RunAsync(
+  public Task<CoverageWalkResult> RunAsync(
       TimeSpan settleWindow, int maxGaps, PerspectiveCoverageGap? after = null, CoverageWalkPosition? from = null,
-      CancellationToken cancellationToken = default) {
-    var max = Math.Max(1, maxGaps);
+      CancellationToken cancellationToken = default) =>
+    RunAsync(new CoverageWalkQuery(settleWindow, Math.Max(1, maxGaps), after, from, _limits), _limits.Budget, cancellationToken);
+
+  /// <summary>Walks what <paramref name="query"/> names, the store or a page of the open list (#3496), for at most <paramref name="budget"/>.</summary>
+  /// <param name="query">What the walk's first statement asks; the next ones go on from where it ended.</param>
+  /// <param name="budget">How long the walk may go on; null for as long as it takes.</param>
+  /// <param name="cancellationToken">Stops the walk.</param>
+  /// <returns>What the walk found.</returns>
+  internal async Task<CoverageWalkResult> RunAsync(CoverageWalkQuery query, TimeSpan? budget, CancellationToken cancellationToken) {
     var gaps = new List<PerspectiveCoverageGap>();
+    var waiting = new List<CoverageWaitingPair>();
+    var from = query.From;
+    var turns = await RunTurnsAsync(async token => {
+      var page = await _coordinator.ReadCoverageWalkPageAsync(query with { MaxGaps = query.MaxGaps - gaps.Count, From = from }, token)
+        .ConfigureAwait(false);
+      if (page.Refused) {
+        return CoverageTurnStep.Refused;
+      }
+      gaps.AddRange(page.Gaps);
+      waiting.AddRange(page.Waiting);
+      if (gaps.Count >= query.MaxGaps || page.Next is null) {
+        return CoverageTurnStep.End;
+      }
+      from = page.Next;
+      return CoverageTurnStep.GoOn;
+    }, budget, cancellationToken).ConfigureAwait(false);
+    return new CoverageWalkResult(gaps, turns.Ended ? null : from, turns.Deferred) {
+      BudgetSpent = turns.BudgetSpent,
+      Queries = turns.Statements,
+      Waiting = waiting,
+    };
+  }
+
+  /// <summary>
+  /// Runs <paramref name="statement"/> again and again in the service's turn (#3349) until it ends, the budget is spent or
+  /// the server is too busy: admitted as heavy work, on the lease's connection, resting after each turn.
+  /// </summary>
+  /// <param name="statement">One statement, or a few that belong together.</param>
+  /// <param name="budget">How long to go on; null for as long as it takes. Checked after each statement, never before the first.</param>
+  /// <param name="cancellationToken">Stops the turns.</param>
+  /// <returns>How they ended.</returns>
+  internal async Task<CoverageTurns> RunTurnsAsync(
+      Func<CancellationToken, Task<CoverageTurnStep>> statement, TimeSpan? budget, CancellationToken cancellationToken) {
     var started = _time.GetTimestamp();
     if (!await _admitAsync(cancellationToken).ConfigureAwait(false)) {
-      return new CoverageWalkResult(gaps, from, Deferred: true);
+      return new CoverageTurns(Ended: false, BudgetSpent: false, Deferred: true, Statements: 0);
     }
-    var queries = 0;
+    var statements = 0;
     var turn = 0;
     while (true) {
       cancellationToken.ThrowIfCancellationRequested();
-      var page = await _readAsync(new CoverageWalkQuery(settleWindow, max - gaps.Count, after, from, _limits), cancellationToken)
-        .ConfigureAwait(false);
-      if (!page.Refused) {
-        queries++;
+      var step = await _runPinnedAsync(statement, cancellationToken).ConfigureAwait(false);
+      if (step != CoverageTurnStep.Refused) {
+        statements++;
         turn++;
-        gaps.AddRange(page.Gaps);
-        if (gaps.Count >= max || page.Next is null) {
-          return new CoverageWalkResult(gaps, StoppedAt: null, Deferred: false) { Queries = queries };
-        }
-        from = page.Next;
       }
-      if (_time.GetElapsedTime(started) >= _limits.Budget) {
-        return new CoverageWalkResult(gaps, from, Deferred: false) { BudgetSpent = true, Queries = queries };
+      if (step == CoverageTurnStep.End) {
+        return new CoverageTurns(Ended: true, BudgetSpent: false, Deferred: false, statements);
       }
-      if (!page.Refused && turn < _limits.QueriesPerTurn) {
+      if (_time.GetElapsedTime(started) >= budget) {
+        return new CoverageTurns(Ended: false, BudgetSpent: true, Deferred: false, statements);
+      }
+      if (step == CoverageTurnStep.GoOn && turn < _limits.QueriesPerTurn) {
         continue;
       }
       // Its turn is over, or another walk of the service has the slot: give way, holding nothing, and ask again.
@@ -103,7 +140,7 @@ public sealed class PerspectiveCoverageWalk : IAsyncDisposable {
       await DisposeAsync().ConfigureAwait(false);
       await Task.Delay(_limits.TurnWait * (0.5 + Random.Shared.NextDouble()), _time, cancellationToken).ConfigureAwait(false);
       if (!await _admitAsync(cancellationToken).ConfigureAwait(false)) {
-        return new CoverageWalkResult(gaps, from, Deferred: true) { Queries = queries };
+        return new CoverageTurns(Ended: false, BudgetSpent: false, Deferred: true, statements);
       }
     }
   }
@@ -123,12 +160,32 @@ public sealed class PerspectiveCoverageWalk : IAsyncDisposable {
     return _lease is not null;
   }
 
-  private async Task<CoverageWalkPage> _readAsync(CoverageWalkQuery query, CancellationToken cancellationToken) {
+  private async Task<CoverageTurnStep> _runPinnedAsync(
+      Func<CancellationToken, Task<CoverageTurnStep>> statement, CancellationToken cancellationToken) {
     // A lease that opened a connection lends it to the statement, so an admitted walk takes one connection and not two.
     using var pinned = PinnedConnectionContext.Push((_lease as IHeavyWorkLease)?.Connection ?? PinnedConnectionContext.Current);
-    return await _coordinator.ReadCoverageWalkPageAsync(query, cancellationToken).ConfigureAwait(false);
+    return await statement(cancellationToken).ConfigureAwait(false);
   }
 }
+
+/// <summary>What one statement of a coverage walk came to (#3496).</summary>
+internal enum CoverageTurnStep {
+  /// <summary>It read, and there is more.</summary>
+  GoOn,
+
+  /// <summary>It read, and it was the last.</summary>
+  End,
+
+  /// <summary>It read nothing because it could not: the walk waits and asks again.</summary>
+  Refused,
+}
+
+/// <summary>How the turns of a coverage walk ended (#3496).</summary>
+/// <param name="Ended">True when the last statement said it was the last.</param>
+/// <param name="BudgetSpent">True when the budget ended them.</param>
+/// <param name="Deferred">True when the server was too busy to start or go on.</param>
+/// <param name="Statements">The statements that read; a refused one is not counted.</param>
+internal readonly record struct CoverageTurns(bool Ended, bool BudgetSpent, bool Deferred, int Statements);
 
 /// <summary>What a coverage walk found (#3349).</summary>
 /// <param name="Gaps">The gaps, ordered by stream then perspective.</param>
@@ -146,4 +203,8 @@ public sealed record CoverageWalkResult(IReadOnlyList<PerspectiveCoverageGap> Ga
 
   /// <summary>The statements that read a page of the store; a refused one is not counted.</summary>
   public int Queries { get; init; }
+
+  /// <summary>The pairs that wait for an event at or below the coverage mark (#3496); empty for a walk without one.</summary>
+  /// <docs>resilience/stream-integrity#the-open-list-of-coverage-gaps</docs>
+  public IReadOnlyList<CoverageWaitingPair> Waiting { get; init; } = [];
 }

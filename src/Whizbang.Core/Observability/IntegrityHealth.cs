@@ -57,7 +57,9 @@ public static class IntegrityHealthFacts {
   /// its exact total, at the lap's completion. While a lap is in progress the fact is a floor, flagged by
   /// <see cref="COVERAGE_GAP_STREAMS_LAP_IN_PROGRESS"/>: what the lap has found so far, recorded only once it is more than
   /// the last completed lap's total, which stands until then. Before #3294 it counted one page of the walk, at most
-  /// <c>MaxCoverageGapReportsPerAudit</c> gaps, so a backlog of any size read as the cap.
+  /// <c>MaxCoverageGapReportsPerAudit</c> gaps, so a backlog of any size read as the cap. In a store that keeps what the audit
+  /// verified (#3496) it is the streams with a gap on the audit's open list, recorded at every audit, and a floor until a
+  /// full pass has read the whole store.
   /// </summary>
   /// <docs>resilience/stream-integrity#the-coverage-gap-count-is-a-laps-total</docs>
   /// <tests>tests/Whizbang.Core.Component.Tests/Workers/IntegrityAuditWorkerCoverageBacklogTests.cs:TheFact_StatesTheLapTotal_AndAtLeastWhileTheLapIsInProgressAsync</tests>
@@ -72,6 +74,16 @@ public static class IntegrityHealthFacts {
   /// <docs>resilience/stream-integrity#the-coverage-gap-count-is-a-laps-total</docs>
   /// <tests>tests/Whizbang.Core.Component.Tests/Workers/IntegrityAuditWorkerCoverageBacklogTests.cs:TheFact_StatesTheLapTotal_AndAtLeastWhileTheLapIsInProgressAsync</tests>
   public const string COVERAGE_GAP_STREAMS_LAP_IN_PROGRESS = "coverage_gap_streams_lap_in_progress";
+
+  /// <summary>
+  /// The hours, rounded up, by which the full coverage pass under way (#3496) has run over its period
+  /// (<c>Whizbang:StreamIntegrity:CoverageFullPassPeriod</c>); 0 while it has not. The store is too large to be read within
+  /// the period by audits of <c>CoverageWalkBudgetPerAudit</c> each, so a gap that no audit could see waits longer than
+  /// configured to be found. Service-wide, recorded at every audit.
+  /// </summary>
+  /// <docs>resilience/stream-integrity#the-full-coverage-pass</docs>
+  /// <tests>tests/Whizbang.Core.Unit.Workers.Tests/Workers/IntegrityAuditWorkerBranchCoverageTests.CoverageVerification.cs:AFullPassOverItsPeriod_SaysSo_InTheLogAndTheHealthFactAsync</tests>
+  public const string COVERAGE_FULL_PASS_OVERDUE_HOURS = "coverage_full_pass_overdue_hours";
 
   /// <summary>
   /// Per origin, the legacy composite children (#3184) whose stream holds the origin's copy of them: duplicates the #2818
@@ -188,6 +200,10 @@ public sealed record IntegrityHealthReading {
 
   /// <summary>The facts recorded for the whole service, such as <see cref="IntegrityHealthFacts.COVERAGE_GAP_STREAMS"/>.</summary>
   public IReadOnlyList<IntegrityHealthFact> ServiceFacts { get; init; } = [];
+
+  /// <summary>What the perspective coverage audit has verified (#3496); null before its first audit.</summary>
+  /// <docs>resilience/stream-integrity#what-the-coverage-audit-reports</docs>
+  public Whizbang.Core.Messaging.CoverageVerificationStatus? Coverage { get; init; }
 
   /// <summary>
   /// Per origin, the events held without its position (<c>wh_origin_positions_unfilled</c>), read with the findings on the

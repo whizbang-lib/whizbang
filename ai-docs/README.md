@@ -61,6 +61,9 @@ This directory contains focused documentation topics to help Claude Code underst
 - **[integrity-convergence-harness.md](integrity-convergence-harness.md)** - The gate every stream-integrity change passes (#3010): the convergence harness, snapshots, and the era matrix
   - **When to use:** Changing the audit, seal, ledger, repair, re-check, position fill, placement, exclusions or digest folds; adding an era, a mechanism or a framework table
   - **Critical:** A scenario records the verdict it reaches today; the fixing change flips it to Converges in the same pull request
+- **[perspective-coverage-audit.md](perspective-coverage-audit.md)** - Why the coverage audit may skip what it has read (#3496): the mark's invariant, and every removal of a cursor or a work row with why it is safe
+  - **When to use:** Changing the audit's coverage half, or any function that removes a cursor or a work row, lifts a purge marker, restores or refiles an event, or stamps a commit sequence
+  - **Critical:** A new way to open a gap without a new event must list its pair or ask for a full pass, by a trigger
 - **[load-under-bulk-import.md](load-under-bulk-import.md)** - What a bulk load costs the database and the rules that bound it: the claim poll, the housekeeping gate, the stamper, the bootstrap, the pull sources
   - **When to use:** Touching `claim_work`, `HousekeepingCoordinator` or `ServiceBacklog`, the commit-order stamper, `SchemaBootstrapPhase`, or a poll source; investigating database CPU under load
   - **Critical:** Snapshot and diff the statistics, sample sessions; cumulative counters and a thrashing statement cache both mislead

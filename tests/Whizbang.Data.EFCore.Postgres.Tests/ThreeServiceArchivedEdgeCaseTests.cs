@@ -180,11 +180,13 @@ public class ThreeServiceArchivedEdgeCaseTests : EFCoreTestBase {
     """);
 
   /// <summary>
-  /// A writes on, one event of a type no one here consumes, so its settled head lies above everything written before it, and closes
-  /// the epochs below: what it then archives lies wholly under its closed frontier, as the cut gate requires.
+  /// A writes on, an epoch's worth of events of a type no one here consumes, so its settled head lies past the epoch of everything
+  /// written before it, and closes the epochs below: what it then archives lies wholly under its closed frontier, as the cut gate
+  /// requires.
   /// </summary>
   private static async Task _writeOnAndCloseAsync(ThreeServiceHarness h) {
-    await h.PublishAsync(h.A, await h.WriteAsync(h.A, new ThreeServiceEmit((Guid)TrackedGuid.New(), UNCONSUMED, PAYLOAD)));
+    await h.PublishAsync(h.A, await h.WriteAsync(h.A,
+      [.. Enumerable.Range(0, EPOCH_WIDTH).Select(_ => new ThreeServiceEmit((Guid)TrackedGuid.New(), UNCONSUMED, PAYLOAD))]));
     await ThreeServiceHarness.ExecuteAsync(h.A.Store, """
       UPDATE wh_stream_digests SET updated_at = NOW() - INTERVAL '2 hours';
       SELECT close_digest_epochs(NOW(), 0, 1000);
