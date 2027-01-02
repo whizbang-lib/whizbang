@@ -297,6 +297,16 @@ measured settledness on one table of four, the stamper sorted before it checked,
 DDL it did not need. The file records the measurements, the rules, and the way to measure that does
 not mislead (snapshot and diff; sample sessions; a thrashing statement cache hides the heaviest work).
 
+### 📖 **[quiet-when-idle.md](ai-docs/quiet-when-idle.md)** - CRITICAL
+**Read when**:
+- Touching when the claim loop polls, the drain linger, the doorbell hold-back or the pull sources
+- Touching when an integrity checkpoint is sent, or what an integrity audit reads
+- An idle service is busy, or someone proposes polling or auditing less to save CPU
+
+**Why critical**: these three parts are one system, and the obvious savings in it are wrong. The file records the
+owner's rules (a saved message is noticed within about a second; the linger outlasts the hold-back on purpose), how each
+defect stayed hidden, and the ideas that were considered and rejected, with the reasons.
+
 ### 📖 **[type-naming.md](ai-docs/type-naming.md)** - CRITICAL
 **Read when**:
 - Writing or comparing a type name that is a key (`clr_type_name`, `event_type`, perspective names, registry JSON)
