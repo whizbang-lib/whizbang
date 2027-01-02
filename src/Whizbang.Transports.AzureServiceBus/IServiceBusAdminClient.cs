@@ -121,6 +121,22 @@ public interface IServiceBusAdminClient {
     CancellationToken cancellationToken = default);
 
   /// <summary>
+  /// Sets a subscription's user metadata (#3539): where the provisioner records which subscriber a subscription belongs
+  /// to, so a second subscriber whose name gives the same subscription name is found. An admin client that cannot
+  /// write it throws <see cref="NotSupportedException"/>, and the check is skipped.
+  /// </summary>
+  /// <param name="topicName">The topic.</param>
+  /// <param name="subscriptionName">The subscription.</param>
+  /// <param name="userMetadata">The metadata.</param>
+  /// <param name="cancellationToken">Cancellation token.</param>
+  /// <returns>A task that completes when the metadata is written.</returns>
+  /// <docs>messaging/transports/azure-service-bus#two-subscribers-one-subscription-name</docs>
+  /// <tests>tests/Whizbang.Transports.AzureServiceBus.Tests/ServiceBusAdminClientWrapperTests.cs:WriteSubscriptionUserMetadataAsync_UpdatesTheSubscriptionAsync</tests>
+  /// <tests>tests/Whizbang.Transports.AzureServiceBus.Tests/ServiceBusAdminClientDefaultsTests.cs:WriteSubscriptionUserMetadataAsync_ByDefault_IsNotSupportedAsync</tests>
+  Task WriteSubscriptionUserMetadataAsync(string topicName, string subscriptionName, string userMetadata, CancellationToken cancellationToken = default) =>
+    throw new NotSupportedException("This admin client cannot write subscription metadata.");
+
+  /// <summary>
   /// Gets the properties of an existing subscription.
   /// Used to check if a subscription requires sessions for auto-migration.
   /// </summary>

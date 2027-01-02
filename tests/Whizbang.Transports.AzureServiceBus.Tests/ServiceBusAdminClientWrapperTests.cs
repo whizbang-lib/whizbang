@@ -228,6 +228,29 @@ public class ServiceBusAdminClientWrapperTests {
   }
 
   [Test]
+  public async Task WriteSubscriptionUserMetadataAsync_UpdatesTheSubscriptionAsync() {
+    // #3539: the subscriber a subscription belongs to is recorded in its user metadata.
+    var (wrapper, fake) = _createWrapper();
+    fake.SubscriptionResult = ServiceBusModelFactory.SubscriptionProperties(
+      topicName: "orders-topic",
+      subscriptionName: "billing-sub",
+      lockDuration: TimeSpan.FromMinutes(1),
+      requiresSession: true,
+      defaultMessageTimeToLive: TimeSpan.FromDays(14),
+      autoDeleteOnIdle: TimeSpan.FromDays(30),
+      maxDeliveryCount: 10,
+      userMetadata: string.Empty);
+
+    await wrapper.WriteSubscriptionUserMetadataAsync("orders-topic", "billing-sub", "whizbang-subscriber:billing");
+
+    await Assert.That(fake.LastTopicName).IsEqualTo("orders-topic");
+    await Assert.That(fake.LastSubscriptionName).IsEqualTo("billing-sub");
+    await Assert.That(fake.LastUpdatedSubscriptionProperties!.UserMetadata).IsEqualTo("whizbang-subscriber:billing");
+    await Assert.That(fake.LastUpdatedSubscriptionProperties.RequiresSession).IsTrue()
+      .Because("only the metadata changes: the subscription's other settings are written back as they were read");
+  }
+
+  [Test]
   public async Task DeleteSubscriptionAsync_PassesNamesAsync() {
     var (wrapper, fake) = _createWrapper();
 

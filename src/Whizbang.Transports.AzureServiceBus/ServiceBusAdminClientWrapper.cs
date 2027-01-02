@@ -125,6 +125,17 @@ public sealed class ServiceBusAdminClientWrapper : IServiceBusAdminClient {
   }
 
   /// <inheritdoc />
+  public async Task WriteSubscriptionUserMetadataAsync(
+    string topicName,
+    string subscriptionName,
+    string userMetadata,
+    CancellationToken cancellationToken = default) {
+    var properties = (await _adminClient.GetSubscriptionAsync(topicName, subscriptionName, cancellationToken)).Value;
+    properties.UserMetadata = userMetadata;
+    await _adminClient.UpdateSubscriptionAsync(properties, cancellationToken);
+  }
+
+  /// <inheritdoc />
   public async Task<SubscriptionProperties> GetSubscriptionAsync(
     string topicName,
     string subscriptionName,

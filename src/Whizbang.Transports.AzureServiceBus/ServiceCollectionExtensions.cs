@@ -432,6 +432,7 @@ public static class ServiceCollectionExtensions {
   /// <tests>tests/Whizbang.Transports.AzureServiceBus.Tests/AzureServiceBusOperatingModeTests.cs:NamespaceOf_ReadsTheFullyQualifiedNamespaceAsync</tests>
   internal static string? NamespaceOf(string connectionString) {
     try {
+      // not a transport name: the broker's namespace host, for the environment fence
       return Azure.Messaging.ServiceBus.ServiceBusConnectionStringProperties.Parse(connectionString).FullyQualifiedNamespace?.ToLowerInvariant();
     } catch (FormatException) {
       return null;

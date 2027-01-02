@@ -6,6 +6,7 @@ using System.Diagnostics.CodeAnalysis;
 using Azure;
 using Azure.Messaging.ServiceBus.Administration;
 using Microsoft.Extensions.Logging;
+using Whizbang.Contracts;
 using Whizbang.Core.Routing;
 using Whizbang.Core.Transports;
 
@@ -91,7 +92,7 @@ public sealed class ServiceBusInfrastructureProvisioner : IInfrastructureProvisi
 
     foreach (var domain in ownedDomains) {
       cancellationToken.ThrowIfCancellationRequested();
-      await _ensureTopicAsync(domain.ToLowerInvariant(), cancellationToken);
+      await _ensureTopicAsync(TransportNames.TopicEntity(domain), cancellationToken);
     }
   }
 
@@ -105,7 +106,7 @@ public sealed class ServiceBusInfrastructureProvisioner : IInfrastructureProvisi
       string topicName,
       CancellationToken cancellationToken = default) {
     ArgumentNullException.ThrowIfNull(topicName);
-    return _ensureTopicAsync(topicName.ToLowerInvariant(), cancellationToken);
+    return _ensureTopicAsync(TransportNames.TopicEntity(topicName), cancellationToken);
   }
 
   /// <inheritdoc />
@@ -135,7 +136,7 @@ public sealed class ServiceBusInfrastructureProvisioner : IInfrastructureProvisi
     var topics = manifest.PublishDestinations.Select(d => d.Address)
       .Where(address => !CommandInboxNaming.IsConsumerProvisionedInboxEntity(address))
       .Concat(manifest.Subscriptions.Select(s => s.Topic))
-      .Select(t => t.ToLowerInvariant())
+      .Select(TransportNames.TopicEntity)
       .Distinct(StringComparer.OrdinalIgnoreCase);
 
     foreach (var topicName in topics) {
@@ -149,7 +150,7 @@ public sealed class ServiceBusInfrastructureProvisioner : IInfrastructureProvisi
 
     foreach (var subscription in manifest.Subscriptions) {
       cancellationToken.ThrowIfCancellationRequested();
-      var topicName = subscription.Topic.ToLowerInvariant();
+      var topicName = TransportNames.TopicEntity(subscription.Topic);
       var subscriptionName = ServiceBusSubscriptionNameHelper.GenerateSubscriptionName(
         manifest.ServiceName, topicName);
       if (_knownSubscriptions.ContainsKey((topicName, subscriptionName))) {
@@ -186,6 +187,10 @@ public sealed class ServiceBusInfrastructureProvisioner : IInfrastructureProvisi
         await ServiceBusEntityProvisioning.ApplyRoutingPatternFilterAsync(
           _adminClient, topicName, subscriptionName, routingPatterns, _logger, cancellationToken);
       }
+
+      // #3539: two subscribers whose names give one subscription name share its messages; find the second one.
+      await ServiceBusEntityProvisioning.CheckSubscriberAsync(
+        _adminClient, topicName, subscriptionName, manifest.ServiceName, _driftState, _logger, cancellationToken);
 
       _knownSubscriptions[(topicName, subscriptionName)] = true;
     }

@@ -92,6 +92,72 @@ internal static partial class ServiceBusEntityProvisioning {
     }
   }
 
+  /// <summary>What a subscription's user metadata starts with when it records the subscriber the subscription belongs to.</summary>
+  internal const string SUBSCRIBER_STAMP_PREFIX = "whizbang-subscriber:";
+
+  /// <summary>
+  /// Finds a second subscriber on one subscription (#3539). A subscription name is not one to one with its subscriber
+  /// (<see cref="Whizbang.Contracts.TransportNames.AzureServiceBusSubscription"/> lower-cases, replaces characters and
+  /// cuts at the broker's limit), so two subscribers on one topic can resolve to one subscription and each receive only
+  /// part of its messages. The subscription's user metadata records the subscriber it belongs to: an unmarked
+  /// subscription is marked with this subscriber, and one marked with another subscriber is reported (an error log and
+  /// a drift finding, which degrades health). Names are never changed, and start-up is never blocked.
+  /// </summary>
+  /// <param name="adminClient">The management-plane client.</param>
+  /// <param name="topicName">The topic.</param>
+  /// <param name="subscriptionName">The subscription.</param>
+  /// <param name="subscriberName">The subscribing service, as configured.</param>
+  /// <param name="driftState">Where a finding is recorded; null records none.</param>
+  /// <param name="logger">Logger.</param>
+  /// <param name="cancellationToken">Cancellation token.</param>
+  /// <returns>A task that completes when the subscription has been checked.</returns>
+  /// <docs>messaging/transports/azure-service-bus#two-subscribers-one-subscription-name</docs>
+  /// <tests>tests/Whizbang.Transports.AzureServiceBus.Tests/ServiceBusSubscriberCollisionTests.cs</tests>
+  internal static async Task CheckSubscriberAsync(
+      IServiceBusAdminClient adminClient,
+      string topicName,
+      string subscriptionName,
+      string subscriberName,
+      Whizbang.Core.Routing.TopologyDriftState? driftState,
+      ILogger logger,
+      CancellationToken cancellationToken) {
+    try {
+      var recorded = (await adminClient.GetSubscriptionAsync(topicName, subscriptionName, cancellationToken)).UserMetadata;
+      if (string.IsNullOrEmpty(recorded)) {
+        // Unmarked: created by this start, or by a release that records nothing. It keeps its name and gets its subscriber.
+        await adminClient.WriteSubscriptionUserMetadataAsync(
+          topicName, subscriptionName, SUBSCRIBER_STAMP_PREFIX + subscriberName, cancellationToken);
+        return;
+      }
+      if (!recorded.StartsWith(SUBSCRIBER_STAMP_PREFIX, StringComparison.Ordinal)) {
+        // Metadata someone else wrote: not ours to replace, and it names no subscriber to compare with.
+        return;
+      }
+      var recordedSubscriber = recorded[SUBSCRIBER_STAMP_PREFIX.Length..];
+      if (string.Equals(recordedSubscriber, subscriberName, StringComparison.Ordinal)) {
+        return;
+      }
+      LogSharedSubscription(logger, topicName, subscriptionName, recordedSubscriber, subscriberName);
+      driftState?.Record(new Whizbang.Core.Routing.TopologyDriftFinding(
+        topicName,
+        subscriptionName,
+        $"two subscribers share this subscription, so each receives only part of its messages: '{recordedSubscriber}' and '{subscriberName}' give the same subscription name"));
+    } catch (Exception ex) when (ex is RequestFailedException or NotSupportedException) {
+      // Best effort, as the ownership drift check is: a management-plane failure, or an admin client that cannot
+      // write metadata, never blocks provisioning or start-up.
+      LogSubscriberCheckSkipped(logger, ex, topicName, subscriptionName);
+    }
+  }
+
+  [LoggerMessage(EventId = 8, Level = LogLevel.Error,
+    Message = "Subscription {TopicName}/{SubscriptionName} is shared by two subscribers, '{RecordedSubscriber}' and '{Subscriber}': their names give the same subscription name, so each receives only part of the topic's messages. Give one of them a name that differs within the first 50 characters of '<subscriber>-<topic>'")]
+  private static partial void LogSharedSubscription(
+    ILogger logger, string topicName, string subscriptionName, string recordedSubscriber, string subscriber);
+
+  [LoggerMessage(EventId = 9, Level = LogLevel.Debug,
+    Message = "Subscriber check on {TopicName}/{SubscriptionName} skipped (the subscription's metadata could not be read or written)")]
+  private static partial void LogSubscriberCheckSkipped(ILogger logger, Exception exception, string topicName, string subscriptionName);
+
   /// <summary>
   /// Applies the routing-pattern SqlFilter rule, converging idempotently: when the
   /// subscription's rules already equal the desired filter, nothing is touched (deleting and
@@ -201,6 +267,7 @@ internal static partial class ServiceBusEntityProvisioning {
     if (current.Length > 0) {
       expressions.Add(current.ToString());
     }
+    // not a transport name: a filter rule's name on a subscription
     return [.. expressions.Select((expression, i) => (i == 0 ? ROUTING_PATTERN_RULE_NAME : $"{ROUTING_PATTERN_RULE_NAME}-{i + 1}", expression))];
   }
 

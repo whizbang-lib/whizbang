@@ -87,6 +87,14 @@ public class ServiceBusAdminClientDefaultsTests {
   }
 
   [Test]
+  public async Task WriteSubscriptionUserMetadataAsync_ByDefault_IsNotSupportedAsync() {
+    // #3539: an admin client that cannot record a subscription's subscriber says so, and the check is skipped.
+    IServiceBusAdminClient client = new MinimalAdminClient();
+
+    await Assert.That(async () => await client.WriteSubscriptionUserMetadataAsync("orders", "sub", "m")).Throws<NotSupportedException>();
+  }
+
+  [Test]
   public async Task UpdateRuleAsync_Default_IsNotSupportedAsync() {
     IServiceBusAdminClient client = new MinimalAdminClient();
     var rule = ServiceBusModelFactory.RuleProperties("ExcludedEventTypes", new TrueRuleFilter());
