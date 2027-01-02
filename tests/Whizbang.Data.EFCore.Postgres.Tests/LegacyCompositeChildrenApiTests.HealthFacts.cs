@@ -234,6 +234,127 @@ public partial class LegacyCompositeChildrenApiTests {
       .Because("a read that stopped at its bound is stated, so its counts are not taken for the whole store");
   }
 
+  /// <summary>
+  /// #3388: each origin is read and recorded on its own, so one whose read times out keeps its earlier facts and loses no
+  /// other origin's. The failure still reaches the maintenance cycle, which logs it by the step's name.
+  /// </summary>
+  [Test]
+  public async Task HealthStep_AReadThatTimesOutForOneOrigin_StillRecordsTheOthersAsync() {
+    await using var conn = await _openAsync();
+    var first = new Guid("00000000-0000-7000-8000-000000000001");
+    var slow = new Guid("00000000-0000-7000-8000-000000000002");
+    var last = new Guid("00000000-0000-7000-8000-000000000003");
+    foreach (var (origin, k) in new[] { (first, 0), (slow, 10), (last, 20) }) {
+      await _auditedAsync(conn, origin);
+      _ = await _eligibleAsync(conn, origin, k);
+    }
+    await _executeAsync(conn, "SELECT wh_integrity_record_health_fact($1, $2, 7, $3)",
+      slow, IntegrityHealthFacts.LEGACY_CHILD_ELIGIBLE_DUPLICATES, _now.AddDays(-1));
+    var options = new StreamIntegrityOptions();
+    await using var services = _healthServices(options, _connection(), children => new TimesOutFor(children, slow));
+
+    await Assert.That(async () => await new LegacyCompositeChildHealthStep().RunAsync(services, CancellationToken.None))
+      .Throws<TimeoutException>().Because("the cycle logs the failure and counts it");
+
+    await Assert.That(await _factAsync(conn, first, IntegrityHealthFacts.LEGACY_CHILD_ELIGIBLE_DUPLICATES)).IsEqualTo(1L);
+    await Assert.That(await _factAsync(conn, last, IntegrityHealthFacts.LEGACY_CHILD_ELIGIBLE_DUPLICATES)).IsEqualTo(1L);
+    await Assert.That(await _factAsync(conn, slow, IntegrityHealthFacts.LEGACY_CHILD_ELIGIBLE_DUPLICATES)).IsEqualTo(7L)
+      .Because("an origin that could not be read keeps its earlier count: a stale count beats a false zero");
+  }
+
+  [Test]
+  public async Task HealthStep_SeveralOriginsThatCannotBeRead_StatesEveryFailureAsync() {
+    await using var conn = await _openAsync();
+    var origins = new[] { TrackedGuid.New().Value, TrackedGuid.New().Value };
+    foreach (var (index, origin) in origins.Index()) {
+      _ = await _eligibleAsync(conn, origin, index * 10);
+    }
+    await using var services = _healthServices(new StreamIntegrityOptions(), _connection(), children => new TimesOutFor(children, origins));
+
+    var failure = await Assert.That(async () => await LegacyCompositeChildHealthStep.RecordAsync(services, _now, CancellationToken.None))
+      .Throws<AggregateException>();
+
+    await Assert.That(failure!.InnerExceptions.Count).IsEqualTo(2);
+  }
+
+  [Test]
+  public async Task HealthStep_CanceledWhileReading_IsCanceledAsync() {
+    await using var conn = await _openAsync();
+    _ = await _eligibleAsync(conn, TrackedGuid.New().Value, 0);
+    using var shutdown = new CancellationTokenSource();
+    await using var services = _healthServices(new StreamIntegrityOptions(), _connection(), children => new Before(children, shutdown.Cancel));
+
+    await Assert.That(async () => await LegacyCompositeChildHealthStep.RecordAsync(services, _now, shutdown.Token))
+      .Throws<OperationCanceledException>();
+  }
+
+  /// <summary>
+  /// #3388: a cycle starts no more origins once its time is up, and the next goes on after the last one read, so each origin
+  /// has its turn however long another takes.
+  /// </summary>
+  [Test]
+  public async Task HealthStep_OutOfTime_GoesOnWithTheNextOriginInTheNextCycleAsync() {
+    await using var conn = await _openAsync();
+    Guid[] origins = [
+      new("00000000-0000-7000-8000-000000000001"), new("00000000-0000-7000-8000-000000000002"), new("00000000-0000-7000-8000-000000000003")];
+    foreach (var (index, origin) in origins.Index()) {
+      _ = await _eligibleAsync(conn, origin, index * 10);
+    }
+    var clock = new FakeTimeProvider(_now);
+    await using var services = _healthServices(new StreamIntegrityOptions(), _connection(),
+      children => new Before(children, () => clock.Advance(TimeSpan.FromSeconds(20))), clock);
+
+    var first = await LegacyCompositeChildHealthStep.RecordAsync(services, _now, CancellationToken.None);
+    var second = await LegacyCompositeChildHealthStep.RecordAsync(services, _now, CancellationToken.None);
+
+    await Assert.That(first.Counts.Select(c => c.OriginServiceId)).IsEquivalentTo([origins[0], origins[1]])
+      .Because("two reads of 20 s use the cycle's 30 s, so the third origin is not started");
+    await Assert.That(second.Counts.Select(c => c.OriginServiceId)).IsEquivalentTo([origins[2], origins[0]])
+      .Because("the next cycle goes on with the origin the first did not reach, then around");
+  }
+
+  [Test]
+  public async Task Origins_AreTheOnesTheIdentificationReads_InEachSourceAsync() {
+    await using var conn = await _openAsync();
+    var held = new Guid("00000000-0000-7000-8000-000000000003");
+    var placed = new Guid("00000000-0000-7000-8000-000000000001");
+    var excluded = new Guid("00000000-0000-7000-8000-000000000002");
+    _ = await _legacyAsync(conn, held, 0);
+    await _executeAsync(conn, "INSERT INTO wh_placed_child_origin_ids (event_id, origin_service_id, origin_commit_sequence, origin_event_id, recorded_at) VALUES ($1, $2, 1, $3, NOW())",
+      TrackedGuid.New().Value, placed, TrackedGuid.New().Value);
+    await _executeAsync(conn, "INSERT INTO wh_integrity_exclusions (event_id, origin_service_id, event_type, tenant_scope, stream_id, origin_state, reason, marked_by, marked_at) VALUES ($1, $2, $3, '', $4, 0, 'r', 'o', NOW())",
+      TrackedGuid.New().Value, excluded, TYPE, TrackedGuid.New().Value);
+
+    await using var cmd = _command(conn, "SELECT array_agg(o) FROM wh_legacy_composite_child_origins() AS o", []);
+    var origins = (Guid[])(await cmd.ExecuteScalarAsync())!;
+
+    await Assert.That(origins.SequenceEqual([placed, excluded, held])).IsTrue().Because("in id order, whichever source names each");
+  }
+
+  // The identification, with something done before each read.
+  private sealed class Before(ILegacyCompositeChildren inner, Action act) : ILegacyCompositeChildren {
+    public Task<LegacyCompositeChildReport> IdentifyAsync(Guid? originServiceId = null, CancellationToken cancellationToken = default) {
+      act();
+      return inner.IdentifyAsync(originServiceId, cancellationToken);
+    }
+
+    public Task<LegacyDuplicateCleanupResult> ClearDuplicatesAsync(
+        LegacyDuplicateCleanupRequest request, CancellationToken cancellationToken = default) =>
+      inner.ClearDuplicatesAsync(request, cancellationToken);
+  }
+
+  // The identification, timing out for the given origins, and for a read of every origin at once.
+  private sealed class TimesOutFor(ILegacyCompositeChildren inner, params Guid[] slow) : ILegacyCompositeChildren {
+    public Task<LegacyCompositeChildReport> IdentifyAsync(Guid? originServiceId = null, CancellationToken cancellationToken = default) =>
+      originServiceId is { } origin && !slow.Contains(origin)
+        ? inner.IdentifyAsync(origin, cancellationToken)
+        : throw new TimeoutException("Timeout during reading attempt");
+
+    public Task<LegacyDuplicateCleanupResult> ClearDuplicatesAsync(
+        LegacyDuplicateCleanupRequest request, CancellationToken cancellationToken = default) =>
+      inner.ClearDuplicatesAsync(request, cancellationToken);
+  }
+
   private const string AWAITING_FACT = "legacy_child_awaiting_operator";
   private static readonly long[] _zero = [0L];
   private const string TRUNCATED_FACT = "legacy_child_report_truncated";
@@ -275,12 +396,13 @@ public partial class LegacyCompositeChildrenApiTests {
 
   private sealed record HealthRow(bool Healthy, string? Reason, long? Eligible, long? Waiting, DateTimeOffset? RecordedAt);
 
-  private ServiceProvider _healthServices(StreamIntegrityOptions options, PostgresArchiveConnection connection) =>
+  private ServiceProvider _healthServices(StreamIntegrityOptions options, PostgresArchiveConnection connection,
+      Func<ILegacyCompositeChildren, ILegacyCompositeChildren>? wrap = null, TimeProvider? clock = null) =>
     new ServiceCollection()
       .AddSingleton(connection)
       .AddSingleton(Options.Create(options))
-      .AddSingleton<TimeProvider>(new FakeTimeProvider(_now))
-      .AddSingleton<ILegacyCompositeChildren>(new PostgresLegacyCompositeChildren(connection, _exclusions(options), options, new ListLogger()))
+      .AddSingleton(clock ?? new FakeTimeProvider(_now))
+      .AddSingleton((wrap ?? (static c => c))(new PostgresLegacyCompositeChildren(connection, _exclusions(options), options, new ListLogger())))
       .BuildServiceProvider();
 
   // An origin the audit compares: a seal and a request address (wh_integrity_health_findings reports only these).
