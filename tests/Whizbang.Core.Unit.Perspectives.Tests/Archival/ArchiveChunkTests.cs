@@ -127,9 +127,8 @@ public class ArchiveChunkTests {
       .Because("a line without them encodes to the bytes, and its object to the name, an older release wrote");
     await Assert.That(ArchiveChunk.Encode([_full(2)], ArchiveCompression.None, quality: 4))
       .IsEquivalentTo(Encoding.UTF8.GetBytes(text.Split('\n')[1] + "\n"), TUnit.Assertions.Enums.CollectionOrdering.Matching);
-    await Assert.That(readOlder).IsEqualTo(lines[0] with {
-      LocatorKind = null, LocatorTarget = null, SupersedeKey = null, SupersedeGroup = null, SupersedeSlotAt = null, SupersedeSlotType = null,
-    }).Because("an object written before the fields reads as before");
+    await Assert.That(readOlder).IsEqualTo(_full(1) with { EventData = null })
+      .Because("an object written before the fields reads as before: no locator, no key");
   }
 
   [Test]

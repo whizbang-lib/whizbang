@@ -103,7 +103,12 @@ public partial class SupersededMarkerReadTests {
     await Assert.That(archived.Archived).IsTrue().Because("precondition: the prefix was cut");
     await Assert.That(locatorCarried).IsEqualTo(1L).Because("a prefix cut carries the locator too");
     await Assert.That(restored.Status).IsEqualTo(ArchiveStatus.RESTORED);
-    await Assert.That(await _linesAsync(conn, POINTER_ROWS, stream)).IsEquivalentTo(rows, TUnit.Assertions.Enums.CollectionOrdering.Matching);
+    var after = await _linesAsync(conn, POINTER_ROWS, stream);
+    await Assert.That(after.Take(2)).IsEquivalentTo(rows.Take(2), TUnit.Assertions.Enums.CollectionOrdering.Matching)
+      .Because("the marker returns as it left, with its locator and its key, beside the copy that stayed");
+    await Assert.That(after[2]).IsEqualTo(rows[2].Replace("|a|<none>|<none>|<none>|", $"|a|<none>|{_valueType}|1|", StringComparison.Ordinal))
+      .Because("the copy that stayed hot took its key's place when the cut removed the marker (461), and keeps it: the "
+        + "place is the marker's own, so the key is counted where it always was");
     await Assert.That(await _linesAsync(conn, DIGEST_ROWS, stream)).IsEquivalentTo(digests, TUnit.Assertions.Enums.CollectionOrdering.Matching);
     await StoredDigestInvariant.AssertAgreeAsync(conn, stream);
     var read = await _listAsync(store.ReadAsync<MarkerProbeValueSet>(stream, 0));

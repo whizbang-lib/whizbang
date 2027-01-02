@@ -88,12 +88,21 @@ public class DapperSupersededMarkerArchiveTests : PostgresTestBase {
     var archive = new PostgresObjectArchiveStore(_database(), objects);
     // The first write prepares and claims the location, so the next stream can be sent ahead.
     var events = _eventStore();
+    // It is a copy of a grouped type that inherited its key's place from a removed older copy, as the reaper leaves one.
     var first = (Guid)TrackedGuid.New();
-    await events.AppendAsync(first, new DapperSupersedingProbeKept { StreamId = first, Model = "z", Revision = 0 });
+    await events.AppendAsync(first, new DapperSupersedingProbeCreated { StreamId = first, Model = "z" });
     await using (var conn = new NpgsqlConnection(ConnectionString)) {
       _ = await conn.ExecuteAsync("SELECT stamp_pending_commit_sequences(1000)");
+      _ = await conn.ExecuteAsync(
+        "UPDATE wh_event_store SET supersede_slot_at = commit_sequence, supersede_slot_type = event_type WHERE stream_id = @first", new { first });
     }
+    var inherited = await _linesAsync(ROWS, first);
     _ = await archive.WriteAsync(ArchiveBatch.WholeStream(first));
+    _ = await archive.RestoreAsync(first);
+    await Assert.That(inherited.Single()).Contains("|dapper-group-probe|").And.DoesNotContain("|<none>|<none>|<inline>")
+      .Because("precondition: the copy holds a group and an inherited place");
+    await Assert.That(await _linesAsync(ROWS, first)).IsEquivalentTo(inherited, CollectionOrdering.Matching)
+      .Because("a copy returns with its group and the place it inherited");
     var stream = (Guid)TrackedGuid.New();
     _ = await _markedStreamAsync(events, stream);
     var rows = await _linesAsync(ROWS, stream);
