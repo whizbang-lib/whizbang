@@ -59,7 +59,11 @@ public class ClaimWorkerCalmCadenceTests {
   [Arguments(Outcome.SameWork)]
   public async Task UnderConstantCompletions_ItStillClaimsOnceASecondAsync(Outcome outcome) {
     await using var host = new Host { Script = { Claim = _ => outcome } };
-    host.Script.AfterClaim = host.Worker.RequestImmediatePoll;
+    host.Script.AfterClaim = () => {
+      if (host.Script.HasMade(2)) { // the first find is fresh work, which its completions may follow up at once
+        host.Worker.RequestImmediatePoll();
+      }
+    };
 
     var gaps = await host.GapsAsync(claims: 40);
 

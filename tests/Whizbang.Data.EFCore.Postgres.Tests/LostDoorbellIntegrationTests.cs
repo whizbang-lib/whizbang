@@ -3,7 +3,6 @@
 
 using System.Collections.Concurrent;
 using System.Threading.Channels;
-using Dapper;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
@@ -147,8 +146,8 @@ public class LostDoorbellIntegrationTests : EFCoreTestBase {
 
     var claimed = await conn.ExecuteScalarAsync<long>("""
       SELECT count(*) FROM claim_work(p_instance_id => @id, p_service_name => 'svc', p_host_name => 'host', p_process_id => 1, p_drain_stores => TRUE)
-      """, new { id = host.InstanceId }, transaction);
-    var wrote = await conn.ExecuteScalarAsync<bool>("SELECT pg_current_xact_id_if_assigned() IS NOT NULL", transaction: transaction);
+      """, new { id = host.InstanceId });
+    var wrote = await conn.ExecuteScalarAsync<bool>("SELECT pg_current_xact_id_if_assigned() IS NOT NULL");
 
     await Assert.That(claimed).IsEqualTo(0);
     await Assert.That(wrote).IsFalse().Because("PostgreSQL gives a transaction an id at its first write or row lock");
@@ -174,7 +173,7 @@ public class LostDoorbellIntegrationTests : EFCoreTestBase {
 
   private async Task _peerCatchesUpAsync(string kind) {
     await using var conn = new NpgsqlConnection(ConnectionString);
-    _ = await conn.ExecuteAsync(
+    await conn.ExecuteAsync(
       $"UPDATE {(kind == "outbox" ? "wh_outbox" : "wh_inbox_state")} SET processed_at = NOW() WHERE partition_number = @partition",
       new { partition = PEERS });
   }
@@ -183,7 +182,7 @@ public class LostDoorbellIntegrationTests : EFCoreTestBase {
   private async Task _storeInFrontAsync(string kind, string front, int count) {
     await using var conn = new NpgsqlConnection(ConnectionString);
     var peer = (Guid)TrackedGuid.New();
-    _ = await conn.ExecuteAsync("SELECT record_heartbeat(@peer, 'svc', 'other-host', 2, '{}'::jsonb, NULL, NULL, NULL, 'pooled')", new { peer });
+    await conn.ExecuteAsync("SELECT record_heartbeat(@peer, 'svc', 'other-host', 2, '{}'::jsonb, NULL, NULL, NULL, 'pooled')", new { peer });
     var (holder, lease, due, priority, group) = front switch {
       "held by a peer" => ((Guid?)peer, "NOW() + INTERVAL '5 minutes'", "NULL", 150, "NULL"),
       "not yet due" => (null, "NULL", "NOW() + INTERVAL '1 day'", 150, "NULL"),
@@ -216,7 +215,7 @@ public class LostDoorbellIntegrationTests : EFCoreTestBase {
         FROM generate_series(1, @count) n
         """,
     };
-    _ = await conn.ExecuteAsync(sql, new { holder, count, partition = front == "a peer's, unowned" ? PEERS : MINE });
+    await conn.ExecuteAsync(sql, new { holder, count, partition = front == "a peer's, unowned" ? PEERS : MINE });
   }
 
   private async Task _storeAsync(string kind, Guid stream, bool senderRings) {
@@ -239,10 +238,10 @@ public class LostDoorbellIntegrationTests : EFCoreTestBase {
         VALUES (gen_random_uuid(), @stream, 'P', gen_random_uuid(), @partition, 0, 0, NOW())
         """,
     };
-    _ = await conn.ExecuteAsync(sql, new { stream, partition = MINE });
+    await conn.ExecuteAsync(sql, new { stream, partition = MINE });
     if (senderRings) {
       // The ring the sender sends after its commit; nobody is listening.
-      _ = await conn.ExecuteAsync("SELECT notify_instance_owners(@kind, ARRAY[@stream]::uuid[])", new { kind, stream });
+      await conn.ExecuteAsync("SELECT notify_instance_owners(@kind, ARRAY[@stream]::uuid[])", new { kind, stream });
     }
   }
 
