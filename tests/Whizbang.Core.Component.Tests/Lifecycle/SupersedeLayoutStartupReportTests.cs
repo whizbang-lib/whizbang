@@ -1,6 +1,7 @@
 // Copyright (c) whizbang-lib contributors.
 // SPDX-License-Identifier: MIT
 
+using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
@@ -78,10 +79,9 @@ public class SupersedeLayoutStartupReportTests {
   public async Task TheRegisteredReport_IsStartedAsAHostedService_OverTheLayoutsBoundFromConfigurationAsync() {
     var services = new ServiceCollection();
     services.AddLogging(b => b.SetMinimumLevel(LogLevel.Trace).AddFakeLogging());
-    services.AddSingleton<Microsoft.Extensions.Configuration.IConfiguration>(
-      new Microsoft.Extensions.Configuration.ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?> {
-        ["Whizbang:EventStore:Superseding:Types:MyApp.Documents.EmbeddingUpdated:Layout"] = "EnvelopeOnly",
-      }).Build());
+    services.AddSingleton<IConfiguration>(new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?> {
+      ["Whizbang:EventStore:Superseding:Types:MyApp.Documents.EmbeddingUpdated:Layout"] = "EnvelopeOnly",
+    }).Build());
     ProcessWideOptionsBinding.AddSupersedingLayouts(services);
     await using var provider = services.BuildServiceProvider();
     var hosted = provider.GetServices<IHostedService>().Single();

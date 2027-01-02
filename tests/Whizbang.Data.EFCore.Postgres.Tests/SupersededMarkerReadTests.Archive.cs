@@ -58,11 +58,12 @@ public partial class SupersededMarkerReadTests {
     var restored = await archive.RestoreAsync(stream);
 
     await Assert.That(archived.Archived).IsTrue();
-    await Assert.That(carried).IsEquivalentTo(new[] {
+    string[] expected = [
       $"{older.MessageId.Value}|1024|3|{newer.MessageId.Value}|a|true",
       $"{other.MessageId.Value}|0|<inline>|<none>|b|false",
       $"{newer.MessageId.Value}|0|<inline>|<none>|a|false",
-    }, TUnit.Assertions.Enums.CollectionOrdering.Matching).Because("the archive carries each copy's locator, flag and key");
+    ];
+    await Assert.That(carried).IsEquivalentTo(expected, TUnit.Assertions.Enums.CollectionOrdering.Matching).Because("the archive carries each copy's locator, flag and key");
     await Assert.That(restored.Status).IsEqualTo(ArchiveStatus.RESTORED);
     await Assert.That(await _linesAsync(conn, POINTER_ROWS, stream)).IsEquivalentTo(rows, TUnit.Assertions.Enums.CollectionOrdering.Matching)
       .Because("every copy returns as it left: the marker with its locator and no content, each copy with its key");

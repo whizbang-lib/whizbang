@@ -22,7 +22,9 @@
 --                               and gives a copy that left without content its body row again: no content, its
 --                               metadata and its locator, so it is read as the newest whole copy of its key, as before
 --                               the archive. An event archived with neither content nor a locator gets no body row, as
---                               before.
+--                               before. A restored copy whose key a hot copy of its lane still counts (a prefix cut
+--                               took the older copy and left the newer, which inherited the key's place) is neither
+--                               given back nor folded in: the key is counted once, where it always was.
 --
 --              An archive written before this migration holds none of the six, and restores exactly as it did: the
 --              event's row without a key, the body row only for an event archived with its content.
@@ -44,7 +46,8 @@
 --           archived meanwhile loses the key and the locator of its superseding copies, and restores as it did before
 --           this migration)
 -- Dependencies: 085 (wh_event_archive), 461 (supersede_slot_at, supersede_slot_type), 1277 (wh_truncate_stream_prefix),
---               1363 (wh_archive_stream), 1390 (wh_restore_archived_stream), 2020 (locator_kind, locator_target)
+--               989 (wh_carried_slots), 1363 (wh_archive_stream), 1390 (wh_restore_archived_stream),
+--               2020 (locator_kind, locator_target)
 -- Objects: wh_event_archive, wh_archive_stream, wh_truncate_stream_prefix, wh_restore_archived_stream
 -- Constants: the double-underscore tokens in this file (for example __SCHEMA__) are substituted at apply time (README rule 12).
 
@@ -620,6 +623,7 @@ RETURNS TABLE(restore_status TEXT, events_restored BIGINT, origin_generation BIG
 DECLARE
   v_legacy BOOLEAN;   -- 460: restoring a stream archived before cuts carried
   v_folded UUID[];    -- 1321 (#3074): the restored events whose bucket carried nothing, folded back in
+  v_counted UUID[];   -- 2021 (#2435): the restored superseding copies whose key a hot copy of their lane still counts
   v_generation BIGINT;
   v_ids UUID[];
   v_lanes UUID[];
@@ -710,7 +714,29 @@ BEGIN
   -- refold and the generation is bumped below, as before.
   -- 1321 (#3074): decided per bucket: every bucket that carried its events gives them back with their removal, and only a
   -- bucket that carried nothing (a stream archived before 460) folds its events back in.
-  v_folded := __SCHEMA__._wh_uncarry_restored_by_bucket(v_ids, NOW());
+  -- 2021 (#2435): a restored superseding copy returns with its key. When a copy of that key stayed hot in its lane (a
+  -- prefix cut took the older copy and left the newer), the cut handed the key's place on to the copy that stayed and
+  -- carried nothing for it (461, 989: no carried-slot record), so the key is still counted there: the restored copy is
+  -- neither given back nor folded in, or the key would be counted twice. It is its lane's oldest copy again, at the
+  -- place the hot copy inherited from it, so every recompute agrees with the stored digest.
+  SELECT COALESCE(array_agg(es.event_id), ARRAY[]::UUID[]) INTO v_counted
+  FROM __SCHEMA__.wh_event_store es
+  WHERE es.event_id = ANY(v_ids)
+    AND es.supersede_key IS NOT NULL
+    AND EXISTS (
+      SELECT 1 FROM __SCHEMA__.wh_event_store h
+      WHERE h.stream_id = es.stream_id
+        AND COALESCE(h.supersede_group, h.event_type) = COALESCE(es.supersede_group, es.event_type)
+        AND h.supersede_key = es.supersede_key
+        AND h.origin_service_id IS NOT DISTINCT FROM es.origin_service_id
+        AND h.event_id <> ALL(v_ids))
+    AND NOT EXISTS (
+      SELECT 1 FROM __SCHEMA__.wh_carried_slots cs
+      WHERE cs.lane = COALESCE(es.origin_service_id, __EMPTY_UUID__::uuid) AND cs.stream_id = es.stream_id
+        AND cs.slot_group = COALESCE(es.supersede_group, es.event_type) AND cs.slot_key = es.supersede_key);
+
+  v_folded := __SCHEMA__._wh_uncarry_restored_by_bucket(
+    ARRAY(SELECT r.event_id FROM unnest(v_ids) AS r(event_id) WHERE r.event_id <> ALL(v_counted)), NOW());
   v_legacy := cardinality(v_folded) > 0;
   IF v_legacy THEN
     -- Fold the restored rows back in with the chain's own predicates.
