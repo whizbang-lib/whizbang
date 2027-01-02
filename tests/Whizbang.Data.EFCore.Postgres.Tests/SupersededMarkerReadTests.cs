@@ -68,7 +68,7 @@ public sealed record MarkerProbeProfileReplaced : IEvent {
 /// <code-under-test>src/Whizbang.Data.Postgres/EventBodyLocatorSql.cs</code-under-test>
 [Category("Integration")]
 [Category("Shard3")]
-public class SupersededMarkerReadTests : EFCoreTestBase {
+public partial class SupersededMarkerReadTests : EFCoreTestBase {
   private static readonly string _valueType = TypeNameFormatter.Format(typeof(MarkerProbeValueSet));
   private static readonly string _createdType = TypeNameFormatter.Format(typeof(MarkerProbeProfileCreated));
   private static readonly string _replacedType = TypeNameFormatter.Format(typeof(MarkerProbeProfileReplaced));
