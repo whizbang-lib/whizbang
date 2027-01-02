@@ -108,6 +108,32 @@ public interface IPerspectivePurgeMarkerStore {
       CancellationToken cancellationToken = default) => Task.FromResult(0L);
 
   /// <summary>
+  /// Takes the purge marker backfill on by one page (#3396). A store that keeps its place reads the next
+  /// <paramref name="pageSize"/> cursors after it, and once finished reads none, in any process, until
+  /// <paramref name="purgingTypes"/> change. The default keeps no place: it writes the next markers with
+  /// <see cref="BackfillMarkersAsync"/>, and once there are none counts the rows left with
+  /// <see cref="CountUnmarkedRowlessPairsAsync"/>.
+  /// </summary>
+  /// <param name="purgingTypes">(perspective name, event type) pairs, the type in the event store's form.</param>
+  /// <param name="pageSize">The most cursors read.</param>
+  /// <param name="cancellationToken">Cancellation token.</param>
+  /// <returns>What the page did, and whether the backfill is finished.</returns>
+  /// <docs>fundamentals/perspectives/perspectives-with-actions#purge-marker-backfill</docs>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/PurgeMarkerBackfillSqlTests.Pages.cs</tests>
+  /// <tests>tests/Whizbang.Core.Unit.Workers.Tests/Workers/PurgeMarkerBackfillStepTests.cs</tests>
+  async Task<PurgeMarkerBackfillPage> BackfillPageAsync(
+      IReadOnlyList<(string PerspectiveName, string EventType)> purgingTypes, int pageSize,
+      CancellationToken cancellationToken = default) {
+    ArgumentNullException.ThrowIfNull(purgingTypes);
+    var marked = purgingTypes.Count == 0 ? 0 : await BackfillMarkersAsync(purgingTypes, pageSize, cancellationToken).ConfigureAwait(false);
+    return marked > 0
+      ? new PurgeMarkerBackfillPage(marked, 0, Finished: false)
+      : new PurgeMarkerBackfillPage(0,
+        await CountUnmarkedRowlessPairsAsync(purgingTypes, Workers.PurgeMarkerBackfillStep.COUNT_CAP, cancellationToken).ConfigureAwait(false),
+        Finished: true);
+  }
+
+  /// <summary>
   /// Forgets the perspective's purge of the stream after an Apply resurrected it. A marker for every
   /// perspective is left in place: it still governs the others, and this perspective's row now exists.
   /// </summary>
@@ -116,6 +142,16 @@ public interface IPerspectivePurgeMarkerStore {
   /// <param name="cancellationToken">Cancellation token.</param>
   Task ClearAsync(Guid streamId, string perspectiveName, CancellationToken cancellationToken = default);
 }
+
+/// <summary>What one page of the purge marker backfill did (#3396).</summary>
+/// <param name="Marked">The markers written.</param>
+/// <param name="LeftUnmarked">
+/// On the page that finishes the backfill, how many missing rows it left unmarked because nothing proves they were purged;
+/// 0 on every other page, and when it had finished before.
+/// </param>
+/// <param name="Finished">Whether nothing is left to read.</param>
+/// <docs>fundamentals/perspectives/perspectives-with-actions#purge-marker-backfill</docs>
+public readonly record struct PurgeMarkerBackfillPage(int Marked, long LeftUnmarked, bool Finished);
 
 /// <summary>Names shared by every <see cref="IPerspectivePurgeMarkerStore"/>.</summary>
 /// <docs>fundamentals/perspectives/perspectives-with-actions#purge-stays-purged</docs>
