@@ -193,8 +193,8 @@ public class ClaimWorkerRegistrationTests {
       signalingGate: NullNotifySignalingGate.Instance,
       pinnedPool: pool,
       signalBus: NullSignalBus.Instance,
-      runPermit: runPermit,
-      publishStrategy: TransportPresentPublishStrategy.Instance);
+      publishStrategy: TransportPresentPublishStrategy.Instance,
+      runPermit: runPermit);
     var cts = stopping ?? new CancellationTokenSource();
     worker.StartAsync(cts.Token).GetAwaiter().GetResult();
     return (worker, cts, sp);
