@@ -163,7 +163,7 @@ public class ClaimWorkerCalmCadenceTests {
     var before = host.Clock.GetUtcNow();
 
     host.Worker.SignalNewWork();
-    await host.Script.ReachedAsync(6);
+    await host.Script.ReachedAsync(6).WaitAsync(TimeSpan.FromSeconds(30));
 
     await Assert.That(host.Clock.GetUtcNow()).IsEqualTo(before).Because("a doorbell is proof the database answers again");
   }
