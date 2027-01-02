@@ -202,7 +202,7 @@ public class HeartbeatWorkerBranchCoverageTests {
       return onBeat();
     }
     public Task<WorkBatch> ClaimWorkAsync(ClaimWorkRequest request, CancellationToken cancellationToken = default) =>
-      Task.FromResult(new WorkBatch { OutboxWork = [], InboxWork = [], PerspectiveWork = [] });
+      Task.FromResult(new WorkBatch { InboxWork = [], PerspectiveWork = [] });
     public Task DeregisterInstanceAsync(Guid instanceId, CancellationToken cancellationToken = default) => Task.CompletedTask;
     public Task<WorkCoordinatorStatistics> GatherStatisticsAsync(CancellationToken cancellationToken = default) =>
       Task.FromResult(new WorkCoordinatorStatistics());

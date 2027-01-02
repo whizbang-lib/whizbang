@@ -95,7 +95,6 @@ public class PerspectiveSyncTracingTests {
 
     // Mock coordinator that returns fully synced immediately
     var coordinator = new MockWorkCoordinator((inquiries, _) => Task.FromResult(new WorkBatch {
-      OutboxWork = [],
       InboxWork = [],
       PerspectiveWork = [],
       SyncInquiryResults = [
@@ -135,7 +134,6 @@ public class PerspectiveSyncTracingTests {
 
     // Mock coordinator that returns fully synced
     var coordinator = new MockWorkCoordinator((inquiries, _) => Task.FromResult(new WorkBatch {
-      OutboxWork = [],
       InboxWork = [],
       PerspectiveWork = [],
       SyncInquiryResults = [
@@ -300,7 +298,6 @@ public class PerspectiveSyncTracingTests {
   private static PerspectiveSyncAwaiter _createAwaiterWithSyncTracker() {
     var syncTracker = new SyncEventTracker();
     var coordinator = new MockWorkCoordinator((inquiries, _) => Task.FromResult(new WorkBatch {
-      OutboxWork = [],
       InboxWork = [],
       PerspectiveWork = [],
       SyncInquiryResults = [

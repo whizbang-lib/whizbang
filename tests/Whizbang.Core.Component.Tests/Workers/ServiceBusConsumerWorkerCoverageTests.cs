@@ -36,7 +36,7 @@ public class ServiceBusConsumerWorkerCoverageTests {
     var services = new ServiceCollection();
     services.TryAddWhizbangDefaults();
     services.AddSingleton<IWorkCoordinatorStrategy>(new TestWorkCoordinatorStrategy(
-      () => new WorkBatch { OutboxWork = [], InboxWork = [], PerspectiveWork = [] }
+      () => new WorkBatch { InboxWork = [], PerspectiveWork = [] }
     ));
     var scopeFactory = services.BuildServiceProvider().GetRequiredService<IServiceScopeFactory>();
     _ = Whizbang.Core.Serialization.JsonContextRegistry.CreateCombinedOptions();
@@ -80,7 +80,7 @@ public class ServiceBusConsumerWorkerCoverageTests {
     var services = new ServiceCollection();
     services.TryAddWhizbangDefaults();
     services.AddSingleton<IWorkCoordinatorStrategy>(new TestWorkCoordinatorStrategy(
-      () => new WorkBatch { OutboxWork = [], InboxWork = [], PerspectiveWork = [] }
+      () => new WorkBatch { InboxWork = [], PerspectiveWork = [] }
     ));
     var scopeFactory = services.BuildServiceProvider().GetRequiredService<IServiceScopeFactory>();
     _ = Whizbang.Core.Serialization.JsonContextRegistry.CreateCombinedOptions();
@@ -160,7 +160,6 @@ public class ServiceBusConsumerWorkerCoverageTests {
           Attempts = 0
         }
       ],
-      OutboxWork = [],
       PerspectiveWork = []
     };
 
@@ -213,7 +212,7 @@ public class ServiceBusConsumerWorkerCoverageTests {
       Attempts = 0
     };
     var strategy = new RecordingWorkCoordinatorStrategy(
-      new WorkBatch { InboxWork = [inboxWork], OutboxWork = [], PerspectiveWork = [] });
+      new WorkBatch { InboxWork = [inboxWork], PerspectiveWork = [] });
 
     var registry = new SpyReceptorRegistry();
     var resolutionCount = 0;
@@ -275,7 +274,7 @@ public class ServiceBusConsumerWorkerCoverageTests {
       Attempts = 0
     };
     var strategy = new RecordingWorkCoordinatorStrategy(
-      new WorkBatch { InboxWork = [inboxWork], OutboxWork = [], PerspectiveWork = [] });
+      new WorkBatch { InboxWork = [inboxWork], PerspectiveWork = [] });
 
     var registry = new SpyReceptorRegistry();
     var inlineFired = new System.Collections.Concurrent.ConcurrentBag<LifecycleStage>();
@@ -336,7 +335,7 @@ public class ServiceBusConsumerWorkerCoverageTests {
     // unprocessed forever with no diagnostic pointing at the real cause.
     var messageId = MessageId.New();
     var strategy = new TestWorkCoordinatorStrategy(
-      () => new WorkBatch { InboxWork = [], OutboxWork = [], PerspectiveWork = [] });
+      () => new WorkBatch { InboxWork = [], PerspectiveWork = [] });
     var services = new ServiceCollection();
     services.TryAddWhizbangDefaults();
     services.AddSingleton<IWorkCoordinatorStrategy>(strategy);
@@ -370,7 +369,7 @@ public class ServiceBusConsumerWorkerCoverageTests {
   [Test]
   public async Task HandleMessage_WhenProcessingThrows_LogsTheAttemptAtWarningWithItsExceptionAsync() {
     var strategy = new TestWorkCoordinatorStrategy(
-      () => new WorkBatch { InboxWork = [], OutboxWork = [], PerspectiveWork = [] });
+      () => new WorkBatch { InboxWork = [], PerspectiveWork = [] });
     var services = new ServiceCollection();
     services.TryAddWhizbangDefaults();
     services.AddSingleton<IWorkCoordinatorStrategy>(strategy);
@@ -420,7 +419,6 @@ public class ServiceBusConsumerWorkerCoverageTests {
           Attempts = 0
         }
       ],
-      OutboxWork = [],
       PerspectiveWork = []
     };
     var strategy = new CompletionThrowingWorkCoordinatorStrategy(batch);

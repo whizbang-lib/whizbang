@@ -181,13 +181,16 @@ public class HostedScheduledErasureTests {
       await Assert.That(hook.Asked.All(c => c.AuthorityPrincipalId == authority)).IsTrue();
       await Assert.That(await store.DescribeAsync(new SubjectKeySelector { Subjects = [skipped, kept] }, cancellationToken))
         .IsEquivalentTo([skippedKey]);
+      // #3406: what the hook decided is recorded by the completion of the dropped row, which the completion flush writes
+      // in a batch. The skipped occurrence was completed before the second one ran, so once the flush is idle it has landed.
+      await host.Services.GetRequiredService<Whizbang.Core.Workers.OutboxCompletionFlushWorker>().WaitForIdleAsync(cancellationToken);
       await using (var connection = new NpgsqlConnection(service.ConnectionString)) {
         await connection.OpenAsync(cancellationToken);
         await using var runs = new NpgsqlCommand(
           "SELECT string_agg(status::text, ',' ORDER BY run_id) FROM wh_schedule_runs WHERE schedule_id = $1", connection);
         runs.Parameters.AddWithValue(first.Id);
-        await Assert.That((string)(await runs.ExecuteScalarAsync(cancellationToken))!).IsEqualTo("0,2")
-          .Because("the run log records the fire and then that the hook skipped it");
+        await Assert.That((string)(await runs.ExecuteScalarAsync(cancellationToken))!).IsEqualTo("2")
+          .Because("the row the fire wrote says the hook skipped it: one row per occurrence (#3406)");
       }
 
       await host.StopAsync(cancellationToken);

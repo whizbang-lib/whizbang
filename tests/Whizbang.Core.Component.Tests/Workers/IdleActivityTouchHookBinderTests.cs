@@ -83,7 +83,7 @@ public class IdleActivityTouchHookBinderTests {
       notificationListener: listener,
       options: Options.Create(new ClaimWorkerOptions()),
       logger: NullLogger<ClaimWorker>.Instance,
-      outboxChannel: new WorkChannelWriter(),
+      newWorkSignal: new NewWorkSignal(),
       inboxChannel: new InboxChannelWriter(),
       perspectiveChannel: new PerspectiveChannelWriter(),
       perspectiveDrainChannel: new PerspectiveDrainChannel(),
@@ -91,7 +91,8 @@ public class IdleActivityTouchHookBinderTests {
       inboxDrainChannel: new InboxDrainChannel(),
       signalingGate: NullNotifySignalingGate.Instance,
       pinnedPool: NoOpPinnedConnectionPool.Instance,
-      signalBus: NullSignalBus.Instance);
+      signalBus: NullSignalBus.Instance,
+      publishStrategy: TransportPresentPublishStrategy.Instance);
 
     var heartbeatWorker = new HeartbeatWorker(
       scopeFactory: provider.GetRequiredService<IServiceScopeFactory>(),

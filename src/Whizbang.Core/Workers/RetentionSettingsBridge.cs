@@ -45,6 +45,7 @@ public static class RetentionSettingsBridge {
   private const string POINTER_PRUNE = "Whizbang:Ephemeral:PointerPrune:";
   private const string POINTER_PRUNE_ENABLED_KEY = "ephemeral_deep_maintenance_enabled";
   private const string PARTITIONING_ENABLED_KEY = "partition_maintenance_enabled";
+  private const string TTL_STARTS_WHEN_STORED_KEY = "ephemeral_ttl_starts_when_stored";
 
   // Minimum is the smallest value accepted at startup; BelowMinimum is what a smaller value would do, for the message.
   private sealed record IntegerSetting<TSource>(
@@ -60,6 +61,8 @@ public static class RetentionSettingsBridge {
     new("collective_ordering_head_retention_days", MAINTENANCE + nameof(MaintenanceRetentionOptions.CollectiveOrderingHeadDays), o => o.CollectiveOrderingHeadDays),
     new("log_retention_days", MAINTENANCE + nameof(MaintenanceRetentionOptions.LogDays), o => o.LogDays),
     new("schedule_run_retention_days", MAINTENANCE + nameof(MaintenanceRetentionOptions.ScheduleRunDays), o => o.ScheduleRunDays),
+    // #3406: how much run history is kept, as the number the SQL reads (ScheduleRunHistory).
+    new("schedule_run_history", MAINTENANCE + nameof(MaintenanceRetentionOptions.ScheduleRunHistory), o => (int?)o.ScheduleRunHistory),
     new("stream_purge_audit_retention_days", MAINTENANCE + nameof(MaintenanceRetentionOptions.StreamPurgeAuditDays), o => o.StreamPurgeAuditDays),
     new("integrity_ledger_max_entries", MAINTENANCE + nameof(MaintenanceRetentionOptions.IntegrityLedgerMaxEntries), o => o.IntegrityLedgerMaxEntries),
     new("collective_apply_progress_retention_days", MAINTENANCE + nameof(MaintenanceRetentionOptions.CollectiveApplyProgressDays), o => o.CollectiveApplyProgressDays),
@@ -100,6 +103,7 @@ public static class RetentionSettingsBridge {
     .. _maintenance.Select(s => s.Key),
     .. _ephemeral.Select(s => s.Key),
     POINTER_PRUNE_ENABLED_KEY,
+    TTL_STARTS_WHEN_STORED_KEY,
     PARTITIONING_ENABLED_KEY,
   ];
 
@@ -126,6 +130,12 @@ public static class RetentionSettingsBridge {
     if (ephemeral.PointerPrune.Enabled is bool enabled) {
       settings.Add(new RetentionSetting(POINTER_PRUNE_ENABLED_KEY, DebugRetentionBridge.SettingValueFor(enabled), BOOLEAN,
         POINTER_PRUNE + nameof(EphemeralPointerPruneOptions.Enabled)));
+    }
+    // #3407: where a scheduled ephemeral event's time to live starts, which the outbox emit chain reads as a boolean.
+    if (ephemeral.ScheduledTimeToLiveStart is { } start) {
+      settings.Add(new RetentionSetting(
+        TTL_STARTS_WHEN_STORED_KEY, DebugRetentionBridge.SettingValueFor(start == ScheduledTimeToLiveStart.WhenStored), BOOLEAN,
+        EPHEMERAL + nameof(EphemeralOptions.ScheduledTimeToLiveStart)));
     }
     return settings;
   }

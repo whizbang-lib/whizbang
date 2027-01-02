@@ -7,6 +7,7 @@ using TUnit.Assertions.Extensions;
 using TUnit.Core;
 using Whizbang.Core.ValueObjects;
 using Whizbang.Data.EFCore.Postgres;
+using Whizbang.Data.Postgres;
 
 namespace Whizbang.Data.EFCore.Postgres.Tests;
 
@@ -14,7 +15,7 @@ namespace Whizbang.Data.EFCore.Postgres.Tests;
 
 /// <summary>
 /// Locks the v0.657 slice 3 invariants around <see cref="StreamIdCoalescer"/> — the
-/// helper that turns the <c>List&lt;WorkBatchRow&gt;</c> returned by <c>claim_work</c>
+/// helper that turns the <c>List&lt;ClaimedWorkRow&gt;</c> returned by <c>claim_work</c>
 /// into the three stream_id lists consumed by the drain channels.
 /// </summary>
 /// <remarks>
@@ -61,7 +62,7 @@ public class StreamIdCoalescerTests {
   [Test]
   public async Task Coalesce_OutboxRowWithEmptyStreamId_FallsBackToWorkIdAndWarnsAsync() {
     Guid workId = TrackedGuid.New();
-    var rows = new List<WorkBatchRow> {
+    var rows = new List<ClaimedWorkRow> {
       new() {
         Source = "outbox",
         WorkId = workId,
@@ -89,7 +90,7 @@ public class StreamIdCoalescerTests {
   [Test]
   public async Task Coalesce_InboxRowWithEmptyStreamId_FallsBackToWorkIdAndWarnsAsync() {
     Guid workId = TrackedGuid.New();
-    var rows = new List<WorkBatchRow> {
+    var rows = new List<ClaimedWorkRow> {
       new() {
         Source = "inbox",
         WorkId = workId,
@@ -115,7 +116,7 @@ public class StreamIdCoalescerTests {
   [Test]
   public async Task Coalesce_PerspectiveRowWithEmptyStreamId_FallsBackToWorkIdAndWarnsAsync() {
     Guid workId = TrackedGuid.New();
-    var rows = new List<WorkBatchRow> {
+    var rows = new List<ClaimedWorkRow> {
       new() {
         Source = "perspective_stream",
         WorkId = workId,
@@ -142,7 +143,7 @@ public class StreamIdCoalescerTests {
   public async Task Coalesce_NormalRows_NoWarningsAsync() {
     Guid workId = TrackedGuid.New();
     Guid streamId = TrackedGuid.New();
-    var rows = new List<WorkBatchRow> {
+    var rows = new List<ClaimedWorkRow> {
       new() {
         Source = "outbox",
         WorkId = workId,
@@ -166,7 +167,7 @@ public class StreamIdCoalescerTests {
   [Test]
   public async Task Coalesce_NullStreamId_FallsBackToWorkIdSilentlyAsync() {
     Guid workId = TrackedGuid.New();
-    var rows = new List<WorkBatchRow> {
+    var rows = new List<ClaimedWorkRow> {
       new() {
         Source = "outbox",
         WorkId = workId,
@@ -191,7 +192,7 @@ public class StreamIdCoalescerTests {
   /// </summary>
   [Test]
   public async Task Coalesce_RowMissingBothStreamIdAndWorkId_SkippedSilentlyAsync() {
-    var rows = new List<WorkBatchRow> {
+    var rows = new List<ClaimedWorkRow> {
       new() { Source = "outbox", WorkId = null, StreamId = null },
       new() { Source = "outbox", WorkId = null, StreamId = Guid.Empty },
       new() { Source = "outbox", WorkId = Guid.Empty, StreamId = Guid.Empty },
@@ -215,7 +216,7 @@ public class StreamIdCoalescerTests {
   public async Task Coalesce_UnknownSource_ProducesEmptyListsAsync() {
     Guid workId = TrackedGuid.New();
     Guid streamId = TrackedGuid.New();
-    var rows = new List<WorkBatchRow> {
+    var rows = new List<ClaimedWorkRow> {
       new() { Source = "receptor", WorkId = workId, StreamId = streamId },
       new() { Source = "unknown_future_source", WorkId = workId, StreamId = streamId },
     };
@@ -237,7 +238,7 @@ public class StreamIdCoalescerTests {
   [Test]
   public async Task Coalesce_NullLogger_DoesNotThrowAsync() {
     Guid workId = TrackedGuid.New();
-    var rows = new List<WorkBatchRow> {
+    var rows = new List<ClaimedWorkRow> {
       new() { Source = "outbox", WorkId = workId, StreamId = Guid.Empty },
     };
 
@@ -256,7 +257,7 @@ public class StreamIdCoalescerTests {
     Guid workId1 = TrackedGuid.New();
     Guid workId2 = TrackedGuid.New();
     Guid workId3 = TrackedGuid.New();
-    var rows = new List<WorkBatchRow> {
+    var rows = new List<ClaimedWorkRow> {
       new() { Source = "outbox", WorkId = workId1, StreamId = Guid.Empty },
       new() { Source = "outbox", WorkId = workId2, StreamId = Guid.Empty },
       new() { Source = "inbox",  WorkId = workId3, StreamId = Guid.Empty },

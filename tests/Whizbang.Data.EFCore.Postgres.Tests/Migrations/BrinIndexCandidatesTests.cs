@@ -252,9 +252,16 @@ public class BrinIndexCandidatesTests : EFCoreTestBase {
   }
 
   /// <summary>
-  /// The control: the same query on the same store without the BRIN index reads the whole event store, so the
-  /// harness can see the outcome the index removes.
+  /// The control: the same query on the same store without the BRIN index has no index that starts at the window, so
+  /// the planner prices it above the plan the index gives, and the harness can see the outcome the index removes.
   /// </summary>
+  /// <remarks>
+  /// Which plan replaces the bitmap scan is not asserted, because the planner has two and the statistics of the
+  /// run decide which it prices lower: a sequential scan of the store, or a walk of an index that holds
+  /// <c>created_at</c> behind another column (<c>idx_event_store_aggregate_type</c>), which visits every entry just
+  /// the same. What holds for both is asserted: no index that leads with <c>created_at</c> is read, and the plan
+  /// costs more than the one through the BRIN index.
+  /// </remarks>
   /// <docs>operations/infrastructure/storage-maintenance#brin-event-store-created-at</docs>
   [Test]
   [Timeout(SEEDED_STORE_TIMEOUT_MS)]
@@ -262,15 +269,33 @@ public class BrinIndexCandidatesTests : EFCoreTestBase {
     await using var dbContext = CreateDbContext();
     var conn = await _openAsync(dbContext);
     await _seedEventStoreAsync(conn, cancellationToken);
+    var withTheIndex = await _orphanedLifecyclePlanAsync(conn);
+    var leadingBefore = await _indexesLeadingWithCreatedAtAsync(conn, cancellationToken);
 
     await using var tx = await conn.BeginTransactionAsync(cancellationToken);
     await _executeAsync(conn, $"DROP INDEX IF EXISTS {BRIN_INDEX}");
+    var leadingWithout = await _indexesLeadingWithCreatedAtAsync(conn, cancellationToken);
     var plan = await _orphanedLifecyclePlanAsync(conn);
     await tx.RollbackAsync(cancellationToken);
 
+    var (costWithTheIndex, costWithout) = (_totalCost(withTheIndex), _totalCost(plan));
+    // The measurement is the evidence the storage-maintenance page records, so the run log carries it.
+    Console.WriteLine(string.Create(CultureInfo.InvariantCulture,
+      $"[#1745] orphaned-lifecycle slice, planner cost: {costWithTheIndex:F2} through the BRIN index, {costWithout:F2} without it"));
+
+    await Assert.That(leadingBefore).Contains(BRIN_INDEX)
+      .Because("positive control: the catalog query below can see an index that leads with created_at");
+    await Assert.That(withTheIndex).Contains($"Bitmap Index Scan on {BRIN_INDEX}", StringComparison.Ordinal)
+      .Because("the cost compared below must be that of the plan through the BRIN index");
     await Assert.That(plan).DoesNotContain(BRIN_INDEX, StringComparison.Ordinal);
-    await Assert.That(plan).Contains("Seq Scan on wh_event_store", StringComparison.Ordinal)
-      .Because("no other index on wh_event_store leads with created_at for every event");
+    await Assert.That(plan).Contains(" on wh_event_store e", StringComparison.Ordinal)
+      .Because("the slice is still read from the event store");
+    foreach (var index in leadingWithout) {
+      await Assert.That(plan).DoesNotContain(index, StringComparison.Ordinal)
+        .Because("no other index that leads with created_at holds every event, so none can start at the window");
+    }
+    await Assert.That(costWithout).IsGreaterThan(costWithTheIndex)
+      .Because("without the BRIN index every event is visited, in the heap or in an index that does not lead with created_at");
   }
 
   // ---------- helpers ----------
@@ -395,6 +420,33 @@ public class BrinIndexCandidatesTests : EFCoreTestBase {
     cmd.CommandText = "SELECT indexdef FROM pg_indexes WHERE tablename = 'wh_event_store' AND indexname = @name";
     cmd.Parameters.AddWithValue("name", index);
     return await cmd.ExecuteScalarAsync() as string;
+  }
+
+  /// <summary>The indexes on the event store whose first column is <c>created_at</c>, whatever their method or predicate.</summary>
+  private static async Task<List<string>> _indexesLeadingWithCreatedAtAsync(NpgsqlConnection conn, CancellationToken cancellationToken) {
+    await using var cmd = conn.CreateCommand();
+    cmd.CommandText = """
+      SELECT i.relname
+      FROM pg_index x
+      JOIN pg_class i ON i.oid = x.indexrelid
+      JOIN pg_class t ON t.oid = x.indrelid
+      JOIN pg_attribute a ON a.attrelid = t.oid AND a.attnum = x.indkey[0]
+      WHERE t.relname = 'wh_event_store' AND a.attname = 'created_at'
+      ORDER BY i.relname
+      """;
+    var names = new List<string>();
+    await using var reader = await cmd.ExecuteReaderAsync(cancellationToken);
+    while (await reader.ReadAsync(cancellationToken)) {
+      names.Add(reader.GetString(0));
+    }
+    return names;
+  }
+
+  /// <summary>The planner's total cost of a plan: the upper bound on its first line, <c>(cost=startup..total rows=…)</c>.</summary>
+  private static double _totalCost(string plan) {
+    const string SEPARATOR = "..";
+    var from = plan.IndexOf(SEPARATOR, plan.IndexOf("(cost=", StringComparison.Ordinal), StringComparison.Ordinal) + SEPARATOR.Length;
+    return double.Parse(plan.AsSpan(from, plan.IndexOf(' ', from) - from), CultureInfo.InvariantCulture);
   }
 
   /// <summary>

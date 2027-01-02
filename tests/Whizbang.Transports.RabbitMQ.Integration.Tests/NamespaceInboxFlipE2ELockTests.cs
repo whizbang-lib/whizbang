@@ -314,7 +314,7 @@ public sealed class NamespaceInboxFlipE2ELockTests {
       logger: NullLogger<TransportConsumerWorker>.Instance,
       serviceInstanceProvider: new ServiceInstanceProvider(Guid.CreateVersion7(), handlerService, "phase6-host", 1),
       routingOptions: Options.Create(new RoutingOptions()),
-      workChannelWriter: new WorkChannelWriter(),
+      newWorkSignal: new NewWorkSignal(),
       claimWorkerOptions: Options.Create(new ClaimWorkerOptions()),
       receptorRegistry: new ConsumesOnlyPlaceOrderRegistry(),
       runtimeReceptorRegistry: NullReceptorRegistry.Instance,

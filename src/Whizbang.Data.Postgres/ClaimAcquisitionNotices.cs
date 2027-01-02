@@ -7,9 +7,8 @@ namespace Whizbang.Data.Postgres;
 
 /// <summary>
 /// How many inbox rows a claim's acquisition leased, as <c>claim_work</c> says it in a notice (#2958): a claim returns
-/// the streams it acquired and the streams it re-offers in one set, so only the claim can tell them apart. The
-/// EF Core coordinator reads it through here into <c>WorkBatch.InboxRowsAcquired</c> (the Dapper coordinator claims
-/// perspective streams only).
+/// the streams it acquired and the streams it re-offers in one set, so only the claim can tell them apart. Both
+/// PostgreSQL drivers' claim (<see cref="ClaimWorkCall"/>) reads it through here into <c>WorkBatch.InboxRowsAcquired</c>.
 /// </summary>
 /// <docs>fundamentals/work-coordinator/claim-loop#stealing</docs>
 /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/ClaimAcquisitionNoticesTests.cs</tests>

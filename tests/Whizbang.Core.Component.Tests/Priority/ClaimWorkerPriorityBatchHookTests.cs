@@ -13,6 +13,7 @@ using Whizbang.Core.Notifications;
 using Whizbang.Core.Observability;
 using Whizbang.Core.Priority;
 using Whizbang.Core.Signals;
+using Whizbang.Core.Tests.Workers;
 using Whizbang.Core.ValueObjects;
 using Whizbang.Core.Workers;
 
@@ -101,7 +102,7 @@ public class ClaimWorkerPriorityBatchHookTests {
       notificationListener: new NoOpWorkNotificationListener(),
       options: Options.Create(new ClaimWorkerOptions { PollingIntervalMilliseconds = 50, PollingMaxIntervalMilliseconds = 200 }),
       logger: NullLogger<ClaimWorker>.Instance,
-      outboxChannel: new WorkChannelWriter(),
+      newWorkSignal: new NewWorkSignal(),
       inboxChannel: new InboxChannelWriter(),
       perspectiveChannel: new PerspectiveChannelWriter(),
       perspectiveDrainChannel: new PerspectiveDrainChannel(),
@@ -110,12 +111,12 @@ public class ClaimWorkerPriorityBatchHookTests {
       signalingGate: NullNotifySignalingGate.Instance,
       pinnedPool: NoOpPinnedConnectionPool.Instance,
       signalBus: NullSignalBus.Instance,
+      publishStrategy: TransportPresentPublishStrategy.Instance,
       priorityHooks: chain);
     return (worker, drain, coordinator);
   }
 
   private static WorkBatch _batch(Guid first, Guid second) => new() {
-    OutboxWork = [],
     InboxWork = [],
     PerspectiveWork = [],
     InboxStreamIds = [first, second],

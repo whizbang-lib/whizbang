@@ -726,14 +726,12 @@ public class ServiceBusConsumerWorkerIntegrationTests(ServiceBusEmulatorFixtureS
 
         return Task.FromResult(new WorkBatch {
           InboxWork = [inboxWork],
-          OutboxWork = [],
           PerspectiveWork = []
         });
       }
 
       return Task.FromResult(new WorkBatch {
         InboxWork = [],
-        OutboxWork = [],
         PerspectiveWork = []
       });
     }
@@ -785,7 +783,6 @@ public class ServiceBusConsumerWorkerIntegrationTests(ServiceBusEmulatorFixtureS
           // Return empty work - duplicate
           return Task.FromResult(new WorkBatch {
             InboxWork = [],
-            OutboxWork = [],
             PerspectiveWork = []
           });
         }
@@ -802,14 +799,12 @@ public class ServiceBusConsumerWorkerIntegrationTests(ServiceBusEmulatorFixtureS
 
         return Task.FromResult(new WorkBatch {
           InboxWork = [inboxWork],
-          OutboxWork = [],
           PerspectiveWork = []
         });
       }
 
       return Task.FromResult(new WorkBatch {
         InboxWork = [],
-        OutboxWork = [],
         PerspectiveWork = []
       });
     }
@@ -833,7 +828,6 @@ public class ServiceBusConsumerWorkerIntegrationTests(ServiceBusEmulatorFixtureS
     public Task<WorkBatch> FlushAndGetBatchAsync(WorkBatchOptions flags, CancellationToken ct = default) {
       return Task.FromResult(new WorkBatch {
         InboxWork = [],
-        OutboxWork = [],
         PerspectiveWork = []
       });
     }

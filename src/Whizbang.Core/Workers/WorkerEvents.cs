@@ -20,7 +20,7 @@ public delegate void WorkProcessingIdleHandler();
 
 /// <summary>
 /// Callback invoked after a message is successfully published to transport.
-/// Wired by <see cref="OutboxPublishWorker.OnOutboxMessagePublished"/>.
+/// Wired by <see cref="OutboxDrainWorker.OnOutboxMessagePublished"/>.
 /// </summary>
 /// <docs>messaging/outbox-pattern#processing-hooks</docs>
 public delegate void OutboxMessagePublishedHandler(OutboxMessagePublishedEvent e);

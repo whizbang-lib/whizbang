@@ -415,7 +415,7 @@ public class StoredFormScalarMismatchWorkerTests : EFCoreTestBase {
         MaxStreamsPerBatch = claimBatchSize,
       }),
       logger: NullLogger<ClaimWorker>.Instance,
-      outboxChannel: new WorkChannelWriter(),
+      newWorkSignal: new NewWorkSignal(),
       inboxChannel: new InboxChannelWriter(),
       perspectiveChannel: new HeldPerspectiveChannelWriter(harness.ChannelWriter, handOff),
       perspectiveDrainChannel: new HeldPerspectiveDrainChannel(harness.DrainChannel, handOff),
@@ -423,7 +423,8 @@ public class StoredFormScalarMismatchWorkerTests : EFCoreTestBase {
       inboxDrainChannel: new InboxDrainChannel(),
       signalingGate: NullNotifySignalingGate.Instance,
       pinnedPool: NoOpPinnedConnectionPool.Instance,
-      signalBus: NullSignalBus.Instance);
+      signalBus: NullSignalBus.Instance,
+      publishStrategy: TransportPresentPublishStrategy.Instance);
     claimWorker.OnBatchClaimed += batch =>
       claims.Add([.. batch.PerspectiveStreamIds, .. batch.PerspectiveWork.Select(w => w.StreamId)]);
 
@@ -464,7 +465,6 @@ public class StoredFormScalarMismatchWorkerTests : EFCoreTestBase {
       streamLockOptions: Options.Create(new PerspectiveStreamLockOptions()),
       streamAffinityOptions: Options.Create(new PerspectiveStreamAffinityOptions()),
       processedEventCacheObserver: NullProcessedEventCacheObserver.Instance,
-      workChannelWriter: new WorkChannelWriter(),
       rewindOptions: Options.Create(new PerspectiveRewindOptions()),
       perspectiveChannelWriter: harness.ChannelWriter,
       perspectiveCompletionChannel: new WriteThroughCompletionChannel(scopeFactory, completed),

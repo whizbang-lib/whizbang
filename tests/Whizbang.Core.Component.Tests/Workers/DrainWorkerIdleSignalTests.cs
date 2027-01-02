@@ -31,14 +31,14 @@ namespace Whizbang.Core.Tests.Workers;
 /// </para>
 /// <para>
 /// Regression context: before this contract existed, the ECommerce RabbitMQ fixture's
-/// <c>_waitForWorkersReadyAsync</c> only polled <c>OutboxPublishWorker</c> (which Phase H
-/// step 4b defaults to disabled and reports IsIdle=true instantly) and
+/// <c>_waitForWorkersReadyAsync</c> only polled the channel-based outbox publisher (off by default, so it
+/// reported idle at once; since removed, #3397) and
 /// <c>PerspectiveWorker</c>. The fixture truncated the database while the actual drain
 /// workers were still mid-flight, producing the 3-minute timeouts on
 /// <c>DistributeStages_MultipleCommands_AllStagesFireForEachAsync</c> and friends.
 /// </para>
 /// </summary>
-/// <docs>operations/workers/publisher-worker</docs>
+/// <docs>messaging/outbox-pattern#publish-pipeline</docs>
 [NotInParallel("WhizbangBackgroundServiceTests")]
 public class DrainWorkerIdleSignalTests {
 
@@ -406,7 +406,7 @@ public class DrainWorkerIdleSignalTests {
     }
 
     public Task<WorkBatch> ClaimWorkAsync(ClaimWorkRequest request, CancellationToken cancellationToken = default) =>
-      Task.FromResult(new WorkBatch { OutboxWork = [], InboxWork = [], PerspectiveWork = [] });
+      Task.FromResult(new WorkBatch { InboxWork = [], PerspectiveWork = [] });
     public Task ReportPerspectiveCompletionAsync(PerspectiveCursorCompletion completion, CancellationToken cancellationToken = default) => Task.CompletedTask;
     public Task ReportPerspectiveFailureAsync(PerspectiveCursorFailure failure, CancellationToken cancellationToken = default) => Task.CompletedTask;
     public Task StoreInboxMessagesAsync(InboxMessage[] messages, int partitionCount, CancellationToken cancellationToken = default) => Task.CompletedTask;

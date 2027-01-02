@@ -155,6 +155,20 @@ public sealed record ClaimWorkRequest(
   /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/OutboxHeadOverfetchClaimSqlTests.cs:ACoordinatorsClaim_PassesItsOutboxHeadOverfetchAsync</tests>
   public int OutboxHeadOverfetch { get; init; } = Whizbang.Core.Workers.ClaimWorkerOptions.DEFAULT_OUTBOX_HEAD_OVERFETCH;
 
+  /// <summary>
+  /// Whether the caller has a transport registered (#3426): what its <see cref="Whizbang.Core.Workers.IMessagePublishStrategy.IsConfigured"/>
+  /// reports. An instance with none can deliver only an outbox row that has no destination (a schedule occurrence, an
+  /// event stored for the event store only, a locally routed message), so a claim told <see langword="false"/> leases
+  /// only those; a row that needs a transport is left unleased, with no attempt counted, for an instance that has one.
+  /// <see langword="true"/>, the default, claims every row, as every caller did before the fact existed.
+  /// </summary>
+  /// <docs>fundamentals/work-coordinator/claim-loop#an-instance-with-no-transport</docs>
+  /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/ClaimWorkRequestTests.cs:HasTransport_DefaultsToTrue_SoACallerThatSaysNothingClaimsEveryRowAsync</tests>
+  /// <tests>tests/Whizbang.Core.Component.Tests/Workers/ClaimWorkerAcquisitionBoundsTests.cs:Claim_SaysWhetherTheInstanceHasATransport_FromItsPublishStrategyAsync</tests>
+  /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/TransportlessClaimCoordinatorTests.cs:ACoordinatorsClaim_SaysWhetherTheInstanceHasATransport_AndOneWithNoneLeasesOnlyWhatItCanDeliverAsync</tests>
+  /// <tests>tests/Whizbang.Data.Dapper.Postgres.Tests/DapperTransportlessClaimTests.cs:ACoordinatorsClaim_SaysWhetherTheInstanceHasATransport_AndOneWithNoneLeasesOnlyWhatItCanDeliverAsync</tests>
+  public bool HasTransport { get; init; } = true;
+
   /// <summary>Outbox stream IDs whose drain is actively in flight on this instance and should not be re-offered (#3194).</summary>
   public IReadOnlyList<Guid>? InFlightOutboxStreams { get; init; }
 

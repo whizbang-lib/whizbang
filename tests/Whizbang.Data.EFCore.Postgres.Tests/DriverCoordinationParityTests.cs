@@ -24,7 +24,9 @@ namespace Whizbang.Data.EFCore.Postgres.Tests;
 /// the duty holder loop, its owed-work store) and the elected partition assigner (its store, the claimers' cached
 /// assignment, its subscription and its worker). The pieces are read from the shared registration itself, so a piece
 /// added there is checked on both drivers without editing this test, and a driver that stops calling it fails here.
-/// Composition only: nothing starts and nothing connects.
+/// Composition only: nothing starts and nothing connects. The behavior side of the same guard, the messaging data plane
+/// run on both drivers' coordinators against a database and compared step for step (#3399), is
+/// <see cref="DriverDataPlaneParityTests"/>.
 /// </summary>
 /// <code-under-test>src/Whizbang.Data.Postgres/Notifications/PostgresCoordinationRegistration.cs</code-under-test>
 [Category("Shard3")]
@@ -80,6 +82,58 @@ public class DriverCoordinationParityTests {
       .Because("a positive control: the shared registration holds the elector, the duty loop and the assigner");
     await Assert.That(_missingFrom(_efCore())).IsEmpty().Because("the EF Core driver registers the shared coordination");
     await Assert.That(_missingFrom(_dapper())).IsEmpty().Because("the Dapper driver registers the shared coordination");
+  }
+
+  /// <summary>
+  /// A registration with what its factory builds named too, so two hosted workers registered by factory are told
+  /// apart (a hosted service's wrapper names its worker).
+  /// </summary>
+  private static string _builtSignature(ServiceDescriptor d) {
+    // A keyed registration keeps its type, instance and factory in the keyed members; the plain ones throw for it.
+    var implementation = d.IsKeyedService
+      ? d.KeyedImplementationType?.FullName
+        ?? d.KeyedImplementationInstance?.GetType().FullName
+        ?? d.KeyedImplementationFactory!.GetType().GenericTypeArguments[^1].FullName
+      : d.ImplementationType?.FullName
+        ?? d.ImplementationInstance?.GetType().FullName
+        ?? d.ImplementationFactory!.GetType().GenericTypeArguments[^1].FullName;
+    return $"{d.ServiceType.FullName} [{(d.IsKeyedService ? d.ServiceKey : null)}] <- {implementation} ({d.Lifetime})";
+  }
+
+  /// <summary>
+  /// What the Postgres notifications register over a null default, which the Dapper driver registers itself over its
+  /// own connection string before it registers the notifications. Each is a service the driver still registers; only
+  /// how it is built differs.
+  /// </summary>
+  private static readonly HashSet<Type> _registeredByTheDriverItself = [
+    typeof(Whizbang.Core.MultiStream.IMultiStreamCommandStore),
+  ];
+
+  /// <summary>
+  /// #3399: everything the Postgres notifications register (the temporal engine among it: the schedule worker, manager,
+  /// claimer, occurrence store, due-schedule poll source, occurrence publish gate and saga deadline scheduler), the
+  /// Dapper driver's registration registers too. The pieces are read from the notifications' registration itself, so a
+  /// piece added there is checked on the Dapper driver without editing this test, and a driver that stops registering
+  /// the notifications fails here.
+  /// </summary>
+  [Test]
+  public async Task EveryPieceOfThePostgresNotifications_IsRegisteredByTheDapperDriverAsync() {
+    var pieces = new ServiceCollection().AddWhizbangPostgresNotifications()
+      .Where(d => d.ImplementationInstance is not INullDefault && !_registeredByTheDriverItself.Contains(d.ServiceType))
+      .Select(_builtSignature).ToList();
+    var dapper = _dapper();
+    var remaining = dapper.Select(_builtSignature).ToList();
+    var missing = pieces.Where(piece => !remaining.Remove(piece)).ToList();
+
+    await Assert.That(pieces).Contains(
+        $"{typeof(IHostedService).FullName} [] <- {typeof(StartupStageGatedService<Whizbang.Core.Temporal.ScheduleWorker>).FullName} (Singleton)")
+      .Because("a positive control: the notifications host the schedule worker");
+    await Assert.That(pieces).Contains(
+        $"{typeof(Whizbang.Core.Temporal.IScheduleManager).FullName} [] <- {typeof(PgScheduleManager).FullName} (Singleton)")
+      .Because("a positive control: the notifications register the schedule manager");
+    await Assert.That(missing).IsEmpty().Because("the Dapper driver registers the Postgres notifications, as the EF Core driver does");
+    await Assert.That(dapper.Select(d => d.ServiceType)).Contains(typeof(Whizbang.Core.MultiStream.IMultiStreamCommandStore))
+      .Because("what the driver registers itself is still registered");
   }
 
   [Test]

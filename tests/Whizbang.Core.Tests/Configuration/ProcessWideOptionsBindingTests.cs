@@ -187,6 +187,25 @@ public sealed class ProcessWideOptionsBindingTests {
   }
 
   [Test]
+  public async Task BuiltInReceptorOptions_EveryKeyBindsAsync() {
+    await using var provider = _workers(new() {
+      ["Whizbang:BuiltInReceptors:OffloadedBodyKeyRewrapMaxDuration"] = "2.00:00:00",
+      ["Whizbang:BuiltInReceptors:ScheduledIntegritySweepMaxDuration"] = "08:00:00",
+      ["Whizbang:BuiltInReceptors:ScheduledPrefixTruncateMaxDuration"] = "00:30:00",
+      ["Whizbang:BuiltInReceptors:PerspectiveRebuildMaxDuration"] = "3.00:00:00",
+    });
+
+    var options = provider.GetRequiredService<IOptions<BuiltInReceptorOptions>>().Value;
+
+    await Assert.That(options.OffloadedBodyKeyRewrapMaxDuration).IsEqualTo(TimeSpan.FromDays(2));
+    await Assert.That(options.ScheduledIntegritySweepMaxDuration).IsEqualTo(TimeSpan.FromHours(8));
+    await Assert.That(options.ScheduledPrefixTruncateMaxDuration).IsEqualTo(TimeSpan.FromMinutes(30));
+    await Assert.That(options.PerspectiveRebuildMaxDuration).IsEqualTo(TimeSpan.FromDays(3));
+    await Assert.That(BuiltInReceptorOptions.From(provider)).IsSameReferenceAs(options)
+      .Because("a built-in receptor's registrar reads the bound options, so a configured maximum is the one it declares");
+  }
+
+  [Test]
   public async Task ThrottleRetryOptions_EveryKeyBindsAsync() {
     await using var provider = _workers(new() {
       ["Whizbang:ThrottleRetry:MaxAttempts"] = "9",

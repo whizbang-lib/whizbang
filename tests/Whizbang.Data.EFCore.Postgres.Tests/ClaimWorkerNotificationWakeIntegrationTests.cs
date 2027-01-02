@@ -49,7 +49,6 @@ public class ClaimWorkerNotificationWakeIntegrationTests : EFCoreTestBase {
         }
       }
       return Task.FromResult(new WorkBatch {
-        OutboxWork = [],
         InboxWork = [],
         PerspectiveWork = []
       });
@@ -122,7 +121,7 @@ public class ClaimWorkerNotificationWakeIntegrationTests : EFCoreTestBase {
         PollingMaxIntervalMilliseconds = 60_000
       }),
       logger: NullLogger<ClaimWorker>.Instance,
-      outboxChannel: new WorkChannelWriter(),
+      newWorkSignal: new NewWorkSignal(),
       inboxChannel: new InboxChannelWriter(),
       perspectiveChannel: new PerspectiveChannelWriter(),
       perspectiveDrainChannel: new PerspectiveDrainChannel(),
@@ -130,7 +129,8 @@ public class ClaimWorkerNotificationWakeIntegrationTests : EFCoreTestBase {
       inboxDrainChannel: new InboxDrainChannel(),
       signalingGate: NullNotifySignalingGate.Instance,
       pinnedPool: NoOpPinnedConnectionPool.Instance,
-      signalBus: NullSignalBus.Instance);
+      signalBus: NullSignalBus.Instance,
+      publishStrategy: TransportPresentPublishStrategy.Instance);
 
     using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(30));
     await ((IHostedService)sharedConn).StartAsync(cts.Token);
@@ -272,7 +272,7 @@ public class ClaimWorkerNotificationWakeIntegrationTests : EFCoreTestBase {
         PollingMaxIntervalMilliseconds = 60_000
       }),
       logger: NullLogger<ClaimWorker>.Instance,
-      outboxChannel: new WorkChannelWriter(),
+      newWorkSignal: new NewWorkSignal(),
       inboxChannel: new InboxChannelWriter(),
       perspectiveChannel: new PerspectiveChannelWriter(),
       perspectiveDrainChannel: new PerspectiveDrainChannel(),
@@ -280,7 +280,8 @@ public class ClaimWorkerNotificationWakeIntegrationTests : EFCoreTestBase {
       inboxDrainChannel: new InboxDrainChannel(),
       signalingGate: NullNotifySignalingGate.Instance,
       pinnedPool: NoOpPinnedConnectionPool.Instance,
-      signalBus: NullSignalBus.Instance);
+      signalBus: NullSignalBus.Instance,
+      publishStrategy: TransportPresentPublishStrategy.Instance);
 
     using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(30));
     await ((IHostedService)sharedConn).StartAsync(cts.Token);

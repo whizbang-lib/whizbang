@@ -114,7 +114,6 @@ operations/infrastructure/partitioning | no page
 operations/observability/logging#startup | no page
 operations/observability/receptor-logging | no page
 operations/workers/claim-worker | no page
-operations/workers/publisher-worker | no page
 operations/workers/stuck-rows | no page
 perspectives/physical-fields | no page
 perspectives/polymorphic-discriminator | no page

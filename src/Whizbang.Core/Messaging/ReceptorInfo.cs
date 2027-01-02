@@ -73,11 +73,13 @@ namespace Whizbang.Core.Messaging;
 /// with <see cref="RunOnRepairAttribute"/>. Default false: a repaired event never runs the receptor (#2273).
 /// </param>
 /// <docs>fundamentals/receptors/lifecycle-receptors</docs>
+/// <docs>fundamentals/receptors/long-running-receptors</docs>
 /// <docs>fundamentals/security/security#receptor-permission-gate</docs>
 /// <docs>resilience/stream-integrity#repaired-events-and-receptors</docs>
 /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/ReceptorInvokerTests.cs</tests>
 /// <tests>tests/Whizbang.Core.Unit.Dispatcher.Tests/Messaging/ReceptorInvokerInterceptorTests.cs</tests>
 /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/ReceptorInvokerRepairTests.cs</tests>
+/// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/ReceptorInvokerLongRunningTests.cs</tests>
 public sealed record ReceptorInfo(
     Type MessageType,
     string ReceptorId,
@@ -91,7 +93,16 @@ public sealed record ReceptorInfo(
     Dispatch.DispatchModes? DefaultRouting = null,
     Type? ReceptorType = null,
     bool RunOnRepair = false
-);
+) {
+  /// <summary>
+  /// The receptor's long-running declaration (<see cref="LongRunningAttribute"/>, or what a runtime registration
+  /// stated), null when it declares none. An inbox dispatch whose inline stage runs a declared receptor keeps its row
+  /// leased for the declaration's maximum instead of the default renewal cap (#3427).
+  /// </summary>
+  /// <docs>fundamentals/receptors/long-running-receptors</docs>
+  /// <tests>tests/Whizbang.Core.Unit.Messaging.Tests/Messaging/ReceptorInvokerLongRunningTests.cs</tests>
+  public LongRunningDeclaration? LongRunning { get; init; }
+}
 
 /// <summary>
 /// Contains the extracted data from an <see cref="AwaitPerspectiveSyncAttribute"/> on a receptor.

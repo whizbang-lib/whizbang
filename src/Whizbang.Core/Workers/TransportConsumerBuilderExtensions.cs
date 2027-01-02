@@ -390,7 +390,7 @@ public static class TransportConsumerBuilderExtensions {
           sp.GetRequiredService<Microsoft.Extensions.Logging.ILogger<TransportConsumerWorker>>(),
           sp.GetRequiredService<IServiceInstanceProvider>(),
           sp.GetRequiredService<IOptions<RoutingOptions>>(),
-          sp.GetRequiredService<IWorkChannelWriter>(),
+          sp.GetRequiredService<INewWorkSignal>(),
           sp.GetRequiredService<IOptions<ClaimWorkerOptions>>(),
           sp.GetRequiredService<IReceptorRegistryQuery>(),
           sp.GetRequiredService<IReceptorRegistry>(),

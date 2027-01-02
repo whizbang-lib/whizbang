@@ -12,6 +12,7 @@ using Whizbang.Core.Notifications;
 using Whizbang.Core.Observability;
 using Whizbang.Core.RunControl;
 using Whizbang.Core.Signals;
+using Whizbang.Core.Tests.Workers;
 using Whizbang.Core.Workers;
 
 namespace Whizbang.Core.Component.Tests;
@@ -60,7 +61,6 @@ public class ClaimWorkerLifecyclePhaseTests {
     public Task<WorkBatch> ClaimWorkAsync(ClaimWorkRequest request, CancellationToken cancellationToken = default) {
       var first = _firstClaim.TrySetResult(request);
       return Task.FromResult(new WorkBatch {
-        OutboxWork = [],
         InboxWork = [],
         PerspectiveWork = [],
         InstanceRegistrationStale = first && firstClaimStale
@@ -107,7 +107,7 @@ public class ClaimWorkerLifecyclePhaseTests {
       notificationListener: new NoOpWorkNotificationListener(),
       options: Options.Create(new ClaimWorkerOptions { PollingIntervalMilliseconds = 10, PollingMaxIntervalMilliseconds = 50 }),
       logger: NullLogger<ClaimWorker>.Instance,
-      outboxChannel: new WorkChannelWriter(),
+      newWorkSignal: new NewWorkSignal(),
       inboxChannel: new InboxChannelWriter(),
       perspectiveChannel: new PerspectiveChannelWriter(),
       perspectiveDrainChannel: new PerspectiveDrainChannel(),
@@ -115,7 +115,8 @@ public class ClaimWorkerLifecyclePhaseTests {
       inboxDrainChannel: new InboxDrainChannel(),
       signalingGate: NullNotifySignalingGate.Instance,
       pinnedPool: NoOpPinnedConnectionPool.Instance,
-      signalBus: NullSignalBus.Instance);
+      signalBus: NullSignalBus.Instance,
+      publishStrategy: TransportPresentPublishStrategy.Instance);
   }
 
   private static async Task<T> _runUntilAsync<T>(

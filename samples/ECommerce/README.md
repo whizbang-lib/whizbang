@@ -107,7 +107,7 @@ The **Backend for Frontend (BFF)** pattern provides a dedicated API layer optimi
 
 #### Outbox Pattern
 - Events are first stored in PostgreSQL outbox table
-- `OutboxPublisherWorker` reliably publishes events to Azure Service Bus
+- `OutboxDrainWorker` reliably publishes events to Azure Service Bus
 - Guarantees at-least-once delivery across service boundaries
 
 #### Inbox Pattern
@@ -462,7 +462,7 @@ Each service has its own database for:
 
 1. Verify Azure Service Bus connection string
 2. Check outbox tables for pending messages
-3. Review OutboxPublisherWorker logs
+3. Review OutboxDrainWorker logs
 4. Confirm ServiceBusConsumerWorker is running
 
 ### Database Connection Errors

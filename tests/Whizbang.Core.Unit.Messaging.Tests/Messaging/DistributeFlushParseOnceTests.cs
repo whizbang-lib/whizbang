@@ -161,7 +161,7 @@ public class DistributeFlushParseOnceTests {
       Logger: NullLogger.Instance,
       TracingOptions: null,
       LifecycleMetrics: null,
-      WorkChannelWriter: null,
+      NewWorkSignal: null,
       PendingAuditMessages: null,
       DetachedWork: detached), default);
     await detached.DrainAsync(CancellationToken.None);

@@ -62,8 +62,11 @@ public sealed class SagaWatchdogTickRouterRegistrar(
     // A run's abandon deadline is received the same way, for the same reasons: it is scheduled by the service that
     // receives it.
     registry.Register(new SagaAbandonDeadlineRouter(scopeFactory), LifecycleStage.PreInboxInline);
-    // A closed run's reclaim trigger too (#2695): it is scheduled by the service that receives it.
-    registry.Register(new SagaReclaimRouter(scopeFactory), LifecycleStage.PreInboxInline);
+    // A closed run's reclaim trigger too (#2695): it is scheduled by the service that receives it. #3427: one delivery
+    // removes every item stream of the run, so the router states its own maximum, from the saga options the host serves
+    // (the defaults for a host that serves none).
+    var reclaimMaximum = (services.GetService<SagaOptions>() ?? new SagaOptions()).ClosedRunReclaimMaxDuration;
+    registry.Register(new SagaReclaimRouter(scopeFactory), LifecycleStage.PreInboxInline, LongRunningDeclaration.Inline(reclaimMaximum));
     // A cancel sent by another service is received at the same stage, so a refusal is captured with the row's
     // completion and the sender is told.
     registry.Register(

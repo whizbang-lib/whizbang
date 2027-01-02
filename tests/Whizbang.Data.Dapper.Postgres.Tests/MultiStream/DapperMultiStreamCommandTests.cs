@@ -51,8 +51,8 @@ public class DapperMultiStreamCommandTests : PostgresTestBase {
     await Assert.That(provider.GetRequiredService<IMultiStreamCommandStore>()).IsTypeOf<PgMultiStreamCommandStore>()
       .Because("without a store the intake refuses every multi-stream command");
     await Assert.That(services.Count(d => d.ServiceType == typeof(MultiStreamCommandWorker))).IsEqualTo(1);
-    await Assert.That(services.Any(d => d.ImplementationType == typeof(MultiStreamCommandSubscriber))).IsFalse()
-      .Because("Dapper has no shared notification connection, so its worker polls");
+    await Assert.That(services.Count(d => d.ImplementationType == typeof(MultiStreamCommandSubscriber))).IsEqualTo(1)
+      .Because("the Dapper driver registers the Postgres notifications (#3399), so its worker is woken by new-run notices as well as its poll");
     await Assert.That(provider.GetRequiredService<IPartitionAssignmentSource>()).IsSameReferenceAs(provider.GetRequiredService<PartitionAssignmentCache>())
       .Because("the Dapper driver runs the elected assigner (#2559), so a run's streams are claimed under its published map");
     await Assert.That(provider.GetRequiredService<MultiStreamCommandWorker>()).IsNotNull()

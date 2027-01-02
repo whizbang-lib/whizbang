@@ -102,7 +102,6 @@ public class OutstandingBudgetChurnFeedbackTests {
       }
       return Task.FromResult(new WorkBatch {
         Outstanding = BatchOutstanding,
-        OutboxWork = [],
         InboxWork = inbox,
         PerspectiveWork = []
       });
@@ -154,7 +153,7 @@ public class OutstandingBudgetChurnFeedbackTests {
         MaxOutstandingInboxRows = BUDGET_CEILING,
       }),
       logger: NullLogger<ClaimWorker>.Instance,
-      outboxChannel: new WorkChannelWriter(),
+      newWorkSignal: new NewWorkSignal(),
       inboxChannel: new InboxChannelWriter(),
       perspectiveChannel: new PerspectiveChannelWriter(),
       perspectiveDrainChannel: new PerspectiveDrainChannel(),
@@ -163,6 +162,7 @@ public class OutstandingBudgetChurnFeedbackTests {
       signalingGate: NullNotifySignalingGate.Instance,
       pinnedPool: NoOpPinnedConnectionPool.Instance,
       signalBus: NullSignalBus.Instance,
+      publishStrategy: TransportPresentPublishStrategy.Instance,
       completionMeter: meter);
   }
 
@@ -249,7 +249,7 @@ public class OutstandingBudgetChurnFeedbackTests {
         AdaptiveOutstandingBudget = false,
       }),
       logger: NullLogger<ClaimWorker>.Instance,
-      outboxChannel: new WorkChannelWriter(),
+      newWorkSignal: new NewWorkSignal(),
       inboxChannel: new InboxChannelWriter(),
       perspectiveChannel: new PerspectiveChannelWriter(),
       perspectiveDrainChannel: new PerspectiveDrainChannel(),
@@ -258,6 +258,7 @@ public class OutstandingBudgetChurnFeedbackTests {
       signalingGate: NullNotifySignalingGate.Instance,
       pinnedPool: NoOpPinnedConnectionPool.Instance,
       signalBus: NullSignalBus.Instance,
+      publishStrategy: TransportPresentPublishStrategy.Instance,
       completionMeter: new WorkCompletionMeter());
 
     using var cts = new CancellationTokenSource();

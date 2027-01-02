@@ -59,9 +59,12 @@ internal sealed class RebuildCommandReceptorRegistrar(IServiceProvider services)
     var receptor = new RebuildPerspectiveCommandReceptor(services.GetRequiredService<PerspectiveRebuildRequestHandler>());
     // LocalImmediateInline: the sender's own copy, run by local dispatch. PreOutboxInline: an
     // outbox row nothing dispatched locally. PostInboxInline: every other service's copy.
-    registry.Register<RebuildPerspectiveCommand>(receptor, LifecycleStage.LocalImmediateInline);
-    registry.Register<RebuildPerspectiveCommand>(receptor, LifecycleStage.PreOutboxInline);
-    registry.Register<RebuildPerspectiveCommand>(receptor, LifecycleStage.PostInboxInline);
+    // #3427: with no queue and no multi-stream store the rebuild runs here, over the whole store, so it states its own maximum
+    var longRunning = BuiltInReceptorOptions.Declare(
+      BuiltInReceptorOptions.From(services).PerspectiveRebuildMaxDuration, nameof(BuiltInReceptorOptions.PerspectiveRebuildMaxDuration));
+    registry.Register<RebuildPerspectiveCommand>(receptor, LifecycleStage.LocalImmediateInline, longRunning);
+    registry.Register<RebuildPerspectiveCommand>(receptor, LifecycleStage.PreOutboxInline, longRunning);
+    registry.Register<RebuildPerspectiveCommand>(receptor, LifecycleStage.PostInboxInline, longRunning);
     return Task.CompletedTask;
   }
 

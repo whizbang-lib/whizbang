@@ -11,7 +11,6 @@ src/Whizbang.Core/Transports/DispatcherTransportBridge.cs : foreach loop awaits 
 src/Whizbang.Core/Workers/IntegrityAuditWorker.cs : foreach loop awaits PublishAsync
 src/Whizbang.Core/Workers/IntegrityAuditWorker.cs : foreach loop awaits SendAsync
 src/Whizbang.Core/Workers/IntegrityCheckpointWorker.cs : foreach loop awaits PublishAsync
-src/Whizbang.Core/Workers/OutboxPublishWorker.cs : foreach loop awaits PublishAsync
 src/Whizbang.Core/Workers/PerspectiveWorker.cs : foreach loop awaits DispatchAsync
 src/Whizbang.Core/Workers/TransportPublishStrategy.cs : while loop awaits PublishAsync
 src/Whizbang.Data.Dapper.Postgres/Collective/DapperCollectiveEventApplier.cs : while loop awaits ExecuteAsync

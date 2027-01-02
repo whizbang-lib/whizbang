@@ -874,7 +874,6 @@ public class RewindScenarioTests {
       streamLockOptions: Options.Create(new PerspectiveStreamLockOptions()),
       streamAffinityOptions: Options.Create(new PerspectiveStreamAffinityOptions()),
       processedEventCacheObserver: NullProcessedEventCacheObserver.Instance,
-      workChannelWriter: new WorkChannelWriter(),
       rewindOptions: Options.Create(new PerspectiveRewindOptions()),
       perspectiveChannelWriter: harness.ChannelWriter,
       perspectiveCompletionChannel: harness.CompletionCapture,
@@ -947,11 +946,11 @@ public class RewindScenarioTests {
         // rewind trigger envelope, so the new events never fired their handlers at all. Gating on
         // the completion makes the phase boundary the thing the test says it is.
         if (_inFlight || _nextWorkIdx >= WorkPerCycle.Count) {
-          return Task.FromResult(new WorkBatch { OutboxWork = [], InboxWork = [], PerspectiveWork = [] });
+          return Task.FromResult(new WorkBatch { InboxWork = [], PerspectiveWork = [] });
         }
         var work = new List<PerspectiveWork>(WorkPerCycle[_nextWorkIdx++]);
         _inFlight = true;
-        return Task.FromResult(new WorkBatch { OutboxWork = [], InboxWork = [], PerspectiveWork = work });
+        return Task.FromResult(new WorkBatch { InboxWork = [], PerspectiveWork = work });
       }
     }
 
@@ -1307,7 +1306,7 @@ public class RewindScenarioTests {
         // them, still 30 events with 8 of them out of order, so this is still a burst — it is just
         // no longer paced by a wall clock the test does not control.
         if (_inFlight) {
-          return Task.FromResult(new WorkBatch { OutboxWork = [], InboxWork = [], PerspectiveWork = [] });
+          return Task.FromResult(new WorkBatch { InboxWork = [], PerspectiveWork = [] });
         }
 
         // Safety net for a completion that did not clear the flag (a non-Completed status): keep
@@ -1315,7 +1314,6 @@ public class RewindScenarioTests {
         if (_cursor.Status.HasFlag(PerspectiveProcessingStatus.RewindRequired)) {
           _inFlight = true;
           return Task.FromResult(new WorkBatch {
-            OutboxWork = [],
             InboxWork = [],
             PerspectiveWork = [_makeWork()]
           });
@@ -1325,7 +1323,7 @@ public class RewindScenarioTests {
           if (_arrived.Count == _eventIds.Length) {
             _allProcessed.TrySetResult();
           }
-          return Task.FromResult(new WorkBatch { OutboxWork = [], InboxWork = [], PerspectiveWork = [] });
+          return Task.FromResult(new WorkBatch { InboxWork = [], PerspectiveWork = [] });
         }
 
         var idx = _deliveryOrder[_nextArrivalIdx++];
@@ -1342,7 +1340,6 @@ public class RewindScenarioTests {
 
         _inFlight = true;
         return Task.FromResult(new WorkBatch {
-          OutboxWork = [],
           InboxWork = [],
           PerspectiveWork = [_makeWork()]
         });
@@ -1473,10 +1470,9 @@ public class RewindScenarioTests {
 
     public Task<WorkBatch> ClaimWorkAsync(ClaimWorkRequest request, CancellationToken cancellationToken = default) {
       if (_currentLateIdx >= _lateIndices.Length) {
-        return Task.FromResult(new WorkBatch { OutboxWork = [], InboxWork = [], PerspectiveWork = [] });
+        return Task.FromResult(new WorkBatch { InboxWork = [], PerspectiveWork = [] });
       }
       return Task.FromResult(new WorkBatch {
-        OutboxWork = [],
         InboxWork = [],
         PerspectiveWork = [new PerspectiveWork {
           WorkId = Guid.CreateVersion7(),

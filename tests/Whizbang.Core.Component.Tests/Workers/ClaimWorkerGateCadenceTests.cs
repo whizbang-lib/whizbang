@@ -89,7 +89,6 @@ public class ClaimWorkerGateCadenceTests {
         _nextCall = null;
       }
       return Task.FromResult(new WorkBatch {
-        OutboxWork = [],
         InboxWork = [],
         PerspectiveWork = [],
       });
@@ -145,7 +144,7 @@ public class ClaimWorkerGateCadenceTests {
         NotifyHealthyPollingIntervalMilliseconds = null,
       }),
       logger: NullLogger<ClaimWorker>.Instance,
-      outboxChannel: new WorkChannelWriter(),
+      newWorkSignal: new NewWorkSignal(),
       inboxChannel: new InboxChannelWriter(),
       perspectiveChannel: new PerspectiveChannelWriter(),
       perspectiveDrainChannel: new PerspectiveDrainChannel(),
@@ -153,7 +152,8 @@ public class ClaimWorkerGateCadenceTests {
       inboxDrainChannel: new InboxDrainChannel(),
       signalingGate: gate,
       pinnedPool: NoOpPinnedConnectionPool.Instance,
-      signalBus: NullSignalBus.Instance);
+      signalBus: NullSignalBus.Instance,
+      publishStrategy: TransportPresentPublishStrategy.Instance);
     return (worker, coord, gate);
   }
 
@@ -318,7 +318,7 @@ public class ClaimWorkerGateCadenceTests {
         PollingMaxIntervalMilliseconds = 2_000,
       }),
       logger: NullLogger<ClaimWorker>.Instance,
-      outboxChannel: new WorkChannelWriter(),
+      newWorkSignal: new NewWorkSignal(),
       inboxChannel: new InboxChannelWriter(),
       perspectiveChannel: new PerspectiveChannelWriter(),
       perspectiveDrainChannel: new PerspectiveDrainChannel(),
@@ -326,7 +326,8 @@ public class ClaimWorkerGateCadenceTests {
       inboxDrainChannel: new InboxDrainChannel(),
       signalingGate: NullNotifySignalingGate.Instance,
       pinnedPool: NoOpPinnedConnectionPool.Instance,
-      signalBus: NullSignalBus.Instance);
+      signalBus: NullSignalBus.Instance,
+      publishStrategy: TransportPresentPublishStrategy.Instance);
     // No signalingGate.
 
     using var cts = new CancellationTokenSource();
@@ -366,7 +367,7 @@ public class ClaimWorkerGateCadenceTests {
         NotifyHealthyPollingIntervalMilliseconds = 400,  // 8× the tight base
       }),
       logger: NullLogger<ClaimWorker>.Instance,
-      outboxChannel: new WorkChannelWriter(),
+      newWorkSignal: new NewWorkSignal(),
       inboxChannel: new InboxChannelWriter(),
       perspectiveChannel: new PerspectiveChannelWriter(),
       perspectiveDrainChannel: new PerspectiveDrainChannel(),
@@ -374,7 +375,8 @@ public class ClaimWorkerGateCadenceTests {
       inboxDrainChannel: new InboxDrainChannel(),
       signalingGate: gate,
       pinnedPool: NoOpPinnedConnectionPool.Instance,
-      signalBus: NullSignalBus.Instance);
+      signalBus: NullSignalBus.Instance,
+      publishStrategy: TransportPresentPublishStrategy.Instance);
 
     using var cts = new CancellationTokenSource();
     await worker.StartAsync(cts.Token);
@@ -413,7 +415,7 @@ public class ClaimWorkerGateCadenceTests {
         NotifyHealthyPollingIntervalMilliseconds = 1_000,  // would be 10× if respected
       }),
       logger: NullLogger<ClaimWorker>.Instance,
-      outboxChannel: new WorkChannelWriter(),
+      newWorkSignal: new NewWorkSignal(),
       inboxChannel: new InboxChannelWriter(),
       perspectiveChannel: new PerspectiveChannelWriter(),
       perspectiveDrainChannel: new PerspectiveDrainChannel(),
@@ -421,7 +423,8 @@ public class ClaimWorkerGateCadenceTests {
       inboxDrainChannel: new InboxDrainChannel(),
       signalingGate: gate,
       pinnedPool: NoOpPinnedConnectionPool.Instance,
-      signalBus: NullSignalBus.Instance);
+      signalBus: NullSignalBus.Instance,
+      publishStrategy: TransportPresentPublishStrategy.Instance);
 
     using var cts = new CancellationTokenSource();
     await worker.StartAsync(cts.Token);
@@ -493,7 +496,7 @@ public class ClaimWorkerGateCadenceTests {
         NotifyHealthyPollingIntervalMilliseconds = null,
       }),
       logger: NullLogger<ClaimWorker>.Instance,
-      outboxChannel: new WorkChannelWriter(),
+      newWorkSignal: new NewWorkSignal(),
       inboxChannel: new InboxChannelWriter(),
       perspectiveChannel: new PerspectiveChannelWriter(),
       perspectiveDrainChannel: new PerspectiveDrainChannel(),
@@ -501,7 +504,8 @@ public class ClaimWorkerGateCadenceTests {
       inboxDrainChannel: new InboxDrainChannel(),
       signalingGate: gate,
       pinnedPool: NoOpPinnedConnectionPool.Instance,
-      signalBus: NullSignalBus.Instance);
+      signalBus: NullSignalBus.Instance,
+      publishStrategy: TransportPresentPublishStrategy.Instance);
 
     using var cts = new CancellationTokenSource();
     await worker.StartAsync(cts.Token);
@@ -549,7 +553,7 @@ public class ClaimWorkerGateCadenceTests {
         NotifyHealthyPollingIntervalMilliseconds = null,
       }),
       logger: NullLogger<ClaimWorker>.Instance,
-      outboxChannel: new WorkChannelWriter(),
+      newWorkSignal: new NewWorkSignal(),
       inboxChannel: new InboxChannelWriter(),
       perspectiveChannel: new PerspectiveChannelWriter(),
       perspectiveDrainChannel: new PerspectiveDrainChannel(),
@@ -557,7 +561,8 @@ public class ClaimWorkerGateCadenceTests {
       inboxDrainChannel: new InboxDrainChannel(),
       signalingGate: gate,
       pinnedPool: NoOpPinnedConnectionPool.Instance,
-      signalBus: NullSignalBus.Instance);
+      signalBus: NullSignalBus.Instance,
+      publishStrategy: TransportPresentPublishStrategy.Instance);
 
     using var cts = new CancellationTokenSource();
     await worker.StartAsync(cts.Token);

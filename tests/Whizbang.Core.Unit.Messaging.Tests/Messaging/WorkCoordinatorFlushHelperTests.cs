@@ -37,7 +37,6 @@ public class WorkCoordinatorFlushHelperTests {
 
     await Assert.That(coordinator.StoreOutboxCallCount).IsEqualTo(0);
     await Assert.That(coordinator.StoreInboxCallCount).IsEqualTo(0);
-    await Assert.That(batch.OutboxWork.Count).IsEqualTo(0);
     await Assert.That(batch.InboxWork.Count).IsEqualTo(0);
   }
 
@@ -130,10 +129,10 @@ public class WorkCoordinatorFlushHelperTests {
   [Test]
   public async Task OutboxMessages_SignalsNewWorkAvailableAsync() {
     var coordinator = new CapturingWorkCoordinator();
-    var writer = new CountingWorkChannelWriter();
+    var writer = new CountingNewWorkSignal();
 
     await WorkCoordinatorFlushHelper.ExecuteFlushAsync(
-      _ctx(coordinator: coordinator, outboxMessages: [_outbox()], workChannelWriter: writer),
+      _ctx(coordinator: coordinator, outboxMessages: [_outbox()], newWorkSignal: writer),
       default);
 
     await Assert.That(writer.SignalCount).IsEqualTo(1)
@@ -143,14 +142,14 @@ public class WorkCoordinatorFlushHelperTests {
   [Test]
   public async Task NoOutboxMessages_DoesNotSignalAsync() {
     var coordinator = new CapturingWorkCoordinator();
-    var writer = new CountingWorkChannelWriter();
+    var writer = new CountingNewWorkSignal();
 
     await WorkCoordinatorFlushHelper.ExecuteFlushAsync(
       _ctx(
         coordinator: coordinator,
         outboxMessages: [],
         outboxCompletions: [_completion()],
-        workChannelWriter: writer),
+        newWorkSignal: writer),
       default);
 
     await Assert.That(writer.SignalCount).IsEqualTo(0)
@@ -277,7 +276,6 @@ public class WorkCoordinatorFlushHelperTests {
     // fall through onto the coordinator's store path, which would insert them as fresh work rows.
     await Assert.That(coordinator.StoreOutboxCallCount).IsEqualTo(0);
     await Assert.That(coordinator.StoreInboxCallCount).IsEqualTo(0);
-    await Assert.That(batch.OutboxWork.Count).IsEqualTo(0);
     await Assert.That(batch.InboxWork.Count).IsEqualTo(0);
   }
 
@@ -372,7 +370,7 @@ public class WorkCoordinatorFlushHelperTests {
     var coordinator = new CapturingWorkCoordinator();
     var completionChannel = new CountingOutboxCompletionChannel();
     var failureChannel = new CountingFailureChannel();
-    var workWriter = new CountingWorkChannelWriter();
+    var workWriter = new CountingNewWorkSignal();
     var inboxWriter = new CountingInboxChannelWriter();
 
     var services = new ServiceCollection();
@@ -392,7 +390,7 @@ public class WorkCoordinatorFlushHelperTests {
         outboxCompletions: [_completion(), _completion()],
         outboxFailures: [_failure()],
         inboxFailures: [_failure(), _failure(), _failure()],
-        workChannelWriter: workWriter),
+        newWorkSignal: workWriter),
       default);
 
     await Assert.That(coordinator.StoreOutboxCallCount).IsEqualTo(1);
@@ -444,7 +442,7 @@ public class WorkCoordinatorFlushHelperTests {
     MessageCompletion[]? inboxCompletions = null,
     MessageFailure[]? outboxFailures = null,
     MessageFailure[]? inboxFailures = null,
-    IWorkChannelWriter? workChannelWriter = null,
+    INewWorkSignal? newWorkSignal = null,
     OutboxMessage[]? pendingAudit = null,
     bool skipLifecycle = true,
     WorkCoordinatorMetrics? metrics = null,
@@ -465,7 +463,7 @@ public class WorkCoordinatorFlushHelperTests {
     Logger: null,
     TracingOptions: null,
     LifecycleMetrics: null,
-    WorkChannelWriter: workChannelWriter,
+    NewWorkSignal: newWorkSignal,
     PendingAuditMessages: pendingAudit,
     SkipLifecycle: skipLifecycle,
     Metrics: metrics,
@@ -610,20 +608,10 @@ public class WorkCoordinatorFlushHelperTests {
     }
   }
 
-  private sealed class CountingWorkChannelWriter : IWorkChannelWriter {
+  private sealed class CountingNewWorkSignal : INewWorkSignal {
     public int SignalCount;
-    public ChannelReader<OutboxWork> Reader => throw new NotSupportedException();
-    public ValueTask WriteAsync(OutboxWork work, CancellationToken ct = default) => ValueTask.CompletedTask;
-    public bool TryWrite(OutboxWork work) => true;
-    public void Complete() { }
-    public bool IsInFlight(Guid messageId) => false;
-    public void RemoveInFlight(Guid messageId) { }
-    public void ClearInFlight() { }
-    public bool ShouldRenewLease(Guid messageId) => false;
     public event Action? OnNewWorkAvailable;
     public void SignalNewWorkAvailable() { Interlocked.Increment(ref SignalCount); OnNewWorkAvailable?.Invoke(); }
-    public event Action? OnNewPerspectiveWorkAvailable;
-    public void SignalNewPerspectiveWorkAvailable() => OnNewPerspectiveWorkAvailable?.Invoke();
   }
 
   private sealed class CountingInboxChannelWriter : IInboxChannelWriter {

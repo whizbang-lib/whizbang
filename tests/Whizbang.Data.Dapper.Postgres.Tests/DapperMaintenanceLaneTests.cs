@@ -187,6 +187,32 @@ public class DapperMaintenanceLaneTests : PostgresTestBase {
   }
 
   [Test]
+  public async Task ANotificationPlanWithNoLaneOfItsOwn_OpensACloneOfTheSlot_InsideAMaintenanceScopeAsync(CancellationToken cancellationToken) {
+    // #2940: a plan that holds only a connection string (a host that registered the coordination without the
+    // connection lanes) must not take a pooled session while the flow already holds a lane slot.
+    const string planName = "lane-guard-plan-own";
+    await using var provider = _host(Guid.CreateVersion7());
+    var plan = NotificationConnectionPlan.Create(null, new NotificationConnectionStringResolver.Resolution(
+      new NpgsqlConnectionStringBuilder(ConnectionString) { ApplicationName = planName }.ConnectionString,
+      NotificationConnectionStringResolver.ResolutionSource.DirectKey));
+
+    string? insideName;
+    string? slotName;
+    await using (var heavy = await MaintenanceLaneScope.CreateAsync(provider.GetRequiredService<IServiceScopeFactory>(), MaintenanceLaneSlot.Heavy, cancellationToken)) {
+      var slot = (NpgsqlConnection)heavy.ServiceProvider.GetRequiredService<MaintenanceLaneConnection>().Connection!;
+      slotName = new NpgsqlConnectionStringBuilder(slot.ConnectionString).ApplicationName;
+      await using var inside = await plan.OpenAsync(cancellationToken);
+      insideName = new NpgsqlConnectionStringBuilder(inside.ConnectionString).ApplicationName;
+    }
+    await using var outside = await plan.OpenAsync(cancellationToken);
+    var outsideName = new NpgsqlConnectionStringBuilder(outside.ConnectionString).ApplicationName;
+
+    await Assert.That(slotName).IsNotEqualTo(planName).Because("precondition: the slot is named apart from the plan's own string");
+    await Assert.That(insideName).IsEqualTo(slotName).Because("inside the scope the plan opens a clone of the slot's connection");
+    await Assert.That(outsideName).IsEqualTo(planName).Because("outside a scope the plan opens on its own connection string");
+  }
+
+  [Test]
   public async Task ANamedConnection_ThatIsNotConfigured_IsRefusedAsync() {
     var configuration = new ConfigurationBuilder().Build();
     var services = new ServiceCollection();

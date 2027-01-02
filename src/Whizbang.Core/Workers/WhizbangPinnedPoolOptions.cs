@@ -108,7 +108,7 @@ public sealed class WhizbangPinnedPoolOptions {
   /// </summary>
   /// <remarks>
   /// Set to <c>false</c> to restrict pinning to tier-1 (<c>ClaimWorker</c>,
-  /// <c>OutboxPublishWorker</c>, <c>HeartbeatWorker</c>, <c>LeaseRenewalWorker</c>)
+  /// <c>HeartbeatWorker</c>, <c>LeaseRenewalWorker</c>)
   /// when the pool size is tight and flush workers can tolerate pgbouncer
   /// overhead.
   /// </remarks>

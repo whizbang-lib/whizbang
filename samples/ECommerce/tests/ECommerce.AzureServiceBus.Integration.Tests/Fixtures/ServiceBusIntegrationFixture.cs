@@ -504,7 +504,7 @@ public sealed class ServiceBusIntegrationFixture : IAsyncDisposable {
     builder.Services.AddScoped<IProductLens, ProductLens>();
     builder.Services.AddScoped<IInventoryLens, InventoryLens>();
 
-    // Register IMessagePublishStrategy for OutboxDrainWorker and OutboxPublishWorker
+    // Register IMessagePublishStrategy for OutboxDrainWorker
     builder.Services.AddSingleton<IMessagePublishStrategy>(sp =>
       new TransportPublishStrategy(
         transport: sp.GetRequiredService<ITransport>(),
@@ -517,8 +517,8 @@ public sealed class ServiceBusIntegrationFixture : IAsyncDisposable {
     // Inbox subscription would be configured here if testing command routing, but
     // integration tests use direct receptor invocation instead
 
-    // Register IWorkChannelWriter for communication between strategy and worker
-    builder.Services.AddSingleton<IWorkChannelWriter, WorkChannelWriter>();
+    // Register INewWorkSignal: the strategies' new-work signal that wakes the claim loop
+    builder.Services.AddSingleton<INewWorkSignal, NewWorkSignal>();
 
     // Register InstantCompletionStrategy for immediate perspective completion reporting (test optimization)
     // CRITICAL: Without this, PostPerspectiveInline lifecycle callbacks don't fire, breaking PerspectiveCompletionWaiter
@@ -570,7 +570,7 @@ public sealed class ServiceBusIntegrationFixture : IAsyncDisposable {
         logger: sp.GetRequiredService<ILogger<TransportConsumerWorker>>(),
         serviceInstanceProvider: new Whizbang.Core.Observability.ServiceInstanceProvider(configuration: new ConfigurationBuilder().Build()),
         routingOptions: Options.Create(new RoutingOptions()),
-        workChannelWriter: new WorkChannelWriter(),
+        newWorkSignal: new NewWorkSignal(),
         claimWorkerOptions: Options.Create(new ClaimWorkerOptions()),
         receptorRegistry: new PermissiveReceptorRegistryQuery(),
         runtimeReceptorRegistry: NullReceptorRegistry.Instance,
@@ -709,7 +709,7 @@ public sealed class ServiceBusIntegrationFixture : IAsyncDisposable {
     builder.Services.AddScoped<IProductCatalogLens, ProductCatalogLens>();
     builder.Services.AddScoped<IInventoryLevelsLens, InventoryLevelsLens>();
 
-    // Register IMessagePublishStrategy for OutboxDrainWorker and OutboxPublishWorker
+    // Register IMessagePublishStrategy for OutboxDrainWorker
     builder.Services.AddSingleton<IMessagePublishStrategy>(sp =>
       new TransportPublishStrategy(
         transport: sp.GetRequiredService<ITransport>(),
@@ -718,8 +718,8 @@ public sealed class ServiceBusIntegrationFixture : IAsyncDisposable {
       )
     );
 
-    // Register IWorkChannelWriter for communication between strategy and worker
-    builder.Services.AddSingleton<IWorkChannelWriter, WorkChannelWriter>();
+    // Register INewWorkSignal: the strategies' new-work signal that wakes the claim loop
+    builder.Services.AddSingleton<INewWorkSignal, NewWorkSignal>();
 
     // Register InstantCompletionStrategy for immediate perspective completion reporting (test optimization)
     // CRITICAL: Without this, PostPerspectiveInline lifecycle callbacks don't fire, breaking PerspectiveCompletionWaiter
@@ -762,7 +762,7 @@ public sealed class ServiceBusIntegrationFixture : IAsyncDisposable {
         logger: sp.GetRequiredService<ILogger<TransportConsumerWorker>>(),
         serviceInstanceProvider: new Whizbang.Core.Observability.ServiceInstanceProvider(configuration: new ConfigurationBuilder().Build()),
         routingOptions: Options.Create(new RoutingOptions()),
-        workChannelWriter: new WorkChannelWriter(),
+        newWorkSignal: new NewWorkSignal(),
         claimWorkerOptions: Options.Create(new ClaimWorkerOptions()),
         receptorRegistry: new PermissiveReceptorRegistryQuery(),
         runtimeReceptorRegistry: NullReceptorRegistry.Instance,
@@ -1085,11 +1085,6 @@ public sealed class ServiceBusIntegrationFixture : IAsyncDisposable {
               EXCEPTION WHEN undefined_table THEN NULL; END $$;
             ", cancellationToken);
           Console.WriteLine("[ServiceBusFixture] All tables truncated.");
-
-          // Clear publisher in-flight state via the channel writer (the new path tracks in-flight
-          // on IWorkChannelWriter directly; the legacy worker just exposed a wrapper).
-          _inventoryHost!.Services.GetService<Whizbang.Core.Messaging.IWorkChannelWriter>()?.ClearInFlight();
-          _bffHost!.Services.GetService<Whizbang.Core.Messaging.IWorkChannelWriter>()?.ClearInFlight();
           break; // Success
         } catch (Npgsql.PostgresException ex) when (ex.SqlState == "40P01" && attempt < maxRetries) {
           // 40P01 = deadlock_detected: workers still hold locks, retry after delay
@@ -1564,35 +1559,20 @@ public sealed class ServiceBusIntegrationFixture : IAsyncDisposable {
   /// </summary>
   public async Task<Guid> WaitForOutboxPublishAsync(int timeoutMilliseconds = 30000) {
     var tcs = new TaskCompletionSource<Guid>(TaskCreationOptions.RunContinuationsAsynchronously);
-    // Post-Phase-H: OutboxDrainWorker is the active publish path (OutboxPublishWorker
-    // defaults disabled). Both expose OnOutboxMessagePublished; subscribe to whichever
-    // is registered as IHostedService so the fixture works on either configuration.
+    // OutboxDrainWorker is the outbox publish path.
     var hostedServices = InventoryHost.Services.GetHostedWorkers().ToList();
-    var drainWorker = hostedServices.OfType<OutboxDrainWorker>().FirstOrDefault();
-    var publishWorker = hostedServices.OfType<OutboxPublishWorker>().FirstOrDefault();
-    if (drainWorker is null && publishWorker is null) {
-      throw new InvalidOperationException("Neither OutboxDrainWorker nor OutboxPublishWorker registered on InventoryHost");
-    }
+    var drainWorker = hostedServices.OfType<OutboxDrainWorker>().FirstOrDefault()
+      ?? throw new InvalidOperationException("OutboxDrainWorker is not registered on InventoryHost");
     void handler(OutboxMessagePublishedEvent e) {
       tcs.TrySetResult(e.MessageId);
     }
 
-    if (drainWorker is not null) {
-      drainWorker.OnOutboxMessagePublished += handler;
-    }
-    if (publishWorker is not null) {
-      publishWorker.OnOutboxMessagePublished += handler;
-    }
+    drainWorker.OnOutboxMessagePublished += handler;
     try {
       var effectiveTimeout = Whizbang.Testing.TestTimeouts.Scale(timeoutMilliseconds);
       return await tcs.Task.WaitAsync(TimeSpan.FromMilliseconds(effectiveTimeout));
     } finally {
-      if (drainWorker is not null) {
-        drainWorker.OnOutboxMessagePublished -= handler;
-      }
-      if (publishWorker is not null) {
-        publishWorker.OnOutboxMessagePublished -= handler;
-      }
+      drainWorker.OnOutboxMessagePublished -= handler;
     }
   }
 
@@ -1697,7 +1677,6 @@ public sealed class ServiceBusIntegrationFixture : IAsyncDisposable {
       if (idleGetter(w)) { tcs.TrySetResult(true); }
     }
 
-    void WireOutboxPublish(OutboxPublishWorker? w) => WireOnce(w, x => x.IsIdle, (x, h) => x.OnWorkProcessingIdle += h, (x, h) => x.OnWorkProcessingIdle -= h);
     void WireOutboxDrain(OutboxDrainWorker? w) => WireOnce(w, x => x.IsIdle, (x, h) => x.OnWorkProcessingIdle += h, (x, h) => x.OnWorkProcessingIdle -= h);
     void WireInboxDrain(InboxDrainWorker? w) => WireOnce(w, x => x.IsIdle, (x, h) => x.OnWorkProcessingIdle += h, (x, h) => x.OnWorkProcessingIdle -= h);
     void WirePerspective(PerspectiveWorker? w) => WireOnce(w, x => x.IsIdle, (x, h) => x.OnWorkProcessingIdle += h, (x, h) => x.OnWorkProcessingIdle -= h);
@@ -1705,8 +1684,6 @@ public sealed class ServiceBusIntegrationFixture : IAsyncDisposable {
     var inventoryHostedServices = _inventoryHost!.Services.GetHostedWorkers().ToList();
     var bffHostedServices = _bffHost!.Services.GetHostedWorkers().ToList();
 
-    WireOutboxPublish(inventoryHostedServices.OfType<OutboxPublishWorker>().FirstOrDefault());
-    WireOutboxPublish(bffHostedServices.OfType<OutboxPublishWorker>().FirstOrDefault());
     WireOutboxDrain(inventoryHostedServices.OfType<OutboxDrainWorker>().FirstOrDefault());
     WireOutboxDrain(bffHostedServices.OfType<OutboxDrainWorker>().FirstOrDefault());
     WireInboxDrain(inventoryHostedServices.OfType<InboxDrainWorker>().FirstOrDefault());

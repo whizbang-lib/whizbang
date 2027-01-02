@@ -102,8 +102,8 @@ internal static class PostgresCoordinationRegistration {
   }
 
   /// <summary>
-  /// The coordination over a driver's own connection string, for a driver without a notification connection of its
-  /// own (Dapper): the string answers when no notification configuration does, as the EF Core driver's context does.
+  /// The coordination over a driver's own connection string, for a driver registered with its string in code
+  /// (Dapper): the string answers when no notification configuration does, as the EF Core driver's context does.
   /// </summary>
   /// <param name="services">The service collection.</param>
   /// <param name="connectionString">The driver's connection string.</param>

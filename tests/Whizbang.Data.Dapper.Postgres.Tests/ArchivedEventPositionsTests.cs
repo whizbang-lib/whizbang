@@ -581,7 +581,10 @@ public class ArchivedEventPositionsTests : PostgresTestBase {
 #pragma warning disable RS0030 // the versioned name is exactly what the pre-#2266 receiver hashed
     var versioned = typeof(string).AssemblyQualifiedName!;
 #pragma warning restore RS0030
-    var composite = Guid.CreateVersion7();
+    // The composite was expanded at a fixed time long past: a legacy child id is one whose time is before the boundary,
+    // which is set on the database's clock a moment from now. An id minted now on this machine's clock is not reliably
+    // before it: the two clocks differ by a millisecond or two, and the comparison is in milliseconds.
+    var composite = Guid.CreateVersion7(new DateTimeOffset(2026, 1, 1, 0, 0, 0, TimeSpan.Zero));
     var copy = CompositeChildIdentity.ForChild(composite, 0, stored);
     var childStream = Guid.CreateVersion7();
     await using (var connection = await _openAsync()) {

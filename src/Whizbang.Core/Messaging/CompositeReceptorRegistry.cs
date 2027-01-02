@@ -65,6 +65,14 @@ public sealed class CompositeReceptorRegistry : IReceptorRegistry {
     _runtimeHome.Register(receptor, stage);
 
   /// <inheritdoc />
+  public void Register<TMessage>(IReceptor<TMessage> receptor, LifecycleStage stage, LongRunningDeclaration longRunning) where TMessage : IMessage =>
+    _runtimeHome.Register(receptor, stage, longRunning);
+
+  /// <inheritdoc />
+  public void Register<TMessage, TResponse>(IReceptor<TMessage, TResponse> receptor, LifecycleStage stage, LongRunningDeclaration longRunning) where TMessage : IMessage =>
+    _runtimeHome.Register(receptor, stage, longRunning);
+
+  /// <inheritdoc />
   public bool HasRuntimeConsumerFor(string clrTypeName) => _runtimeHome.HasRuntimeConsumerFor(clrTypeName);
 
   /// <inheritdoc />

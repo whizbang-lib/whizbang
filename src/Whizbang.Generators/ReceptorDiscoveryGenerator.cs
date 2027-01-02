@@ -329,6 +329,7 @@ public class ReceptorDiscoveryGenerator : IIncrementalGenerator {
 
       var messageTypeSymbol = found.TypeArguments[0];
       var notInjectable = _likelyNotInjectableParameter(classSymbol);
+      var longRunning = _longRunningDeclaration(classSymbol);
       // 2-arg interfaces have a response type; 1-arg are void receptors
 #pragma warning disable RS0030 // local format keeps UseSpecialTypes and EscapeKeywordIdentifiers, which the shared FullyQualifiedWithNullability lacks
       var responseType = argCount == 2
@@ -354,7 +355,10 @@ public class ReceptorDiscoveryGenerator : IIncrementalGenerator {
           IsOnceAcrossServices: _hasReceptorOnceAcrossServicesAttribute(classSymbol),
           Priority: _receptorPriority(classSymbol),
           NotInjectableLocation: notInjectable?.Location,
-          RunsOnRepair: _hasRunOnRepairAttribute(classSymbol)
+          RunsOnRepair: _hasRunOnRepairAttribute(classSymbol),
+          LongRunningTicks: longRunning.Ticks,
+          LongRunningProblem: longRunning.Problem,
+          LongRunningLocation: longRunning.Location
       );
     }
 
@@ -697,6 +701,33 @@ public class ReceptorDiscoveryGenerator : IIncrementalGenerator {
     const string RECEPTOR_PRIORITY_ATTRIBUTE = "Whizbang.Core.Messaging.ReceptorPriorityAttribute";
     var attribute = classSymbol.GetAttributes().FirstOrDefault(a => TypeNameUtilities.IsNamed(a.AttributeClass, RECEPTOR_PRIORITY_ATTRIBUTE));
     return attribute?.ConstructorArguments is [{ Value: int priority }] ? priority : ReceptorInfo.DEFAULT_PRIORITY;
+  }
+
+  /// <summary>
+  /// Reads the receptor's <c>[LongRunning]</c> (#3427): the maximum of a valid inline declaration in ticks, or what is
+  /// wrong with it and where it is written. A receptor that declares none gets neither.
+  /// </summary>
+  /// <docs>fundamentals/receptors/long-running-receptors</docs>
+  /// <tests>tests/Whizbang.Generators.Tests/ReceptorDiscoveryGeneratorLongRunningTests.cs</tests>
+  private static (long? Ticks, string? Problem, Location? Location) _longRunningDeclaration(INamedTypeSymbol classSymbol) {
+    const string LONG_RUNNING_ATTRIBUTE = "Whizbang.Core.Messaging.LongRunningAttribute";
+    const int EXECUTION_INLINE = 0;
+    var attribute = classSymbol.GetAttributes().FirstOrDefault(a => TypeNameUtilities.IsNamed(a.AttributeClass, LONG_RUNNING_ATTRIBUTE));
+    if (attribute is null) {
+      return (null, null, null);
+    }
+    // A receptor is discovered from its declaration, so its attributes are written in source
+    var location = attribute.ApplicationSyntaxReference!.GetSyntax().GetLocation();
+    if (attribute.ConstructorArguments is not [{ Value: EXECUTION_INLINE }]) {
+      return (null, "its execution mode is not one this version of the generator knows; use LongRunningExecution.Inline", location);
+    }
+    if (attribute.NamedArguments.FirstOrDefault(a => a.Key == "MaxDuration").Value.Value is not string maxDuration) {
+      return (null, "LongRunningExecution.Inline requires MaxDuration, for example MaxDuration = \"02:00:00\"", location);
+    }
+    if (!TimeSpan.TryParse(maxDuration, CultureInfo.InvariantCulture, out var span) || span <= TimeSpan.Zero) {
+      return (null, "MaxDuration '" + maxDuration + "' is not a positive TimeSpan (for example \"02:00:00\"); a maximum cannot be zero, negative or left out", location);
+    }
+    return (span.Ticks, null, null);
   }
 
   // #2273: [RunOnRepair] opts the receptor in to repaired events this service can prove it never handled.
@@ -1110,6 +1141,29 @@ public class ReceptorDiscoveryGenerator : IIncrementalGenerator {
     }
 
     _reportLikelyNotInjectableReceptors(context, receptors);
+    _reportInvalidLongRunningDeclarations(context, receptors);
+  }
+
+  /// <summary>
+  /// Reports WHIZ904 for each receptor whose <c>[LongRunning]</c> cannot be used (#3427). Such a receptor is still
+  /// registered, without a declaration, so the rest of the build's errors are about what is written, not about a
+  /// receptor that went missing.
+  /// </summary>
+  /// <tests>tests/Whizbang.Generators.Tests/ReceptorDiscoveryGeneratorLongRunningTests.cs</tests>
+  private static void _reportInvalidLongRunningDeclarations(
+      SourceProductionContext context,
+      ImmutableArray<ReceptorInfo> receptors) {
+    foreach (var receptor in receptors) {
+      if (receptor.LongRunningProblem is null) {
+        continue;
+      }
+      context.ReportDiagnostic(Diagnostic.Create(
+          DiagnosticDescriptors.LongRunningDeclarationInvalid,
+          receptor.LongRunningLocation,
+          TypeNameUtilities.GetSimpleName(receptor.ClassName),
+          receptor.LongRunningProblem
+      ));
+    }
   }
 
   /// <summary>
@@ -1966,7 +2020,12 @@ public class ReceptorDiscoveryGenerator : IIncrementalGenerator {
     // updated, so it would have emitted drifted entries had it ever run, and the test is the guard.
     var entryTemplate = _extractReceptorInfoFromSnippet(snippet)!;
     entryTemplate = _withReceptorResolution(entryTemplate, receptor, snippets);
-    return _applyReceptorReplacements(entryTemplate, receptor, syncAttributesCode, handlerCount);
+    var entry = _applyReceptorReplacements(entryTemplate, receptor, syncAttributesCode, handlerCount);
+    // #3427: a receptor's [LongRunning] declaration is set on its entry; an entry without one is unchanged
+    return receptor.LongRunningTicks is { } ticks
+      ? entry + " { LongRunning = global::Whizbang.Core.Messaging.LongRunningDeclaration.Inline(global::System.TimeSpan.FromTicks("
+        + ticks.ToString(CultureInfo.InvariantCulture) + "L)) }"
+      : entry;
   }
 
   /// <summary>

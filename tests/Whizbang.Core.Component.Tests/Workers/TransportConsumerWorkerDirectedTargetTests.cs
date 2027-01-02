@@ -238,7 +238,7 @@ public class TransportConsumerWorkerDirectedTargetTests {
       logger: NullLogger<TransportConsumerWorker>.Instance,
       serviceInstanceProvider: serviceName is null ? Whizbang.Core.Observability.UnknownServiceInstanceProvider.Instance : new StubServiceInstanceProvider(serviceName),
       routingOptions: sp.GetRequiredService<IOptions<RoutingOptions>>(),
-      workChannelWriter: new WorkChannelWriter(),
+      newWorkSignal: new NewWorkSignal(),
       claimWorkerOptions: Options.Create(new ClaimWorkerOptions()),
       receptorRegistry: registry ?? new PermissiveReceptorRegistryQuery(),
       runtimeReceptorRegistry: NullReceptorRegistry.Instance,
@@ -395,7 +395,7 @@ public class TransportConsumerWorkerDirectedTargetTests {
     }
 
     public Task<WorkBatch> FlushAndGetBatchAsync(WorkBatchOptions flags, CancellationToken ct = default) {
-      return Task.FromResult(new WorkBatch { OutboxWork = [], InboxWork = [], PerspectiveWork = [] });
+      return Task.FromResult(new WorkBatch { InboxWork = [], PerspectiveWork = [] });
     }
   }
 }

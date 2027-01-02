@@ -31,8 +31,9 @@ namespace Whizbang.Data.Postgres.Notifications;
 /// wins over configuration for them. The coordination and probe lanes keep no session, so they take the pooled
 /// <c>&lt;key&gt;</c>, a transaction-mode pooler's entry, and the given string only when no <c>&lt;key&gt;</c> is
 /// configured; an entry marked <c>Whizbang:Postgres:&lt;name&gt;:TransactionPooler</c> skips the session reset on close
-/// (#2347). With no credential-bearing string, a lane takes the first credential-bearing <c>ConnectionStrings</c>
-/// entry, and with none it borrows the application's own data source, as the single pool did.
+/// (#2347). With no string from those, a lane takes the connection string a driver was registered with in code
+/// (the Dapper driver's, #3399), then the first credential-bearing <c>ConnectionStrings</c> entry, and with none it
+/// borrows the application's own data source, as the single pool did.
 /// </para>
 /// <para>
 /// The signal lane is never borrowed, evicted, recycled or queued by anything else: only the LISTEN connection, its
@@ -41,6 +42,8 @@ namespace Whizbang.Data.Postgres.Notifications;
 /// </remarks>
 /// <docs>operations/configuration/configuration-reference#connection-lanes</docs>
 /// <tests>tests/Whizbang.Data.EFCore.Postgres.Tests/ConnectionLanes/ConnectionLaneRegistrationTests.cs</tests>
+/// <tests>tests/Whizbang.Data.Dapper.Postgres.Tests/DapperTemporalEngineRegistrationTests.cs:ADriverGivenItsStringInCode_KeepsEveryLaneOnItsOwnDatabaseAsync</tests>
+/// <tests>tests/Whizbang.Data.Dapper.Postgres.Tests/DapperTemporalEngineRegistrationTests.cs:TheNotificationConfiguration_StillWinsOverTheDriversStringAsync</tests>
 internal static class ConnectionLaneRegistration {
   /// <summary>Registers the lane options and the four lanes. Idempotent; a host's own lane is left in place.</summary>
   /// <param name="services">The service collection.</param>
@@ -144,8 +147,13 @@ internal static class ConnectionLaneRegistration {
       };
     }
     var explicitString = sp.GetService<ExplicitNotificationConnectionString>()?.Value;
+    // #3399: a driver registered with its connection string in code (Dapper) has named its database, so its string
+    // answers when no notification configuration does, before a lane takes the first credential-bearing entry
+    // configuration happens to hold, which may be another database. An EF Core context's string is not asked here: it
+    // may be redacted, and its data source is borrowed instead.
+    var driverString = sp.GetService<INotificationConnectionStringFallback>() as DriverConnectionStringFallback;
     return explicitString is null
-      ? NotificationConnectionStringResolver.Resolve(options, configuration, fallback: null, role, logger)
+      ? NotificationConnectionStringResolver.Resolve(options, configuration, driverString, role, logger)
       : new NotificationConnectionStringResolver.Resolution(explicitString, NotificationConnectionStringResolver.ResolutionSource.ExplicitOption);
   }
 

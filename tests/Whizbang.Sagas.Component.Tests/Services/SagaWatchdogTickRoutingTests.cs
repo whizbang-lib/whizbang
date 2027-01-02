@@ -167,6 +167,36 @@ public class SagaWatchdogTickRoutingTests {
       .Because("a cancel another service sends is received at the stage that captures a refusal for the sender");
   }
 
+  /// <summary>
+  /// #3427: the reclaim router removes every item stream of a closed run, batch by batch, inside one delivery, so it is
+  /// registered with an inline long-running declaration: four hours unless the host's saga options say otherwise. The
+  /// other routers do bounded work and are registered without one.
+  /// </summary>
+  [Test]
+  public async Task Registrar_DeclaresTheReclaimRouterLongRunning_AndNoOtherAsync() {
+    var byDefault = await _declarationsAsync(options: null);
+    var configured = await _declarationsAsync(new SagaOptions { ClosedRunReclaimMaxDuration = TimeSpan.FromMinutes(90) });
+
+    await Assert.That(byDefault).IsEquivalentTo([(typeof(SagaReclaimRouter), LongRunningDeclaration.Inline(TimeSpan.FromHours(4)))]);
+    await Assert.That(configured).IsEquivalentTo([(typeof(SagaReclaimRouter), LongRunningDeclaration.Inline(TimeSpan.FromMinutes(90)))])
+      .Because("the maximum is read from the saga options the host serves, when the router is registered");
+  }
+
+  private static async Task<List<(Type Receptor, LongRunningDeclaration LongRunning)>> _declarationsAsync(SagaOptions? options) {
+    var registry = new RecordingRegistry();
+    var services = new ServiceCollection();
+    services.AddSingleton<IReceptorRegistry>(registry);
+    if (options is not null) {
+      services.AddSingleton(options);
+    }
+    await using var sp = services.BuildServiceProvider();
+
+    await new SagaWatchdogTickRouterRegistrar(sp, sp.GetRequiredService<IServiceScopeFactory>()).StartAsync(CancellationToken.None);
+
+    await Assert.That(registry.Stages).Count().IsEqualTo(4);
+    return registry.Declared;
+  }
+
   [Test]
   public async Task Registrar_WhenTheRegistryIsTheNullDefault_StartsWithoutThrowingAsync() {
     var services = new ServiceCollection();
@@ -279,10 +309,16 @@ public class SagaWatchdogTickRoutingTests {
   private sealed class RecordingRegistry : IReceptorRegistry {
     public List<LifecycleStage> Stages { get; } = [];
     public List<object> Receptors { get; } = [];
+    public List<(Type Receptor, LongRunningDeclaration LongRunning)> Declared { get; } = [];
 
     public void Register<TMessage>(IReceptor<TMessage> receptor, LifecycleStage stage) where TMessage : IMessage {
       Stages.Add(stage);
       Receptors.Add(receptor);
+    }
+
+    public void Register<TMessage>(IReceptor<TMessage> receptor, LifecycleStage stage, LongRunningDeclaration longRunning) where TMessage : IMessage {
+      Register(receptor, stage);
+      Declared.Add((receptor.GetType(), longRunning));
     }
 
     public void Register<TMessage, TResponse>(IReceptor<TMessage, TResponse> receptor, LifecycleStage stage)

@@ -83,7 +83,7 @@ public class WorkCoordinatorFlushHelperBranchCoverageTests {
     Logger: null,
     TracingOptions: null,
     LifecycleMetrics: null,
-    WorkChannelWriter: null,
+    NewWorkSignal: null,
     PendingAuditMessages: null,
     SkipLifecycle: true);
 

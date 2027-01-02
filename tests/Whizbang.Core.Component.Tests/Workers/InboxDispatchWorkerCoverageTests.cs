@@ -888,12 +888,9 @@ public class InboxDispatchWorkerCoverageTests {
       return new MessageDiscardDecision(ShouldDiscard: false, MessageDiscardReason.None);
     }
 
-    // The inbox gate is the only one this test drives; the other two would make the recording
-    // ambiguous, so they refuse rather than quietly join the same list.
+    // The inbox gate is the only one this test drives; the receive gate would make the recording
+    // ambiguous, so it refuses rather than quietly join the same list.
     public MessageDiscardDecision EvaluateReceive(string payloadClrType, string topic, string subscription)
-      => throw new NotSupportedException("This policy records inbox evaluations only.");
-
-    public MessageDiscardDecision EvaluateOutbox(string payloadClrType)
       => throw new NotSupportedException("This policy records inbox evaluations only.");
 
     public void RecordDiscard(

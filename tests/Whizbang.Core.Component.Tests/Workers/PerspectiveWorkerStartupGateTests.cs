@@ -94,7 +94,6 @@ public class PerspectiveWorkerStartupGateTests {
       streamLockOptions: Options.Create(new PerspectiveStreamLockOptions()),
       streamAffinityOptions: Options.Create(new PerspectiveStreamAffinityOptions()),
       processedEventCacheObserver: NullProcessedEventCacheObserver.Instance,
-      workChannelWriter: new WorkChannelWriter(),
       rewindOptions: Options.Create(new PerspectiveRewindOptions()),
       perspectiveChannelWriter: new PerspectiveChannelWriter(),
       perspectiveCompletionChannel: new CapturingPerspectiveCompletionChannel(),

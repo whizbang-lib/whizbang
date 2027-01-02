@@ -233,9 +233,12 @@ internal sealed class ScheduledIntegritySweepReceptorRegistrar(
       return Task.CompletedTask;
     }
     var receptor = new ScheduledIntegritySweepReceptor(scopeFactory, receptorLogger);
-    registry.Register<ScheduledIntegritySweep>(receptor, LifecycleStage.LocalImmediateInline);
-    registry.Register<ScheduledIntegritySweep>(receptor, LifecycleStage.PreOutboxInline);
-    registry.Register<ScheduledIntegritySweep>(receptor, LifecycleStage.PostInboxInline);
+    // #3427: the full-history comparison walks the stored streams, so the check states its own maximum
+    var longRunning = BuiltInReceptorOptions.Declare(
+      BuiltInReceptorOptions.From(services).ScheduledIntegritySweepMaxDuration, nameof(BuiltInReceptorOptions.ScheduledIntegritySweepMaxDuration));
+    registry.Register<ScheduledIntegritySweep>(receptor, LifecycleStage.LocalImmediateInline, longRunning);
+    registry.Register<ScheduledIntegritySweep>(receptor, LifecycleStage.PreOutboxInline, longRunning);
+    registry.Register<ScheduledIntegritySweep>(receptor, LifecycleStage.PostInboxInline, longRunning);
     return Task.CompletedTask;
   }
 

@@ -184,7 +184,7 @@ public class ClaimWorkerRegistrationTests {
       notificationListener: new NoOpWorkNotificationListener(),
       options: Options.Create(new ClaimWorkerOptions { PollingIntervalMilliseconds = 10, PollingMaxIntervalMilliseconds = 50 }),
       logger: logger ?? Microsoft.Extensions.Logging.Abstractions.NullLogger<ClaimWorker>.Instance,
-      outboxChannel: new WorkChannelWriter(),
+      newWorkSignal: new NewWorkSignal(),
       inboxChannel: new InboxChannelWriter(),
       perspectiveChannel: new PerspectiveChannelWriter(),
       perspectiveDrainChannel: new PerspectiveDrainChannel(),
@@ -193,7 +193,8 @@ public class ClaimWorkerRegistrationTests {
       signalingGate: NullNotifySignalingGate.Instance,
       pinnedPool: pool,
       signalBus: NullSignalBus.Instance,
-      runPermit: runPermit);
+      runPermit: runPermit,
+      publishStrategy: TransportPresentPublishStrategy.Instance);
     var cts = stopping ?? new CancellationTokenSource();
     worker.StartAsync(cts.Token).GetAwaiter().GetResult();
     return (worker, cts, sp);
@@ -253,7 +254,6 @@ public class ClaimWorkerRegistrationTests {
         _release(_claimWaiters, n);
       }
       return Task.FromResult(new WorkBatch {
-        OutboxWork = [],
         InboxWork = [],
         PerspectiveWork = [],
         InstanceRegistrationStale = RegistrationStaleOnClaim(n)

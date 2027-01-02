@@ -64,6 +64,7 @@ public class MessagePublishStrategyTests {
       Success = false,
       CompletedStatus = MessageProcessingStatus.Stored,
       Error = "boom",
+      StackTrace = "   at Transport.SendAsync()",
       Reason = MessageFailureReason.TransportException
     };
 
@@ -73,6 +74,9 @@ public class MessagePublishStrategyTests {
     await Assert.That(failure.CompletedStatus).IsEqualTo(MessageProcessingStatus.Stored);
     await Assert.That(failure.Error).IsEqualTo("boom");
     await Assert.That(failure.Reason).IsEqualTo(MessageFailureReason.TransportException);
+    await Assert.That(failure.StackTrace).IsEqualTo("   at Transport.SendAsync()")
+      .Because("the failure path records it on a schedule occurrence's run row (#3406)");
+    await Assert.That(failure.DurationMilliseconds).IsNull().Because("the failure flush fills it, for an occurrence only");
   }
 
   [Test]

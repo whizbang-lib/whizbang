@@ -269,7 +269,7 @@ public class DispatcherCoverageSweepOutboxTests {
     }
 
     public Task<WorkBatch> FlushAndGetBatchAsync(WorkBatchOptions flags, CancellationToken ct = default) =>
-      Task.FromResult(new WorkBatch { OutboxWork = [], InboxWork = [], PerspectiveWork = [] });
+      Task.FromResult(new WorkBatch { InboxWork = [], PerspectiveWork = [] });
   }
 
   private sealed class DisposedThrowingStrategy : IWorkCoordinatorStrategy {
@@ -289,7 +289,7 @@ public class DispatcherCoverageSweepOutboxTests {
     }
 
     public Task<WorkBatch> FlushAndGetBatchAsync(WorkBatchOptions flags, CancellationToken ct = default) =>
-      Task.FromResult(new WorkBatch { OutboxWork = [], InboxWork = [], PerspectiveWork = [] });
+      Task.FromResult(new WorkBatch { InboxWork = [], PerspectiveWork = [] });
   }
 
   private sealed class SweepDeferredChannel : IDeferredOutboxChannel {

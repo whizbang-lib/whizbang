@@ -90,7 +90,6 @@ public sealed class StartupHostedServiceAuditTests {
     ["MultiStreamCommandWorker"] = ACCEPT_COMMANDS,
     ["OutboxCompletionFlushWorker"] = ACCEPT_COMMANDS,
     ["OutboxDrainWorker"] = ACCEPT_COMMANDS,
-    ["OutboxPublishWorker"] = ACCEPT_COMMANDS,
     ["PerspectiveCompletionFlushWorker"] = ACCEPT_COMMANDS,
     ["PerspectiveWorker"] = ACCEPT_COMMANDS,
     ["PgCommitOrderStamperWorker"] = ACCEPT_COMMANDS,

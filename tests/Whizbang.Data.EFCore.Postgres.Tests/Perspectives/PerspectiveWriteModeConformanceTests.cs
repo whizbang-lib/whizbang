@@ -408,7 +408,7 @@ public partial class PerspectiveWriteModeConformanceTests : EFCoreTestBase {
         MaxStreamsPerBatch = 100,
       }),
       logger: NullLogger<ClaimWorker>.Instance,
-      outboxChannel: new WorkChannelWriter(),
+      newWorkSignal: new NewWorkSignal(),
       inboxChannel: new InboxChannelWriter(),
       perspectiveChannel: new CountingWorkChannel(harness.ChannelWriter, handedOff),
       perspectiveDrainChannel: new CountingDrainChannel(harness.DrainChannel, handedOff),
@@ -416,7 +416,8 @@ public partial class PerspectiveWriteModeConformanceTests : EFCoreTestBase {
       inboxDrainChannel: new InboxDrainChannel(),
       signalingGate: NullNotifySignalingGate.Instance,
       pinnedPool: NoOpPinnedConnectionPool.Instance,
-      signalBus: NullSignalBus.Instance);
+      signalBus: NullSignalBus.Instance,
+      publishStrategy: TransportPresentPublishStrategy.Instance);
 
     var workerOptions = new PerspectiveWorkerOptions {
       MaxConcurrentDrainConsumers = 1,
@@ -438,7 +439,6 @@ public partial class PerspectiveWriteModeConformanceTests : EFCoreTestBase {
       streamLockOptions: Options.Create(new PerspectiveStreamLockOptions()),
       streamAffinityOptions: Options.Create(new PerspectiveStreamAffinityOptions()),
       processedEventCacheObserver: NullProcessedEventCacheObserver.Instance,
-      workChannelWriter: new WorkChannelWriter(),
       rewindOptions: Options.Create(new PerspectiveRewindOptions()),
       perspectiveChannelWriter: harness.ChannelWriter,
       perspectiveCompletionChannel: completion,

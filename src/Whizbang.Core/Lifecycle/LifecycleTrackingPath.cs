@@ -18,7 +18,10 @@ public enum LifecycleTrackingPath {
   /// <summary>The perspective worker's projection of a stored event, through PostAllPerspectives and PostLifecycle.</summary>
   Perspective,
 
-  /// <summary>The outbox publish worker's publication of a message to the transport.</summary>
+  /// <summary>
+  /// The publication of a message to the transport. Nothing in the library tracks on this path: the channel-based
+  /// outbox publisher that did is removed (#3397), and the outbox drain fires the outbox stages without tracking.
+  /// </summary>
   Outbox,
 
   /// <summary>A transport consumer's receipt of a message from the transport.</summary>

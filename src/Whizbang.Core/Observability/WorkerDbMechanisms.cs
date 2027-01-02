@@ -113,11 +113,6 @@ namespace Whizbang.Core.Workers {
     public DbMechanism DbMechanism => DbMechanism.IntegrityDelivery;
   }
 
-  public partial class OutboxPublishWorker : IDbMechanismOwner {
-    /// <inheritdoc />
-    public DbMechanism DbMechanism => DbMechanism.Outbox;
-  }
-
   public partial class OutboxDrainWorker : IDbMechanismOwner {
     /// <inheritdoc />
     public DbMechanism DbMechanism => DbMechanism.Outbox;

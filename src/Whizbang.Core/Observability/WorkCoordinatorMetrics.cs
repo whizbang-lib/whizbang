@@ -6,7 +6,7 @@ using System.Diagnostics.Metrics;
 namespace Whizbang.Core.Observability;
 
 /// <summary>
-/// Metrics for the work coordination pipeline: flush, handler commits, publisher worker, maintenance, gate.
+/// Metrics for the work coordination pipeline: flush, handler commits, maintenance, gate.
 /// Meter name: Whizbang.WorkCoordinator
 /// </summary>
 /// <docs>operations/observability/metrics</docs>
@@ -103,14 +103,6 @@ public sealed class WorkCoordinatorMetrics {
   /// <docs>extending/internals/inbox-batch-strategy#when-a-flush-fails</docs>
   /// <tests>tests/Whizbang.Core.Component.Tests/Workers/SlidingWindowInboxFlushFailureTests.cs:FlushFailsTransientlyOnEveryAttempt_DeadLettersTheBatchAfterMaxFlushAttemptsAsync</tests>
   public PassiveCounter<long> InboxFlushFailedMessages { get; }
-
-  // Publisher worker
-
-  /// <summary>Lease renewals due to transport not ready.</summary>
-  public PassiveCounter<long> PublisherLeaseRenewals { get; }
-
-  /// <summary>Total messages buffered for publish.</summary>
-  public PassiveCounter<long> PublisherBufferedMessages { get; }
 
   // Gate
 
@@ -299,10 +291,6 @@ public sealed class WorkCoordinatorMetrics {
       "whizbang.work_coordinator.inbox_flush.failed_messages",
       description: "Inbox messages the inbox batcher accepted and could not store; tagged by cause and outcome (dead_lettered or not_recorded)");
     InboxFlushFailedMessages.Touch(OUTCOME_TAG, [OUTCOME_DEAD_LETTERED, OUTCOME_NOT_RECORDED]);
-
-    PublisherLeaseRenewals = meter.CreatePassiveCounter<long>("whizbang.publisher.lease_renewals", description: "Lease renewals due to transport not ready");
-    PublisherBufferedMessages = meter.CreatePassiveCounter<long>("whizbang.publisher.buffered_messages", description: "Total messages buffered for publish");
-
 
     GateHoldDuration = meter.CreateHistogram<double>("whizbang.gate.hold_duration_ms", "ms", "WorkCoordinatorGate slot-held duration; tagged with caller");
 

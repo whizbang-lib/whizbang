@@ -40,7 +40,6 @@ public class WorkerDbMechanismsTests {
     [typeof(Whizbang.Core.Workers.IntegrityLedgerRecheckWorker)] = DbMechanism.IntegrityRecheck,
     [typeof(Whizbang.Core.Workers.OriginReattributionWorker)] = DbMechanism.OriginReattribution,
     [typeof(Whizbang.Core.Workers.IntegrityDeliveryWorker)] = DbMechanism.IntegrityDelivery,
-    [typeof(Whizbang.Core.Workers.OutboxPublishWorker)] = DbMechanism.Outbox,
     [typeof(Whizbang.Core.Workers.OutboxDrainWorker)] = DbMechanism.Outbox,
     [typeof(Whizbang.Core.Workers.PartitionAssignerWorker)] = DbMechanism.Role,
     [typeof(Whizbang.Core.Workers.WhizbangShutdownService)] = DbMechanism.Lifecycle,
