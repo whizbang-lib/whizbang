@@ -95,7 +95,8 @@ public sealed class DapperEventStoreTests : EventStoreContractTests {
       afterAnIdNotHeld.Add(evt.MessageId.Value);
     }
 
-    await Assert.That(string.Join(",", afterAnIdNotHeld)).IsEqualTo(string.Join(",", new[] { id(4), id(3) }))
+    Guid[] writtenAfterIt = [id(4), id(3)];
+    await Assert.That(afterAnIdNotHeld).IsEquivalentTo(writtenAfterIt, TUnit.Assertions.Enums.CollectionOrdering.Matching)
       .Because("the first event's id is before the anchor's; the other two are after it, and keep the order they were written in");
   }
 

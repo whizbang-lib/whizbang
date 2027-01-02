@@ -78,7 +78,11 @@ public sealed partial class SubscriptionExpansionWorker(
     // must not re-baseline), but the ORIGIN matches redelivery types against event_type in the
     // assembly-qualified WIRE form — so the outgoing request maps through this table.
     // A type moved to another assembly has one CLR name and a wire form for each.
-    var wireByClrName = ConsumedMessageTypes.EventTypeNames(services).ToLookup(TypeNameFormatter.GetFullName, StringComparer.Ordinal);
+    // The renamed types are read once for the whole pass. A name learned while the registry is read below would otherwise
+    // be among the renames and have no wire form here: registered as asked for, and never asked for. Learned during a pass,
+    // it is in none of it, and the pass its own signal wakes asks for it.
+    var renamed = RenamedTypeAssociations.From(services.GetService<IMessageTypeCatalog>());
+    var wireByClrName = ConsumedMessageTypes.EventTypeNames(services, renamed).ToLookup(TypeNameFormatter.GetFullName, StringComparer.Ordinal);
     var catalogTypes = wireByClrName.Select(wires => wires.Key).ToList();
     if (catalogTypes.Count == 0) {
       return;
@@ -96,8 +100,7 @@ public sealed partial class SubscriptionExpansionWorker(
     var settled = registered.Where(static r => r.Status != ConsumedTypeBackfillStatus.RenamePending).ToList();
     var registeredNames = settled.Select(r => r.EventType).ToHashSet(StringComparer.Ordinal);
     var newNames = await _reconcileRenamesAsync(coordinator, settled, registeredNames,
-      RenamedTypeAssociations.From(services.GetService<IMessageTypeCatalog>())
-        .Where(type => wireByClrName.Contains(TypeNameFormatter.GetFullName(type.CurrentName))), cancellationToken).ConfigureAwait(false);
+      renamed.Where(type => wireByClrName.Contains(TypeNameFormatter.GetFullName(type.CurrentName))), cancellationToken).ConfigureAwait(false);
     await _askForNewNamesAsync(coordinator, newNames, wireByClrName, services.GetService<Observability.StreamIntegrityMetrics>(), cancellationToken).ConfigureAwait(false);
     var expansions = catalogTypes.Where(t => !registeredNames.Contains(t)).ToList();
     if (expansions.Count > 0) {

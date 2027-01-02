@@ -247,6 +247,36 @@ public class SubscriptionExpansionWorkerTests {
     await worker.StopAsync(CancellationToken.None);
   }
 
+  private sealed record LearnedMidPassEvent : IEvent;
+
+  /// <summary>
+  /// #3375: a name learned while a pass reads the registry is asked for by the pass that follows. The pass it was learned in
+  /// read the names before, so it has no wire form to ask under: it must not record the name as asked for.
+  /// </summary>
+  [Test]
+  public async Task ANameLearnedDuringAPass_IsAskedForByTheNextOne_NeverRegisteredUnaskedAsync() {
+    MessageContracts.Registered.RegisterKey(typeof(LearnedMidPassEvent), "expansion/mid-pass");
+    var name = $"Shop.Expanded.MidPass{Guid.CreateVersion7():N}";
+    var coordinator = new RegistryCoordinator();
+    coordinator.Registry[TypeNameFormatter.FormatClrTypeName(typeof(LearnedMidPassEvent))] = ConsumedTypeBackfillStatus.Baseline;
+    coordinator.OnNextRead(() => LearnedMessageNames.Registered.Learn($"{name}, Shop.Contracts", new MessageContractStamp { Key = "expansion/mid-pass", Version = 1 }));
+    SubscriptionExpansionWorker start() => _buildWorker(coordinator, new CaptureTransport(), new StreamIntegrityOptions { RepairMode = IntegrityRepairMode.AutoRepairCapped },
+      consumed: [new ConsumedMessageInfo(TypeNameFormatter.Format(typeof(LearnedMidPassEvent)), IsEvent: true)]);
+
+    using (var during = start()) {
+      await during.RunOnceAsync(CancellationToken.None);
+    }
+    await Assert.That(coordinator.Registry.ContainsKey(name)).IsFalse()
+      .Because("the pass that read the names before this one was learned has no wire form to ask under, so it records nothing of it");
+    await Assert.That(coordinator.Seeds).IsEmpty();
+
+    using (var after = start()) {
+      await after.RunOnceAsync(CancellationToken.None);
+    }
+    await Assert.That(coordinator.Seeds.Select(s => s.EventType)).IsEquivalentTo([$"{name}, Shop.Contracts"]);
+    await Assert.That(coordinator.Registry[name]).IsEqualTo(ConsumedTypeBackfillStatus.Baseline);
+  }
+
   /// <summary>#3375: a name learned from a message is asked for too, by a service that isn't deployed with the rename yet.</summary>
   [Test]
   public async Task ALearnedName_IsAskedForOnce_AndIsNoExpansionAsync() {
@@ -501,7 +531,13 @@ public class SubscriptionExpansionWorkerTests {
       return Task.CompletedTask;
     }
 
+    private Action? _onNextRead;
+
+    /// <summary>Runs <paramref name="action"/> inside the next registry read, once: what happens while a pass is reading.</summary>
+    public void OnNextRead(Action action) => _onNextRead = action;
+
     public Task<IReadOnlyList<ConsumedTypeRegistration>> GetConsumedTypeRegistrationsAsync(CancellationToken cancellationToken = default) {
+      Interlocked.Exchange(ref _onNextRead, null)?.Invoke();
       if (FailReads) {
         Failures.Writer.TryWrite(true);
       }

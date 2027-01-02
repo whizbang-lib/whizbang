@@ -43,8 +43,19 @@ public static class ConsumedMessageTypes {
   /// <returns>The consumed event type names.</returns>
   public static IReadOnlyList<string> EventTypeNames(IServiceProvider services) {
     ArgumentNullException.ThrowIfNull(services);
+    return EventTypeNames(services, RenamedTypeAssociations.From(services.GetService<IMessageTypeCatalog>()));
+  }
+
+  /// <summary>
+  /// <see cref="EventTypeNames(IServiceProvider)"/>, over renamed types the caller read already: one reading serves a caller
+  /// that uses them again, so a name learned in between is in all of what it does or in none.
+  /// </summary>
+  /// <param name="services">The service provider to resolve the registry from.</param>
+  /// <param name="renamed">The renamed types, as read once by the caller.</param>
+  /// <returns>The consumed event type names.</returns>
+  /// <tests>tests/Whizbang.Core.Component.Tests/Workers/SubscriptionExpansionWorkerTests.cs:ANameLearnedDuringAPass_IsAskedForByTheNextOne_NeverRegisteredUnaskedAsync</tests>
+  internal static IReadOnlyList<string> EventTypeNames(IServiceProvider services, IReadOnlyList<RenamedMessageType> renamed) {
     var consumed = services.GetService<IConsumerRegistry>()?.GetConsumedEventTypes() ?? [];
-    var renamed = RenamedTypeAssociations.From(services.GetService<IMessageTypeCatalog>());
     if (renamed.Count == 0) {
       return consumed;
     }
